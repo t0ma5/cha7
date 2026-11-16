@@ -12,6 +12,9 @@ import {
   adminSigningBytes,
   authSigningBytes,
   joinSigningBytes,
+  MAX_STRANGER_MESSAGES,
+  ctToPayload,
+  payloadToCt,
   envelopeSigningBytes,
   randomBytes,
   toB64url,
@@ -123,7 +126,7 @@ function envelope(from: User, to: string, text: string): Envelope {
     to,
     ts: Date.now(),
     nonce: toB64url(randomBytes(24)),
-    ct: toB64url(utf8(text)),
+    ct: payloadToCt({ t: 'text', text, name: 'smoke' }),
   };
   return { ...unsigned, sig: from.sign(envelopeSigningBytes(unsigned)) };
 }
@@ -203,7 +206,7 @@ async function main() {
   const e1 = envelope(a, b.pub, 'hello from A');
   check('send -> 202', (await post(b.pub, JSON.stringify(e1))) === 202);
   check('B receives live', await bConn.waitFor(1, 3000), `got ${bConn.received.length}`);
-  check('payload intact', Buffer.from(bConn.received[0]?.ct ?? '', 'base64url').toString() === 'hello from A');
+  check('payload intact', ctToPayload(bConn.received[0]?.ct ?? '')?.text === 'hello from A');
 
   // Duplicate is accepted (202) but not delivered again
   check('duplicate -> 202', (await post(b.pub, JSON.stringify(e1))) === 202);
@@ -238,6 +241,34 @@ async function main() {
   const b5 = await open(wsUrl(b));
   check('unacked message delivered again', await b5.waitFor(1, 3000));
   await close(b5);
+
+  // ---------- Contacts: strangers, accept, block ----------
+  const b6 = await open(wsUrl(b));
+  b6.ws.send(JSON.stringify({ t: 'contacts', accepted: [a.pub], blocked: [] }));
+  await new Promise((r) => setTimeout(r, 300));
+  const fromAdmin = (text: string) => post(b.pub, JSON.stringify(envelope(admin, b.pub, text)), admin.cert);
+  for (let i = 0; i < MAX_STRANGER_MESSAGES + 2; i++) await fromAdmin(`stranger ${i}`);
+  await b6.waitFor(MAX_STRANGER_MESSAGES + 2, 2000);
+  check(`stranger capped at ${MAX_STRANGER_MESSAGES} messages`, b6.received.length === MAX_STRANGER_MESSAGES, `got ${b6.received.length}`);
+  b6.received.length = 0;
+  check('accepted contact (A) still delivered', (await post(b.pub, JSON.stringify(envelope(a, b.pub, 'friend')))) === 202 && (await b6.waitFor(1, 2000)));
+  b6.received.length = 0;
+  b6.ws.send(JSON.stringify({ t: 'contact', pub: admin.pub, state: 'accepted' }));
+  await new Promise((r) => setTimeout(r, 300));
+  await fromAdmin('now accepted');
+  check('after accept, stranger limit lifted', await b6.waitFor(1, 2000));
+  b6.received.length = 0;
+  b6.ws.send(JSON.stringify({ t: 'contact', pub: admin.pub, state: 'blocked' }));
+  await new Promise((r) => setTimeout(r, 300));
+  check('blocked sender still gets 202', (await fromAdmin('blocked?')) === 202);
+  check('blocked sender not delivered', !(await b6.waitFor(1, 1000)));
+  b6.ws.send(JSON.stringify({ t: 'contact', pub: admin.pub, state: null }));
+  await new Promise((r) => setTimeout(r, 300));
+  await fromAdmin('stranger again');
+  check('removed contact is a stranger again (fresh count)', await b6.waitFor(1, 2000));
+  b6.ws.send(JSON.stringify({ t: 'contact', pub: 'bad', state: 'accepted' }));
+  const closed = await new Promise<number>((r) => b6.ws.once('close', (c) => r(c)));
+  check('malformed contact frame closes socket', closed === 1008, String(closed));
 
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);

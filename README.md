@@ -5,9 +5,10 @@ Cloudflare Pages (`cha7`, client) + a Worker (`cha7-inbox`) holding one
 Durable Object inbox per user. The server only ever stores signed ciphertext
 and deletes it once the recipient acknowledges it (30 days if never delivered).
 
-**Status: Phase 1, deployed at https://cha7.pages.dev.** Invite-only
-membership, identities, passphrase backup, installable app. Messages are
-signed but **NOT encrypted yet** (Phase 3). Contacts come in Phase 2.
+**Status: Phase 2, deployed at https://cha7.pages.dev.** Invite-only
+membership, identities, passphrase backup, installable app, contacts with
+message requests and blocking, local chat history. Messages are signed but
+**NOT encrypted yet** (Phase 3).
 
 ## Layout
 
@@ -16,7 +17,8 @@ signed but **NOT encrypted yet** (Phase 3). Contacts come in Phase 2.
 | `shared/` | Wire protocol: envelope, canonical signing bytes, limits, validation. Plain TS. |
 | `worker/` | Worker `cha7-inbox`: `InboxDO` (one per member: WebSocket hibernation, auth, store/deliver/ack, retention alarm) and `RegistryDO` (single: admin, invites, members, certificates). No public URL. |
 | `web/` | Svelte 5 + Vite client (PWA), Functions `inbox/[[path]].ts` and `api/[[path]].ts` proxying to the DOs, `public/_headers` (CSP), `public/_routes.json`, `public/sw.js`. |
-| `scripts/smoke.ts` | End-to-end test against local dev servers (36 checks). |
+| `scripts/smoke.ts` | End-to-end test against local dev servers (43 checks). |
+| `scripts/hibernation.ts` | Production check that an idle socket still receives (consumes an invite). |
 | `scripts/icons.ts` | Renders the PNG app icons. |
 
 ## Membership (Phase 1)
@@ -35,6 +37,19 @@ signed but **NOT encrypted yet** (Phase 3). Contacts come in Phase 2.
   file with the header as associated data.
 - **Fragments** (`#invite=`, `#admin=`, `#c=`) are read once and wiped from
   the address bar; they never reach the server.
+
+## Contacts (Phase 2)
+
+- The client keeps contacts and history in IndexedDB (`contacts`,
+  `messages`) and is the source of truth. On every connect it sends
+  `{t:"contacts", accepted, blocked}`; single changes go as
+  `{t:"contact", pub, state}` (`null` = back to stranger).
+- The inbox applies the list on arrival: accepted -> delivered, blocked ->
+  dropped, stranger -> delivered as a request, at most 10 messages until
+  accepted (500 strangers tracked). The sender always gets 202.
+- Adding someone from their link, or replying to a request, accepts them.
+- `ct` carries `{t:"text", text, name}` JSON; Phase 3 encrypts these bytes.
+- Safety number: SHA-512 of both keys -> 60 digits, same on both sides.
 
 ## Protocol (Phase 0)
 

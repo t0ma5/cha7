@@ -114,10 +114,33 @@ export type ServerFrame =
   | { t: 'msgs'; envs: Envelope[] }
   | { t: 'error'; code: string };
 
-/** Client -> server. Acks delete delivered messages from the inbox. */
-export type ClientFrame = { t: 'ack'; keys: { from: string; id: string }[] };
+/** How the inbox treats a sender. Anyone not listed is a stranger (request). */
+export type ContactState = 'accepted' | 'blocked';
+
+/**
+ * Client -> server.
+ * - ack: delete delivered messages from the inbox.
+ * - contacts: replace the whole accept/block list (sent on every connect;
+ *   the client is the source of truth).
+ * - contact: change one entry; state null removes it (back to stranger).
+ */
+export type ClientFrame =
+  | { t: 'ack'; keys: { from: string; id: string }[] }
+  | { t: 'contacts'; accepted: string[]; blocked: string[] }
+  | { t: 'contact'; pub: string; state: ContactState | null };
 
 export const MAX_ACK_KEYS = 500;
+export const MAX_CONTACTS = 1000;
+/** Messages a stranger can send before being accepted. Further ones are dropped. */
+export const MAX_STRANGER_MESSAGES = 10;
+/** Distinct strangers an inbox tracks; beyond that new strangers are dropped. */
+export const MAX_STRANGERS = 500;
+
+function pubList(x: unknown, max: number): string[] | null {
+  if (!Array.isArray(x) || x.length > max) return null;
+  for (const p of x) if (typeof p !== 'string' || !PUBKEY_RE.test(p)) return null;
+  return x as string[];
+}
 
 export function parseClientFrame(raw: string): ClientFrame | null {
   let x: unknown;
@@ -128,16 +151,31 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   }
   if (typeof x !== 'object' || x === null) return null;
   const o = x as Record<string, unknown>;
-  if (o.t !== 'ack' || !Array.isArray(o.keys) || o.keys.length > MAX_ACK_KEYS) return null;
-  const keys: { from: string; id: string }[] = [];
-  for (const k of o.keys) {
-    if (typeof k !== 'object' || k === null) return null;
-    const { from, id } = k as Record<string, unknown>;
-    if (typeof from !== 'string' || !PUBKEY_RE.test(from)) return null;
-    if (typeof id !== 'string' || !MSG_ID_RE.test(id)) return null;
-    keys.push({ from, id });
+
+  if (o.t === 'ack') {
+    if (!Array.isArray(o.keys) || o.keys.length > MAX_ACK_KEYS) return null;
+    const keys: { from: string; id: string }[] = [];
+    for (const k of o.keys) {
+      if (typeof k !== 'object' || k === null) return null;
+      const { from, id } = k as Record<string, unknown>;
+      if (typeof from !== 'string' || !PUBKEY_RE.test(from)) return null;
+      if (typeof id !== 'string' || !MSG_ID_RE.test(id)) return null;
+      keys.push({ from, id });
+    }
+    return { t: 'ack', keys };
   }
-  return { t: 'ack', keys };
+  if (o.t === 'contacts') {
+    const accepted = pubList(o.accepted, MAX_CONTACTS);
+    const blocked = pubList(o.blocked, MAX_CONTACTS);
+    if (!accepted || !blocked || accepted.length + blocked.length > MAX_CONTACTS) return null;
+    return { t: 'contacts', accepted, blocked };
+  }
+  if (o.t === 'contact') {
+    if (typeof o.pub !== 'string' || !PUBKEY_RE.test(o.pub)) return null;
+    if (o.state !== 'accepted' && o.state !== 'blocked' && o.state !== null) return null;
+    return { t: 'contact', pub: o.pub, state: o.state };
+  }
+  return null;
 }
 
 export const API_ACTIONS = ['bootstrap', 'join', 'invite'] as const;

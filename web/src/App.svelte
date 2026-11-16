@@ -22,7 +22,7 @@
       : action?.kind === 'bootstrap'
         ? { kind: 'bootstrap' as const, secret: action.secret }
         : null;
-  const prefillPeer = action?.kind === 'contact' ? action.pub : '';
+  const contactLink = action?.kind === 'contact' ? { pub: action.pub, name: action.name } : null;
 
   onMount(async () => {
     try {
@@ -44,7 +44,7 @@
   {#if inviteIgnored}
     <p class="notice">You already have an account on this device, so the invite link was ignored.</p>
   {/if}
-  <Home {me} {prefillPeer} />
+  <Home {me} {contactLink} />
 {:else}
   <Welcome {invite} onReady={(id) => (me = id)} />
 {/if}

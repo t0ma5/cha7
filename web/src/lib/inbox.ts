@@ -1,6 +1,7 @@
 // Connection to the user's own inbox (WebSocket) plus sending to others (POST).
 // Reconnects with exponential backoff and jitter; keepalive pings are answered
-// by the DO without waking it.
+// by the DO without waking it. Messages are acked only after the app has
+// stored them, so a crash between receive and save loses nothing.
 
 import {
   MAX_TEXT_BYTES,
@@ -8,15 +9,16 @@ import {
   PROTOCOL_VERSION,
   PUBKEY_RE,
   authSigningBytes,
+  ctToPayload,
   envelopeSigningBytes,
-  fromB64url,
-  fromUtf8,
   parseEnvelope,
+  payloadToCt,
   randomBytes,
   toB64url,
   utf8,
   type ClientFrame,
   type Envelope,
+  type Payload,
 } from '@cha7/shared';
 import { verify, type Identity } from './identity.ts';
 
@@ -26,12 +28,15 @@ export interface Incoming {
   id: string;
   from: string;
   ts: number;
-  text: string;
+  payload: Payload;
 }
 
 export interface InboxOptions {
   onStatus(s: Status): void;
-  onMessage(m: Incoming): void;
+  /** Must resolve once the message is safely stored. */
+  onMessage(m: Incoming): Promise<void>;
+  /** Called on every (re)connect; returns the frame that syncs the contact list. */
+  contactsFrame(): Promise<ClientFrame>;
 }
 
 const PING_MS = 30_000;
@@ -43,8 +48,8 @@ export class Inbox {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private ping: ReturnType<typeof setInterval> | null = null;
   private closed = false;
-  /** Client-side dedupe: delivery is at-least-once and the server is untrusted. */
-  private seen = new Set<string>();
+  /** Frames are processed one at a time, in order. */
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(
     private me: Identity,
@@ -64,6 +69,19 @@ export class Inbox {
     this.ws = null;
   }
 
+  /** Sends a frame if connected; the next connect re-syncs contacts anyway. */
+  sendFrame(frame: ClientFrame): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(frame));
+  }
+
+  /** Reconnect immediately (e.g. the tab became visible or the network came back). */
+  poke(): void {
+    if (this.closed || this.ws) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.attempt = 0;
+    this.connect();
+  }
+
   private connect(): void {
     this.opts.onStatus('connecting');
     const ts = Date.now();
@@ -78,8 +96,14 @@ export class Inbox {
       this.attempt = 0;
       this.opts.onStatus('online');
       this.ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('ping'), PING_MS);
+      this.opts
+        .contactsFrame()
+        .then((f) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(f)))
+        .catch(() => {});
     };
-    ws.onmessage = (ev) => this.onFrame(ws, ev.data);
+    ws.onmessage = (ev) => {
+      this.queue = this.queue.then(() => this.onFrame(ws, ev.data)).catch(() => {});
+    };
     ws.onclose = () => {
       if (this.ping) clearInterval(this.ping);
       this.ping = null;
@@ -93,10 +117,13 @@ export class Inbox {
     const base = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.attempt);
     this.attempt++;
     const delay = base / 2 + Math.random() * (base / 2);
-    this.timer = setTimeout(() => this.connect(), delay);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.connect();
+    }, delay);
   }
 
-  private onFrame(ws: WebSocket, data: unknown): void {
+  private async onFrame(ws: WebSocket, data: unknown): Promise<void> {
     if (typeof data !== 'string' || data === 'pong') return;
     let frame: unknown;
     try {
@@ -107,59 +134,50 @@ export class Inbox {
     const f = frame as { t?: unknown; envs?: unknown };
     if (f.t !== 'msgs' || !Array.isArray(f.envs)) return;
 
-    const acks: ClientFrame['keys'] = [];
+    const acks: { from: string; id: string }[] = [];
     for (const raw of f.envs) {
       const env = parseEnvelope(raw);
       if (!env) continue;
-      // Ack even invalid ones so they don't sit in the inbox forever.
+      if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
+        const payload = ctToPayload(env.ct);
+        if (payload) await this.opts.onMessage({ id: env.id, from: env.from, ts: env.ts, payload });
+      }
+      // Ack invalid ones too, so they don't sit in the inbox forever.
       acks.push({ from: env.from, id: env.id });
-      if (env.to !== this.me.pub) continue;
-      if (!verify(env.from, env.sig, envelopeSigningBytes(env))) continue;
-      const key = `${env.from}:${env.id}`;
-      if (this.seen.has(key)) continue;
-      this.seen.add(key);
-      const text = decodePhase0(env);
-      if (text !== null) this.opts.onMessage({ id: env.id, from: env.from, ts: env.ts, text });
     }
     if (acks.length && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ t: 'ack', keys: acks } satisfies ClientFrame));
     }
   }
 
-  /** Returns the message id, or throws with a user-facing reason. */
-  async send(to: string, text: string): Promise<string> {
+  /** Throws with a user-facing reason on failure. */
+  async send(to: string, id: string, ts: number, payload: Payload): Promise<void> {
     if (!PUBKEY_RE.test(to)) throw new Error('That is not a valid contact key.');
-    const bytes = utf8(text);
-    if (bytes.length === 0) throw new Error('Message is empty.');
-    if (bytes.length > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
+    const n = utf8(payload.text).length;
+    if (n === 0) throw new Error('Message is empty.');
+    if (n > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
     const unsigned = {
       v: PROTOCOL_VERSION,
-      id: toB64url(randomBytes(16)),
+      id,
       from: this.me.pub,
       to,
-      ts: Date.now(),
+      ts,
       nonce: toB64url(randomBytes(24)),
-      // PHASE 0: plaintext. Phase 3 replaces this with XChaCha20-Poly1305.
-      ct: toB64url(bytes),
+      // PHASE 2: plaintext JSON. Phase 3 replaces this with XChaCha20-Poly1305.
+      ct: payloadToCt(payload),
     };
     const env: Envelope = { ...unsigned, sig: this.me.sign(envelopeSigningBytes(unsigned)) };
-    const res = await fetch(`/inbox/${to}/send`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.me.cert },
-      body: JSON.stringify(env),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`/inbox/${to}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.me.cert },
+        body: JSON.stringify(env),
+      });
+    } catch {
+      throw new Error('No connection.');
+    }
     if (res.status === 403) throw new Error('Your membership was not accepted. Restore your backup or ask for a new invite.');
     if (res.status !== 202) throw new Error(`Send failed (${res.status}).`);
-    return env.id;
-  }
-}
-
-function decodePhase0(env: Envelope): string | null {
-  const b = fromB64url(env.ct);
-  if (!b) return null;
-  try {
-    return fromUtf8(b);
-  } catch {
-    return null;
   }
 }

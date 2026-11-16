@@ -3,13 +3,18 @@
 // them. Undelivered envelopes are deleted after RETENTION_MS.
 //
 // An inbox does nothing until the registry activates it (invite redeemed).
-// Senders must present a membership certificate. Phase 2 adds contacts.
+// Senders must present a membership certificate. The owner's accept/block
+// list (mirrored from the client) decides what happens to a message:
+// accepted -> delivered; blocked -> dropped; stranger -> delivered as a
+// request, at most MAX_STRANGER_MESSAGES until the owner accepts them.
 
 import { DurableObject } from 'cloudflare:workers';
 import {
   AUTH_SKEW_MS,
   MAX_BODY_BYTES,
   MAX_FUTURE_MS,
+  MAX_STRANGERS,
+  MAX_STRANGER_MESSAGES,
   MEMBER_HEADER,
   NONCE16_RE,
   PUBKEY_RE,
@@ -47,6 +52,10 @@ export class InboxDO extends DurableObject<Env> {
         sender TEXT NOT NULL, id TEXT NOT NULL, exp INTEGER NOT NULL,
         PRIMARY KEY (sender, id)
       );
+      -- The owner's accept/block list, mirrored from the client.
+      CREATE TABLE IF NOT EXISTS contacts (pub TEXT PRIMARY KEY, state TEXT NOT NULL);
+      -- Messages accepted from each stranger so far (reset on accept/remove).
+      CREATE TABLE IF NOT EXISTS strangers (sender TEXT PRIMARY KEY, n INTEGER NOT NULL);
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
     `);
@@ -130,12 +139,54 @@ export class InboxDO extends DurableObject<Env> {
       ws.close(1008, 'bad frame');
       return;
     }
-    let deleted = 0;
-    for (const k of frame.keys) {
-      deleted += this.sql.exec('DELETE FROM msgs WHERE sender = ? AND id = ?', k.from, k.id).rowsWritten;
+    if (frame.t === 'ack') {
+      let deleted = 0;
+      for (const k of frame.keys) {
+        deleted += this.sql.exec('DELETE FROM msgs WHERE sender = ? AND id = ?', k.from, k.id).rowsWritten;
+      }
+      // A full batch was just cleared: more may be waiting beyond it.
+      if (deleted >= MAX_DELIVERY_BATCH) this.deliverPending(ws);
+      return;
     }
-    // A full batch was just cleared: more may be waiting beyond it.
-    if (deleted >= MAX_DELIVERY_BATCH) this.deliverPending(ws);
+    if (frame.t === 'contacts') {
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec('DELETE FROM contacts');
+        for (const p of frame.accepted) this.setContact(p, 'accepted');
+        for (const p of frame.blocked) this.setContact(p, 'blocked');
+      });
+      return;
+    }
+    this.setContact(frame.pub, frame.state);
+  }
+
+  private setContact(pub: string, state: 'accepted' | 'blocked' | null): void {
+    if (state === null) {
+      this.sql.exec('DELETE FROM contacts WHERE pub = ?', pub);
+    } else {
+      this.sql.exec('INSERT OR REPLACE INTO contacts (pub, state) VALUES (?, ?)', pub, state);
+    }
+    // Accepting or removing gives a clean slate; blocking also discards
+    // anything from them still waiting here.
+    this.sql.exec('DELETE FROM strangers WHERE sender = ?', pub);
+    if (state === 'blocked') this.sql.exec('DELETE FROM msgs WHERE sender = ?', pub);
+  }
+
+  /** Decides whether to keep a message from `from`. Counts stranger messages. */
+  private admit(from: string): boolean {
+    if (from === this.owner()) return true;
+    const row = this.sql.exec<{ state: string }>('SELECT state FROM contacts WHERE pub = ?', from).toArray()[0];
+    if (row?.state === 'accepted') return true;
+    if (row?.state === 'blocked') return false;
+    const n = this.sql.exec<{ n: number }>('SELECT n FROM strangers WHERE sender = ?', from).toArray()[0]?.n;
+    if (n === undefined) {
+      const count = this.sql.exec<{ c: number }>('SELECT COUNT(*) AS c FROM strangers').one().c;
+      if (count >= MAX_STRANGERS) return false;
+      this.sql.exec('INSERT INTO strangers (sender, n) VALUES (?, 1)', from);
+      return true;
+    }
+    if (n >= MAX_STRANGER_MESSAGES) return false;
+    this.sql.exec('UPDATE strangers SET n = n + 1 WHERE sender = ?', from);
+    return true;
   }
 
   async webSocketClose(): Promise<void> {
@@ -164,13 +215,14 @@ export class InboxDO extends DurableObject<Env> {
     if (!(await verifyCert(this.env, env.from, req.headers.get(MEMBER_HEADER)))) return text(403);
 
     // From here on the answer is always 202, whether the envelope is new,
-    // a duplicate, for an inbox that does not exist, or (Phase 2) dropped.
+    // a duplicate, for an inbox that does not exist, blocked or over the
+    // stranger limit: the sender learns nothing.
     if (this.owner() !== inbox) return text(202);
     const seen = this.sql.exec(
       'INSERT OR IGNORE INTO seen (sender, id, exp) VALUES (?, ?, ?)',
       env.from, env.id, now + RETENTION_MS,
     );
-    if (seen.rowsWritten > 0) {
+    if (seen.rowsWritten > 0 && this.admit(env.from)) {
       const raw = JSON.stringify(env);
       this.sql.exec('INSERT INTO msgs (sender, id, received, env) VALUES (?, ?, ?, ?)', env.from, env.id, now, raw);
       if ((await this.ctx.storage.getAlarm()) === null) {
