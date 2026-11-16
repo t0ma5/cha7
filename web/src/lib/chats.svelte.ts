@@ -2,7 +2,7 @@
 // IndexedDB is the source of truth; this mirrors it for the UI and keeps the
 // server's accept/block list in sync.
 
-import { cleanName, randomBytes, toB64url, type ClientFrame } from '@cha7/shared';
+import { MAX_RECEIPT_IDS, cleanName, randomBytes, toB64url, type ClientFrame } from '@cha7/shared';
 import {
   deleteContact,
   deleteMessages,
@@ -18,6 +18,9 @@ import {
 import type { Identity } from './identity.ts';
 import { Inbox, type Incoming, type Status } from './inbox.ts';
 
+const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
+const RECEIPT_DELAY_MS = 400;
+
 export const displayName = (c: Pick<Contact, 'alias' | 'name' | 'pub'>) =>
   c.alias || c.name || `${c.pub.slice(0, 6)}…${c.pub.slice(-4)}`;
 
@@ -29,6 +32,9 @@ export class Chats {
   messages = $state<Message[]>([]);
 
   private inbox: Inbox;
+  /** Receipts waiting to be sent, batched per peer. */
+  private pending = new Map<string, { delivered: Set<string>; read: Set<string> }>();
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private me: Identity) {
     this.inbox = new Inbox(me, {
@@ -85,18 +91,75 @@ export class Chats {
   // ---------- Incoming ----------
 
   private async receive(m: Incoming): Promise<void> {
+    const p = m.payload;
+    if (p.t === 'receipt') return this.applyReceipt(m.from, p.kind, p.ids);
     if (await getMessage(m.from, m.id)) return; // duplicate delivery
     let c = await getContact(m.from);
     if (c?.status === 'blocked') return;
-    c ??= this.blank(m.from, m.payload.name, 'request');
-    if (m.payload.name) c.name = m.payload.name;
-    const msg: Message = { peer: m.from, id: m.id, out: false, text: m.payload.text, ts: m.ts, status: 'received' };
+    c ??= this.blank(m.from, p.name, 'request');
+    if (p.name) c.name = p.name;
+    const viewing = this.active === m.from && !document.hidden;
+    const accepted = c.status === 'accepted';
+    // No receipts to people you haven't accepted: they don't learn you're active.
+    const msg: Message = {
+      peer: m.from, id: m.id, out: false, text: p.text, ts: m.ts,
+      status: viewing && accepted ? 'seen' : 'received',
+    };
     await putMessage(msg);
     c.lastTs = Math.max(c.lastTs, m.ts);
-    c.lastText = m.payload.text.slice(0, 120);
-    if (this.active !== m.from || document.hidden) c.unread++;
+    c.lastText = p.text.slice(0, 120);
+    if (!viewing) c.unread++;
     await this.save({ ...c });
     if (this.active === m.from) this.messages.push(msg);
+    if (accepted) this.queueReceipt(m.from, viewing ? 'read' : 'delivered', m.id);
+  }
+
+  private async applyReceipt(peer: string, kind: 'delivered' | 'read', ids: string[]): Promise<void> {
+    for (const id of ids) {
+      const msg = await getMessage(peer, id);
+      if (!msg || !msg.out || RANK[msg.status] >= RANK[kind]) continue;
+      await this.setStatus(msg, kind);
+    }
+  }
+
+  private queueReceipt(peer: string, kind: 'delivered' | 'read', id: string): void {
+    let p = this.pending.get(peer);
+    if (!p) this.pending.set(peer, (p = { delivered: new Set(), read: new Set() }));
+    p[kind].add(id);
+    if (kind === 'read') p.delivered.delete(id);
+    this.flushTimer ??= setTimeout(() => this.flushReceipts(), RECEIPT_DELAY_MS);
+  }
+
+  private async flushReceipts(): Promise<void> {
+    this.flushTimer = null;
+    const batch = [...this.pending];
+    this.pending.clear();
+    for (const [peer, p] of batch) {
+      for (const kind of ['delivered', 'read'] as const) {
+        const ids = [...p[kind]];
+        for (let i = 0; i < ids.length; i += MAX_RECEIPT_IDS) {
+          const chunk = ids.slice(i, i + MAX_RECEIPT_IDS);
+          // Best effort: a lost receipt only leaves a tick grey.
+          await this.inbox
+            .send(peer, toB64url(randomBytes(16)), Date.now(), { t: 'receipt', kind, ids: chunk })
+            .catch(() => {});
+        }
+      }
+    }
+  }
+
+  /** Marks messages in the open chat as read and tells the sender. */
+  private async readAll(pub: string): Promise<void> {
+    const c = await getContact(pub);
+    if (!c || document.hidden) return;
+    if (c.unread) await this.save({ ...c, unread: 0 });
+    if (c.status !== 'accepted') return;
+    for (const m of this.messages) {
+      if (!m.out && m.status === 'received') {
+        await this.setStatus(m, 'seen');
+        this.queueReceipt(pub, 'read', m.id);
+      }
+    }
   }
 
   // ---------- Contacts ----------
@@ -118,6 +181,7 @@ export class Chats {
     if (!c) return;
     await this.save({ ...c, status: 'accepted' });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
+    if (this.active === pub) await this.readAll(pub);
   }
 
   async block(pub: string): Promise<void> {
@@ -157,8 +221,7 @@ export class Chats {
   async open(pub: string): Promise<void> {
     this.active = pub;
     this.messages = await listMessages(pub);
-    const c = await getContact(pub);
-    if (c && c.unread) await this.save({ ...c, unread: 0 });
+    await this.readAll(pub);
   }
 
   close(): void {
@@ -167,8 +230,7 @@ export class Chats {
   }
 
   async markRead(): Promise<void> {
-    const c = this.active ? await getContact(this.active) : undefined;
-    if (c && c.unread) await this.save({ ...c, unread: 0 });
+    if (this.active) await this.readAll(this.active);
   }
 
   // ---------- Sending ----------
@@ -196,7 +258,9 @@ export class Chats {
   private async deliver(msg: Message): Promise<void> {
     try {
       await this.inbox.send(msg.peer, msg.id, msg.ts, { t: 'text', text: msg.text, name: this.me.name });
-      await this.setStatus(msg, 'sent');
+      // A receipt may already have arrived while the POST was in flight.
+      const now = await getMessage(msg.peer, msg.id);
+      if (!now || RANK[now.status] < RANK.sent) await this.setStatus(msg, 'sent');
     } catch (err) {
       await this.setStatus(msg, 'failed');
       throw err;

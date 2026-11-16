@@ -11,7 +11,8 @@
     "dev:worker": "npm run dev -w worker",
     "dev:web": "npm run dev -w web",
     "check": "npm run check -w worker && npm run check -w web && tsc -p shared",
-    "smoke": "node scripts/smoke.ts"
+    "smoke": "node scripts/smoke.ts",
+    "test:e2e": "node scripts/e2e-test.ts"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",

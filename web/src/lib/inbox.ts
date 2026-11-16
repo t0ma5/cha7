@@ -9,10 +9,8 @@ import {
   PROTOCOL_VERSION,
   PUBKEY_RE,
   authSigningBytes,
-  ctToPayload,
   envelopeSigningBytes,
   parseEnvelope,
-  payloadToCt,
   randomBytes,
   toB64url,
   utf8,
@@ -21,6 +19,7 @@ import {
   type Payload,
 } from '@cha7/shared';
 import { verify, type Identity } from './identity.ts';
+import { open, seal } from './e2e.ts';
 
 export type Status = 'connecting' | 'online' | 'offline';
 
@@ -139,7 +138,7 @@ export class Inbox {
       const env = parseEnvelope(raw);
       if (!env) continue;
       if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
-        const payload = ctToPayload(env.ct);
+        const payload = open(this.me.seed, this.me.pub, env);
         if (payload) await this.opts.onMessage({ id: env.id, from: env.from, ts: env.ts, payload });
       }
       // Ack invalid ones too, so they don't sit in the inbox forever.
@@ -153,19 +152,13 @@ export class Inbox {
   /** Throws with a user-facing reason on failure. */
   async send(to: string, id: string, ts: number, payload: Payload): Promise<void> {
     if (!PUBKEY_RE.test(to)) throw new Error('That is not a valid contact key.');
-    const n = utf8(payload.text).length;
-    if (n === 0) throw new Error('Message is empty.');
-    if (n > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
-    const unsigned = {
-      v: PROTOCOL_VERSION,
-      id,
-      from: this.me.pub,
-      to,
-      ts,
-      nonce: toB64url(randomBytes(24)),
-      // PHASE 2: plaintext JSON. Phase 3 replaces this with XChaCha20-Poly1305.
-      ct: payloadToCt(payload),
-    };
+    if (payload.t === 'text') {
+      const n = utf8(payload.text).length;
+      if (n === 0) throw new Error('Message is empty.');
+      if (n > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
+    }
+    const header = { v: PROTOCOL_VERSION, id, from: this.me.pub, to, ts, nonce: toB64url(randomBytes(24)) };
+    const unsigned = { ...header, ct: seal(this.me.seed, header, payload) };
     const env: Envelope = { ...unsigned, sig: this.me.sign(envelopeSigningBytes(unsigned)) };
     let res: Response;
     try {

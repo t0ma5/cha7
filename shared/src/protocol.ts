@@ -4,12 +4,17 @@
 
 import { concat, utf8 } from './bytes.ts';
 
-export const PROTOCOL_VERSION = 1;
+/** v2: `ct` is XChaCha20-Poly1305 ciphertext (v1 was plaintext, now rejected). */
+export const PROTOCOL_VERSION = 2;
 
 /** Signature contexts. Every signature is over context + canonical fields,
  *  so an auth signature can never be replayed as a message signature. */
 export const CTX_AUTH = 'cha7-auth-v1';
 export const CTX_MSG = 'cha7-msg-v1';
+/** Associated data for message encryption. */
+export const CTX_AEAD = 'cha7-aead-v2';
+/** HKDF info prefix for the per-pair message key. */
+export const CTX_KDF = 'cha7-pairkey-v2';
 
 /** Ed25519 public key, 32 bytes as base64url (43 chars). Also the inbox id. */
 export const PUBKEY_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -23,6 +28,8 @@ export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
 export const NONCE24_RE = /^[A-Za-z0-9_-]{32}$/;
 
 export const MAX_TEXT_BYTES = 10 * 1024;
+/** Max encoded payload (JSON) before encryption. JSON escaping can grow text. */
+export const MAX_PAYLOAD_BYTES = 14 * 1024;
 /** Hard cap on an HTTP body, checked before parsing. Room for a 10 KB text
  *  after encryption + base64url + envelope fields. */
 export const MAX_BODY_BYTES = 24 * 1024;
@@ -76,7 +83,7 @@ export interface Envelope {
   ts: number;
   /** AEAD nonce, base64url (24 bytes). */
   nonce: string;
-  /** Ciphertext, base64url. Phase 0: UTF-8 plaintext, see README. */
+  /** XChaCha20-Poly1305 ciphertext of the JSON payload, base64url. */
   ct: string;
   /** Ed25519 signature over envelopeSigningBytes, base64url. */
   sig: string;
@@ -87,6 +94,15 @@ export type UnsignedEnvelope = Omit<Envelope, 'sig'>;
 /** Everything except the signature is covered, including `to`. */
 export function envelopeSigningBytes(e: UnsignedEnvelope): Uint8Array {
   return canonical(CTX_MSG, [String(e.v), e.id, e.from, e.to, String(e.ts), e.nonce, e.ct]);
+}
+
+/**
+ * Associated data bound into the ciphertext: a message cannot be moved to
+ * another sender, recipient, id or time, and A->B ciphertext cannot be
+ * reflected back as B->A (the pair key is the same both ways).
+ */
+export function aeadAD(e: Pick<Envelope, 'v' | 'id' | 'from' | 'to' | 'ts'>): Uint8Array {
+  return canonical(CTX_AEAD, [String(e.v), e.id, e.from, e.to, String(e.ts)]);
 }
 
 /** Strict shape check. Returns a clean copy or null. */

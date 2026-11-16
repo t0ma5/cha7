@@ -13,8 +13,9 @@ import {
   authSigningBytes,
   joinSigningBytes,
   MAX_STRANGER_MESSAGES,
-  ctToPayload,
-  payloadToCt,
+  decodePayload,
+  encodePayload,
+  fromB64url,
   envelopeSigningBytes,
   randomBytes,
   toB64url,
@@ -126,7 +127,8 @@ function envelope(from: User, to: string, text: string): Envelope {
     to,
     ts: Date.now(),
     nonce: toB64url(randomBytes(24)),
-    ct: payloadToCt({ t: 'text', text, name: 'smoke' }),
+    // The server never decrypts, so the smoke test can send the payload bytes as-is.
+    ct: toB64url(encodePayload({ t: 'text', text, name: 'smoke' })),
   };
   return { ...unsigned, sig: from.sign(envelopeSigningBytes(unsigned)) };
 }
@@ -206,7 +208,8 @@ async function main() {
   const e1 = envelope(a, b.pub, 'hello from A');
   check('send -> 202', (await post(b.pub, JSON.stringify(e1))) === 202);
   check('B receives live', await bConn.waitFor(1, 3000), `got ${bConn.received.length}`);
-  check('payload intact', ctToPayload(bConn.received[0]?.ct ?? '')?.text === 'hello from A');
+  const p0 = decodePayload(fromB64url(bConn.received[0]?.ct ?? '') ?? new Uint8Array());
+  check('payload intact', p0?.t === 'text' && p0.text === 'hello from A');
 
   // Duplicate is accepted (202) but not delivered again
   check('duplicate -> 202', (await post(b.pub, JSON.stringify(e1))) === 202);
@@ -216,6 +219,11 @@ async function main() {
   const tampered = { ...envelope(a, b.pub, 'x'), ct: toB64url(utf8('changed')) };
   check('tampered envelope -> 400', (await post(b.pub, JSON.stringify(tampered))) === 400);
   check('envelope for another inbox -> 400', (await post(a.pub, JSON.stringify(envelope(a, b.pub, 'x')))) === 400);
+  {
+    const old = { ...envelope(a, b.pub, 'x'), v: 1 };
+    const { sig: _s, ...unsignedOld } = old;
+    check('old v1 (plaintext) envelope -> 400', (await post(b.pub, JSON.stringify({ ...unsignedOld, sig: a.sign(envelopeSigningBytes(unsignedOld)) }))) === 400);
+  }
   check('oversize body -> 413', (await post(b.pub, 'x'.repeat(MAX_BODY_BYTES + 1))) === 413);
   check('GET on send -> 405', (await fetch(`${BASE}/inbox/${b.pub}/send`)).status === 405);
 

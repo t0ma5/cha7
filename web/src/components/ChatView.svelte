@@ -16,7 +16,8 @@
   let log: HTMLOListElement | undefined = $state();
 
   const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const tick_ = (m: Message) => (m.status === 'sending' ? '…' : m.status === 'sent' ? '✓' : m.status === 'failed' ? '!' : '');
+  const TICKS: Record<string, string> = { sending: '…', sent: '✓', delivered: '✓✓', read: '✓✓' };
+  const LABELS: Record<string, string> = { sending: 'Sending', sent: 'Sent', delivered: 'Delivered', read: 'Read' };
 
   // Keep the newest message in view.
   $effect(() => {
@@ -67,6 +68,7 @@
       <button type="button" class="ghost back" onclick={onBack} aria-label="Back to chats">←</button>
       <div class="title">
         <div class="name">{displayName(c)}</div>
+        <div class="sub">🔒 End-to-end encrypted</div>
         {#if c.alias && c.name && c.alias !== c.name}<div class="sub">calls themselves “{c.name}”</div>{/if}
       </div>
       <button type="button" class="ghost" aria-pressed={info} onclick={() => (info = !info)}>Info</button>
@@ -129,7 +131,7 @@
                 {#if m.status === 'failed'}
                   <button type="button" class="link retry" onclick={() => retry(m)}>Not sent · retry</button>
                 {:else}
-                  <span class="tick" title={m.status}>{tick_(m)}</span>
+                  <span class="tick" class:read={m.status === 'read'} title={LABELS[m.status] ?? ''} aria-label={LABELS[m.status] ?? ''}>{TICKS[m.status] ?? ''}</span>
                 {/if}
               {/if}
             </div>
@@ -253,6 +255,12 @@
     gap: 6px;
     justify-content: flex-end;
     align-items: center;
+  }
+  .tick {
+    letter-spacing: -0.2em;
+  }
+  .tick.read {
+    color: #6fd3ff;
   }
   .retry {
     font-size: 0.7rem;

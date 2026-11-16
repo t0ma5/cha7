@@ -18,7 +18,11 @@ export interface Contact {
   unread: number;
 }
 
-export type MessageStatus = 'sending' | 'sent' | 'failed' | 'received';
+/**
+ * Outgoing: sending -> sent (server took it) -> delivered -> read, or failed.
+ * Incoming: received -> seen (a read receipt was sent).
+ */
+export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed' | 'received' | 'seen';
 
 export interface Message {
   peer: string;

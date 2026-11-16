@@ -5,10 +5,10 @@ Cloudflare Pages (`cha7`, client) + a Worker (`cha7-inbox`) holding one
 Durable Object inbox per user. The server only ever stores signed ciphertext
 and deletes it once the recipient acknowledges it (30 days if never delivered).
 
-**Status: Phase 2, deployed at https://cha7.pages.dev.** Invite-only
+**Status: Phase 3, deployed at https://cha7.pages.dev.** Invite-only
 membership, identities, passphrase backup, installable app, contacts with
-message requests and blocking, local chat history. Messages are signed but
-**NOT encrypted yet** (Phase 3).
+message requests and blocking, local chat history, end-to-end encryption,
+delivered/read ticks. No forward secrecy yet (static keys).
 
 ## Layout
 
@@ -48,8 +48,22 @@ message requests and blocking, local chat history. Messages are signed but
   dropped, stranger -> delivered as a request, at most 10 messages until
   accepted (500 strangers tracked). The sender always gets 202.
 - Adding someone from their link, or replying to a request, accepts them.
-- `ct` carries `{t:"text", text, name}` JSON; Phase 3 encrypts these bytes.
+- Payloads: `{t:"text", text, name}` and `{t:"receipt", kind, ids}`.
 - Safety number: SHA-512 of both keys -> 60 digits, same on both sides.
+
+## Encryption (Phase 3, protocol v2)
+
+- Pair key = HKDF-SHA256(X25519(my secret, their public), info =
+  `cha7-pairkey-v2` + both Ed25519 keys sorted). X25519 keys are derived from
+  the Ed25519 identity keys. Same key both ways.
+- `ct` = XChaCha20-Poly1305(pair key, envelope nonce, AD =
+  `cha7-aead-v2 | v | id | from | to | ts`). AD blocks reflection and moving
+  ciphertext between envelopes. Envelope signature covers `ct` too.
+- v1 (plaintext) envelopes are refused by the server and client.
+- Receipts are encrypted envelopes too. Only sent to accepted contacts.
+  "Read" only when the chat is open and the tab is visible.
+- Not yet: forward secrecy (double ratchet), so a stolen identity key
+  decrypts captured traffic. `npm run test:e2e` covers the crypto.
 
 ## Protocol (Phase 0)
 
