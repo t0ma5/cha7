@@ -27,8 +27,25 @@ export async function subscribePush(vapid: string): Promise<string> {
     await sub.unsubscribe();
     sub = null;
   }
-  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  try {
+    sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  } catch (e) {
+    throw new Error(pushErrorHint(e));
+  }
   return sub.endpoint;
+}
+
+/** Turns the browser's cryptic subscribe errors into something actionable. */
+function pushErrorHint(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  // Brave ships with Google's push service (which Chrome-based browsers use) switched off.
+  if ((navigator as { brave?: unknown }).brave !== undefined || /push service/i.test(msg)) {
+    return (
+      'Your browser refused to set up push. In Brave: open brave://settings/privacy, turn on ' +
+      '“Use Google services for push messaging”, restart Brave and try again.'
+    );
+  }
+  return `Push setup failed: ${msg}`;
 }
 
 export async function unsubscribePush(): Promise<void> {
