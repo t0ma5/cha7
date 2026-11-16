@@ -1,0 +1,59 @@
+// New-message notifications while the app is open in a hidden tab or
+// minimized. Opt-in only. By default the notification shows the sender's
+// name but not the text (it would sit on the lock screen in plain sight).
+// No push server: when the app is fully closed there are no notifications.
+
+import { kvGet, kvSet } from './db.ts';
+
+export interface NotifySettings {
+  enabled: boolean;
+  preview: boolean;
+}
+
+export const notifySupported = () => 'Notification' in window;
+export const notifyPermission = () => (notifySupported() ? Notification.permission : 'denied');
+
+export async function loadNotifySettings(): Promise<NotifySettings> {
+  return (await kvGet<NotifySettings>('notify')) ?? { enabled: false, preview: false };
+}
+
+export async function saveNotifySettings(s: NotifySettings): Promise<void> {
+  await kvSet('notify', { enabled: s.enabled, preview: s.preview });
+}
+
+/** Asks the browser for permission. Must be called from a click. */
+export async function requestNotifyPermission(): Promise<boolean> {
+  if (!notifySupported()) return false;
+  if (Notification.permission === 'granted') return true;
+  return (await Notification.requestPermission()) === 'granted';
+}
+
+/**
+ * Shows a notification. Uses the service worker when there is one (needed on
+ * Android); `onOpen` runs when the user clicks a page-created notification.
+ */
+export async function showNotification(title: string, body: string, pub: string, onOpen: (pub: string) => void) {
+  if (notifyPermission() !== 'granted') return;
+  const opts: NotificationOptions = { body, tag: `chat-${pub}`, icon: '/icon-192.png', data: { pub } };
+  const reg = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
+  if (reg) {
+    await reg.showNotification(title, opts);
+    return;
+  }
+  const n = new Notification(title, opts);
+  n.onclick = () => {
+    window.focus();
+    onOpen(pub);
+    n.close();
+  };
+}
+
+/** Clicks on service-worker notifications arrive here as messages. */
+export function onNotificationClick(fn: (pub: string) => void): () => void {
+  const handler = (ev: MessageEvent) => {
+    const d = ev.data as { t?: string; pub?: string };
+    if (d?.t === 'open' && typeof d.pub === 'string' && /^[A-Za-z0-9_-]{43}$/.test(d.pub)) fn(d.pub);
+  };
+  navigator.serviceWorker?.addEventListener('message', handler);
+  return () => navigator.serviceWorker?.removeEventListener('message', handler);
+}

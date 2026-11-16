@@ -10,6 +10,17 @@
   import ChatList from './ChatList.svelte';
   import ChatView from './ChatView.svelte';
   import AddContact from './AddContact.svelte';
+  import {
+    loadNotifySettings,
+    notifyPermission,
+    notifySupported,
+    onNotificationClick,
+    requestNotifyPermission,
+    saveNotifySettings,
+    showNotification,
+    type NotifySettings,
+  } from '../lib/notify.ts';
+  import { kvGet, kvSet } from '../lib/db.ts';
 
   let {
     me: initial,
@@ -26,7 +37,10 @@
   // svelte-ignore state_referenced_locally
   let view = $state<View>(contactLink ? 'add' : 'list');
   // svelte-ignore state_referenced_locally
-  let mePanel = $state<'link' | 'backup' | 'invite'>(initial.backedUpAt ? 'link' : 'backup');
+  let mePanel = $state<'link' | 'backup' | 'invite' | 'settings'>(initial.backedUpAt ? 'link' : 'backup');
+  let notify = $state<NotifySettings>({ enabled: false, preview: false });
+  let notifyMsg = $state('');
+  let installDismissed = $state(true);
 
   let installed = $state(isInstalled());
   let canInstall = $state(canPromptInstall());
@@ -51,8 +65,26 @@
   };
   const onOnline = () => chats.poke();
 
+  async function setNotify(next: NotifySettings) {
+    notifyMsg = '';
+    if (next.enabled && !(await requestNotifyPermission())) {
+      next = { ...next, enabled: false };
+      notifyMsg = 'The browser blocked notifications. Allow them in the site settings, then try again.';
+    }
+    notify = next;
+    await saveNotifySettings(next);
+  }
+
+  chats.onNotify = (title, body, pub) => {
+    if (!notify.enabled) return;
+    void showNotification(title, notify.preview ? body.slice(0, 140) : 'New message', pub, openChat);
+  };
+
   onMount(() => {
     chats.start();
+    loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
+    kvGet<boolean>('installDismissed').then((d) => (installDismissed = d === true));
+    const offClick = onNotificationClick((pub) => void openChat(pub));
     persistStorage().then((p) => (persisted = p));
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('online', onOnline);
@@ -62,7 +94,10 @@
     });
     // No backup yet: start on the backup screen.
     if (!me.backedUpAt && !contactLink) view = 'me';
-    return off;
+    return () => {
+      off();
+      offClick();
+    };
   });
   onDestroy(() => {
     chats.stop();
@@ -114,8 +149,14 @@
     </button>
   {/if}
 
+  {#if chats.status === 'offline' && view !== 'chat'}
+    <p class="offline" role="status">
+      Offline. {chats.queued ? `${chats.queued} message${chats.queued > 1 ? 's' : ''} will send` : 'Messages will send'} when you're back online.
+    </p>
+  {/if}
+
   {#if view === 'list'}
-    {#if !installed && (canInstall || isIOS())}
+    {#if !installed && !installDismissed && (canInstall || isIOS())}
       <div class="banner">
         {#if canInstall}
           <span>Install cha7 as an app so your browser keeps its data.</span>
@@ -123,6 +164,14 @@
         {:else}
           <span>On iPhone/iPad: tap Share, then “Add to Home Screen”. Safari deletes data of sites you don't visit for 7 days; the installed app is kept.</span>
         {/if}
+        <button
+          type="button"
+          class="ghost"
+          aria-label="Dismiss"
+          onclick={() => {
+            installDismissed = true;
+            void kvSet('installDismissed', true);
+          }}>✕</button>
       </div>
     {/if}
     <div class="scroll">
@@ -140,6 +189,7 @@
       <div class="tabs">
         <button type="button" class="ghost" aria-pressed={mePanel === 'link'} onclick={() => (mePanel = 'link')}>My link</button>
         <button type="button" class="ghost" aria-pressed={mePanel === 'backup'} onclick={() => (mePanel = 'backup')}>Backup</button>
+        <button type="button" class="ghost" aria-pressed={mePanel === 'settings'} onclick={() => (mePanel = 'settings')}>Settings</button>
         {#if me.admin}
           <button type="button" class="ghost" aria-pressed={mePanel === 'invite'} onclick={() => (mePanel = 'invite')}>Invite</button>
         {/if}
@@ -167,6 +217,41 @@
           }}
           onCancel={() => (view = 'list')}
         />
+      {:else if mePanel === 'settings'}
+        <section class="panel">
+          <h2>Notifications</h2>
+          {#if notifySupported()}
+            <label class="check">
+              <input
+                type="checkbox"
+                checked={notify.enabled}
+                onchange={async (e) => {
+                  const el = e.currentTarget;
+                  await setNotify({ ...notify, enabled: el.checked });
+                  el.checked = notify.enabled; // the browser may have refused
+                }}
+              />
+              Notify me about new messages
+            </label>
+            <label class="check">
+              <input
+                type="checkbox"
+                checked={notify.preview}
+                disabled={!notify.enabled}
+                onchange={(e) => setNotify({ ...notify, preview: e.currentTarget.checked })}
+              />
+              Show message text in notifications
+            </label>
+            <p class="muted small">
+              Works while cha7 is open (also minimized or in a background tab). When the app is fully closed,
+              nothing arrives until you open it. Text preview is off by default because notifications show on
+              the lock screen.
+            </p>
+            {#if notifyMsg}<p class="error small">{notifyMsg}</p>{/if}
+          {:else}
+            <p class="muted small">This browser doesn't support notifications.</p>
+          {/if}
+        </section>
       {:else if mePanel === 'invite' && me.admin}
         <section class="panel">
           <h2>Invite someone</h2>
@@ -212,6 +297,11 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+  }
+  nav,
+  .tabs {
+    flex-wrap: wrap;
   }
   .col {
     display: flex;
@@ -276,5 +366,23 @@
   }
   .banner.warn {
     border-color: var(--danger);
+  }
+  .offline {
+    margin: 0;
+    padding: 6px 12px;
+    border-radius: var(--radius);
+    background: var(--panel-2);
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    font-size: 0.95rem;
+    color: var(--text);
+  }
+  .check input {
+    width: auto;
   }
 </style>

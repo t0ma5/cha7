@@ -8,6 +8,8 @@ import {
   deleteMessages,
   getContact,
   getMessage,
+  kvGet,
+  kvSet,
   listContacts,
   listMessages,
   putContact,
@@ -16,7 +18,7 @@ import {
   type Message,
 } from './db.ts';
 import type { Identity } from './identity.ts';
-import { Inbox, type Incoming, type Status } from './inbox.ts';
+import { Inbox, SendError, type Incoming, type Status } from './inbox.ts';
 
 const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
 const RECEIPT_DELAY_MS = 400;
@@ -30,15 +32,27 @@ export class Chats {
   /** Pub of the open chat, or null. */
   active = $state<string | null>(null);
   messages = $state<Message[]>([]);
+  /** Last send error that needs the user's attention (not network trouble). */
+  error = $state('');
+  /** Messages written but not yet taken by the server. */
+  queued = $state(0);
+
+  /** Set by the UI: called for a new message while the tab is hidden. */
+  onNotify: ((title: string, body: string, pub: string) => void) | null = null;
 
   private inbox: Inbox;
   /** Receipts waiting to be sent, batched per peer. */
   private pending = new Map<string, { delivered: Set<string>; read: Set<string> }>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushing = false;
+  private flushAgain = false;
 
   constructor(private me: Identity) {
     this.inbox = new Inbox(me, {
-      onStatus: (s) => (this.status = s),
+      onStatus: (s) => {
+        this.status = s;
+        if (s === 'online') void this.flushOutbox();
+      },
       onMessage: (m) => this.receive(m),
       contactsFrame: () => this.contactsFrame(),
     });
@@ -59,6 +73,7 @@ export class Chats {
 
   async start(): Promise<void> {
     this.contacts = await listContacts();
+    this.queued = (await this.outbox()).length;
     this.inbox.start();
   }
   stop(): void {
@@ -66,6 +81,7 @@ export class Chats {
   }
   poke(): void {
     this.inbox.poke();
+    void this.flushOutbox();
   }
 
   private async contactsFrame(): Promise<ClientFrame> {
@@ -112,6 +128,7 @@ export class Chats {
     await this.save({ ...c });
     if (this.active === m.from) this.messages.push(msg);
     if (accepted) this.queueReceipt(m.from, viewing ? 'read' : 'delivered', m.id);
+    if (document.hidden) this.onNotify?.(displayName(c), p.text, m.from);
   }
 
   private async applyReceipt(peer: string, kind: 'delivered' | 'read', ids: string[]): Promise<void> {
@@ -233,7 +250,27 @@ export class Chats {
     if (this.active) await this.readAll(this.active);
   }
 
-  // ---------- Sending ----------
+  // ---------- Sending (outbox) ----------
+  // Every outgoing message goes into a persistent outbox first. The outbox is
+  // flushed in order whenever we are (or come back) online, so messages
+  // written offline or before a crash go out later on their own.
+
+  private async outbox(): Promise<string[]> {
+    return (await kvGet<string[]>('outbox')) ?? [];
+  }
+
+  private obLock: Promise<unknown> = Promise.resolve();
+
+  /** Serialized read-modify-write of the outbox list. */
+  private mutateOutbox(fn: (keys: string[]) => string[]): Promise<void> {
+    const run = this.obLock.then(async () => {
+      const next = fn(await this.outbox());
+      await kvSet('outbox', next);
+      this.queued = next.length;
+    });
+    this.obLock = run.catch(() => {});
+    return run;
+  }
 
   async send(pub: string, text: string): Promise<void> {
     let c = await getContact(pub);
@@ -245,26 +282,58 @@ export class Chats {
     }
     const msg: Message = { peer: pub, id: toB64url(randomBytes(16)), out: true, text, ts: Date.now(), status: 'sending' };
     await putMessage(msg);
+    await this.mutateOutbox((k) => [...k, `${pub} ${msg.id}`]);
     if (this.active === pub) this.messages.push(msg);
     await this.save({ ...c!, lastTs: msg.ts, lastText: text.slice(0, 120) });
-    await this.deliver(msg);
+    await this.flushOutbox();
   }
 
   async retry(msg: Message): Promise<void> {
     await this.setStatus(msg, 'sending');
-    await this.deliver(msg);
+    const key = `${msg.peer} ${msg.id}`;
+    await this.mutateOutbox((k) => (k.includes(key) ? k : [...k, key]));
+    await this.flushOutbox();
   }
 
-  private async deliver(msg: Message): Promise<void> {
-    try {
-      await this.inbox.send(msg.peer, msg.id, msg.ts, { t: 'text', text: msg.text, name: this.me.name });
-      // A receipt may already have arrived while the POST was in flight.
-      const now = await getMessage(msg.peer, msg.id);
-      if (!now || RANK[now.status] < RANK.sent) await this.setStatus(msg, 'sent');
-    } catch (err) {
-      await this.setStatus(msg, 'failed');
-      throw err;
+  /** Sends queued messages oldest first; stops at the first network failure. */
+  async flushOutbox(): Promise<void> {
+    if (this.flushing) {
+      this.flushAgain = true;
+      return;
     }
+    this.flushing = true;
+    try {
+      do {
+        this.flushAgain = false;
+        for (const key of await this.outbox()) {
+          const [peer, id] = key.split(' ');
+          const msg = await getMessage(peer, id);
+          if (!msg || msg.status !== 'sending') {
+            await this.dropFromOutbox(key);
+            continue;
+          }
+          try {
+            await this.inbox.send(peer, id, msg.ts, { t: 'text', text: msg.text, name: this.me.name });
+          } catch (err) {
+            if (err instanceof SendError && err.retryable) return; // try again when back online
+            await this.setStatus(msg, 'failed');
+            await this.dropFromOutbox(key);
+            this.error = err instanceof Error ? err.message : 'Send failed.';
+            continue;
+          }
+          // A receipt may already have arrived while the POST was in flight.
+          const now = await getMessage(peer, id);
+          if (!now || RANK[now.status] < RANK.sent) await this.setStatus(msg, 'sent');
+          await this.dropFromOutbox(key);
+        }
+      } while (this.flushAgain);
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private async dropFromOutbox(key: string): Promise<void> {
+    await this.mutateOutbox((k) => k.filter((x) => x !== key));
   }
 
   private async setStatus(msg: Message, status: Message['status']): Promise<void> {

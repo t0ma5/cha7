@@ -4,7 +4,7 @@
 //   deploy is picked up on the next online load.
 // - /assets/* (content-hashed): cache first.
 
-const CACHE = 'cha7-v1';
+const CACHE = 'cha7-v2';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -61,6 +61,22 @@ self.addEventListener('fetch', (event) => {
       } catch {
         return (await caches.match(req)) ?? Response.error();
       }
+    })(),
+  );
+});
+
+// Notification click: focus an open cha7 window (or open one) and tell it
+// which chat to show.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const pub = event.notification.data?.pub;
+  event.waitUntil(
+    (async () => {
+      const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const win = wins[0] ?? (await self.clients.openWindow('/'));
+      if (!win) return;
+      await win.focus?.();
+      if (pub) win.postMessage({ t: 'open', pub });
     })(),
   );
 });

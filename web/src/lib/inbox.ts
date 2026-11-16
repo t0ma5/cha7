@@ -23,6 +23,16 @@ import { open, seal } from './e2e.ts';
 
 export type Status = 'connecting' | 'online' | 'offline';
 
+/** `retryable`: no network or server trouble, try again later. Otherwise give up. */
+export class SendError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+  }
+}
+
 export interface Incoming {
   id: string;
   from: string;
@@ -151,14 +161,20 @@ export class Inbox {
 
   /** Throws with a user-facing reason on failure. */
   async send(to: string, id: string, ts: number, payload: Payload): Promise<void> {
-    if (!PUBKEY_RE.test(to)) throw new Error('That is not a valid contact key.');
+    if (!PUBKEY_RE.test(to)) throw new SendError('That is not a valid contact key.', false);
     if (payload.t === 'text') {
       const n = utf8(payload.text).length;
-      if (n === 0) throw new Error('Message is empty.');
-      if (n > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
+      if (n === 0) throw new SendError('Message is empty.', false);
+      if (n > MAX_TEXT_BYTES) throw new SendError('Message is over 10 KB.', false);
     }
     const header = { v: PROTOCOL_VERSION, id, from: this.me.pub, to, ts, nonce: toB64url(randomBytes(24)) };
-    const unsigned = { ...header, ct: seal(this.me.seed, header, payload) };
+    let ct: string;
+    try {
+      ct = seal(this.me.seed, header, payload);
+    } catch (e) {
+      throw new SendError(e instanceof Error ? e.message : 'Could not encrypt.', false);
+    }
+    const unsigned = { ...header, ct };
     const env: Envelope = { ...unsigned, sig: this.me.sign(envelopeSigningBytes(unsigned)) };
     let res: Response;
     try {
@@ -168,9 +184,12 @@ export class Inbox {
         body: JSON.stringify(env),
       });
     } catch {
-      throw new Error('No connection.');
+      throw new SendError('No connection.', true);
     }
-    if (res.status === 403) throw new Error('Your membership was not accepted. Restore your backup or ask for a new invite.');
-    if (res.status !== 202) throw new Error(`Send failed (${res.status}).`);
+    if (res.status === 202) return;
+    if (res.status === 403)
+      throw new SendError('Your membership was not accepted. Restore your backup or ask for a new invite.', false);
+    // 5xx and rate limits: try again later. Other 4xx: this message will never go.
+    throw new SendError(`Send failed (${res.status}).`, res.status >= 500 || res.status === 429);
   }
 }

@@ -14,16 +14,55 @@
   let safety = $state('');
   let confirmDelete = $state(false);
   let log: HTMLOListElement | undefined = $state();
+  let box: HTMLTextAreaElement | undefined = $state();
+  /** Only follow new messages if the user is already near the bottom. */
+  let stick = true;
 
   const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const TICKS: Record<string, string> = { sending: '…', sent: '✓', delivered: '✓✓', read: '✓✓' };
-  const LABELS: Record<string, string> = { sending: 'Sending', sent: 'Sent', delivered: 'Delivered', read: 'Read' };
+  const day = (ts: number) => {
+    const d = new Date(ts);
+    const now = new Date();
+    const y = new Date(now);
+    y.setDate(now.getDate() - 1);
+    if (d.toDateString() === now.toDateString()) return 'Today';
+    if (d.toDateString() === y.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+  };
+  const newDay = (i: number) =>
+    i === 0 || new Date(chats.messages[i - 1].ts).toDateString() !== new Date(chats.messages[i].ts).toDateString();
 
-  // Keep the newest message in view.
+  const TICKS: Record<string, string> = { sent: '✓', delivered: '✓✓', read: '✓✓' };
+  const label = (st: string) =>
+    st === 'sending'
+      ? chats.status === 'online' ? 'Sending' : 'Waiting for connection'
+      : ({ sent: 'Sent', delivered: 'Delivered', read: 'Read' } as Record<string, string>)[st] ?? '';
+
   $effect(() => {
     void chats.messages.length;
-    tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
+    if (stick) tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
   });
+
+  // Opening a chat always starts at the bottom.
+  $effect(() => {
+    void chats.active;
+    stick = true;
+  });
+
+  function onScroll() {
+    if (log) stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  }
+
+  // Grow the message box with its content (up to the CSS max-height).
+  $effect(() => {
+    void draft;
+    if (!box) return;
+    box.style.height = 'auto';
+    box.style.height = `${box.scrollHeight + 2}px`;
+  });
+
+  function onEsc(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !info) onBack();
+  }
 
   $effect(() => {
     if (info && c) {
@@ -36,6 +75,8 @@
     e.preventDefault();
     if (!c || !draft.trim()) return;
     error = '';
+    chats.error = '';
+    stick = true;
     const text = draft;
     draft = '';
     try {
@@ -47,6 +88,7 @@
 
   async function retry(m: Message) {
     error = '';
+    chats.error = '';
     try {
       await chats.retry(m);
     } catch (err) {
@@ -61,6 +103,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={onEsc} />
 
 {#if c}
   <section class="chat">
@@ -120,8 +164,9 @@
       </div>
     {/if}
 
-    <ol class="log" bind:this={log}>
-      {#each chats.messages as m (m.id)}
+    <ol class="log" bind:this={log} onscroll={onScroll}>
+      {#each chats.messages as m, i (m.id)}
+        {#if newDay(i)}<li class="day"><span>{day(m.ts)}</span></li>{/if}
         <li class:out={m.out}>
           <div class="bubble">
             <div class="text">{m.text}</div>
@@ -130,8 +175,10 @@
               {#if m.out}
                 {#if m.status === 'failed'}
                   <button type="button" class="link retry" onclick={() => retry(m)}>Not sent · retry</button>
+                {:else if m.status === 'sending'}
+                  <span class="tick" title={label(m.status)} aria-label={label(m.status)}>🕓</span>
                 {:else}
-                  <span class="tick" class:read={m.status === 'read'} title={LABELS[m.status] ?? ''} aria-label={LABELS[m.status] ?? ''}>{TICKS[m.status] ?? ''}</span>
+                  <span class="tick" class:read={m.status === 'read'} title={label(m.status)} aria-label={label(m.status)}>{TICKS[m.status] ?? ''}</span>
                 {/if}
               {/if}
             </div>
@@ -142,10 +189,14 @@
       {/each}
     </ol>
 
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if error || chats.error}<p class="error" role="alert">{error || chats.error}</p>{/if}
+    {#if chats.status !== 'online' && chats.queued}
+      <p class="muted small" role="status">Offline. {chats.queued} waiting to send when you're back online.</p>
+    {/if}
 
     <form class="composer" onsubmit={send}>
       <textarea
+        bind:this={box}
         bind:value={draft}
         rows="1"
         placeholder={c.status === 'blocked' ? 'Unblock to send messages' : 'Message'}
@@ -271,6 +322,17 @@
     color: var(--muted);
     justify-content: center;
     padding: 24px 0;
+  }
+  .day {
+    justify-content: center;
+    margin: 6px 0;
+  }
+  .day span {
+    font-size: 0.75rem;
+    color: var(--muted);
+    background: var(--panel);
+    border-radius: 999px;
+    padding: 2px 10px;
   }
   .composer {
     display: flex;

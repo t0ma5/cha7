@@ -5,10 +5,11 @@ Cloudflare Pages (`cha7`, client) + a Worker (`cha7-inbox`) holding one
 Durable Object inbox per user. The server only ever stores signed ciphertext
 and deletes it once the recipient acknowledges it (30 days if never delivered).
 
-**Status: Phase 3, deployed at https://cha7.pages.dev.** Invite-only
+**Status: Phase 4, deployed at https://cha7.pages.dev.** Invite-only
 membership, identities, passphrase backup, installable app, contacts with
 message requests and blocking, local chat history, end-to-end encryption,
-delivered/read ticks. No forward secrecy yet (static keys).
+delivered/read ticks, offline send queue, opt-in notifications.
+No forward secrecy yet (static keys).
 
 ## Layout
 
@@ -64,6 +65,17 @@ delivered/read ticks. No forward secrecy yet (static keys).
   "Read" only when the chat is open and the tab is visible.
 - Not yet: forward secrecy (double ratchet), so a stolen identity key
   decrypts captured traffic. `npm run test:e2e` covers the crypto.
+
+## Offline and notifications (Phase 4)
+
+- Every outgoing message enters a persistent outbox (IndexedDB `kv/outbox`)
+  first. It is flushed oldest first on send, on reconnect, on `online` and
+  when the tab becomes visible. Network/5xx/429 errors keep it queued (🕓);
+  other 4xx mark it failed with a retry button.
+- Notifications are opt-in (Me → Settings) and only fire while the app is
+  open but hidden. Default body is "New message"; text preview is a separate
+  opt-in because notifications show on the lock screen. No push server, so
+  nothing arrives while the app is fully closed.
 
 ## Protocol (Phase 0)
 
