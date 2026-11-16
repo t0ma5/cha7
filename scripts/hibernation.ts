@@ -1,0 +1,90 @@
+// Production check: does an authenticated socket survive the inbox going idle
+// (hibernation) and still receive a message afterwards?
+// Usage: INVITE=<token> IDLE_S=150 node scripts/hibernation.ts
+// Joins as a new member with the given invite (consumes it).
+
+import WebSocket from 'ws';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import {
+  MEMBER_HEADER,
+  PROTOCOL_VERSION,
+  authSigningBytes,
+  envelopeSigningBytes,
+  joinSigningBytes,
+  randomBytes,
+  toB64url,
+  utf8,
+} from '../shared/src/index.ts';
+
+const BASE = process.env.BASE ?? 'https://cha7.pages.dev';
+const INVITE = process.env.INVITE ?? '';
+const IDLE_S = Number(process.env.IDLE_S ?? 150);
+const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+const sk = ed25519.utils.randomSecretKey();
+const pub = toB64url(ed25519.getPublicKey(sk));
+const sign = (d: Uint8Array) => toB64url(ed25519.sign(d, sk));
+
+let ts = Date.now();
+const join = await fetch(`${BASE}/api/join`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ kind: 'invite', secret: INVITE, pub, ts, sig: sign(joinSigningBytes('invite', INVITE, pub, ts)) }),
+});
+if (join.status !== 200) {
+  log('join failed', join.status, await join.text());
+  process.exit(1);
+}
+const { cert } = (await join.json()) as { cert: string };
+log('joined as test member', pub.slice(0, 8));
+
+ts = Date.now();
+const n = toB64url(randomBytes(16));
+const ws = new WebSocket(`${BASE.replace('https', 'wss')}/inbox/${pub}/ws?ts=${ts}&n=${n}&s=${sign(authSigningBytes(pub, BASE, ts, n))}`, {
+  headers: { Origin: BASE },
+});
+ws.on('unexpected-response', (_q, r) => {
+  log('ws refused', r.statusCode);
+  process.exit(1);
+});
+ws.on('close', (code) => log('ws closed', code));
+await new Promise<void>((r) => ws.once('open', () => r()));
+log('ws open; idling', IDLE_S, 's with no traffic');
+
+const got = new Promise<string>((resolve) =>
+  ws.on('message', (d) => {
+    const s = d.toString();
+    if (s === 'pong') return log('pong');
+    const f = JSON.parse(s);
+    if (f.t === 'msgs') {
+      ws.send(JSON.stringify({ t: 'ack', keys: f.envs.map((e: { from: string; id: string }) => ({ from: e.from, id: e.id })) }));
+      resolve(Buffer.from(f.envs[0].ct, 'base64url').toString());
+    }
+  }),
+);
+
+await new Promise((r) => setTimeout(r, IDLE_S * 1000));
+log('idle over; socket state', ws.readyState === WebSocket.OPEN ? 'OPEN' : ws.readyState);
+
+const unsigned = {
+  v: PROTOCOL_VERSION,
+  id: toB64url(randomBytes(16)),
+  from: pub,
+  to: pub,
+  ts: Date.now(),
+  nonce: toB64url(randomBytes(24)),
+  ct: toB64url(utf8('after hibernation')),
+};
+const send = await fetch(`${BASE}/inbox/${pub}/send`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: cert },
+  body: JSON.stringify({ ...unsigned, sig: sign(envelopeSigningBytes(unsigned)) }),
+});
+log('send status', send.status);
+
+const result = await Promise.race([got, new Promise<null>((r) => setTimeout(() => r(null), 10_000))]);
+log(result === 'after hibernation' ? 'PASS: delivered on the idle socket' : `FAIL: got ${result}`);
+ws.send('ping');
+await new Promise((r) => setTimeout(r, 1500));
+ws.close(1000);
+process.exit(result === 'after hibernation' ? 0 : 1);
