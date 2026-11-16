@@ -13,6 +13,13 @@ import {
   authSigningBytes,
   joinSigningBytes,
   MAX_STRANGER_MESSAGES,
+  MAX_CHUNK_BODY,
+  H_FROM,
+  H_NONCE,
+  H_SIG,
+  H_TS,
+  blobGetSigningBytes,
+  blobPutSigningBytes,
   RATE_PER_MINUTE,
   decodePayload,
   encodePayload,
@@ -349,6 +356,50 @@ async function main() {
     await post(b.pub, JSON.stringify(envelope(x, b.pub, 'after delete')), x.cert);
     check('deleted request: stranger still capped', !(await bx.waitFor(1, 1000)));
     await close(bx);
+  }
+  // ---------- Media blobs ----------
+  {
+    const blobId = toB64url(randomBytes(16));
+    const put = async (from: User, to: string, id: string, idx: number, n: number, body: Uint8Array, opts: { badSig?: boolean } = {}) => {
+      const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
+      const ts = Date.now();
+      const sig = (opts.badSig ? admin : from).sign(blobPutSigningBytes(to, id, idx, n, ts, hash));
+      const res = await fetch(`${BASE}/inbox/${to}/blob/${id}/${idx}?n=${n}`, {
+        method: 'PUT',
+        headers: { [H_FROM]: from.pub, [H_TS]: String(ts), [H_SIG]: sig, [MEMBER_HEADER]: from.cert },
+        body,
+      });
+      await res.arrayBuffer();
+      return res.status;
+    };
+    const get = async (owner: User, signer: User, id: string, idx: number) => {
+      const ts = Date.now();
+      const nonce = toB64url(randomBytes(16));
+      const res = await fetch(`${BASE}/inbox/${owner.pub}/blob/${id}/${idx}`, {
+        headers: { [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: signer.sign(blobGetSigningBytes(owner.pub, id, idx, ts, nonce)) },
+      });
+      return { status: res.status, body: new Uint8Array(await res.arrayBuffer()) };
+    };
+    const chunk = randomBytes(1000);
+    check('member uploads chunk -> 202', (await put(a, b.pub, blobId, 0, 2, chunk)) === 202);
+    const g = await get(b, b, blobId, 0);
+    check('owner downloads same bytes', g.status === 200 && Buffer.from(g.body).equals(Buffer.from(chunk)));
+    check('someone else cannot download', (await get(b, a, blobId, 0)).status === 401);
+    check('upload with wrong signature -> 401', (await put(a, b.pub, blobId, 1, 2, chunk, { badSig: true })) === 401);
+    check('index beyond count -> 400', (await put(a, b.pub, blobId, 2, 2, chunk)) === 400);
+    check('oversize chunk -> 413', (await put(a, b.pub, blobId, 1, 2, new Uint8Array(MAX_CHUNK_BODY + 1))) === 413);
+    check('other sender cannot overwrite the file', (await put(admin, b.pub, blobId, 1, 2, chunk)) === 202 && (await get(b, b, blobId, 1)).status === 404);
+    const bw = await open(wsUrl(b));
+    bw.ws.send(JSON.stringify({ t: 'blobdone', id: blobId }));
+    await new Promise((r) => setTimeout(r, 300));
+    check('blobdone deletes the file', (await get(b, b, blobId, 0)).status === 404);
+    bw.ws.send(JSON.stringify({ t: 'contact', pub: a.pub, state: 'blocked' }));
+    await new Promise((r) => setTimeout(r, 300));
+    const blocked = toB64url(randomBytes(16));
+    check('blocked sender upload -> 202 but not stored', (await put(a, b.pub, blocked, 0, 1, chunk)) === 202 && (await get(b, b, blocked, 0)).status === 404);
+    bw.ws.send(JSON.stringify({ t: 'contact', pub: a.pub, state: 'accepted' }));
+    await new Promise((r) => setTimeout(r, 300));
+    await close(bw);
   }
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);

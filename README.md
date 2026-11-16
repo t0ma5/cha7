@@ -98,6 +98,27 @@ No forward secrecy yet (static keys).
 - Reviewed by a separate model pass (no Critical/High; Medium/Low fixed).
   Tests: `npm run smoke` (61 checks), `npm run test:e2e`, `node scripts/backup-test.ts`.
 
+## Media, replies, edits, deletes
+
+- Photos (shrunk to 1600 px, re-encoded WebP/JPEG, metadata dropped) and
+  audio (voice notes via MediaRecorder, or mp3/m4a/ogg/wav/... files), max
+  10 MB. Pick, paste, or drag & drop; preview + caption before sending.
+- Each file gets a fresh random key and nonce prefix; it is encrypted in
+  512 KB chunks (XChaCha20-Poly1305, AD = blob id | index | count) and
+  uploaded to the recipient's InboxDO (`PUT /inbox/<to>/blob/<id>/<i>?n=`,
+  signed by the sender, membership checked, blocked senders dropped).
+  Only the owner can download (`GET`, signed). The key travels only inside
+  the E2EE message. Chunks are deleted after the owner has the file
+  (`blobdone`), on block, or after 30 days. Quotas per inbox: 50 MB per
+  sender, 200 MB total, 120 chunks/min per sender.
+- Payload types: `text` (+ `reply` quote), `media`, `edit`, `delete`,
+  `receipt`. Media mime types are allow-listed (no HTML/SVG blobs).
+- Edit own messages within 15 min, delete for everyone within 2 days
+  (both checked on both sides), delete for me any time. Delete for everyone
+  only asks the other app to hide the message.
+- CSP allows `blob:` for img/media; Permissions-Policy allows the microphone
+  for this site only.
+
 ## Protocol (Phase 0)
 
 - Identity = Ed25519 key. Public key (base64url) is the inbox id.

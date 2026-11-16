@@ -48,6 +48,33 @@ export async function readBodyCapped(req: Request, limit: number): Promise<strin
   }
 }
 
+/** Reads a binary request body, refusing anything over `limit` bytes. */
+export async function readBytesCapped(req: Request, limit: number): Promise<Uint8Array | null> {
+  const declared = req.headers.get('Content-Length');
+  if (declared !== null && Number(declared) > limit) return null;
+  if (!req.body) return new Uint8Array();
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    all.set(c, off);
+    off += c.length;
+  }
+  return all;
+}
+
 /** Parses a capped JSON body into an object, or returns an error Response. */
 export async function readJsonObject(req: Request, limit: number): Promise<Record<string, unknown> | Response> {
   const body = await readBodyCapped(req, limit);

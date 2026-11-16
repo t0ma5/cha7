@@ -11,6 +11,18 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   AUTH_SKEW_MS,
+  BLOB_RATE_PER_MINUTE,
+  H_FROM,
+  H_NONCE,
+  H_SIG,
+  H_TS,
+  MAX_BLOB_BYTES_PER_SENDER,
+  MAX_BLOB_BYTES_TOTAL,
+  MAX_CHUNKS,
+  MAX_CHUNK_BODY,
+  blobGetSigningBytes,
+  blobPutSigningBytes,
+  toB64url,
   MAX_BODY_BYTES,
   MAX_FUTURE_MS,
   MAX_STORED_PER_SENDER,
@@ -31,7 +43,7 @@ import {
   type Envelope,
   type ServerFrame,
 } from '@cha7/shared';
-import { readBodyCapped, text, verifyCert, verifyEd25519 } from './util.ts';
+import { readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from './util.ts';
 
 const MAX_WS_FRAME_CHARS = 64 * 1024;
 const MAX_DELIVERY_BATCH = 200;
@@ -50,6 +62,8 @@ export class InboxDO extends DurableObject<Env> {
     this.sql = ctx.storage.sql;
     this.hasSchema =
       this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
+    // Active inboxes pick up tables added in later versions (all IF NOT EXISTS).
+    if (this.hasSchema) this.ensureSchema();
     // Keepalive pings are answered without waking the DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -77,6 +91,13 @@ export class InboxDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS member_cache (pub TEXT PRIMARY KEY, ok INTEGER NOT NULL, exp INTEGER NOT NULL);
       -- Messages per sender in the current minute.
       CREATE TABLE IF NOT EXISTS rate (sender TEXT PRIMARY KEY, win INTEGER NOT NULL, n INTEGER NOT NULL);
+      -- Encrypted media chunks, deleted after the owner has the whole file.
+      CREATE TABLE IF NOT EXISTS blobs (
+        id TEXT NOT NULL, idx INTEGER NOT NULL, sender TEXT NOT NULL, total INTEGER NOT NULL,
+        size INTEGER NOT NULL, created INTEGER NOT NULL, data BLOB NOT NULL,
+        PRIMARY KEY (id, idx)
+      );
+      CREATE INDEX IF NOT EXISTS blobs_created ON blobs (created);
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
     `);
@@ -110,17 +131,88 @@ export class InboxDO extends DurableObject<Env> {
     return ok;
   }
 
-  /** Counts one message from `from`; false if over the per-minute limit. */
-  private rateOk(from: string): boolean {
+  /** Counts one event under `key`; false if over `limit` per minute. */
+  private rateOk(key: string, limit = RATE_PER_MINUTE): boolean {
     const win = Math.floor(Date.now() / 60_000);
-    const row = this.sql.exec<{ win: number; n: number }>('SELECT win, n FROM rate WHERE sender = ?', from).toArray()[0];
+    const row = this.sql.exec<{ win: number; n: number }>('SELECT win, n FROM rate WHERE sender = ?', key).toArray()[0];
     if (row && row.win === win) {
-      if (row.n >= RATE_PER_MINUTE) return false;
-      this.sql.exec('UPDATE rate SET n = n + 1 WHERE sender = ?', from);
+      if (row.n >= limit) return false;
+      this.sql.exec('UPDATE rate SET n = n + 1 WHERE sender = ?', key);
     } else {
-      this.sql.exec('INSERT OR REPLACE INTO rate (sender, win, n) VALUES (?, ?, 1)', from, win);
+      this.sql.exec('INSERT OR REPLACE INTO rate (sender, win, n) VALUES (?, ?, 1)', key, win);
     }
     return true;
+  }
+
+  private contactState(pub: string): string | undefined {
+    return this.sql.exec<{ state: string }>('SELECT state FROM contacts WHERE pub = ?', pub).toArray()[0]?.state;
+  }
+
+  private async ensureAlarm(at: number): Promise<void> {
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(at);
+  }
+
+  // ---------- Media chunks ----------
+
+  /** PUT: a member uploads one encrypted chunk for this inbox's owner. */
+  private async handleBlobPut(req: Request, url: URL, inbox: string, id: string, idx: number): Promise<Response> {
+    const from = req.headers.get(H_FROM) ?? '';
+    const tsRaw = req.headers.get(H_TS) ?? '';
+    const sig = req.headers.get(H_SIG) ?? '';
+    const totalRaw = url.searchParams.get('n') ?? '';
+    if (!PUBKEY_RE.test(from) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig) || !/^\d{1,2}$/.test(totalRaw)) return text(400);
+    const ts = Number(tsRaw);
+    const total = Number(totalRaw);
+    if (total < 1 || total > MAX_CHUNKS || idx >= total) return text(400);
+    const now = Date.now();
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    const body = await readBytesCapped(req, MAX_CHUNK_BODY);
+    if (body === null) return text(413);
+    if (body.length < 17) return text(400);
+    const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
+    if (!(await verifyEd25519(from, sig, blobPutSigningBytes(inbox, id, idx, total, ts, hash)))) return text(401);
+    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
+    if (this.owner() !== inbox) return text(202); // inactive inbox: write nothing
+    if (!(await this.memberOk(from))) return text(403);
+    if (!this.rateOk(`blob:${from}`, BLOB_RATE_PER_MINUTE)) return text(429);
+    // Same answer as a stored chunk: blocked senders learn nothing.
+    if (this.contactState(from) === 'blocked') return text(202);
+    const existing = this.sql
+      .exec<{ sender: string; total: number }>('SELECT sender, total FROM blobs WHERE id = ? LIMIT 1', id)
+      .toArray()[0];
+    if (existing && (existing.sender !== from || existing.total !== total)) return text(202); // not yours: ignore
+    const used = this.sql
+      .exec<{ mine: number | null; all: number | null }>(
+        'SELECT SUM(CASE WHEN sender = ? THEN size ELSE 0 END) AS mine, SUM(size) AS "all" FROM blobs',
+        from,
+      )
+      .one();
+    if ((used.mine ?? 0) + body.length > MAX_BLOB_BYTES_PER_SENDER || (used.all ?? 0) + body.length > MAX_BLOB_BYTES_TOTAL)
+      return text(429);
+    this.sql.exec(
+      'INSERT OR REPLACE INTO blobs (id, idx, sender, total, size, created, data) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      id, idx, from, total, body.length, now, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
+    );
+    await this.ensureAlarm(now + RETENTION_MS);
+    return text(202);
+  }
+
+  /** GET: the owner downloads one chunk. */
+  private async handleBlobGet(req: Request, inbox: string, id: string, idx: number): Promise<Response> {
+    const tsRaw = req.headers.get(H_TS) ?? '';
+    const nonce = req.headers.get(H_NONCE) ?? '';
+    const sig = req.headers.get(H_SIG) ?? '';
+    if (!/^\d{1,16}$/.test(tsRaw) || !NONCE16_RE.test(nonce) || !SIG_RE.test(sig)) return text(401);
+    const ts = Number(tsRaw);
+    if (Math.abs(Date.now() - ts) > AUTH_SKEW_MS) return text(401);
+    if (!(await verifyEd25519(inbox, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401);
+    if (this.owner() !== inbox) return text(401);
+    const row = this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM blobs WHERE id = ? AND idx = ?', id, idx).toArray()[0];
+    if (!row) return text(404);
+    return new Response(row.data, {
+      status: 200,
+      headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' },
+    });
   }
 
   /** RPC from the registry when an invite (or the bootstrap) is redeemed. */
@@ -144,6 +236,11 @@ export class InboxDO extends DurableObject<Env> {
     const route = seg[0] === 'inbox' ? parseInboxPath(seg.slice(1)) : null;
     if (!route) return text(404);
     if (route.action === 'ws') return this.handleWs(req, url, route.inbox);
+    if (route.action === 'blob') {
+      if (req.method === 'PUT') return this.handleBlobPut(req, url, route.inbox, route.blobId, route.idx);
+      if (req.method === 'GET') return this.handleBlobGet(req, route.inbox, route.blobId, route.idx);
+      return text(405);
+    }
     return this.handleSend(req, route.inbox);
   }
 
@@ -221,6 +318,10 @@ export class InboxDO extends DurableObject<Env> {
       if (deleted > 0 && this.sql.exec('SELECT 1 FROM msgs LIMIT 1').toArray().length) this.deliverPending(ws);
       return;
     }
+    if (frame.t === 'blobdone') {
+      this.sql.exec('DELETE FROM blobs WHERE id = ?', frame.id);
+      return;
+    }
     if (frame.t === 'contacts') {
       this.ctx.storage.transactionSync(() => {
         this.sql.exec('DELETE FROM contacts');
@@ -242,7 +343,10 @@ export class InboxDO extends DurableObject<Env> {
     // so deleting a request doesn't hand the sender 10 fresh messages.
     // Blocking also discards anything from them still waiting here.
     if (state !== null) this.sql.exec('DELETE FROM strangers WHERE sender = ?', pub);
-    if (state === 'blocked') this.sql.exec('DELETE FROM msgs WHERE sender = ?', pub);
+    if (state === 'blocked') {
+      this.sql.exec('DELETE FROM msgs WHERE sender = ?', pub);
+      this.sql.exec('DELETE FROM blobs WHERE sender = ?', pub);
+    }
   }
 
   /** Decides whether to keep a message from `from`. Counts stranger messages. */
@@ -332,6 +436,7 @@ export class InboxDO extends DurableObject<Env> {
     if (!this.hasSchema) return;
     const now = Date.now();
     this.sql.exec('DELETE FROM msgs WHERE received < ?', now - RETENTION_MS);
+    this.sql.exec('DELETE FROM blobs WHERE created < ?', now - RETENTION_MS);
     this.sql.exec('DELETE FROM seen WHERE exp < ?', now);
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
     this.sql.exec('DELETE FROM member_cache WHERE exp < ?', now);
@@ -340,8 +445,10 @@ export class InboxDO extends DurableObject<Env> {
       .exec<{ t: number | null }>(
         `SELECT MIN(t) AS t FROM (
            SELECT MIN(received) + ? AS t FROM msgs
+           UNION ALL SELECT MIN(created) + ? FROM blobs
            UNION ALL SELECT MIN(exp) FROM seen
          )`,
+        RETENTION_MS,
         RETENTION_MS,
       )
       .one().t;

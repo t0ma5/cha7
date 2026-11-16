@@ -142,6 +142,7 @@ export type ContactState = 'accepted' | 'blocked';
  */
 export type ClientFrame =
   | { t: 'ack'; keys: { from: string; id: string }[] }
+  | { t: 'blobdone'; id: string }
   | { t: 'contacts'; accepted: string[]; blocked: string[] }
   | { t: 'contact'; pub: string; state: ContactState | null };
 
@@ -185,6 +186,10 @@ export function parseClientFrame(raw: string): ClientFrame | null {
     }
     return { t: 'ack', keys };
   }
+  if (o.t === 'blobdone') {
+    if (typeof o.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(o.id)) return null;
+    return { t: 'blobdone', id: o.id };
+  }
   if (o.t === 'contacts') {
     const accepted = pubList(o.accepted, MAX_CONTACTS);
     const blocked = pubList(o.blocked, MAX_CONTACTS);
@@ -208,11 +213,22 @@ export function parseApiPath(segments: string[]): ApiAction | null {
   return (API_ACTIONS as readonly string[]).includes(segments[0]) ? (segments[0] as ApiAction) : null;
 }
 
-/** Path check used by the Pages Function before any DO is touched. */
-export function parseInboxPath(segments: string[]): { inbox: string; action: 'ws' | 'send' } | null {
-  if (segments.length !== 2) return null;
+export type InboxRoute =
+  | { inbox: string; action: 'ws' | 'send' }
+  | { inbox: string; action: 'blob'; blobId: string; idx: number };
+
+/**
+ * Path check used by the Pages Function before any DO is touched:
+ * /inbox/<pub>/ws, /inbox/<pub>/send, /inbox/<pub>/blob/<id>/<idx>.
+ */
+export function parseInboxPath(segments: string[]): InboxRoute | null {
   const [inbox, action] = segments;
-  if (!PUBKEY_RE.test(inbox)) return null;
-  if (action !== 'ws' && action !== 'send') return null;
-  return { inbox, action };
+  if (!inbox || !PUBKEY_RE.test(inbox)) return null;
+  if (segments.length === 2 && (action === 'ws' || action === 'send')) return { inbox, action };
+  if (segments.length === 4 && action === 'blob') {
+    const [, , blobId, idxRaw] = segments;
+    if (!/^[A-Za-z0-9_-]{22}$/.test(blobId) || !/^\d{1,2}$/.test(idxRaw)) return null;
+    return { inbox, action, blobId, idx: Number(idxRaw) };
+  }
+  return null;
 }

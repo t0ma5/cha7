@@ -1,0 +1,204 @@
+// Media: shrink images, encrypt files in chunks, upload to the recipient's
+// inbox, download and decrypt from my own inbox. A fresh random key per file;
+// the key travels only inside the end-to-end encrypted message.
+
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import {
+  AUDIO_MIMES,
+  CHUNK_BYTES,
+  H_FROM,
+  H_NONCE,
+  H_SIG,
+  H_TS,
+  IMAGE_MIMES,
+  MAX_MEDIA_BYTES,
+  MEMBER_HEADER,
+  blobAD,
+  blobGetSigningBytes,
+  blobPutSigningBytes,
+  chunkNonce,
+  fromB64url,
+  randomBytes,
+  toB64url,
+  type BlobRef,
+} from '@cha7/shared';
+import type { Identity } from './identity.ts';
+import { SendError } from './inbox.ts';
+
+export const MAX_IMAGE_SIDE = 1600;
+const THUMB_SIDE = 40;
+
+export interface PreparedImage {
+  data: Blob;
+  mime: string;
+  w: number;
+  h: number;
+  thumb: string;
+}
+
+export interface PreparedAudio {
+  data: Blob;
+  mime: string;
+  dur: number;
+  fname?: string;
+}
+
+export const isAudioMime = (m: string): boolean => (AUDIO_MIMES as readonly string[]).includes(m);
+export const isImageFile = (f: File): boolean => f.type.startsWith('image/') && f.type !== 'image/svg+xml';
+
+/** Normalizes recorder/file types ("audio/webm;codecs=opus" -> "audio/webm", "audio/m4a" -> "audio/x-m4a"). */
+export function normalizeAudioMime(t: string): string | null {
+  const base = t.split(';')[0].trim().toLowerCase();
+  const m = base === 'audio/m4a' ? 'audio/x-m4a' : base === 'audio/mp3' ? 'audio/mpeg' : base;
+  return isAudioMime(m) ? m : null;
+}
+
+function canvasBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob | null> {
+  return new Promise((r) => c.toBlob(r, type, q));
+}
+
+/** Shrinks to 1600 px on the long side and re-encodes (drops metadata like GPS too). */
+export async function prepareImage(file: Blob): Promise<PreparedImage> {
+  let bmp: ImageBitmap;
+  try {
+    bmp = await createImageBitmap(file);
+  } catch {
+    throw new Error("Can't read that image.");
+  }
+  const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * scale));
+  const h = Math.max(1, Math.round(bmp.height * scale));
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  c.getContext('2d')!.drawImage(bmp, 0, 0, w, h);
+  let data = await canvasBlob(c, 'image/webp', 0.82);
+  if (!data || data.type !== 'image/webp') data = await canvasBlob(c, 'image/jpeg', 0.85);
+  if (!data || !(IMAGE_MIMES as readonly string[]).includes(data.type)) throw new Error("Can't encode that image.");
+  if (data.size > MAX_MEDIA_BYTES) throw new Error('Image is too big.');
+
+  const ts = THUMB_SIDE / Math.max(w, h);
+  const t = document.createElement('canvas');
+  t.width = Math.max(1, Math.round(w * ts));
+  t.height = Math.max(1, Math.round(h * ts));
+  t.getContext('2d')!.drawImage(bmp, 0, 0, t.width, t.height);
+  bmp.close();
+  const tb = await canvasBlob(t, 'image/jpeg', 0.5);
+  const thumb = tb ? toB64url(new Uint8Array(await tb.arrayBuffer())) : '';
+  return { data, mime: data.type, w, h, thumb };
+}
+
+/** Reads an audio file's length in seconds (0 if the browser can't tell). */
+export function audioDuration(data: Blob): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(data);
+    const a = new Audio();
+    const done = (d: number) => {
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(d) ? Math.round(d) : 0);
+    };
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => done(a.duration);
+    a.onerror = () => done(0);
+    setTimeout(() => done(0), 5000);
+    a.src = url;
+  });
+}
+
+export async function prepareAudio(file: Blob, fname?: string): Promise<PreparedAudio> {
+  const mime = normalizeAudioMime(file.type);
+  if (!mime) throw new Error('That audio format is not supported.');
+  if (file.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
+  return { data: file, mime, dur: await audioDuration(file), fname };
+}
+
+// ---------- Encryption + transfer ----------
+
+/** A fresh id, key and nonce prefix for a file of `size` bytes. */
+export function newBlobRef(size: number): BlobRef {
+  if (size <= 0 || size > MAX_MEDIA_BYTES) throw new Error('File is empty or over 10 MB.');
+  return {
+    id: toB64url(randomBytes(16)),
+    key: toB64url(randomBytes(32)),
+    nb: toB64url(randomBytes(16)),
+    n: Math.ceil(size / CHUNK_BYTES),
+    size,
+  };
+}
+
+/**
+ * Encrypts a file into chunks. Deterministic for a given ref and content, so
+ * a retry after a crash re-creates exactly the same chunks (no nonce reuse
+ * with different data).
+ */
+export function encryptChunks(ref: BlobRef, bytes: Uint8Array): Uint8Array[] {
+  const key = fromB64url(ref.key);
+  const prefix = fromB64url(ref.nb);
+  if (!key || !prefix || bytes.length !== ref.size) throw new Error('File changed since it was queued.');
+  const chunks: Uint8Array[] = [];
+  for (let i = 0; i < ref.n; i++) {
+    const part = bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
+    chunks.push(xchacha20poly1305(key, chunkNonce(prefix, i), blobAD(ref.id, i, ref.n)).encrypt(part));
+  }
+  return chunks;
+}
+
+/** Uploads every chunk to the recipient's inbox. Idempotent: safe to retry. */
+export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunks: Uint8Array[]): Promise<void> {
+  for (let i = 0; i < chunks.length; i++) {
+    const body = chunks[i];
+    const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body as Uint8Array<ArrayBuffer>)));
+    const ts = Date.now();
+    let res: Response;
+    try {
+      res = await fetch(`/inbox/${to}/blob/${ref.id}/${i}?n=${ref.n}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          [H_FROM]: me.pub,
+          [H_TS]: String(ts),
+          [H_SIG]: me.sign(blobPutSigningBytes(to, ref.id, i, ref.n, ts, hash)),
+          [MEMBER_HEADER]: me.cert,
+        },
+        body: body as Uint8Array<ArrayBuffer>,
+      });
+    } catch {
+      throw new SendError('No connection.', true);
+    }
+    if (res.status === 202) continue;
+    throw new SendError(
+      res.status === 429 ? 'Their inbox is full for now; will retry.' : `Upload failed (${res.status}).`,
+      res.status >= 500 || res.status === 429,
+      res.status,
+    );
+  }
+}
+
+/** Downloads and decrypts a file from my own inbox. Throws if anything is off. */
+export async function downloadFile(me: Identity, ref: BlobRef): Promise<Uint8Array> {
+  const key = fromB64url(ref.key);
+  const prefix = fromB64url(ref.nb);
+  if (!key || key.length !== 32 || !prefix || prefix.length !== 16) throw new Error('Bad media key.');
+  const out = new Uint8Array(ref.size);
+  let off = 0;
+  for (let i = 0; i < ref.n; i++) {
+    const ts = Date.now();
+    const nonce = toB64url(randomBytes(16));
+    const res = await fetch(`/inbox/${me.pub}/blob/${ref.id}/${i}`, {
+      headers: { [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: me.sign(blobGetSigningBytes(me.pub, ref.id, i, ts, nonce)) },
+    });
+    if (res.status === 404) throw new Error('This file is no longer on the server.');
+    if (!res.ok) throw new Error(`Download failed (${res.status}).`);
+    const ct = new Uint8Array(await res.arrayBuffer());
+    const part = xchacha20poly1305(key, chunkNonce(prefix, i), blobAD(ref.id, i, ref.n)).decrypt(ct);
+    if (off + part.length > out.length) throw new Error('File is larger than announced.');
+    out.set(part, off);
+    off += part.length;
+  }
+  if (off !== ref.size) throw new Error('File is incomplete.');
+  return out;
+}
+
+export const thumbUrl = (thumb?: string) => (thumb ? `data:image/jpeg;base64,${thumb.replace(/-/g, '+').replace(/_/g, '/')}` : '');
+
+export const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;

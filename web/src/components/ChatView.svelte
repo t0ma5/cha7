@@ -1,8 +1,13 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { displayName, type Chats } from '../lib/chats.svelte.ts';
+  import { MAX_MEDIA_BYTES } from '@cha7/shared';
+  import { displayName, preview, type Attachment, type Chats } from '../lib/chats.svelte.ts';
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
+  import { fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage } from '../lib/media.ts';
+  import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
+  import MediaView from './MediaView.svelte';
+  import type { Quote } from '@cha7/shared';
 
   let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
 
@@ -15,8 +20,31 @@
   let confirmDelete = $state(false);
   let log: HTMLOListElement | undefined = $state();
   let box: HTMLTextAreaElement | undefined = $state();
+  let fileInput: HTMLInputElement | undefined = $state();
   /** Only follow new messages if the user is already near the bottom. */
   let stick = true;
+
+  // Composer modes
+  let replyTo = $state<Quote | null>(null);
+  let editing = $state<Message | null>(null);
+  let menuFor = $state<string | null>(null);
+  let confirmAll = $state<string | null>(null);
+
+  // Attachment preview
+  let pending = $state<{ a: Attachment; url: string } | null>(null);
+  let caption = $state('');
+  let preparing = $state(false);
+  let dragging = $state(false);
+
+  // Voice recording
+  let rec: VoiceRecorder | null = null;
+  let recording = $state(false);
+  let recSeconds = $state(0);
+  let recTimer: ReturnType<typeof setInterval> | null = null;
+
+  // Full-screen photo
+  let viewer = $state<string | null>(null);
+  let flashId = $state<string | null>(null);
 
   const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const day = (ts: number) => {
@@ -36,13 +64,13 @@
     st === 'sending'
       ? chats.status === 'online' ? 'Sending' : 'Waiting for connection'
       : ({ sent: 'Sent', delivered: 'Delivered', read: 'Read' } as Record<string, string>)[st] ?? '';
+  const authorName = (q: Quote) => (q.author === myPub ? 'You' : c ? displayName(c) : '');
 
   $effect(() => {
     void chats.messages.length;
     if (stick) tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
   });
 
-  // Opening a chat always starts at the bottom.
   $effect(() => {
     void chats.active;
     stick = true;
@@ -52,17 +80,12 @@
     if (log) stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   }
 
-  // Grow the message box with its content (up to the CSS max-height).
   $effect(() => {
     void draft;
     if (!box) return;
     box.style.height = 'auto';
     box.style.height = `${box.scrollHeight + 2}px`;
   });
-
-  function onEsc(e: KeyboardEvent) {
-    if (e.key === 'Escape' && !info) onBack();
-  }
 
   $effect(() => {
     if (info && c) {
@@ -71,18 +94,45 @@
     }
   });
 
+  function onKeyWindow(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    if (viewer) viewer = null;
+    else if (menuFor) menuFor = null;
+    else if (pending) cancelPending();
+    else if (editing) cancelEdit();
+    else if (replyTo) replyTo = null;
+    else if (!info) onBack();
+  }
+
+  const fail = (err: unknown, fallback: string) => (error = err instanceof Error ? err.message : fallback);
+
+  // ---------- Sending ----------
+
   async function send(e: SubmitEvent) {
     e.preventDefault();
-    if (!c || !draft.trim()) return;
+    if (!c) return;
     error = '';
     chats.error = '';
     stick = true;
+    if (editing) {
+      const m = editing;
+      try {
+        await chats.edit(m, draft);
+        cancelEdit();
+      } catch (err) {
+        fail(err, 'Edit failed.');
+      }
+      return;
+    }
+    if (!draft.trim()) return;
     const text = draft;
+    const reply = replyTo ?? undefined;
     draft = '';
+    replyTo = null;
     try {
-      await chats.send(c.pub, text);
+      await chats.send(c.pub, text, reply);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Send failed.';
+      fail(err, 'Send failed.');
     }
   }
 
@@ -92,7 +142,7 @@
     try {
       await chats.retry(m);
     } catch (err) {
-      error = err instanceof Error ? err.message : 'Send failed.';
+      fail(err, 'Send failed.');
     }
   }
 
@@ -102,12 +152,187 @@
       (e.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
     }
   }
+
+  // ---------- Message menu ----------
+
+  function startReply(m: Message) {
+    menuFor = null;
+    cancelEdit();
+    replyTo = chats.quoteOf(m);
+    box?.focus();
+  }
+
+  function startEdit(m: Message) {
+    menuFor = null;
+    replyTo = null;
+    editing = m;
+    draft = m.text;
+    box?.focus();
+  }
+
+  function cancelEdit() {
+    if (editing) draft = '';
+    editing = null;
+  }
+
+  async function copy(m: Message) {
+    menuFor = null;
+    try {
+      await navigator.clipboard.writeText(m.text);
+    } catch {
+      error = 'Copy failed.';
+    }
+  }
+
+  async function delForMe(m: Message) {
+    menuFor = null;
+    await chats.deleteForMe(m);
+  }
+
+  async function delForAll(m: Message) {
+    menuFor = null;
+    confirmAll = null;
+    try {
+      await chats.deleteForEveryone(m);
+    } catch (err) {
+      fail(err, 'Delete failed.');
+    }
+  }
+
+  async function jumpTo(id: string) {
+    const el = log?.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    if (!el) {
+      error = 'That message is no longer here.';
+      return;
+    }
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    flashId = id;
+    setTimeout(() => (flashId = null), 1200);
+  }
+
+  // ---------- Attachments ----------
+
+  async function takeFile(f: File) {
+    error = '';
+    preparing = true;
+    try {
+      let a: Attachment;
+      if (isImageFile(f)) {
+        const p = await prepareImage(f);
+        a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
+      } else if (normalizeAudioMime(f.type)) {
+        if (f.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
+        const p = await prepareAudio(f, f.name.slice(0, 120));
+        a = { kind: 'audio', data: p.data, mime: p.mime, dur: p.dur, fname: p.fname };
+      } else {
+        throw new Error('Only photos and audio files can be sent.');
+      }
+      cancelPending();
+      pending = { a, url: URL.createObjectURL(a.data) };
+      caption = editing ? '' : draft;
+      if (!editing) draft = '';
+    } catch (err) {
+      fail(err, "Can't use that file.");
+    } finally {
+      preparing = false;
+    }
+  }
+
+  function cancelPending() {
+    if (pending) URL.revokeObjectURL(pending.url);
+    pending = null;
+    caption = '';
+  }
+
+  async function sendPending() {
+    if (!pending || !c) return;
+    const { a } = pending;
+    const reply = replyTo ?? undefined;
+    const cap = caption;
+    cancelPending();
+    replyTo = null;
+    stick = true;
+    try {
+      await chats.sendMedia(c.pub, a, cap, reply);
+    } catch (err) {
+      fail(err, 'Send failed.');
+    }
+  }
+
+  function onPaste(e: ClipboardEvent) {
+    const f = [...(e.clipboardData?.files ?? [])][0];
+    if (f) {
+      e.preventDefault();
+      void takeFile(f);
+    }
+  }
+
+  function onDrop(e: DragEvent) {
+    e.preventDefault();
+    dragging = false;
+    const f = e.dataTransfer?.files?.[0];
+    if (f && c?.status !== 'blocked') void takeFile(f);
+  }
+
+  function onDragOver(e: DragEvent) {
+    if ([...(e.dataTransfer?.types ?? [])].includes('Files')) {
+      e.preventDefault();
+      dragging = true;
+    }
+  }
+
+  // ---------- Voice notes ----------
+
+  async function startRecording() {
+    error = '';
+    rec = new VoiceRecorder();
+    rec.onAutoStop = () => void stopRecording(true);
+    try {
+      await rec.start();
+    } catch (err) {
+      rec = null;
+      fail(err, 'Recording failed.');
+      return;
+    }
+    recording = true;
+    recSeconds = 0;
+    recTimer = setInterval(() => (recSeconds = rec?.seconds ?? 0), 250);
+  }
+
+  async function stopRecording(send: boolean) {
+    if (recTimer) clearInterval(recTimer);
+    recTimer = null;
+    recording = false;
+    const r = rec;
+    rec = null;
+    if (!r) return;
+    if (!send) {
+      r.cancel();
+      return;
+    }
+    const out = await r.stop();
+    if (!out || !c) {
+      error = 'Nothing was recorded.';
+      return;
+    }
+    if (out.dur < 1) return; // accidental tap
+    const reply = replyTo ?? undefined;
+    replyTo = null;
+    stick = true;
+    try {
+      await chats.sendMedia(c.pub, { kind: 'audio', data: out.data, mime: out.mime, dur: out.dur }, '', reply);
+    } catch (err) {
+      fail(err, 'Send failed.');
+    }
+  }
 </script>
 
-<svelte:window onkeydown={onEsc} />
+<svelte:window onkeydown={onKeyWindow} />
 
 {#if c}
-  <section class="chat">
+  <section class="chat" ondragover={onDragOver} ondragleave={() => (dragging = false)} ondrop={onDrop} aria-label="Chat">
+    {#if dragging}<div class="drop">Drop a photo or audio file to send</div>{/if}
+
     <header>
       <button type="button" class="ghost back" onclick={onBack} aria-label="Back to chats">←</button>
       <div class="title">
@@ -151,7 +376,7 @@
 
     {#if c.status === 'request'}
       <div class="banner">
-        <span><strong>{displayName(c)}</strong> isn't in your contacts. Accept to keep chatting, or block.</span>
+        <span><strong>{displayName(c)}</strong> isn't in your contacts. Accept to keep chatting, or block. Photos and audio load only after you accept or tap them.</span>
         <div class="row">
           <button type="button" onclick={() => chats.accept(c.pub)}>Accept</button>
           <button type="button" class="ghost danger" onclick={() => chats.block(c.pub)}>Block</button>
@@ -167,12 +392,24 @@
     <ol class="log" bind:this={log} onscroll={onScroll}>
       {#each chats.messages as m, i (m.id)}
         {#if newDay(i)}<li class="day"><span>{day(m.ts)}</span></li>{/if}
-        <li class:out={m.out}>
-          <div class="bubble">
-            <div class="text">{m.text}</div>
+        <li class:out={m.out} data-id={m.id}>
+          <div class="bubble" class:flash={flashId === m.id} class:deleted={m.deleted}>
+            {#if m.deleted}
+              <div class="text gone">🚫 {m.out ? 'You deleted this message' : 'This message was deleted'}</div>
+            {:else}
+              {#if m.reply}
+                <button type="button" class="quote" onclick={() => jumpTo(m.reply!.id)}>
+                  <span class="qname">{authorName(m.reply)}</span>
+                  <span class="qtext">{m.reply.snippet}</span>
+                </button>
+              {/if}
+              {#if m.media}<MediaView {chats} {m} onOpenImage={(u) => (viewer = u)} />{/if}
+              {#if m.text}<div class="text">{m.text}</div>{/if}
+            {/if}
             <div class="time">
+              {#if m.edited && !m.deleted}<span class="edited">edited</span>{/if}
               {time(m.ts)}
-              {#if m.out}
+              {#if m.out && !m.deleted}
                 {#if m.status === 'failed'}
                   <button type="button" class="link retry" onclick={() => retry(m)}>Not sent · retry</button>
                 {:else if m.status === 'sending'}
@@ -181,7 +418,35 @@
                   <span class="tick" class:read={m.status === 'read'} title={label(m.status)} aria-label={label(m.status)}>{TICKS[m.status] ?? ''}</span>
                 {/if}
               {/if}
+              <button
+                type="button"
+                class="more"
+                aria-label="Message options"
+                aria-expanded={menuFor === m.id}
+                onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}>⋯</button>
             </div>
+            {#if menuFor === m.id}
+              <div class="menu" role="menu">
+                {#if !m.deleted && c.status !== 'blocked'}
+                  <button type="button" role="menuitem" onclick={() => startReply(m)}>Reply</button>
+                {/if}
+                {#if !m.deleted && m.text}
+                  <button type="button" role="menuitem" onclick={() => copy(m)}>Copy text</button>
+                {/if}
+                {#if chats.canEdit(m) && c.status !== 'blocked'}
+                  <button type="button" role="menuitem" onclick={() => startEdit(m)}>Edit</button>
+                {/if}
+                <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}>Delete for me</button>
+                {#if chats.canDeleteForAll(m)}
+                  {#if confirmAll === m.id}
+                    <button type="button" role="menuitem" class="danger" onclick={() => delForAll(m)}>Yes, delete for everyone</button>
+                    <span class="muted small hint">Their app hides it. If they already saw it or saved a copy, that can't be undone.</span>
+                  {:else}
+                    <button type="button" role="menuitem" class="danger" onclick={() => (confirmAll = m.id)}>Delete for everyone</button>
+                  {/if}
+                {/if}
+              </div>
+            {/if}
           </div>
         </li>
       {:else}
@@ -194,19 +459,94 @@
       <p class="muted small" role="status">Offline. {chats.queued} waiting to send when you're back online.</p>
     {/if}
 
-    <form class="composer" onsubmit={send}>
-      <textarea
-        bind:this={box}
-        bind:value={draft}
-        rows="1"
-        placeholder={c.status === 'blocked' ? 'Unblock to send messages' : 'Message'}
-        onkeydown={onKey}
-        aria-label="Message"
-        disabled={c.status === 'blocked'}
-      ></textarea>
-      <button type="submit" disabled={c.status === 'blocked' || draft.trim() === ''}>Send</button>
-    </form>
+    {#if pending}
+      <div class="panel preview">
+        {#if pending.a.kind === 'image'}
+          <img src={pending.url} alt="Preview" />
+        {:else}
+          <audio controls src={pending.url}></audio>
+          <span class="muted small">{pending.a.fname ?? 'Voice message'}{pending.a.dur ? ` · ${fmtDur(pending.a.dur)}` : ''}</span>
+        {/if}
+        <input bind:value={caption} placeholder="Add a caption" maxlength="1000" aria-label="Caption" />
+        <div class="row">
+          <button type="button" onclick={sendPending}>Send</button>
+          <button type="button" class="ghost" onclick={cancelPending}>Cancel</button>
+        </div>
+      </div>
+    {/if}
+
+    {#if replyTo}
+      <div class="bar">
+        <div class="quote static">
+          <span class="qname">Replying to {authorName(replyTo)}</span>
+          <span class="qtext">{replyTo.snippet}</span>
+        </div>
+        <button type="button" class="ghost" aria-label="Cancel reply" onclick={() => (replyTo = null)}>✕</button>
+      </div>
+    {:else if editing}
+      <div class="bar">
+        <div class="quote static">
+          <span class="qname">Editing</span>
+          <span class="qtext">{preview(editing)}</span>
+        </div>
+        <button type="button" class="ghost" aria-label="Cancel edit" onclick={cancelEdit}>✕</button>
+      </div>
+    {/if}
+
+    {#if recording}
+      <div class="composer rec" role="status">
+        <span class="dot-rec" aria-hidden="true"></span>
+        <span class="rectime">Recording {fmtDur(recSeconds)}</span>
+        <button type="button" class="ghost" onclick={() => stopRecording(false)}>Cancel</button>
+        <button type="button" onclick={() => stopRecording(true)}>Send</button>
+      </div>
+    {:else}
+      <form class="composer" onsubmit={send}>
+        {#if !editing}
+          <input
+            bind:this={fileInput}
+            type="file"
+            accept="image/*,audio/*"
+            hidden
+            onchange={(e) => {
+              const f = e.currentTarget.files?.[0];
+              e.currentTarget.value = '';
+              if (f) void takeFile(f);
+            }}
+          />
+          <button
+            type="button"
+            class="ghost icon"
+            aria-label="Attach photo or audio"
+            disabled={c.status === 'blocked' || preparing}
+            onclick={() => fileInput?.click()}>{preparing ? '…' : '📎'}</button>
+        {/if}
+        <textarea
+          bind:this={box}
+          bind:value={draft}
+          rows="1"
+          placeholder={c.status === 'blocked' ? 'Unblock to send messages' : editing ? 'Edit message' : 'Message'}
+          onkeydown={onKey}
+          onpaste={onPaste}
+          aria-label="Message"
+          disabled={c.status === 'blocked'}
+        ></textarea>
+        {#if !editing && !draft.trim() && recordingSupported()}
+          <button type="button" class="icon" aria-label="Record voice message" disabled={c.status === 'blocked'} onclick={startRecording}>🎤</button>
+        {:else}
+          <button type="submit" disabled={c.status === 'blocked' || (!editing && draft.trim() === '')}>
+            {editing ? 'Save' : 'Send'}
+          </button>
+        {/if}
+      </form>
+    {/if}
   </section>
+{/if}
+
+{#if viewer}
+  <button type="button" class="viewer" onclick={() => (viewer = null)} aria-label="Close photo">
+    <img src={viewer} alt="" />
+  </button>
 {/if}
 
 <style>
@@ -216,6 +556,20 @@
     gap: 10px;
     flex: 1;
     min-height: 0;
+    position: relative;
+  }
+  .drop {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: grid;
+    place-items: center;
+    border: 2px dashed var(--accent);
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
+    color: var(--accent);
+    font-weight: 600;
+    pointer-events: none;
   }
   header {
     display: flex;
@@ -286,26 +640,69 @@
     justify-content: flex-end;
   }
   .bubble {
-    max-width: 78%;
+    position: relative;
+    max-width: 80%;
     background: var(--in);
     border-radius: var(--radius);
     padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: box-shadow 0.3s;
   }
   .out .bubble {
     background: var(--out);
+  }
+  .bubble.flash {
+    box-shadow: 0 0 0 2px var(--accent);
   }
   .text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+  .gone {
+    font-style: italic;
+    color: var(--muted);
+  }
+  .quote {
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    gap: 1px;
+    background: rgba(0, 0, 0, 0.22);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: var(--text);
+    font-weight: 400;
+    min-width: 0;
+    width: 100%;
+  }
+  .quote.static {
+    background: var(--panel-2);
+  }
+  .qname {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .qtext {
+    font-size: 0.85rem;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .time {
     font-size: 0.7rem;
     color: var(--muted);
-    text-align: right;
     display: flex;
     gap: 6px;
     justify-content: flex-end;
     align-items: center;
+  }
+  .edited {
+    font-style: italic;
   }
   .tick {
     letter-spacing: -0.2em;
@@ -317,6 +714,38 @@
     font-size: 0.7rem;
     color: var(--danger);
     padding: 0;
+  }
+  .more {
+    background: none;
+    color: var(--muted);
+    padding: 0 4px;
+    font-size: 0.9rem;
+    line-height: 1;
+  }
+  .menu {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 4px;
+    margin-top: 2px;
+  }
+  .menu button {
+    background: none;
+    color: var(--text);
+    text-align: left;
+    font-weight: 500;
+    padding: 6px 8px;
+  }
+  .menu button:hover {
+    background: var(--panel-2);
+  }
+  .hint {
+    padding: 2px 8px 4px;
+    max-width: 240px;
   }
   .empty {
     color: var(--muted);
@@ -334,13 +763,72 @@
     border-radius: 999px;
     padding: 2px 10px;
   }
+  .preview img {
+    max-width: 100%;
+    max-height: 40vh;
+    object-fit: contain;
+    border-radius: 8px;
+    align-self: center;
+  }
+  .preview audio {
+    width: 100%;
+  }
+  .bar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
   .composer {
     display: flex;
     gap: 8px;
     align-items: flex-end;
   }
+  .composer.rec {
+    align-items: center;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 6px 10px;
+  }
+  .rectime {
+    flex: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .dot-rec {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--danger);
+    animation: blink 1s infinite;
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0.2;
+    }
+  }
+  .icon {
+    padding: 8px 10px;
+    font-size: 1.1rem;
+    line-height: 1;
+  }
   textarea {
     resize: none;
     max-height: 160px;
+  }
+  .viewer {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: rgba(0, 0, 0, 0.92);
+    display: grid;
+    place-items: center;
+    padding: 12px;
+    border-radius: 0;
+    cursor: zoom-out;
+  }
+  .viewer img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
   }
 </style>

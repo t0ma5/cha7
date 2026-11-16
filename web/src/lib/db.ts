@@ -1,7 +1,9 @@
-// IndexedDB: key-value store (identity), contacts, messages.
+// IndexedDB: key-value store (identity), contacts, messages, seen ids, media.
+
+import type { BlobRef, Quote } from '@cha7/shared';
 
 const DB_NAME = 'cha7';
-const VERSION = 3;
+const VERSION = 4;
 
 export type ContactStatus = 'accepted' | 'blocked' | 'request';
 
@@ -24,11 +26,35 @@ export interface Contact {
  */
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed' | 'received' | 'seen';
 
+export interface MediaMeta extends BlobRef {
+  kind: 'image' | 'audio';
+  mime: string;
+  w?: number;
+  h?: number;
+  dur?: number;
+  thumb?: string;
+  fname?: string;
+  /** The decrypted file is in the local `media` store. */
+  have: boolean;
+  /** Mine: all chunks uploaded to the recipient. */
+  uploaded?: boolean;
+  /** Theirs: download failed with this reason. */
+  error?: string;
+}
+
 export interface Message {
   peer: string;
   id: string;
   out: boolean;
+  /** Text, or the caption of a photo/audio. */
   text: string;
+  kind?: 'text' | 'image' | 'audio';
+  media?: MediaMeta;
+  reply?: Quote;
+  /** Time of the last edit. */
+  edited?: number;
+  /** Deleted for everyone: no text, no media, a placeholder in the chat. */
+  deleted?: boolean;
   /** Local time: send time for mine, arrival time for theirs (orders the chat). */
   ts: number;
   /** Sender's clock for received messages (shown only as a hint). */
@@ -52,6 +78,8 @@ function db(): Promise<IDBDatabase> {
       // Every message id ever received, kept even when a chat is deleted, so a
       // replayed old envelope never shows up again.
       if (!d.objectStoreNames.contains('seen')) d.createObjectStore('seen', { keyPath: ['peer', 'id'] });
+      // Decrypted photos and audio, keyed by blob id. Not part of backups.
+      if (!d.objectStoreNames.contains('media')) d.createObjectStore('media', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -83,6 +111,13 @@ export const putContact = (c: Contact) => run('contacts', 'readwrite', (s) => s.
 export const deleteContact = (pub: string) => run('contacts', 'readwrite', (s) => s.delete(pub)).then(() => {});
 
 export const putMessage = (m: Message) => run('messages', 'readwrite', (s) => s.put($plain(m))).then(() => {});
+
+export const putMedia = (id: string, data: Blob) => run('media', 'readwrite', (s) => s.put({ id, data })).then(() => {});
+export const getMedia = (id: string) =>
+  run<{ id: string; data: Blob } | undefined>('media', 'readonly', (s) => s.get(id)).then((r) => r?.data);
+export const deleteMedia = (id: string) => run('media', 'readwrite', (s) => s.delete(id)).then(() => {});
+export const deleteMessage = (peer: string, id: string) =>
+  run('messages', 'readwrite', (s) => s.delete([peer, id])).then(() => {});
 export const getMessage = (peer: string, id: string) =>
   run<Message | undefined>('messages', 'readonly', (s) => s.get([peer, id]));
 

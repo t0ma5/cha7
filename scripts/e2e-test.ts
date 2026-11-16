@@ -60,5 +60,22 @@ try {
 }
 check('payload over 14 KB after escaping refused by seal', threw);
 
+// Payload validation for the new message types.
+{
+  const { decodePayload } = await import('../shared/src/index.ts');
+  const enc = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
+  const blob = { id: 'C'.repeat(22), key: 'D'.repeat(43), nb: 'E'.repeat(22), n: 1, size: 100 };
+  const media = { t: 'media', kind: 'image', name: 'A', blob, mime: 'image/webp', w: 10, h: 10 };
+  check('media payload accepted', decodePayload(enc(media))?.t === 'media');
+  check('HTML disguised as image refused', decodePayload(enc({ ...media, mime: 'text/html' })) === null);
+  check('SVG image refused', decodePayload(enc({ ...media, mime: 'image/svg+xml' })) === null);
+  check('audio with image mime refused', decodePayload(enc({ ...media, kind: 'audio' })) === null);
+  check('oversize blob refused', decodePayload(enc({ ...media, blob: { ...blob, size: 11 * 1024 * 1024 } })) === null);
+  const reply = { id: 'F'.repeat(22), author: a.pub, kind: 'text', snippet: 'hi' };
+  check('reply accepted', (decodePayload(enc({ t: 'text', text: 'x', name: 'A', reply })) as { reply?: unknown })?.reply !== undefined);
+  check('bad reply refused', decodePayload(enc({ t: 'text', text: 'x', name: 'A', reply: { ...reply, author: 'x' } })) === null);
+  check('edit + delete accepted', decodePayload(enc({ t: 'edit', id: reply.id, text: 'y' }))?.t === 'edit' && decodePayload(enc({ t: 'delete', id: reply.id }))?.t === 'delete');
+}
+
 console.log(failures === 0 ? '\nAll e2e checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);
