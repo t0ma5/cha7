@@ -1,0 +1,12 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // Pages project "cha7" -> https://cha7.pages.dev
+  // This file is the source of truth for the Pages bindings (the dashboard
+  // fields lock once it exists). Deploy the Worker "cha7-inbox" first.
+  "name": "cha7",
+  "pages_build_output_dir": "./dist",
+  "compatibility_date": "2026-11-01",
+  "durable_objects": {
+    "bindings": [{ "name": "INBOX", "class_name": "InboxDO", "script_name": "cha7-inbox" }]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // Holds the InboxDO class. Not reachable from the internet on its own:
+  // no workers.dev URL, no preview URLs, no routes. The Pages project "cha7"
+  // reaches it through a Durable Object binding (script_name "cha7-inbox").
+  // Renaming this Worker later orphans the stored Durable Object data.
+  "name": "cha7-inbox",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "vars": {
+    // Comma-separated. Local dev overrides this in worker/.dev.vars.
+    "ALLOWED_ORIGINS": "https://cha7.pages.dev"
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "INBOX", "class_name": "InboxDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InboxDO"] }]
+}

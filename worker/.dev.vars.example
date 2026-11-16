@@ -1,0 +1,3 @@
+# Copy to .dev.vars for local development (wrangler dev reads it).
+# 8788 = wrangler pages dev, 5173 = vite dev server (proxies /inbox to 8788).
+ALLOWED_ORIGINS="http://localhost:8788,http://127.0.0.1:8788,http://localhost:5173"
