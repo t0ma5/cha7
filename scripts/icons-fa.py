@@ -11,6 +11,7 @@ ICONS = {
     # name in app: (style, Font Awesome name)
     'back': ('solid', 'arrow-left'),
     'info': ('solid', 'info'),
+    'fingerprint': ('solid', 'fingerprint'),
     'attach': ('solid', 'paperclip'),
     'mic': ('solid', 'microphone'),
     'send': ('solid', 'paper-plane'),

@@ -340,7 +340,7 @@
         <div class="sub"><Icon name="lock" /> encrypted</div>
         {#if c.alias && c.name && c.alias !== c.name}<div class="sub">calls themselves “{c.name}”</div>{/if}
       </div>
-      <button type="button" class="icon-btn" aria-label="Chat info" aria-pressed={info} onclick={() => (info = !info)}><Icon name="info" /></button>
+      <button type="button" class="icon-btn" aria-label="Chat info and safety number" aria-pressed={info} onclick={() => (info = !info)}><Icon name="fingerprint" /></button>
     </header>
 
     {#if info}
