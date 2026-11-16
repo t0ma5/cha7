@@ -1,4 +1,5 @@
-// Passphrase-encrypted identity backup.
+// Passphrase-encrypted backup: identity, contacts (with block list) and,
+// optionally, chat history.
 // scrypt (N=2^17, r=8, p=1) -> 32-byte key -> XChaCha20-Poly1305.
 // The header (format, version, KDF params, salt) is authenticated as
 // associated data, so it cannot be altered to weaken the KDF.
@@ -7,12 +8,15 @@ import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { canonical, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
+import type { Contact, Message } from './db.ts';
 
 const FORMAT = 'cha7-backup';
 const VERSION = 1;
 const KDF = { name: 'scrypt', N: 2 ** 17, r: 8, p: 1 } as const;
 /** Refuse files asking for absurd work factors (a crafted file could freeze the tab). */
 const MAX_N = 2 ** 20;
+/** scrypt memory is about 128 * N * r bytes: cap at 256 MiB. */
+const MAX_NR = 2 ** 21;
 
 interface BackupFile {
   format: typeof FORMAT;
@@ -28,6 +32,15 @@ interface Payload {
   cert: string;
   admin: boolean;
   created: number;
+  /** Since Phase 5. Without them a restore would forget who is blocked. */
+  contacts?: Contact[];
+  messages?: Message[];
+}
+
+export interface Restored {
+  identity: StoredIdentity;
+  contacts: Contact[];
+  messages: Message[];
 }
 
 const COMMON = new Set([
@@ -57,7 +70,11 @@ function deriveKey(passphrase: string, salt: Uint8Array, N: number, r: number, p
   return scryptAsync(utf8(passphrase.normalize('NFKC')), salt, { N, r, p, dkLen: 32, maxmem: 2 ** 31 });
 }
 
-export async function createBackup(id: StoredIdentity, passphrase: string): Promise<Blob> {
+export async function createBackup(
+  id: StoredIdentity,
+  passphrase: string,
+  extra: { contacts: Contact[]; messages?: Message[] },
+): Promise<Blob> {
   const salt = randomBytes(16);
   const nonce = randomBytes(24);
   const head = { v: VERSION, kdf: { ...KDF, salt: toB64url(salt) } };
@@ -68,6 +85,8 @@ export async function createBackup(id: StoredIdentity, passphrase: string): Prom
     cert: id.cert,
     admin: id.admin,
     created: id.created,
+    contacts: extra.contacts,
+    messages: extra.messages,
   };
   const ct = xchacha20poly1305(key, nonce, headerBytes(head)).encrypt(utf8(JSON.stringify(payload)));
   const file: BackupFile = { format: FORMAT, ...head, nonce: toB64url(nonce), ct: toB64url(ct) };
@@ -81,7 +100,7 @@ export function backupFileName(name: string): string {
 }
 
 /** Decrypts a backup file. Throws with a user-facing message. */
-export async function restoreBackup(fileText: string, passphrase: string): Promise<StoredIdentity> {
+export async function restoreBackup(fileText: string, passphrase: string): Promise<Restored> {
   let f: BackupFile;
   try {
     f = JSON.parse(fileText) as BackupFile;
@@ -92,7 +111,8 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
   if (f?.format !== FORMAT || f.v !== VERSION || k?.name !== 'scrypt') throw new Error('That is not a cha7 backup file.');
   if (
     !Number.isInteger(k.N) || k.N < 2 ** 14 || k.N > MAX_N || (k.N & (k.N - 1)) !== 0 ||
-    !Number.isInteger(k.r) || k.r < 1 || k.r > 16 || !Number.isInteger(k.p) || k.p < 1 || k.p > 4
+    !Number.isInteger(k.r) || k.r < 1 || k.r > 16 || !Number.isInteger(k.p) || k.p < 1 || k.p > 4 ||
+    k.N * k.r > MAX_NR
   ) {
     throw new Error('Backup file has unsupported settings.');
   }
@@ -112,12 +132,34 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
   const seed = fromB64url(p.seed);
   if (!seed || seed.length !== 32 || typeof p.cert !== 'string') throw new Error('Backup file is damaged.');
   return {
-    v: 1,
-    seed,
-    name: String(p.name ?? ''),
-    cert: p.cert,
-    admin: p.admin === true,
-    created: Number(p.created) || Date.now(),
-    backedUpAt: Date.now(),
+    identity: {
+      v: 1,
+      seed,
+      name: String(p.name ?? ''),
+      cert: p.cert,
+      admin: p.admin === true,
+      created: Number(p.created) || Date.now(),
+      backedUpAt: Date.now(),
+    },
+    contacts: Array.isArray(p.contacts) ? p.contacts.filter(validContact) : [],
+    messages: Array.isArray(p.messages) ? p.messages.filter(validMessage) : [],
   };
+}
+
+const KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+const ID_RE = /^[A-Za-z0-9_-]{22}$/;
+
+function validContact(c: Contact): boolean {
+  return (
+    typeof c === 'object' && c !== null && KEY_RE.test(c.pub) &&
+    ['accepted', 'blocked', 'request'].includes(c.status) &&
+    typeof c.name === 'string' && typeof c.alias === 'string'
+  );
+}
+
+function validMessage(m: Message): boolean {
+  return (
+    typeof m === 'object' && m !== null && KEY_RE.test(m.peer) && ID_RE.test(m.id) &&
+    typeof m.text === 'string' && typeof m.ts === 'number' && typeof m.out === 'boolean'
+  );
 }

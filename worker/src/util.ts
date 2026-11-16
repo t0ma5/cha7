@@ -1,6 +1,7 @@
 import { certBytes, fromB64url, toB64url, utf8 } from '@cha7/shared';
 
 export const text = (status: number, body = '') => new Response(body, { status });
+export const noContent = () => new Response(null, { status: 204 });
 export const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 

@@ -13,6 +13,7 @@ import {
   authSigningBytes,
   joinSigningBytes,
   MAX_STRANGER_MESSAGES,
+  RATE_PER_MINUTE,
   decodePayload,
   encodePayload,
   fromB64url,
@@ -278,6 +279,77 @@ async function main() {
   const closed = await new Promise<number>((r) => b6.ws.once('close', (c) => r(c)));
   check('malformed contact frame closes socket', closed === 1008, String(closed));
 
+  // ---------- Phase 5: limits, members, removal, self delete ----------
+  const signedReq = (u: User, action: 'members' | 'remove' | 'delete', fields: string[]) => {
+    const ts = Date.now();
+    const nonce = toB64url(randomBytes(16));
+    return { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes(action, fields, ts, nonce)) };
+  };
+  const c = user();
+  const invC = await makeInvite(admin);
+  const jc = await api('join', joinBody(c, 'invite', invC.token));
+  c.cert = jc.json?.cert ?? '';
+  check('C joins', jc.status === 200);
+
+  let got429 = false;
+  for (let i = 0; i < RATE_PER_MINUTE + 1 && !got429; i++) {
+    got429 = (await post(admin.pub, JSON.stringify(envelope(c, admin.pub, `burst ${i}`)), c.cert)) === 429;
+  }
+  check(`rate limit: >${RATE_PER_MINUTE}/min from one sender -> 429`, got429);
+
+  const membersReq = signedReq(admin, 'members', []);
+  const ml = await api('members', membersReq);
+  const pubs: string[] = (ml.json?.members ?? []).map((m: { pub: string }) => m.pub);
+  check('admin lists members', ml.status === 200 && pubs.includes(a.pub) && pubs.includes(c.pub));
+  check('replayed signed request refused', (await api('members', membersReq)).status === 401);
+  check('non-admin cannot list members', (await api('members', signedReq(a, 'members', []))).status === 403);
+  check('admin cannot delete own account', (await api('delete', signedReq(admin, 'delete', [admin.pub]))).status === 409);
+
+  const cConn = await open(wsUrl(c));
+  const cClosed = new Promise<number>((r) => cConn.ws.once('close', (code) => r(code)));
+  const rm = await api('remove', { ...signedReq(admin, 'remove', [c.pub]), target: c.pub });
+  check('admin removes C -> 204', rm.status === 204, String(rm.status));
+  check("removed member's open socket closed with 4001", (await cClosed) === 4001);
+  check('removed member cannot open inbox', (await status(open(wsUrl(c)))) === '401');
+  const fresh = user();
+  const invF = await makeInvite(admin);
+  fresh.cert = (await api('join', joinBody(fresh, 'invite', invF.token))).json?.cert ?? '';
+  check('removed member cannot send (certificate revoked)', (await post(fresh.pub, JSON.stringify(envelope(c, fresh.pub, 'x')), c.cert)) === 403);
+  const invC2 = await makeInvite(admin);
+  check('removed key cannot rejoin', (await api('join', joinBody(c, 'invite', invC2.token))).status === 403);
+  check('remove non-member -> 404', (await api('remove', { ...signedReq(admin, 'remove', [c.pub]), target: c.pub })).status === 404);
+
+  const del = await api('delete', signedReq(fresh, 'delete', [fresh.pub]));
+  check('member deletes own account -> 204', del.status === 204);
+  check('deleted account cannot open inbox', (await status(open(wsUrl(fresh)))) === '401');
+  check('signed delete for someone else refused', (await api('delete', { ...signedReq(a, 'delete', [b.pub]), by: b.pub })).status === 401);
+
+  // ---------- Review fixes ----------
+  {
+    const hash = toB64url(randomBytes(32));
+    const ts = Date.now();
+    const bad = { hash, ts, nonce: toB64url(randomBytes(16)), sig: toB64url(randomBytes(64)) };
+    const r1 = (await api('invite', { ...bad, admin: admin.pub })).status;
+    const r2 = (await api('invite', { ...bad, admin: a.pub })).status;
+    check('bad invite signature: same answer for admin and non-admin', r1 === 401 && r2 === 401, `${r1}/${r2}`);
+  }
+  {
+    // Deleting a request must not hand the stranger fresh messages.
+    const x = user();
+    const invX = await makeInvite(admin);
+    x.cert = (await api('join', joinBody(x, 'invite', invX.token))).json?.cert ?? '';
+    const bx = await open(wsUrl(b));
+    bx.ws.send(JSON.stringify({ t: 'contacts', accepted: [a.pub], blocked: [] }));
+    await new Promise((r) => setTimeout(r, 300));
+    for (let i = 0; i < MAX_STRANGER_MESSAGES; i++) await post(b.pub, JSON.stringify(envelope(x, b.pub, `x${i}`)), x.cert);
+    await bx.waitFor(MAX_STRANGER_MESSAGES, 2000);
+    bx.received.length = 0;
+    bx.ws.send(JSON.stringify({ t: 'contact', pub: x.pub, state: null }));
+    await new Promise((r) => setTimeout(r, 300));
+    await post(b.pub, JSON.stringify(envelope(x, b.pub, 'after delete')), x.cert);
+    check('deleted request: stranger still capped', !(await bx.waitFor(1, 1000)));
+    await close(bx);
+  }
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);
 }

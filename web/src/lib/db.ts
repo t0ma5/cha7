@@ -1,7 +1,7 @@
 // IndexedDB: key-value store (identity), contacts, messages.
 
 const DB_NAME = 'cha7';
-const VERSION = 2;
+const VERSION = 3;
 
 export type ContactStatus = 'accepted' | 'blocked' | 'request';
 
@@ -29,7 +29,10 @@ export interface Message {
   id: string;
   out: boolean;
   text: string;
+  /** Local time: send time for mine, arrival time for theirs (orders the chat). */
   ts: number;
+  /** Sender's clock for received messages (shown only as a hint). */
+  sts?: number;
   status: MessageStatus;
 }
 
@@ -46,6 +49,9 @@ function db(): Promise<IDBDatabase> {
         const m = d.createObjectStore('messages', { keyPath: ['peer', 'id'] });
         m.createIndex('byPeerTs', ['peer', 'ts']);
       }
+      // Every message id ever received, kept even when a chat is deleted, so a
+      // replayed old envelope never shows up again.
+      if (!d.objectStoreNames.contains('seen')) d.createObjectStore('seen', { keyPath: ['peer', 'id'] });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -87,6 +93,32 @@ export async function listMessages(peer: string, limit = 500): Promise<Message[]
   return all.length > limit ? all.slice(all.length - limit) : all;
 }
 
+export const listAllMessages = () => run<Message[]>('messages', 'readonly', (s) => s.getAll());
+
+export async function seenBefore(peer: string, id: string): Promise<boolean> {
+  return (await run<unknown>('seen', 'readonly', (s) => s.get([peer, id]))) !== undefined;
+}
+export const markSeen = (peer: string, id: string) =>
+  run('seen', 'readwrite', (s) => s.put({ peer, id, at: Date.now() })).then(() => {});
+
+/** Drops seen-ids older than `maxAgeMs` (the server refuses envelopes that old anyway). */
+export async function pruneSeen(maxAgeMs: number): Promise<void> {
+  const d = await db();
+  const cutoff = Date.now() - maxAgeMs;
+  await new Promise<void>((resolve, reject) => {
+    const tx = d.transaction('seen', 'readwrite');
+    const req = tx.objectStore('seen').openCursor();
+    req.onsuccess = () => {
+      const cur = req.result;
+      if (!cur) return;
+      if ((cur.value as { at: number }).at < cutoff) cur.delete();
+      cur.continue();
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export async function deleteMessages(peer: string): Promise<void> {
   const d = await db();
   await new Promise<void>((resolve, reject) => {
@@ -101,4 +133,17 @@ export async function deleteMessages(peer: string): Promise<void> {
 /** Strips Svelte state proxies before structured cloning. */
 function $plain<T>(x: T): T {
   return JSON.parse(JSON.stringify(x)) as T;
+}
+
+/** Deletes everything this app stored in this browser (account, chats, cache). */
+export async function wipeLocal(): Promise<void> {
+  if (dbp) (await dbp).close();
+  dbp = null;
+  await new Promise<void>((resolve, reject) => {
+    const req = indexedDB.deleteDatabase(DB_NAME);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+    req.onblocked = () => resolve(); // other tabs: deleted once they close
+  });
+  for (const key of (await caches?.keys?.()) ?? []) await caches.delete(key);
 }

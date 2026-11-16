@@ -2,7 +2,7 @@
 // IndexedDB is the source of truth; this mirrors it for the UI and keeps the
 // server's accept/block list in sync.
 
-import { MAX_RECEIPT_IDS, cleanName, randomBytes, toB64url, type ClientFrame } from '@cha7/shared';
+import { MAX_FUTURE_MS, MAX_RECEIPT_IDS, RETENTION_MS, cleanName, randomBytes, toB64url, type ClientFrame } from '@cha7/shared';
 import {
   deleteContact,
   deleteMessages,
@@ -12,7 +12,10 @@ import {
   kvSet,
   listContacts,
   listMessages,
+  markSeen,
+  pruneSeen,
   putContact,
+  seenBefore,
   putMessage,
   type Contact,
   type Message,
@@ -74,6 +77,7 @@ export class Chats {
   async start(): Promise<void> {
     this.contacts = await listContacts();
     this.queued = (await this.outbox()).length;
+    void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
     this.inbox.start();
   }
   stop(): void {
@@ -84,8 +88,12 @@ export class Chats {
     void this.flushOutbox();
   }
 
-  private async contactsFrame(): Promise<ClientFrame> {
+  private async contactsFrame(): Promise<ClientFrame | null> {
     const all = await listContacts();
+    const listed = all.filter((c) => c.status !== 'request');
+    // A device that never had contacts (e.g. right after a restore without
+    // them) must not wipe the server's accept/block list.
+    if (listed.length === 0 && !(await kvGet<boolean>('contactsEverSet'))) return null;
     return {
       t: 'contacts',
       accepted: all.filter((c) => c.status === 'accepted').map((c) => c.pub),
@@ -95,6 +103,7 @@ export class Chats {
 
   private async save(c: Contact): Promise<void> {
     await putContact(c);
+    if (c.status !== 'request') void kvSet('contactsEverSet', true);
     const i = this.contacts.findIndex((x) => x.pub === c.pub);
     if (i >= 0) this.contacts[i] = c;
     else this.contacts.push(c);
@@ -109,26 +118,37 @@ export class Chats {
   private async receive(m: Incoming): Promise<void> {
     const p = m.payload;
     if (p.t === 'receipt') return this.applyReceipt(m.from, p.kind, p.ids);
-    if (await getMessage(m.from, m.id)) return; // duplicate delivery
+    const now = Date.now();
+    // Replays: the server refuses old envelopes, but don't trust it.
+    if (m.ts < now - RETENTION_MS - 24 * 3600_000 || m.ts > now + MAX_FUTURE_MS) return;
+    if (await seenBefore(m.from, m.id)) return; // duplicate or replayed delivery
+    await markSeen(m.from, m.id);
     let c = await getContact(m.from);
     if (c?.status === 'blocked') return;
     c ??= this.blank(m.from, p.name, 'request');
-    if (p.name) c.name = p.name;
+    // Accepted contacts keep the name you know them by: they can't rename
+    // themselves into someone else.
+    if (p.name && c.status === 'request') c.name = p.name;
     const viewing = this.active === m.from && !document.hidden;
     const accepted = c.status === 'accepted';
     // No receipts to people you haven't accepted: they don't learn you're active.
+    // Ordered by arrival time: a sender can't backdate a message into the past.
     const msg: Message = {
-      peer: m.from, id: m.id, out: false, text: p.text, ts: m.ts,
+      peer: m.from, id: m.id, out: false, text: p.text, ts: now, sts: m.ts,
       status: viewing && accepted ? 'seen' : 'received',
     };
     await putMessage(msg);
-    c.lastTs = Math.max(c.lastTs, m.ts);
+    c.lastTs = Math.max(c.lastTs, now);
     c.lastText = p.text.slice(0, 120);
     if (!viewing) c.unread++;
     await this.save({ ...c });
     if (this.active === m.from) this.messages.push(msg);
     if (accepted) this.queueReceipt(m.from, viewing ? 'read' : 'delivered', m.id);
-    if (document.hidden) this.onNotify?.(displayName(c), p.text, m.from);
+    if (document.hidden) {
+      // Strangers don't get to choose what pops up on your screen.
+      if (accepted) this.onNotify?.(displayName(c), p.text, m.from);
+      else this.onNotify?.('cha7', '', m.from);
+    }
   }
 
   private async applyReceipt(peer: string, kind: 'delivered' | 'read', ids: string[]): Promise<void> {
@@ -305,8 +325,11 @@ export class Chats {
     try {
       do {
         this.flushAgain = false;
+        // Peers whose inbox said "slow down": skip them, keep sending to others.
+        const busy = new Set<string>();
         for (const key of await this.outbox()) {
           const [peer, id] = key.split(' ');
+          if (busy.has(peer)) continue;
           const msg = await getMessage(peer, id);
           if (!msg || msg.status !== 'sending') {
             await this.dropFromOutbox(key);
@@ -315,7 +338,13 @@ export class Chats {
           try {
             await this.inbox.send(peer, id, msg.ts, { t: 'text', text: msg.text, name: this.me.name });
           } catch (err) {
-            if (err instanceof SendError && err.retryable) return; // try again when back online
+            if (err instanceof SendError && err.retryable) {
+              if (err.status === 429) {
+                busy.add(peer);
+                continue;
+              }
+              return; // no network: try again when back online
+            }
             await this.setStatus(msg, 'failed');
             await this.dropFromOutbox(key);
             this.error = err instanceof Error ? err.message : 'Send failed.';

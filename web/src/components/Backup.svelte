@@ -1,12 +1,14 @@
 <script lang="ts">
   import { backupFileName, createBackup, passphraseProblem } from '../lib/backup.ts';
   import { saveIdentity, type Identity } from '../lib/identity.ts';
+  import { listAllMessages, listContacts } from '../lib/db.ts';
 
   let { me, onDone, onCancel }: { me: Identity; onDone: (id: Identity) => void; onCancel?: () => void } = $props();
 
   let p1 = $state('');
   let p2 = $state('');
   let busy = $state(false);
+  let withHistory = $state(false);
   let error = $state('');
 
   const problem = $derived(p1 ? passphraseProblem(p1, me.name) : null);
@@ -18,7 +20,11 @@
     busy = true;
     error = '';
     try {
-      const blob = await createBackup(me, p1);
+      const contacts = await listContacts();
+      const blob = await createBackup(me, p1, {
+        contacts,
+        messages: withHistory ? await listAllMessages() : undefined,
+      });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -49,6 +55,10 @@
   <label for="p2">Repeat passphrase</label>
   <input id="p2" type="password" bind:value={p2} autocomplete="new-password" required />
   {#if mismatch}<p class="error small">Passphrases don't match.</p>{/if}
+  <label class="check">
+    <input type="checkbox" bind:checked={withHistory} />
+    Include chat history (bigger file; contacts and blocks are always included)
+  </label>
   <p class="muted small">
     Store the file somewhere other than this device (cloud drive, USB stick, email to yourself) and the
     passphrase in a password manager. Forgetting the passphrase makes the file useless.
@@ -59,3 +69,15 @@
   {#if onCancel}<button type="button" class="link" onclick={onCancel}>Later</button>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </form>
+
+<style>
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    color: var(--text);
+  }
+  .check input {
+    width: auto;
+  }
+</style>

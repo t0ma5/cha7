@@ -21,13 +21,14 @@ import {
 import { verify, type Identity } from './identity.ts';
 import { open, seal } from './e2e.ts';
 
-export type Status = 'connecting' | 'online' | 'offline';
+export type Status = 'connecting' | 'online' | 'offline' | 'removed';
 
 /** `retryable`: no network or server trouble, try again later. Otherwise give up. */
 export class SendError extends Error {
   constructor(
     message: string,
     readonly retryable: boolean,
+    readonly status = 0,
   ) {
     super(message);
   }
@@ -44,8 +45,8 @@ export interface InboxOptions {
   onStatus(s: Status): void;
   /** Must resolve once the message is safely stored. */
   onMessage(m: Incoming): Promise<void>;
-  /** Called on every (re)connect; returns the frame that syncs the contact list. */
-  contactsFrame(): Promise<ClientFrame>;
+  /** Called on every (re)connect; the frame that syncs the contact list, or null to skip. */
+  contactsFrame(): Promise<ClientFrame | null>;
 }
 
 const PING_MS = 30_000;
@@ -107,16 +108,22 @@ export class Inbox {
       this.ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('ping'), PING_MS);
       this.opts
         .contactsFrame()
-        .then((f) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(f)))
+        .then((f) => f && ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(f)))
         .catch(() => {});
     };
     ws.onmessage = (ev) => {
       this.queue = this.queue.then(() => this.onFrame(ws, ev.data)).catch(() => {});
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ping) clearInterval(this.ping);
       this.ping = null;
       if (this.ws === ws) this.ws = null;
+      if (ev.code === 4001) {
+        // The server ended this account; reconnecting would only fail.
+        this.closed = true;
+        this.opts.onStatus('removed');
+        return;
+      }
       this.opts.onStatus('offline');
       if (!this.closed) this.scheduleReconnect();
     };
@@ -190,6 +197,6 @@ export class Inbox {
     if (res.status === 403)
       throw new SendError('Your membership was not accepted. Restore your backup or ask for a new invite.', false);
     // 5xx and rate limits: try again later. Other 4xx: this message will never go.
-    throw new SendError(`Send failed (${res.status}).`, res.status >= 500 || res.status === 429);
+    throw new SendError(`Send failed (${res.status}).`, res.status >= 500 || res.status === 429, res.status);
   }
 }

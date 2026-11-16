@@ -13,8 +13,11 @@ import {
   AUTH_SKEW_MS,
   MAX_BODY_BYTES,
   MAX_FUTURE_MS,
+  MAX_STORED_PER_SENDER,
+  MAX_STORED_TOTAL,
   MAX_STRANGERS,
   MAX_STRANGER_MESSAGES,
+  RATE_PER_MINUTE,
   MEMBER_HEADER,
   NONCE16_RE,
   PUBKEY_RE,
@@ -32,13 +35,27 @@ import { readBodyCapped, text, verifyCert, verifyEd25519 } from './util.ts';
 
 const MAX_WS_FRAME_CHARS = 64 * 1024;
 const MAX_DELIVERY_BATCH = 200;
+/** Keep each delivery frame well under the WebSocket message limit. */
+const MAX_DELIVERY_BYTES = 512 * 1024;
+/** How long an inbox trusts the registry's "is a member" answer. */
+const MEMBER_CACHE_MS = 2 * 60 * 1000;
 
 export class InboxDO extends DurableObject<Env> {
   private sql: SqlStorage;
+  /** Tables exist only after activation, so random ids leave no stored DO behind. */
+  private hasSchema: boolean;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.hasSchema =
+      this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
+    // Keepalive pings are answered without waking the DO.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  private ensureSchema(): void {
+    this.hasSchema = true;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS msgs (
@@ -56,11 +73,54 @@ export class InboxDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS contacts (pub TEXT PRIMARY KEY, state TEXT NOT NULL);
       -- Messages accepted from each stranger so far (reset on accept/remove).
       CREATE TABLE IF NOT EXISTS strangers (sender TEXT PRIMARY KEY, n INTEGER NOT NULL);
+      -- Registry answers about senders' membership, cached briefly.
+      CREATE TABLE IF NOT EXISTS member_cache (pub TEXT PRIMARY KEY, ok INTEGER NOT NULL, exp INTEGER NOT NULL);
+      -- Messages per sender in the current minute.
+      CREATE TABLE IF NOT EXISTS rate (sender TEXT PRIMARY KEY, win INTEGER NOT NULL, n INTEGER NOT NULL);
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
     `);
-    // Keepalive pings are answered without waking the DO.
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  /** RPC from the registry when a member is removed or deletes themselves. */
+  async wipe(): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(4001, 'account removed');
+      } catch {
+        // already closing
+      }
+    }
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll(); // drops the tables too: the inbox is inert again
+    this.hasSchema = false;
+  }
+
+  /** Is `pub` a current member? Asks the registry, caches the answer briefly. */
+  private async memberOk(pub: string): Promise<boolean> {
+    const now = Date.now();
+    const hit = this.sql
+      .exec<{ ok: number }>('SELECT ok FROM member_cache WHERE pub = ? AND exp > ?', pub, now)
+      .toArray()[0];
+    if (hit) return hit.ok === 1;
+    const reg = this.env.REGISTRY.get(this.env.REGISTRY.idFromName('registry'));
+    const ok = await reg.memberStatus(pub);
+    this.sql.exec('DELETE FROM member_cache WHERE exp < ?', now);
+    this.sql.exec('INSERT OR REPLACE INTO member_cache (pub, ok, exp) VALUES (?, ?, ?)', pub, ok ? 1 : 0, now + MEMBER_CACHE_MS);
+    return ok;
+  }
+
+  /** Counts one message from `from`; false if over the per-minute limit. */
+  private rateOk(from: string): boolean {
+    const win = Math.floor(Date.now() / 60_000);
+    const row = this.sql.exec<{ win: number; n: number }>('SELECT win, n FROM rate WHERE sender = ?', from).toArray()[0];
+    if (row && row.win === win) {
+      if (row.n >= RATE_PER_MINUTE) return false;
+      this.sql.exec('UPDATE rate SET n = n + 1 WHERE sender = ?', from);
+    } else {
+      this.sql.exec('INSERT OR REPLACE INTO rate (sender, win, n) VALUES (?, ?, 1)', from, win);
+    }
+    return true;
   }
 
   /** RPC from the registry when an invite (or the bootstrap) is redeemed. */
@@ -68,11 +128,13 @@ export class InboxDO extends DurableObject<Env> {
     if (!PUBKEY_RE.test(pub)) throw new Error('bad pub');
     const current = this.owner();
     if (current && current !== pub) throw new Error('inbox owned by another key');
+    this.ensureSchema();
     this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('owner', ?)", pub);
   }
 
   /** The member this inbox belongs to, or null if never activated. */
   private owner(): string | null {
+    if (!this.hasSchema) return null;
     return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'owner'").toArray()[0]?.v ?? null;
   }
 
@@ -124,12 +186,22 @@ export class InboxDO extends DurableObject<Env> {
     const rows = this.sql
       .exec<{ env: string }>('SELECT env FROM msgs ORDER BY received LIMIT ?', MAX_DELIVERY_BATCH)
       .toArray();
-    if (rows.length === 0) return;
-    const frame: ServerFrame = { t: 'msgs', envs: rows.map((r) => JSON.parse(r.env) as Envelope) };
-    ws.send(JSON.stringify(frame));
+    const envs: Envelope[] = [];
+    let bytes = 0;
+    for (const r of rows) {
+      if (envs.length && bytes + r.env.length > MAX_DELIVERY_BYTES) break;
+      envs.push(JSON.parse(r.env) as Envelope);
+      bytes += r.env.length;
+    }
+    if (envs.length === 0) return;
+    ws.send(JSON.stringify({ t: 'msgs', envs } satisfies ServerFrame));
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (!this.hasSchema) {
+      ws.close(4001, 'account removed');
+      return;
+    }
     if (typeof message !== 'string' || message.length > MAX_WS_FRAME_CHARS) {
       ws.close(1009, 'bad frame');
       return;
@@ -144,8 +216,9 @@ export class InboxDO extends DurableObject<Env> {
       for (const k of frame.keys) {
         deleted += this.sql.exec('DELETE FROM msgs WHERE sender = ? AND id = ?', k.from, k.id).rowsWritten;
       }
-      // A full batch was just cleared: more may be waiting beyond it.
-      if (deleted >= MAX_DELIVERY_BATCH) this.deliverPending(ws);
+      // A batch was cleared: send the next one if more is waiting. (Unacked
+      // live messages may be resent; the client drops duplicates.)
+      if (deleted > 0 && this.sql.exec('SELECT 1 FROM msgs LIMIT 1').toArray().length) this.deliverPending(ws);
       return;
     }
     if (frame.t === 'contacts') {
@@ -165,9 +238,10 @@ export class InboxDO extends DurableObject<Env> {
     } else {
       this.sql.exec('INSERT OR REPLACE INTO contacts (pub, state) VALUES (?, ?)', pub, state);
     }
-    // Accepting or removing gives a clean slate; blocking also discards
-    // anything from them still waiting here.
-    this.sql.exec('DELETE FROM strangers WHERE sender = ?', pub);
+    // Accepting gives a clean slate. Removing (null) keeps the stranger count,
+    // so deleting a request doesn't hand the sender 10 fresh messages.
+    // Blocking also discards anything from them still waiting here.
+    if (state !== null) this.sql.exec('DELETE FROM strangers WHERE sender = ?', pub);
     if (state === 'blocked') this.sql.exec('DELETE FROM msgs WHERE sender = ?', pub);
   }
 
@@ -213,16 +287,28 @@ export class InboxDO extends DurableObject<Env> {
     if (env.ts > now + MAX_FUTURE_MS || env.ts < now - RETENTION_MS) return text(400);
     if (!(await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))) return text(400);
     if (!(await verifyCert(this.env, env.from, req.headers.get(MEMBER_HEADER)))) return text(403);
-
-    // From here on the answer is always 202, whether the envelope is new,
-    // a duplicate, for an inbox that does not exist, blocked or over the
-    // stranger limit: the sender learns nothing.
+    // Inactive inbox: answer like any other send, write nothing.
     if (this.owner() !== inbox) return text(202);
-    const seen = this.sql.exec(
-      'INSERT OR IGNORE INTO seen (sender, id, exp) VALUES (?, ?, ?)',
-      env.from, env.id, now + RETENTION_MS,
-    );
-    if (seen.rowsWritten > 0 && this.admit(env.from)) {
+    if (!(await this.memberOk(env.from))) return text(403); // removed or deleted
+    if (!this.rateOk(env.from)) return text(429);
+
+    // From here on the answer is 202 whether the envelope is new, a
+    // duplicate, blocked or over the stranger limit: the sender learns nothing.
+    // Full inbox: refuse before marking the id as seen, so the sender can retry later.
+    const stored = this.sql
+      .exec<{ mine: number; total: number }>(
+        'SELECT SUM(sender = ?) AS mine, COUNT(*) AS total FROM msgs',
+        env.from,
+      )
+      .one();
+    if ((stored.mine ?? 0) >= MAX_STORED_PER_SENDER || stored.total >= MAX_STORED_TOTAL) return text(429);
+    const dup = this.sql.exec('SELECT 1 FROM seen WHERE sender = ? AND id = ?', env.from, env.id).toArray().length > 0;
+    // Only admitted messages are remembered, so dropped ones cost the inbox nothing.
+    if (!dup && this.admit(env.from)) {
+      this.sql.exec(
+        'INSERT INTO seen (sender, id, exp) VALUES (?, ?, ?)',
+        env.from, env.id, Math.max(now, env.ts) + RETENTION_MS,
+      );
       const raw = JSON.stringify(env);
       this.sql.exec('INSERT INTO msgs (sender, id, received, env) VALUES (?, ?, ?, ?)', env.from, env.id, now, raw);
       if ((await this.ctx.storage.getAlarm()) === null) {
@@ -243,10 +329,13 @@ export class InboxDO extends DurableObject<Env> {
   // ---------- Retention ----------
 
   async alarm(): Promise<void> {
+    if (!this.hasSchema) return;
     const now = Date.now();
     this.sql.exec('DELETE FROM msgs WHERE received < ?', now - RETENTION_MS);
     this.sql.exec('DELETE FROM seen WHERE exp < ?', now);
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
+    this.sql.exec('DELETE FROM member_cache WHERE exp < ?', now);
+    this.sql.exec('DELETE FROM rate WHERE win < ?', Math.floor(now / 60_000));
     const next = this.sql
       .exec<{ t: number | null }>(
         `SELECT MIN(t) AS t FROM (

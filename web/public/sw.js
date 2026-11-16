@@ -4,7 +4,7 @@
 //   deploy is picked up on the next online load.
 // - /assets/* (content-hashed): cache first.
 
-const CACHE = 'cha7-v2';
+const CACHE = 'cha7-v3';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -29,7 +29,9 @@ self.addEventListener('fetch', (event) => {
       (async () => {
         try {
           const res = await fetch(req);
-          if (res.ok) (await caches.open(CACHE)).put('/', res.clone());
+          // Only the app shell itself may become the offline page.
+          if (res.ok && url.pathname === '/' && (res.headers.get('Content-Type') ?? '').includes('text/html'))
+            (await caches.open(CACHE)).put('/', res.clone());
           return res;
         } catch {
           return (await caches.match('/')) ?? Response.error();

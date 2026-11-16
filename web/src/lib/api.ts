@@ -10,10 +10,12 @@ import {
   type InviteResponse,
   type JoinRequest,
   type JoinResponse,
+  type MembersResponse,
+  type SignedAction,
 } from '@cha7/shared';
 import { pubFromSeed, signWith, type Identity } from './identity.ts';
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+async function post<T>(path: string, body: unknown, expectJson = true): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
@@ -24,7 +26,8 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   } catch {
     throw new Error('No connection. Check your internet and try again.');
   }
-  if (res.ok) return (await res.json()) as T;
+  if (res.ok) return (expectJson ? await res.json() : undefined) as T;
+  if (res.status === 409) throw new Error((await res.text()) || 'Not allowed.');
   if (res.status === 403) throw new Error('This invite is invalid, expired or already used. Ask for a new one.');
   if (res.status === 401) throw new Error("Your device clock looks wrong. Fix the time and try again.");
   if (res.status === 429) throw new Error('Too many open invites. Wait until some are used or expire.');
@@ -53,4 +56,25 @@ export async function createInvite(me: Identity): Promise<{ link: string; exp: n
   };
   const res = await post<InviteResponse>('/api/invite', req);
   return { link: `${location.origin}/#invite=${token}`, exp: res.exp };
+}
+
+function signed(me: Identity, action: SignedAction, fields: string[]) {
+  const ts = Date.now();
+  const nonce = toB64url(randomBytes(16));
+  return { by: me.pub, ts, nonce, sig: me.sign(adminSigningBytes(action, fields, ts, nonce)) };
+}
+
+/** Admin: every member key, oldest first. */
+export async function listMembers(me: Identity): Promise<MembersResponse['members']> {
+  return (await post<MembersResponse>('/api/members', signed(me, 'members', []))).members;
+}
+
+/** Admin: removes a member. Their inbox is wiped and their messages stop. */
+export async function removeMember(me: Identity, target: string): Promise<void> {
+  await post<void>('/api/remove', { ...signed(me, 'remove', [target]), target }, false);
+}
+
+/** Deletes my own account on the server (inbox wiped, membership ended). */
+export async function deleteAccount(me: Identity): Promise<void> {
+  await post<void>('/api/delete', signed(me, 'delete', [me.pub]), false);
 }

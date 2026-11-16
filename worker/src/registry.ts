@@ -1,5 +1,7 @@
 // RegistryDO: a single instance (idFromName("registry")) that owns the admin,
-// the invites and the member list. Redemption is atomic here.
+// the invites and the member list. Redemption is atomic here. Removed or
+// self-deleted members are tombstoned: their inbox is wiped and inboxes stop
+// accepting their messages (see InboxDO.memberOk).
 
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -16,8 +18,10 @@ import {
   parseApiPath,
   type InviteResponse,
   type JoinResponse,
+  type MembersResponse,
+  type SignedAction,
 } from '@cha7/shared';
-import { issueCert, json, readJsonObject, safeEqual, sha256b64, text, verifyEd25519 } from './util.ts';
+import { issueCert, json, noContent, readJsonObject, safeEqual, sha256b64, text, verifyEd25519 } from './util.ts';
 
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
@@ -36,6 +40,9 @@ export class RegistryDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS invites (
         hash TEXT PRIMARY KEY, created INTEGER NOT NULL, exp INTEGER NOT NULL, used_by TEXT
       );
+      CREATE TABLE IF NOT EXISTS deleted (pub TEXT PRIMARY KEY, at INTEGER NOT NULL);
+      -- Single-use nonces for signed actions (replay guard within the skew window).
+      CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
     `);
   }
 
@@ -47,7 +54,93 @@ export class RegistryDO extends DurableObject<Env> {
     const body = await readJsonObject(req, MAX_API_BODY);
     if (body instanceof Response) return body;
     if (action === 'invite') return this.createInvite(body);
+    if (action === 'members') return this.listMembers(body);
+    if (action === 'remove') return this.removeMember(body);
+    if (action === 'delete') return this.deleteSelf(body);
     return this.join(action, body);
+  }
+
+  /** RPC from inboxes: is this key a current member? */
+  async memberStatus(pub: string): Promise<boolean> {
+    return this.isMember(pub) !== null;
+  }
+
+  /**
+   * Checks a signed action: shape, clock, signature, single-use nonce.
+   * Returns the caller's key, or an error Response.
+   */
+  private async checkSigned(
+    b: Record<string, unknown>,
+    action: SignedAction,
+    fields: string[],
+    /** Runs after the signature check, before anything is written; return a Response to stop. */
+    gate: (by: string) => Response | null,
+  ): Promise<string | Response> {
+    const { by, ts, nonce, sig } = b;
+    if (typeof by !== 'string' || !PUBKEY_RE.test(by)) return text(400);
+    if (typeof nonce !== 'string' || !NONCE16_RE.test(nonce)) return text(400);
+    if (typeof sig !== 'string' || !SIG_RE.test(sig)) return text(400);
+    if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
+    const now = Date.now();
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    if (!(await verifyEd25519(by, sig, adminSigningBytes(action, fields, ts, nonce)))) return text(401);
+    // Non-members never get to write a nonce row.
+    const stop = gate(by);
+    if (stop) return stop;
+    this.sql.exec('DELETE FROM nonces WHERE exp < ?', now);
+    const ins = this.sql.exec('INSERT OR IGNORE INTO nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS);
+    if (ins.rowsWritten === 0) return text(401); // replay
+    return by;
+  }
+
+  private adminGate = (by: string): Response | null => (this.isMember(by)?.admin ? null : text(403));
+
+  private async tombstone(pub: string): Promise<void> {
+    // Wipe first: if it fails the member still exists and the call can be retried.
+    await this.env.INBOX.get(this.env.INBOX.idFromName(pub)).wipe();
+    this.sql.exec('DELETE FROM members WHERE pub = ?', pub);
+    this.sql.exec('INSERT OR REPLACE INTO deleted (pub, at) VALUES (?, ?)', pub, Date.now());
+  }
+
+  // ---------- Admin: list and remove members ----------
+
+  private async listMembers(b: Record<string, unknown>): Promise<Response> {
+    const by = await this.checkSigned(b, 'members', [], this.adminGate);
+    if (by instanceof Response) return by;
+    const rows = this.sql
+      .exec<{ pub: string; joined: number; admin: number }>('SELECT pub, joined, admin FROM members ORDER BY joined')
+      .toArray();
+    return json(200, {
+      members: rows.map((r) => ({ pub: r.pub, joined: r.joined, admin: r.admin === 1 })),
+    } satisfies MembersResponse);
+  }
+
+  private async removeMember(b: Record<string, unknown>): Promise<Response> {
+    const target = b.target;
+    if (typeof target !== 'string' || !PUBKEY_RE.test(target)) return text(400);
+    const by = await this.checkSigned(b, 'remove', [target], this.adminGate);
+    if (by instanceof Response) return by;
+    if (target === by) return text(409, "The admin can't remove themselves.");
+    if (!this.isMember(target)) return text(404, 'Not a member.');
+    await this.tombstone(target);
+    return noContent();
+  }
+
+  // ---------- A member deletes their own account ----------
+
+  private async deleteSelf(b: Record<string, unknown>): Promise<Response> {
+    const pub = b.by;
+    if (typeof pub !== 'string' || !PUBKEY_RE.test(pub)) return text(400);
+    const by = await this.checkSigned(b, 'delete', [pub], (k) => {
+      const m = this.isMember(k);
+      if (!m) return noContent(); // already gone: idempotent
+      // The bootstrap secret is single-use: without an admin nobody could invite again.
+      if (m.admin) return text(409, "The admin account can't be deleted.");
+      return null;
+    });
+    if (by instanceof Response) return by;
+    await this.tombstone(by);
+    return noContent();
   }
 
   private meta(k: string): string | null {
@@ -81,6 +174,7 @@ export class RegistryDO extends DurableObject<Env> {
     // Same generic answer for every reason a secret is refused.
     const refused = () => text(403, 'Invite is invalid, expired or already used.');
 
+    if (this.sql.exec('SELECT 1 FROM deleted WHERE pub = ?', pub).toArray().length) return refused();
     const existing = this.isMember(pub);
     if (existing) {
       // Re-joining with the same key (e.g. retry after a lost response) is
@@ -92,13 +186,15 @@ export class RegistryDO extends DurableObject<Env> {
       const configured = this.env.ADMIN_BOOTSTRAP ?? '';
       if (configured.length < 22 || !(await safeEqual(secret, configured))) return refused();
       const devMode = String(this.env.DEV_MODE) === '1';
-      if (this.meta('bootstrap_used') && !devMode) return refused();
+      // A crash after reserving must not burn the bootstrap: the same key may resume.
+      const usedBy = this.meta('bootstrap_used');
+      if (usedBy && usedBy !== pub && !devMode) return refused();
       // Reserve synchronously before awaiting, so two racing requests cannot both win.
       this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('bootstrap_used', ?)", pub);
       try {
         await this.activateInbox(pub);
       } catch (e) {
-        this.sql.exec("DELETE FROM meta WHERE k = 'bootstrap_used'");
+        if (!usedBy) this.sql.exec("DELETE FROM meta WHERE k = 'bootstrap_used'");
         throw e;
       }
       if (devMode) this.sql.exec('UPDATE members SET admin = 0');
@@ -108,8 +204,9 @@ export class RegistryDO extends DurableObject<Env> {
 
     const hash = await sha256b64(secret);
     const reserved = this.sql.exec(
-      'UPDATE invites SET used_by = ? WHERE hash = ? AND used_by IS NULL AND exp > ?',
-      pub, hash, now,
+      // used_by = pub: resume after a crash between reserving and activating.
+      'UPDATE invites SET used_by = ? WHERE hash = ? AND (used_by IS NULL OR used_by = ?) AND exp > ?',
+      pub, hash, pub, now,
     );
     if (reserved.rowsWritten === 0) return refused();
     try {
@@ -133,8 +230,12 @@ export class RegistryDO extends DurableObject<Env> {
     if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
-    if (!this.isMember(admin)?.admin) return text(403);
+    // Signature first: otherwise 403 vs 401 would tell outsiders which key is the admin.
     if (!(await verifyEd25519(admin, sig, adminSigningBytes('invite', [hash], ts, nonce)))) return text(401);
+    if (!this.isMember(admin)?.admin) return text(403);
+    this.sql.exec('DELETE FROM nonces WHERE exp < ?', now);
+    if (this.sql.exec('INSERT OR IGNORE INTO nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS).rowsWritten === 0)
+      return text(401);
 
     this.sql.exec('DELETE FROM invites WHERE used_by IS NULL AND exp < ?', now);
     const open = this.sql

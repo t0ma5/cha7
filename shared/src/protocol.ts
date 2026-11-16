@@ -151,6 +151,11 @@ export const MAX_CONTACTS = 1000;
 export const MAX_STRANGER_MESSAGES = 10;
 /** Distinct strangers an inbox tracks; beyond that new strangers are dropped. */
 export const MAX_STRANGERS = 500;
+/** Per sender, per recipient inbox: messages per minute (also receipts). */
+export const RATE_PER_MINUTE = 60;
+/** Undelivered messages an inbox holds, per sender and in total. Beyond: 429. */
+export const MAX_STORED_PER_SENDER = 1000;
+export const MAX_STORED_TOTAL = 10000;
 
 function pubList(x: unknown, max: number): string[] | null {
   if (!Array.isArray(x) || x.length > max) return null;
@@ -194,7 +199,7 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   return null;
 }
 
-export const API_ACTIONS = ['bootstrap', 'join', 'invite'] as const;
+export const API_ACTIONS = ['bootstrap', 'join', 'invite', 'members', 'remove', 'delete'] as const;
 export type ApiAction = (typeof API_ACTIONS)[number];
 
 /** /api/<action> path check, used by the Pages Function. */

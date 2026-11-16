@@ -36,6 +36,7 @@
   });
 </script>
 
+<svelte:boundary onerror={(e) => console.error(e)}>
 {#if loading}
   <main class="narrow"><p class="muted">Loading…</p></main>
 {:else if loadError}
@@ -48,6 +49,15 @@
 {:else}
   <Welcome {invite} onReady={(id) => (me = id)} />
 {/if}
+  {#snippet failed(_error, reset)}
+    <main class="narrow">
+      <h1>Something broke</h1>
+      <p class="muted">Your account and chats are safe on this device. Try again, or reload the page.</p>
+      <button type="button" onclick={reset}>Try again</button>
+      <button type="button" class="ghost" onclick={() => location.reload()}>Reload</button>
+    </main>
+  {/snippet}
+</svelte:boundary>
 
 <style>
   .notice {

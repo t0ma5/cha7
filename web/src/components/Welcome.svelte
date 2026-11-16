@@ -3,6 +3,7 @@
   import { join } from '../lib/api.ts';
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
   import { restoreBackup } from '../lib/backup.ts';
+  import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
 
   let {
     invite,
@@ -55,9 +56,15 @@
     busy = true;
     error = '';
     try {
-      if (file.size > 64 * 1024) throw new Error('That file is too big to be a cha7 backup.');
-      const stored = await restoreBackup(await file.text(), passphrase);
-      onReady(await saveIdentity(stored));
+      if (file.size > 64 * 1024 * 1024) throw new Error('That file is too big to be a cha7 backup.');
+      const r = await restoreBackup(await file.text(), passphrase);
+      for (const c of r.contacts) await putContact(c);
+      for (const m of r.messages) {
+        await putMessage(m);
+        if (!m.out) await markSeen(m.peer, m.id);
+      }
+      if (r.contacts.some((c) => c.status !== 'request')) await kvSet('contactsEverSet', true);
+      onReady(await saveIdentity(r.identity));
     } catch (err) {
       error = err instanceof Error ? err.message : 'Restore failed.';
     } finally {

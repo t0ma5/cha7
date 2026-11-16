@@ -38,9 +38,29 @@ export function joinSigningBytes(kind: 'invite' | 'bootstrap', secret: string, p
   return canonical(CTX_JOIN, [kind, secret, pub, String(ts)]);
 }
 
-/** Admin actions are signed by the admin's identity key, never a shared secret. */
-export function adminSigningBytes(action: 'invite', fields: string[], ts: number, nonce: string): Uint8Array {
+export type SignedAction = 'invite' | 'members' | 'remove' | 'delete';
+
+/**
+ * Admin actions (invite, members, remove) and a member deleting their own
+ * account (delete) are signed by the caller's identity key, never a shared
+ * secret. The action name is inside the signature, so one can't be replayed
+ * as another.
+ */
+export function adminSigningBytes(action: SignedAction, fields: string[], ts: number, nonce: string): Uint8Array {
   return canonical(CTX_ADMIN, [action, ...fields, String(ts), nonce]);
+}
+
+/** Body of every signed registry action except join. */
+export interface SignedRequest {
+  /** Caller's public key (the admin, or the member deleting themselves). */
+  by: string;
+  ts: number;
+  nonce: string;
+  sig: string;
+}
+
+export interface MembersResponse {
+  members: { pub: string; joined: number; admin: boolean }[];
 }
 
 export interface JoinRequest {
@@ -57,6 +77,7 @@ export interface JoinResponse {
 }
 
 export interface InviteRequest {
+  /** Admin public key. */
   admin: string;
   /** SHA-256 of the token, base64url. The server never sees the token itself until redemption. */
   hash: string;

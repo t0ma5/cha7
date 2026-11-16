@@ -3,7 +3,8 @@
   import { contactFragment } from '@cha7/shared';
   import { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
-  import { createInvite } from '../lib/api.ts';
+  import { createInvite, deleteAccount, listMembers, removeMember } from '../lib/api.ts';
+  import { displayName } from '../lib/chats.svelte.ts';
   import { canPromptInstall, isIOS, isInstalled, onInstallChange, persistStorage, promptInstall } from '../lib/pwa.ts';
   import Backup from './Backup.svelte';
   import LinkCard from './LinkCard.svelte';
@@ -20,7 +21,7 @@
     showNotification,
     type NotifySettings,
   } from '../lib/notify.ts';
-  import { kvGet, kvSet } from '../lib/db.ts';
+  import { kvGet, kvSet, wipeLocal } from '../lib/db.ts';
 
   let {
     me: initial,
@@ -41,6 +42,58 @@
   let notify = $state<NotifySettings>({ enabled: false, preview: false });
   let notifyMsg = $state('');
   let installDismissed = $state(true);
+
+  let members = $state<{ pub: string; joined: number; admin: boolean }[] | null>(null);
+  let membersError = $state('');
+  let confirmRemove = $state<string | null>(null);
+
+  let deleteText = $state('');
+  let deleteBusy = $state(false);
+  let deleteError = $state('');
+
+  async function loadMembers() {
+    membersError = '';
+    try {
+      members = await listMembers(me);
+    } catch (err) {
+      membersError = err instanceof Error ? err.message : 'Could not load members.';
+    }
+  }
+
+  async function doRemove(pub: string) {
+    membersError = '';
+    try {
+      await removeMember(me, pub);
+      confirmRemove = null;
+      await loadMembers();
+    } catch (err) {
+      membersError = err instanceof Error ? err.message : 'Could not remove.';
+    }
+  }
+
+  async function doDelete() {
+    deleteBusy = true;
+    deleteError = '';
+    try {
+      await deleteAccount(me);
+      chats.stop();
+      await wipeLocal();
+      location.replace('/');
+    } catch (err) {
+      deleteError = err instanceof Error ? err.message : 'Could not delete.';
+      deleteBusy = false;
+    }
+  }
+
+  const memberName = (pub: string) => {
+    if (pub === me.pub) return `${me.name} (you)`;
+    const c = chats.contacts.find((x) => x.pub === pub);
+    return c ? displayName(c) : `${pub.slice(0, 8)}…${pub.slice(-4)}`;
+  };
+
+  $effect(() => {
+    if (view === 'me' && mePanel === 'invite' && me.admin && members === null) void loadMembers();
+  });
 
   let installed = $state(isInstalled());
   let canInstall = $state(canPromptInstall());
@@ -77,7 +130,8 @@
 
   chats.onNotify = (title, body, pub) => {
     if (!notify.enabled) return;
-    void showNotification(title, notify.preview ? body.slice(0, 140) : 'New message', pub, openChat);
+    const text = !body ? 'New message request' : notify.preview ? body.slice(0, 140) : 'New message';
+    void showNotification(title, text, pub, openChat);
   };
 
   onMount(() => {
@@ -149,6 +203,12 @@
     </button>
   {/if}
 
+  {#if chats.status === 'removed'}
+    <p class="banner warn" role="alert">
+      This account was removed from cha7 (by the admin or by deleting it). You can't send or receive any more.
+    </p>
+  {/if}
+
   {#if chats.status === 'offline' && view !== 'chat'}
     <p class="offline" role="status">
       Offline. {chats.queued ? `${chats.queued} message${chats.queued > 1 ? 's' : ''} will send` : 'Messages will send'} when you're back online.
@@ -191,7 +251,7 @@
         <button type="button" class="ghost" aria-pressed={mePanel === 'backup'} onclick={() => (mePanel = 'backup')}>Backup</button>
         <button type="button" class="ghost" aria-pressed={mePanel === 'settings'} onclick={() => (mePanel = 'settings')}>Settings</button>
         {#if me.admin}
-          <button type="button" class="ghost" aria-pressed={mePanel === 'invite'} onclick={() => (mePanel = 'invite')}>Invite</button>
+          <button type="button" class="ghost" aria-pressed={mePanel === 'invite'} onclick={() => (mePanel = 'invite')}>Admin</button>
         {/if}
       </div>
 
@@ -252,6 +312,23 @@
             <p class="muted small">This browser doesn't support notifications.</p>
           {/if}
         </section>
+        <section class="panel">
+          <h2>Delete my account</h2>
+          {#if me.admin}
+            <p class="muted small">The admin account can't be deleted: nobody could invite new members after that.</p>
+          {:else}
+            <p class="small">
+              Ends your membership, wipes your inbox on the server, and erases your account and all chats from this
+              browser. Contacts can't message you any more. This can't be undone; a backup file won't bring the account back.
+            </p>
+            <label for="del">Type DELETE to confirm</label>
+            <input id="del" bind:value={deleteText} autocomplete="off" />
+            <button type="button" class="ghost danger" disabled={deleteText !== 'DELETE' || deleteBusy} onclick={doDelete}>
+              {deleteBusy ? 'Deleting…' : 'Delete my account'}
+            </button>
+            {#if deleteError}<p class="error small">{deleteError}</p>{/if}
+          {/if}
+        </section>
       {:else if mePanel === 'invite' && me.admin}
         <section class="panel">
           <h2>Invite someone</h2>
@@ -267,6 +344,31 @@
             {inviteBusy ? 'Creating…' : inviteLink ? 'Create another' : 'Create invite link'}
           </button>
           {#if inviteError}<p class="error">{inviteError}</p>{/if}
+        </section>
+        <section class="panel">
+          <h2>Members {members ? `(${members.length})` : ''}</h2>
+          <p class="muted small">The server only knows keys, not names. Names come from your contacts.</p>
+          {#if members}
+            <ul class="members">
+              {#each members as m (m.pub)}
+                <li>
+                  <span class="mname">{memberName(m.pub)}{#if m.admin}&nbsp;<span class="tag">admin</span>{/if}</span>
+                  <span class="muted small">joined {new Date(m.joined).toLocaleDateString()}</span>
+                  {#if !m.admin}
+                    {#if confirmRemove === m.pub}
+                      <button type="button" class="ghost danger" onclick={() => doRemove(m.pub)}>Yes, remove</button>
+                      <button type="button" class="ghost" onclick={() => (confirmRemove = null)}>Keep</button>
+                    {:else}
+                      <button type="button" class="ghost danger" onclick={() => (confirmRemove = m.pub)}>Remove</button>
+                    {/if}
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+            <p class="muted small">Removing wipes their server inbox and stops their messages within about 2 minutes. It can't be undone; they'd need a new invite and a new account.</p>
+          {/if}
+          <button type="button" class="ghost" onclick={loadMembers}>Refresh</button>
+          {#if membersError}<p class="error small">{membersError}</p>{/if}
         </section>
       {/if}
     </div>
@@ -384,5 +486,29 @@
   }
   .check input {
     width: auto;
+  }
+  .members {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .members li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .mname {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .danger {
+    color: var(--danger) !important;
   }
 </style>

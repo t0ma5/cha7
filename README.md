@@ -5,7 +5,7 @@ Cloudflare Pages (`cha7`, client) + a Worker (`cha7-inbox`) holding one
 Durable Object inbox per user. The server only ever stores signed ciphertext
 and deletes it once the recipient acknowledges it (30 days if never delivered).
 
-**Status: Phase 4, deployed at https://cha7.pages.dev.** Invite-only
+**Status: Phase 5 (beta complete), deployed at https://cha7.pages.dev.** Invite-only
 membership, identities, passphrase backup, installable app, contacts with
 message requests and blocking, local chat history, end-to-end encryption,
 delivered/read ticks, offline send queue, opt-in notifications.
@@ -76,6 +76,27 @@ No forward secrecy yet (static keys).
   open but hidden. Default body is "New message"; text preview is a separate
   opt-in because notifications show on the lock screen. No push server, so
   nothing arrives while the app is fully closed.
+
+## Hardening (Phase 5)
+
+- Admin (Me -> Admin): member list and removal. Members can delete their own
+  account (Me -> Settings). Both wipe the server inbox (`deleteAll`), close
+  its sockets with code 4001 and tombstone the key (no rejoin). Inboxes ask
+  the registry whether a sender is still a member (cached 2 min), so a
+  removed member's certificate stops working. The admin can't be deleted.
+- Signed registry actions (`invite`, `members`, `remove`, `delete`) carry the
+  action name in the signature and a single-use nonce.
+- Limits per recipient inbox: 60 messages/min per sender, 1000 stored per
+  sender, 10000 stored total (429, the client's outbox retries later and
+  keeps sending to other contacts).
+- Inboxes create their tables only on activation, so requests to random keys
+  leave no stored Durable Object behind.
+- Backups now include contacts and blocks (history optional), so a restore
+  doesn't wipe the server's block list. Client keeps a 32-day seen-id store
+  (replays), orders received messages by arrival time, freezes contact names
+  after acceptance, and never shows a stranger's text in a notification.
+- Reviewed by a separate model pass (no Critical/High; Medium/Low fixed).
+  Tests: `npm run smoke` (61 checks), `npm run test:e2e`, `node scripts/backup-test.ts`.
 
 ## Protocol (Phase 0)
 
