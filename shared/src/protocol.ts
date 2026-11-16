@@ -140,6 +140,15 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   return { t: 'ack', keys };
 }
 
+export const API_ACTIONS = ['bootstrap', 'join', 'invite'] as const;
+export type ApiAction = (typeof API_ACTIONS)[number];
+
+/** /api/<action> path check, used by the Pages Function. */
+export function parseApiPath(segments: string[]): ApiAction | null {
+  if (segments.length !== 1) return null;
+  return (API_ACTIONS as readonly string[]).includes(segments[0]) ? (segments[0] as ApiAction) : null;
+}
+
 /** Path check used by the Pages Function before any DO is touched. */
 export function parseInboxPath(segments: string[]): { inbox: string; action: 'ws' | 'send' } | null {
   if (segments.length !== 2) return null;

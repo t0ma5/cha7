@@ -1,0 +1,110 @@
+<script lang="ts">
+  import { cleanName } from '@cha7/shared';
+  import { join } from '../lib/api.ts';
+  import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
+  import { restoreBackup } from '../lib/backup.ts';
+
+  let {
+    invite,
+    onReady,
+  }: {
+    /** Invite token or bootstrap secret from the link, if any. */
+    invite: { kind: 'invite' | 'bootstrap'; secret: string } | null;
+    onReady: (id: Identity) => void;
+  } = $props();
+
+  // svelte-ignore state_referenced_locally
+  let mode = $state<'join' | 'restore'>(invite ? 'join' : 'restore');
+  let name = $state('');
+  let busy = $state(false);
+  let error = $state('');
+
+  let file = $state<File | null>(null);
+  let passphrase = $state('');
+
+  const cleaned = $derived(cleanName(name));
+
+  async function doJoin(e: SubmitEvent) {
+    e.preventDefault();
+    if (!invite || !cleaned) return;
+    busy = true;
+    error = '';
+    try {
+      const seed = await pendingSeed();
+      const res = await join(invite.kind, invite.secret, seed);
+      const id = await saveIdentity({
+        v: 1,
+        seed,
+        name: cleaned,
+        cert: res.cert,
+        admin: res.admin,
+        created: Date.now(),
+        backedUpAt: null,
+      });
+      onReady(id);
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Something went wrong.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function doRestore(e: SubmitEvent) {
+    e.preventDefault();
+    if (!file) return;
+    busy = true;
+    error = '';
+    try {
+      if (file.size > 64 * 1024) throw new Error('That file is too big to be a cha7 backup.');
+      const stored = await restoreBackup(await file.text(), passphrase);
+      onReady(await saveIdentity(stored));
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Restore failed.';
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<main class="narrow">
+  <h1>cha7</h1>
+  <p class="muted">Private, end-to-end encrypted messages. Invite only.</p>
+
+  {#if mode === 'join' && invite}
+    <form class="panel" onsubmit={doJoin}>
+      <h2>{invite.kind === 'bootstrap' ? 'Set up the admin account' : "You're invited"}</h2>
+      <label for="name">Your name, as contacts will see it</label>
+      <input id="name" bind:value={name} maxlength="64" autocomplete="nickname" required />
+      <p class="muted small">
+        Your account lives only on this device. Right after this you'll save an encrypted backup file.
+      </p>
+      <button type="submit" disabled={busy || !cleaned}>{busy ? 'Creating…' : 'Create my account'}</button>
+      <button type="button" class="link" onclick={() => (mode = 'restore')}>I already have a backup</button>
+    </form>
+  {:else}
+    <form class="panel" onsubmit={doRestore}>
+      <h2>Restore from backup</h2>
+      {#if !invite}
+        <p class="muted small">
+          New here? You need an invite link from the admin. Open it on this device.
+        </p>
+      {/if}
+      <label for="file">Backup file</label>
+      <input
+        id="file"
+        type="file"
+        accept=".json,application/json"
+        onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)}
+        required
+      />
+      <label for="pass">Passphrase</label>
+      <input id="pass" type="password" bind:value={passphrase} autocomplete="current-password" required />
+      <button type="submit" disabled={busy || !file || !passphrase}>{busy ? 'Decrypting…' : 'Restore'}</button>
+      {#if invite}
+        <button type="button" class="link" onclick={() => (mode = 'join')}>Back to invite</button>
+      {/if}
+    </form>
+  {/if}
+
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
+</main>

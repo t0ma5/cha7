@@ -4,6 +4,7 @@
 
 import {
   MAX_TEXT_BYTES,
+  MEMBER_HEADER,
   PROTOCOL_VERSION,
   PUBKEY_RE,
   authSigningBytes,
@@ -144,9 +145,10 @@ export class Inbox {
     const env: Envelope = { ...unsigned, sig: this.me.sign(envelopeSigningBytes(unsigned)) };
     const res = await fetch(`/inbox/${to}/send`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.me.cert },
       body: JSON.stringify(env),
     });
+    if (res.status === 403) throw new Error('Your membership was not accepted. Restore your backup or ask for a new invite.');
     if (res.status !== 202) throw new Error(`Send failed (${res.status}).`);
     return env.id;
   }

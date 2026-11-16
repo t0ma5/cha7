@@ -1,0 +1,123 @@
+// Passphrase-encrypted identity backup.
+// scrypt (N=2^17, r=8, p=1) -> 32-byte key -> XChaCha20-Poly1305.
+// The header (format, version, KDF params, salt) is authenticated as
+// associated data, so it cannot be altered to weaken the KDF.
+
+import { scryptAsync } from '@noble/hashes/scrypt.js';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { canonical, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import type { StoredIdentity } from './identity.ts';
+
+const FORMAT = 'cha7-backup';
+const VERSION = 1;
+const KDF = { name: 'scrypt', N: 2 ** 17, r: 8, p: 1 } as const;
+/** Refuse files asking for absurd work factors (a crafted file could freeze the tab). */
+const MAX_N = 2 ** 20;
+
+interface BackupFile {
+  format: typeof FORMAT;
+  v: number;
+  kdf: { name: 'scrypt'; N: number; r: number; p: number; salt: string };
+  nonce: string;
+  ct: string;
+}
+
+interface Payload {
+  seed: string;
+  name: string;
+  cert: string;
+  admin: boolean;
+  created: number;
+}
+
+const COMMON = new Set([
+  'password', 'password1', 'password123', '123456789012', 'qwertyuiop', 'qwertyuiopas',
+  'iloveyou', 'letmein', 'welcome', 'admin', 'changeme', 'trustno1', 'passw0rd',
+  'correcthorsebatterystaple', 'aaaaaaaaaaaa', 'abcdefghijkl', '111111111111',
+]);
+
+/** Returns a reason the passphrase is too weak, or null if it is acceptable. */
+export function passphraseProblem(p: string, name = ''): string | null {
+  const s = p.normalize('NFKC');
+  if ([...s].length < 12) return 'Use at least 12 characters. A few random words work well.';
+  const lower = s.toLowerCase().replace(/\s+/g, '');
+  if (COMMON.has(lower)) return 'That passphrase is too common.';
+  if (new Set(lower).size < 6) return 'Too repetitive. Mix more different characters or words.';
+  if (name && lower.includes(name.toLowerCase().replace(/\s+/g, '')) && lower.length < name.length + 8)
+    return "Don't build the passphrase around your name.";
+  return null;
+}
+
+function headerBytes(f: Pick<BackupFile, 'v' | 'kdf'>): Uint8Array {
+  const k = f.kdf;
+  return canonical('cha7-backup-v1', [FORMAT, String(f.v), k.name, String(k.N), String(k.r), String(k.p), k.salt]);
+}
+
+function deriveKey(passphrase: string, salt: Uint8Array, N: number, r: number, p: number): Promise<Uint8Array> {
+  return scryptAsync(utf8(passphrase.normalize('NFKC')), salt, { N, r, p, dkLen: 32, maxmem: 2 ** 31 });
+}
+
+export async function createBackup(id: StoredIdentity, passphrase: string): Promise<Blob> {
+  const salt = randomBytes(16);
+  const nonce = randomBytes(24);
+  const head = { v: VERSION, kdf: { ...KDF, salt: toB64url(salt) } };
+  const key = await deriveKey(passphrase, salt, KDF.N, KDF.r, KDF.p);
+  const payload: Payload = {
+    seed: toB64url(id.seed),
+    name: id.name,
+    cert: id.cert,
+    admin: id.admin,
+    created: id.created,
+  };
+  const ct = xchacha20poly1305(key, nonce, headerBytes(head)).encrypt(utf8(JSON.stringify(payload)));
+  const file: BackupFile = { format: FORMAT, ...head, nonce: toB64url(nonce), ct: toB64url(ct) };
+  return new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
+}
+
+export function backupFileName(name: string): string {
+  const safe = name.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 24) || 'me';
+  const d = new Date().toISOString().slice(0, 10);
+  return `cha7-backup-${safe}-${d}.json`;
+}
+
+/** Decrypts a backup file. Throws with a user-facing message. */
+export async function restoreBackup(fileText: string, passphrase: string): Promise<StoredIdentity> {
+  let f: BackupFile;
+  try {
+    f = JSON.parse(fileText) as BackupFile;
+  } catch {
+    throw new Error('That is not a cha7 backup file.');
+  }
+  const k = f?.kdf;
+  if (f?.format !== FORMAT || f.v !== VERSION || k?.name !== 'scrypt') throw new Error('That is not a cha7 backup file.');
+  if (
+    !Number.isInteger(k.N) || k.N < 2 ** 14 || k.N > MAX_N || (k.N & (k.N - 1)) !== 0 ||
+    !Number.isInteger(k.r) || k.r < 1 || k.r > 16 || !Number.isInteger(k.p) || k.p < 1 || k.p > 4
+  ) {
+    throw new Error('Backup file has unsupported settings.');
+  }
+  const salt = fromB64url(k.salt);
+  const nonce = fromB64url(f.nonce);
+  const ct = fromB64url(f.ct);
+  if (!salt || salt.length < 16 || !nonce || nonce.length !== 24 || !ct) throw new Error('Backup file is damaged.');
+
+  const key = await deriveKey(passphrase, salt, k.N, k.r, k.p);
+  let plain: Uint8Array;
+  try {
+    plain = xchacha20poly1305(key, nonce, headerBytes(f)).decrypt(ct);
+  } catch {
+    throw new Error('Wrong passphrase, or the file was changed.');
+  }
+  const p = JSON.parse(fromUtf8(plain)) as Payload;
+  const seed = fromB64url(p.seed);
+  if (!seed || seed.length !== 32 || typeof p.cert !== 'string') throw new Error('Backup file is damaged.');
+  return {
+    v: 1,
+    seed,
+    name: String(p.name ?? ''),
+    cert: p.cert,
+    admin: p.admin === true,
+    created: Number(p.created) || Date.now(),
+    backedUpAt: Date.now(),
+  };
+}

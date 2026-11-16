@@ -1,3 +1,7 @@
 # Copy to .dev.vars for local development (wrangler dev reads it).
-# 8788 = wrangler pages dev, 5173 = vite dev server (proxies /inbox to 8788).
+# 8788 = wrangler pages dev, 5173 = vite dev server (proxies /inbox and /api to 8788).
 ALLOWED_ORIGINS="http://localhost:8788,http://127.0.0.1:8788,http://localhost:5173"
+DEV_MODE="1"
+# Local-only values. Production uses `wrangler secret put` with fresh random values.
+CERT_KEY="bG9jYWwtZGV2LW9ubHktY2VydC1rZXktMzItYnl0ZXMhIQ"
+ADMIN_BOOTSTRAP="local-dev-bootstrap-secret-0001"

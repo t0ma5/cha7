@@ -7,6 +7,9 @@
   "pages_build_output_dir": "./dist",
   "compatibility_date": "2026-11-01",
   "durable_objects": {
-    "bindings": [{ "name": "INBOX", "class_name": "InboxDO", "script_name": "cha7-inbox" }]
+    "bindings": [
+      { "name": "INBOX", "class_name": "InboxDO", "script_name": "cha7-inbox" },
+      { "name": "REGISTRY", "class_name": "RegistryDO", "script_name": "cha7-inbox" }
+    ]
   }
 }

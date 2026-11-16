@@ -12,10 +12,18 @@
   "observability": { "enabled": true },
   "vars": {
     // Comma-separated. Local dev overrides this in worker/.dev.vars.
-    "ALLOWED_ORIGINS": "https://cha7.pages.dev"
+    "ALLOWED_ORIGINS": "https://cha7.pages.dev",
+    // "1" lets the bootstrap secret be reused. Local dev only (.dev.vars).
+    "DEV_MODE": "0"
   },
+  // Secrets (wrangler secret put): CERT_KEY (32+ random bytes, base64url),
+  // ADMIN_BOOTSTRAP (one-shot secret for the first admin, base64url).
+  "secrets": { "required": ["CERT_KEY", "ADMIN_BOOTSTRAP"] },
   "durable_objects": {
-    "bindings": [{ "name": "INBOX", "class_name": "InboxDO" }]
+    "bindings": [
+      { "name": "INBOX", "class_name": "InboxDO" },
+      { "name": "REGISTRY", "class_name": "RegistryDO" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InboxDO"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InboxDO", "RegistryDO"] }]
 }

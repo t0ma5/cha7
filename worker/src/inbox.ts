@@ -1,0 +1,209 @@
+// InboxDO: one per member, keyed by the member's Ed25519 public key.
+// Stores signed envelopes until the owner acknowledges them, then deletes
+// them. Undelivered envelopes are deleted after RETENTION_MS.
+//
+// An inbox does nothing until the registry activates it (invite redeemed).
+// Senders must present a membership certificate. Phase 2 adds contacts.
+
+import { DurableObject } from 'cloudflare:workers';
+import {
+  AUTH_SKEW_MS,
+  MAX_BODY_BYTES,
+  MAX_FUTURE_MS,
+  MEMBER_HEADER,
+  NONCE16_RE,
+  PUBKEY_RE,
+  RETENTION_MS,
+  SIG_RE,
+  authSigningBytes,
+  envelopeSigningBytes,
+  parseClientFrame,
+  parseEnvelope,
+  parseInboxPath,
+  type Envelope,
+  type ServerFrame,
+} from '@cha7/shared';
+import { readBodyCapped, text, verifyCert, verifyEd25519 } from './util.ts';
+
+const MAX_WS_FRAME_CHARS = 64 * 1024;
+const MAX_DELIVERY_BATCH = 200;
+
+export class InboxDO extends DurableObject<Env> {
+  private sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS msgs (
+        sender TEXT NOT NULL, id TEXT NOT NULL, received INTEGER NOT NULL, env TEXT NOT NULL,
+        PRIMARY KEY (sender, id)
+      );
+      CREATE INDEX IF NOT EXISTS msgs_received ON msgs (received);
+      -- Every (sender, id) ever accepted, kept for the retention window, so a
+      -- replayed envelope is not delivered twice after it was acked.
+      CREATE TABLE IF NOT EXISTS seen (
+        sender TEXT NOT NULL, id TEXT NOT NULL, exp INTEGER NOT NULL,
+        PRIMARY KEY (sender, id)
+      );
+      -- Single-use auth nonces, so a captured WS URL cannot be replayed.
+      CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
+    `);
+    // Keepalive pings are answered without waking the DO.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  /** RPC from the registry when an invite (or the bootstrap) is redeemed. */
+  async activate(pub: string): Promise<void> {
+    if (!PUBKEY_RE.test(pub)) throw new Error('bad pub');
+    const current = this.owner();
+    if (current && current !== pub) throw new Error('inbox owned by another key');
+    this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('owner', ?)", pub);
+  }
+
+  /** The member this inbox belongs to, or null if never activated. */
+  private owner(): string | null {
+    return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'owner'").toArray()[0]?.v ?? null;
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const seg = url.pathname.split('/').filter(Boolean);
+    const route = seg[0] === 'inbox' ? parseInboxPath(seg.slice(1)) : null;
+    if (!route) return text(404);
+    if (route.action === 'ws') return this.handleWs(req, url, route.inbox);
+    return this.handleSend(req, route.inbox);
+  }
+
+  // ---------- WebSocket: the owner of this inbox connects ----------
+
+  private async handleWs(req: Request, url: URL, inbox: string): Promise<Response> {
+    if (req.method !== 'GET') return text(405);
+    if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return text(426);
+
+    const origin = req.headers.get('Origin') ?? '';
+    const allowed = this.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim());
+    if (!allowed.includes(origin)) return text(403);
+
+    const tsRaw = url.searchParams.get('ts') ?? '';
+    const nonce = url.searchParams.get('n') ?? '';
+    const sig = url.searchParams.get('s') ?? '';
+    if (!/^\d{1,16}$/.test(tsRaw) || !NONCE16_RE.test(nonce) || !SIG_RE.test(sig)) return text(401);
+    const ts = Number(tsRaw);
+    const now = Date.now();
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+
+    // Verify first, so unauthenticated callers cannot write anything.
+    if (!(await verifyEd25519(inbox, sig, authSigningBytes(inbox, origin, ts, nonce)))) return text(401);
+    if (this.owner() !== inbox) return text(401); // not a member (yet)
+
+    this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
+    const ins = this.sql.exec('INSERT OR IGNORE INTO auth_nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS);
+    if (ins.rowsWritten === 0) return text(401); // replayed URL
+
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.ctx.acceptWebSocket(server);
+    // Survives hibernation; only authenticated sockets are ever accepted.
+    server.serializeAttachment({ inbox, since: now });
+    this.deliverPending(server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private deliverPending(ws: WebSocket): void {
+    const rows = this.sql
+      .exec<{ env: string }>('SELECT env FROM msgs ORDER BY received LIMIT ?', MAX_DELIVERY_BATCH)
+      .toArray();
+    if (rows.length === 0) return;
+    const frame: ServerFrame = { t: 'msgs', envs: rows.map((r) => JSON.parse(r.env) as Envelope) };
+    ws.send(JSON.stringify(frame));
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== 'string' || message.length > MAX_WS_FRAME_CHARS) {
+      ws.close(1009, 'bad frame');
+      return;
+    }
+    const frame = parseClientFrame(message);
+    if (!frame) {
+      ws.close(1008, 'bad frame');
+      return;
+    }
+    let deleted = 0;
+    for (const k of frame.keys) {
+      deleted += this.sql.exec('DELETE FROM msgs WHERE sender = ? AND id = ?', k.from, k.id).rowsWritten;
+    }
+    // A full batch was just cleared: more may be waiting beyond it.
+    if (deleted >= MAX_DELIVERY_BATCH) this.deliverPending(ws);
+  }
+
+  async webSocketClose(): Promise<void> {
+    // compatibility_date >= 2026-04-07: the runtime answers the close frame.
+  }
+
+  async webSocketError(): Promise<void> {}
+
+  // ---------- POST: a member delivers a signed envelope ----------
+
+  private async handleSend(req: Request, inbox: string): Promise<Response> {
+    if (req.method !== 'POST') return text(405);
+    const body = await readBodyCapped(req, MAX_BODY_BYTES);
+    if (body === null) return text(413);
+    let json: unknown;
+    try {
+      json = JSON.parse(body);
+    } catch {
+      return text(400);
+    }
+    const env = parseEnvelope(json);
+    if (!env || env.to !== inbox) return text(400);
+    const now = Date.now();
+    if (env.ts > now + MAX_FUTURE_MS || env.ts < now - RETENTION_MS) return text(400);
+    if (!(await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))) return text(400);
+    if (!(await verifyCert(this.env, env.from, req.headers.get(MEMBER_HEADER)))) return text(403);
+
+    // From here on the answer is always 202, whether the envelope is new,
+    // a duplicate, for an inbox that does not exist, or (Phase 2) dropped.
+    if (this.owner() !== inbox) return text(202);
+    const seen = this.sql.exec(
+      'INSERT OR IGNORE INTO seen (sender, id, exp) VALUES (?, ?, ?)',
+      env.from, env.id, now + RETENTION_MS,
+    );
+    if (seen.rowsWritten > 0) {
+      const raw = JSON.stringify(env);
+      this.sql.exec('INSERT INTO msgs (sender, id, received, env) VALUES (?, ?, ?, ?)', env.from, env.id, now, raw);
+      if ((await this.ctx.storage.getAlarm()) === null) {
+        await this.ctx.storage.setAlarm(now + RETENTION_MS);
+      }
+      const frame = JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame);
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.send(frame);
+        } catch {
+          // Socket is closing; the message stays stored until acked.
+        }
+      }
+    }
+    return text(202);
+  }
+
+  // ---------- Retention ----------
+
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    this.sql.exec('DELETE FROM msgs WHERE received < ?', now - RETENTION_MS);
+    this.sql.exec('DELETE FROM seen WHERE exp < ?', now);
+    this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
+    const next = this.sql
+      .exec<{ t: number | null }>(
+        `SELECT MIN(t) AS t FROM (
+           SELECT MIN(received) + ? AS t FROM msgs
+           UNION ALL SELECT MIN(exp) FROM seen
+         )`,
+        RETENTION_MS,
+      )
+      .one().t;
+    if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, now + 60_000));
+  }
+}

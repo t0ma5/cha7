@@ -1,4 +1,5 @@
-// Local end-to-end smoke test for Phase 0.
+// Local end-to-end smoke test (Phase 1). Needs DEV_MODE=1 in worker/.dev.vars
+// (the bootstrap secret is reused on every run).
 // Needs both dev servers running:  npm run dev:worker   and   npm run pages -w web
 // Then:  npm run smoke   (optionally BASE=http://localhost:8788)
 
@@ -6,8 +7,11 @@ import WebSocket from 'ws';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
   MAX_BODY_BYTES,
+  MEMBER_HEADER,
   PROTOCOL_VERSION,
+  adminSigningBytes,
   authSigningBytes,
+  joinSigningBytes,
   envelopeSigningBytes,
   randomBytes,
   toB64url,
@@ -15,7 +19,8 @@ import {
   type Envelope,
 } from '../shared/src/index.ts';
 
-const BASE = process.env.BASE ?? 'http://localhost:8788';
+const BASE = process.env.BASE ?? 'http://127.0.0.1:8788';
+const BOOTSTRAP = process.env.BOOTSTRAP ?? 'local-dev-bootstrap-secret-0001';
 const ORIGIN = BASE;
 const WS_BASE = BASE.replace(/^http/, 'ws');
 
@@ -28,9 +33,35 @@ function check(name: string, ok: boolean, extra = ''): void {
 function user() {
   const sk = ed25519.utils.randomSecretKey();
   const pub = toB64url(ed25519.getPublicKey(sk));
-  return { pub, sign: (d: Uint8Array) => toB64url(ed25519.sign(d, sk)) };
+  return { pub, cert: '', sign: (d: Uint8Array) => toB64url(ed25519.sign(d, sk)) };
 }
 type User = ReturnType<typeof user>;
+
+async function api(path: string, body: unknown): Promise<{ status: number; json: any }> {
+  const res = await fetch(`${BASE}/api/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const t = await res.text();
+  let json: any = null;
+  try { json = JSON.parse(t); } catch {}
+  return { status: res.status, json };
+}
+
+function joinBody(u: User, kind: 'invite' | 'bootstrap', secret: string) {
+  const ts = Date.now();
+  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(kind, secret, u.pub, ts)) };
+}
+
+async function makeInvite(admin: User): Promise<{ status: number; token: string }> {
+  const token = toB64url(randomBytes(16));
+  const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
+  const ts = Date.now();
+  const nonce = toB64url(randomBytes(16));
+  const r = await api('invite', { admin: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes('invite', [hash], ts, nonce)) });
+  return { status: r.status, token };
+}
 
 function wsUrl(u: User, origin = ORIGIN): string {
   const ts = Date.now();
@@ -97,10 +128,12 @@ function envelope(from: User, to: string, text: string): Envelope {
   return { ...unsigned, sig: from.sign(envelopeSigningBytes(unsigned)) };
 }
 
-async function post(to: string, body: string): Promise<number> {
+async function post(to: string, body: string, cert: string | null = senderCert): Promise<number> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Origin: ORIGIN };
+  if (cert) headers[MEMBER_HEADER] = cert;
   const res = await fetch(`${BASE}/inbox/${to}/send`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+    headers,
     body,
   });
   await res.arrayBuffer();
@@ -110,9 +143,41 @@ async function post(to: string, body: string): Promise<number> {
 const status = (p: Promise<unknown>) => p.then(() => 'open', (e: Error) => e.message);
 const close = (c: Conn) => new Promise<void>((r) => { c.ws.once('close', () => r()); c.ws.close(1000); });
 
+let senderCert: string | null = null;
+
 async function main() {
+  const admin = user();
   const a = user();
   const b = user();
+  const stranger = user();
+
+  // Bootstrap and invites
+  check('wrong bootstrap secret -> 403', (await api('bootstrap', joinBody(admin, 'bootstrap', 'x'.repeat(30)))).status === 403);
+  const boot = await api('bootstrap', joinBody(admin, 'bootstrap', BOOTSTRAP));
+  check('bootstrap -> admin', boot.status === 200 && boot.json?.admin === true, String(boot.status));
+  admin.cert = boot.json?.cert ?? '';
+  const invA = await makeInvite(admin);
+  const invB = await makeInvite(admin);
+  check('admin creates invite -> 201', invA.status === 201 && invB.status === 201);
+  check('non-admin cannot invite', (await makeInvite(stranger)).status === 403);
+  const ja = await api('join', joinBody(a, 'invite', invA.token));
+  check('A joins with invite', ja.status === 200 && ja.json?.admin === false);
+  a.cert = ja.json?.cert ?? '';
+  check('used invite refused for another key', (await api('join', joinBody(stranger, 'invite', invA.token))).status === 403);
+  check('same key re-join is idempotent', (await api('join', joinBody(a, 'invite', invA.token))).status === 200);
+  check('unknown invite refused', (await api('join', joinBody(stranger, 'invite', toB64url(randomBytes(16))))).status === 403);
+  const forged = joinBody(stranger, 'invite', invB.token);
+  check('join signed by another key refused', (await api('join', { ...forged, pub: b.pub })).status === 401);
+  const jb = await api('join', joinBody(b, 'invite', invB.token));
+  check('B joins with invite', jb.status === 200);
+  b.cert = jb.json?.cert ?? '';
+  senderCert = a.cert;
+
+  // Membership gates
+  check('non-member cannot open inbox', (await status(open(wsUrl(stranger)))) === '401');
+  check('send without certificate -> 403', (await post(b.pub, JSON.stringify(envelope(a, b.pub, 'x')), null)) === 403);
+  check("send with someone else's certificate -> 403", (await post(b.pub, JSON.stringify(envelope(a, b.pub, 'x')), b.cert)) === 403);
+  check('send to non-member inbox -> 202 (uniform)', (await post(stranger.pub, JSON.stringify(envelope(a, stranger.pub, 'x')))) === 202);
 
   // Routing / validation in the Pages Function
   check('bad path -> 404', (await fetch(`${BASE}/inbox/not-a-key/ws`)).status === 404);
@@ -121,7 +186,7 @@ async function main() {
   // Auth
   const url = wsUrl(b);
   const bConn = await open(url);
-  check('B connects through Pages Function -> DO', bConn.ws.readyState === WebSocket.OPEN);
+  check('B (member) connects through Pages Function -> DO', bConn.ws.readyState === WebSocket.OPEN);
   check('replayed auth URL rejected', (await status(open(url))) === '401');
   check('wrong Origin rejected', (await status(open(wsUrl(b, 'https://evil.example'), 'https://evil.example'))) === '403');
   check('signature from wrong key rejected', (await status(open(wsUrl({ ...b, sign: a.sign })))) === '401');

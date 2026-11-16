@@ -1,0 +1,61 @@
+<script lang="ts">
+  import { backupFileName, createBackup, passphraseProblem } from '../lib/backup.ts';
+  import { saveIdentity, type Identity } from '../lib/identity.ts';
+
+  let { me, onDone, onCancel }: { me: Identity; onDone: (id: Identity) => void; onCancel?: () => void } = $props();
+
+  let p1 = $state('');
+  let p2 = $state('');
+  let busy = $state(false);
+  let error = $state('');
+
+  const problem = $derived(p1 ? passphraseProblem(p1, me.name) : null);
+  const mismatch = $derived(p2.length > 0 && p1 !== p2);
+
+  async function save(e: SubmitEvent) {
+    e.preventDefault();
+    if (problem || p1 !== p2) return;
+    busy = true;
+    error = '';
+    try {
+      const blob = await createBackup(me, p1);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = backupFileName(me.name);
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      const { pub: _p, sign: _s, xSecret: _x, ...stored } = me;
+      onDone(await saveIdentity({ ...stored, backedUpAt: Date.now() }));
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Backup failed.';
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<form class="panel" onsubmit={save}>
+  <h2>Save a backup</h2>
+  <p class="small">
+    Your account exists only on this device. If this browser's data is cleared or the device is lost,
+    the backup file is the <strong>only</strong> way back. Nobody, including the admin, can recover it.
+  </p>
+  <label for="p1">Passphrase (12+ characters, a few random words work well)</label>
+  <input id="p1" type="password" bind:value={p1} autocomplete="new-password" required />
+  {#if problem}<p class="error small">{problem}</p>{/if}
+  <label for="p2">Repeat passphrase</label>
+  <input id="p2" type="password" bind:value={p2} autocomplete="new-password" required />
+  {#if mismatch}<p class="error small">Passphrases don't match.</p>{/if}
+  <p class="muted small">
+    Store the file somewhere other than this device (cloud drive, USB stick, email to yourself) and the
+    passphrase in a password manager. Forgetting the passphrase makes the file useless.
+  </p>
+  <button type="submit" disabled={busy || !!problem || !p1 || p1 !== p2}>
+    {busy ? 'Encrypting… (a few seconds)' : 'Download backup file'}
+  </button>
+  {#if onCancel}<button type="button" class="link" onclick={onCancel}>Later</button>{/if}
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
+</form>

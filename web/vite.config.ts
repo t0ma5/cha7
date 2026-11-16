@@ -9,6 +9,7 @@ export default defineConfig({
     // `npm run pages` (wrangler pages dev on 8788) serves /inbox locally.
     proxy: {
       '/inbox': { target: 'http://localhost:8788', ws: true },
+      '/api': { target: 'http://localhost:8788' },
     },
   },
   build: {

@@ -3,10 +3,10 @@
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
-export const utf8 = (s: string): Uint8Array => enc.encode(s);
+export const utf8 = (s: string): Uint8Array<ArrayBuffer> => enc.encode(s) as Uint8Array<ArrayBuffer>;
 export const fromUtf8 = (b: Uint8Array): string => dec.decode(b);
 
-export function concat(parts: Uint8Array[]): Uint8Array {
+export function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   let len = 0;
   for (const p of parts) len += p.length;
   const out = new Uint8Array(len);
@@ -25,7 +25,7 @@ export function toB64url(b: Uint8Array): string {
 }
 
 /** Returns null on malformed input instead of throwing. */
-export function fromB64url(s: string): Uint8Array | null {
+export function fromB64url(s: string): Uint8Array<ArrayBuffer> | null {
   if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) return null;
   const pad = s.length % 4 === 0 ? '' : '='.repeat(4 - (s.length % 4));
   try {
@@ -38,6 +38,6 @@ export function fromB64url(s: string): Uint8Array | null {
   }
 }
 
-export function randomBytes(n: number): Uint8Array {
+export function randomBytes(n: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(n));
 }

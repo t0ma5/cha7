@@ -1,0 +1,93 @@
+import { certBytes, fromB64url, toB64url, utf8 } from '@cha7/shared';
+
+export const text = (status: number, body = '') => new Response(body, { status });
+export const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+export async function verifyEd25519(pubB64: string, sigB64: string, data: Uint8Array): Promise<boolean> {
+  const pub = fromB64url(pubB64);
+  const sig = fromB64url(sigB64);
+  if (!pub || pub.length !== 32 || !sig || sig.length !== 64) return false;
+  try {
+    const key = await crypto.subtle.importKey('raw', pub, { name: 'Ed25519' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'Ed25519' }, key, sig, data);
+  } catch {
+    return false;
+  }
+}
+
+/** Reads a request body as UTF-8, refusing anything over `limit` bytes. */
+export async function readBodyCapped(req: Request, limit: number): Promise<string | null> {
+  const declared = req.headers.get('Content-Length');
+  if (declared !== null && Number(declared) > limit) return null;
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    all.set(c, off);
+    off += c.length;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(all);
+  } catch {
+    return null;
+  }
+}
+
+/** Parses a capped JSON body into an object, or returns an error Response. */
+export async function readJsonObject(req: Request, limit: number): Promise<Record<string, unknown> | Response> {
+  const body = await readBodyCapped(req, limit);
+  if (body === null) return text(413);
+  try {
+    const x: unknown = JSON.parse(body);
+    if (typeof x === 'object' && x !== null && !Array.isArray(x)) return x as Record<string, unknown>;
+  } catch {
+    // fall through
+  }
+  return text(400);
+}
+
+export async function sha256b64(s: string): Promise<string> {
+  return toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(s))));
+}
+
+/** Constant-time string comparison (hash first so lengths always match). */
+export async function safeEqual(a: string, b: string): Promise<boolean> {
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', utf8(a)),
+    crypto.subtle.digest('SHA-256', utf8(b)),
+  ]);
+  return crypto.subtle.timingSafeEqual(ha, hb);
+}
+
+async function certKey(env: Env): Promise<CryptoKey> {
+  const raw = fromB64url(env.CERT_KEY ?? '');
+  if (!raw || raw.length < 32) throw new Error('CERT_KEY secret missing or too short');
+  return crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+
+/** Membership certificate: HMAC-SHA256(CERT_KEY, cert context | pub). */
+export async function issueCert(env: Env, pub: string): Promise<string> {
+  const mac = await crypto.subtle.sign('HMAC', await certKey(env), certBytes(pub));
+  return toB64url(new Uint8Array(mac));
+}
+
+export async function verifyCert(env: Env, pub: string, cert: string | null): Promise<boolean> {
+  if (!cert) return false;
+  const mac = fromB64url(cert);
+  if (!mac || mac.length !== 32) return false;
+  return crypto.subtle.verify('HMAC', await certKey(env), mac, certBytes(pub));
+}
