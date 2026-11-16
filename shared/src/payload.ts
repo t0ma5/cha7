@@ -68,6 +68,21 @@ export interface DeletePayload {
   id: string;
 }
 
+/**
+ * Self-sync between my own devices (sent to my own inbox, from my own key).
+ * Keeps sent messages, edits, deletes, read state and contacts in step.
+ */
+export type SyncPayload =
+  | {
+      t: 'sync'; op: 'msg'; peer: string;
+      msg: { id: string; ts: number; kind: 'text' | 'image' | 'audio'; text: string; reply?: Quote; media?: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply'> };
+    }
+  | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string }
+  | { t: 'sync'; op: 'delete'; peer: string; id: string }
+  | { t: 'sync'; op: 'read'; peer: string }
+  | { t: 'sync'; op: 'contact'; peer: string; status: 'accepted' | 'blocked'; name: string; alias: string }
+  | { t: 'sync'; op: 'remove'; peer: string };
+
 /** Ticks: the recipient tells the sender which message ids arrived / were read. */
 export interface ReceiptPayload {
   t: 'receipt';
@@ -75,7 +90,7 @@ export interface ReceiptPayload {
   ids: string[];
 }
 
-export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReceiptPayload;
+export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReceiptPayload | SyncPayload;
 
 export const MAX_RECEIPT_IDS = 100;
 export const MAX_SNIPPET_CHARS = 200;
@@ -176,11 +191,57 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
     return { t: 'delete', id: o.id };
   }
+  if (o.t === 'sync') return parseSync(o);
   if (o.t === 'receipt') {
     if (o.kind !== 'delivered' && o.kind !== 'read') return null;
     if (!Array.isArray(o.ids) || o.ids.length === 0 || o.ids.length > MAX_RECEIPT_IDS) return null;
     for (const id of o.ids) if (typeof id !== 'string' || !MSG_ID_RE.test(id)) return null;
     return { t: 'receipt', kind: o.kind, ids: o.ids as string[] };
+  }
+  return null;
+}
+
+function parseSync(o: Record<string, unknown>): SyncPayload | null {
+  if (typeof o.peer !== 'string' || !PUBKEY_RE.test(o.peer)) return null;
+  const peer = o.peer;
+  switch (o.op) {
+    case 'msg': {
+      const m = o.msg as Record<string, unknown> | undefined;
+      if (typeof m !== 'object' || m === null) return null;
+      if (typeof m.id !== 'string' || !MSG_ID_RE.test(m.id)) return null;
+      if (typeof m.ts !== 'number' || !Number.isSafeInteger(m.ts)) return null;
+      if (m.kind !== 'text' && m.kind !== 'image' && m.kind !== 'audio') return null;
+      if (typeof m.text !== 'string' || utf8(m.text).length > MAX_TEXT_BYTES) return null;
+      const reply = parseQuote(m.reply);
+      if (reply === null) return null;
+      let media: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply'> | undefined;
+      if (m.kind !== 'text') {
+        // Reuse the media validator with dummy name fields.
+        const mp = decodePayload(utf8(JSON.stringify({ ...(m.media as object), t: 'media', kind: m.kind, name: '' })));
+        if (!mp || mp.t !== 'media') return null;
+        const { t: _t, name: _n, caption: _c, reply: _r, ...rest } = mp;
+        media = rest;
+      }
+      return {
+        t: 'sync', op: 'msg', peer,
+        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(media ? { media } : {}) },
+      };
+    }
+    case 'edit':
+      if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
+      if (typeof o.text !== 'string' || utf8(o.text).length > MAX_TEXT_BYTES) return null;
+      return { t: 'sync', op: 'edit', peer, id: o.id, text: o.text };
+    case 'delete':
+      if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
+      return { t: 'sync', op: 'delete', peer, id: o.id };
+    case 'read':
+      return { t: 'sync', op: 'read', peer };
+    case 'contact':
+      if (o.status !== 'accepted' && o.status !== 'blocked') return null;
+      if (typeof o.name !== 'string' || typeof o.alias !== 'string') return null;
+      return { t: 'sync', op: 'contact', peer, status: o.status, name: cleanName(o.name), alias: cleanName(o.alias) };
+    case 'remove':
+      return { t: 'sync', op: 'remove', peer };
   }
   return null;
 }

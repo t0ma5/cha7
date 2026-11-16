@@ -1,0 +1,39 @@
+// Web Push subscription for "notify me when the app is closed".
+// The push carries no data; the service worker shows "New message".
+
+import { fromB64url } from '@cha7/shared';
+import { kvGet, kvSet } from './db.ts';
+
+export const pushSupported = () =>
+  location.protocol === 'https:' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+
+export const pushWanted = async () => (await kvGet<boolean>('pushOn')) === true;
+export const setPushWanted = (on: boolean) => kvSet('pushOn', on);
+
+function sameKey(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
+  if (!a) return false;
+  const x = new Uint8Array(a);
+  return x.length === b.length && x.every((v, i) => v === b[i]);
+}
+
+/** Subscribes (or reuses the subscription) and returns the endpoint. Needs notification permission. */
+export async function subscribePush(vapid: string): Promise<string> {
+  const key = fromB64url(vapid);
+  if (!key || key.length !== 65) throw new Error('Push is not set up on the server.');
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  // Server key changed: the old subscription would be rejected.
+  if (sub && !sameKey(sub.options.applicationServerKey, key)) {
+    await sub.unsubscribe();
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  return sub.endpoint;
+}
+
+export async function unsubscribePush(): Promise<void> {
+  if (!('serviceWorker' in navigator)) return;
+  const reg = await navigator.serviceWorker.getRegistration();
+  const sub = await reg?.pushManager?.getSubscription();
+  await sub?.unsubscribe();
+}

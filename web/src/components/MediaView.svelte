@@ -4,6 +4,7 @@
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
   import { fmtDur, thumbUrl } from '../lib/media.ts';
+  import Icon from './Icon.svelte';
 
   let { chats, m, onOpenImage }: { chats: Chats; m: Message; onOpenImage: (url: string) => void } = $props();
 
@@ -40,7 +41,7 @@
       {#if media.thumb}<img src={thumbUrl(media.thumb)} alt="" class="blur" />{/if}
       <span class="state">
         {#if media.error}
-          ⚠ {media.error}
+          <Icon name="warn" /> {media.error}
         {:else if m.out}
           …
         {:else}
@@ -55,11 +56,11 @@
       <audio controls preload="metadata" src={url}></audio>
     {:else}
       <span class="muted small">
-        {media.error ? `⚠ ${media.error}` : `Loading ${media.fname ? 'audio' : 'voice message'}…`}
+        {#if media.error}<Icon name="warn" /> {media.error}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
       </span>
     {/if}
     <span class="meta">
-      {media.fname ? media.fname : '🎤 Voice'}{media.dur ? ` · ${fmtDur(media.dur)}` : ''} · {sizeLabel}
+      {#if media.fname}<Icon name="music" /> {media.fname}{:else}<Icon name="mic" /> Voice{/if}{media.dur ? ` · ${fmtDur(media.dur)}` : ''} · {sizeLabel}
     </span>
   </div>
 {/if}

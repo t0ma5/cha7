@@ -149,7 +149,7 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
 const KEY_RE = /^[A-Za-z0-9_-]{43}$/;
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 
-function validContact(c: Contact): boolean {
+export function validContact(c: Contact): boolean {
   return (
     typeof c === 'object' && c !== null && KEY_RE.test(c.pub) &&
     ['accepted', 'blocked', 'request'].includes(c.status) &&
@@ -157,7 +157,7 @@ function validContact(c: Contact): boolean {
   );
 }
 
-function validMessage(m: Message): boolean {
+export function validMessage(m: Message): boolean {
   return (
     typeof m === 'object' && m !== null && KEY_RE.test(m.peer) && ID_RE.test(m.id) &&
     typeof m.text === 'string' && typeof m.ts === 'number' && typeof m.out === 'boolean'

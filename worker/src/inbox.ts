@@ -12,6 +12,10 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   AUTH_SKEW_MS,
   BLOB_RATE_PER_MINUTE,
+  DEVICE_RE,
+  DEVICE_STALE_MS,
+  PUSH_HEADER,
+  PUSH_MIN_GAP_MS,
   H_FROM,
   H_NONCE,
   H_SIG,
@@ -44,6 +48,16 @@ import {
   type ServerFrame,
 } from '@cha7/shared';
 import { readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from './util.ts';
+import { pushEndpointOk, sendPush } from './push.ts';
+
+/** Old clients without a device id all count as this one device. */
+const LEGACY_DEVICE = 'legacy-device-00000000';
+
+interface Attachment {
+  inbox: string;
+  since: number;
+  device?: string;
+}
 
 const MAX_WS_FRAME_CHARS = 64 * 1024;
 const MAX_DELIVERY_BATCH = 200;
@@ -98,6 +112,14 @@ export class InboxDO extends DurableObject<Env> {
         PRIMARY KEY (id, idx)
       );
       CREATE INDEX IF NOT EXISTS blobs_created ON blobs (created);
+      -- Devices of the owner (same key). Messages stay until every device acked.
+      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS acks (
+        sender TEXT NOT NULL, id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (sender, id, device)
+      );
+      CREATE TABLE IF NOT EXISTS blob_done (id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (id, device));
+      -- One Web Push endpoint per device.
+      CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL);
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
     `);
@@ -270,18 +292,86 @@ export class InboxDO extends DurableObject<Env> {
     const ins = this.sql.exec('INSERT OR IGNORE INTO auth_nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS);
     if (ins.rowsWritten === 0) return text(401); // replayed URL
 
+    const d = url.searchParams.get('d') ?? '';
+    const device = DEVICE_RE.test(d) ? d : LEGACY_DEVICE;
+    this.sql.exec(
+      'INSERT INTO devices (id, added, seen) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen = excluded.seen',
+      device, now, now,
+    );
+
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server);
     // Survives hibernation; only authenticated sockets are ever accepted.
-    server.serializeAttachment({ inbox, since: now });
-    this.deliverPending(server);
+    server.serializeAttachment({ inbox, since: now, device } satisfies Attachment);
+    server.send(JSON.stringify(this.hello(device)));
+    this.deliverPending(server, device);
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private deliverPending(ws: WebSocket): void {
+  private hello(device: string): ServerFrame {
+    const devices = this.sql
+      .exec<{ id: string; added: number; seen: number; push: number }>(
+        'SELECT d.id, d.added, d.seen, (p.device IS NOT NULL) AS push FROM devices d LEFT JOIN push p ON p.device = d.id ORDER BY d.added',
+      )
+      .toArray()
+      .map((r) => ({ id: r.id, added: r.added, seen: r.seen, push: r.push === 1 }));
+    return { t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '' };
+  }
+
+  private deviceOf(ws: WebSocket): string {
+    return (ws.deserializeAttachment() as Attachment | null)?.device ?? LEGACY_DEVICE;
+  }
+
+  private deviceCount(): number {
+    return this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM devices').one().n;
+  }
+
+  /** Deletes messages and files every current device has. */
+  private sweep(): void {
+    if (this.deviceCount() === 0) return;
+    this.sql.exec(`
+      DELETE FROM msgs WHERE (SELECT COUNT(*) FROM acks a JOIN devices d ON d.id = a.device
+        WHERE a.sender = msgs.sender AND a.id = msgs.id) >= (SELECT COUNT(*) FROM devices)`);
+    this.sql.exec('DELETE FROM acks WHERE NOT EXISTS (SELECT 1 FROM msgs m WHERE m.sender = acks.sender AND m.id = acks.id)');
+    this.sql.exec(`
+      DELETE FROM blobs WHERE (SELECT COUNT(*) FROM blob_done b JOIN devices d ON d.id = b.device
+        WHERE b.id = blobs.id) >= (SELECT COUNT(*) FROM devices)`);
+    this.sql.exec('DELETE FROM blob_done WHERE NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.id = blob_done.id)');
+  }
+
+  private dropDevice(id: string): void {
+    this.sql.exec('DELETE FROM devices WHERE id = ?', id);
+    this.sql.exec('DELETE FROM push WHERE device = ?', id);
+    this.sql.exec('DELETE FROM acks WHERE device = ?', id);
+    this.sql.exec('DELETE FROM blob_done WHERE device = ?', id);
+  }
+
+  /** Pushes to devices that have no open socket (throttled per device). */
+  private async pushAll(now: number): Promise<void> {
+    const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
     const rows = this.sql
-      .exec<{ env: string }>('SELECT env FROM msgs ORDER BY received LIMIT ?', MAX_DELIVERY_BATCH)
+      .exec<{ device: string; endpoint: string }>('SELECT device, endpoint FROM push WHERE last < ?', now - PUSH_MIN_GAP_MS)
+      .toArray()
+      .filter((r) => !online.has(r.device));
+    for (const r of rows) {
+      this.sql.exec('UPDATE push SET last = ? WHERE device = ?', now, r.device);
+      const status = await sendPush(this.env, r.endpoint).catch((e: unknown) => {
+        console.error('push failed', e instanceof Error ? e.message : e);
+        return 0;
+      });
+      if (status === 404 || status === 410) this.sql.exec('DELETE FROM push WHERE device = ?', r.device);
+    }
+  }
+
+  private deliverPending(ws: WebSocket, device = this.deviceOf(ws)): void {
+    const rows = this.sql
+      .exec<{ env: string }>(
+        `SELECT env FROM msgs m WHERE NOT EXISTS
+           (SELECT 1 FROM acks a WHERE a.sender = m.sender AND a.id = m.id AND a.device = ?)
+         ORDER BY received LIMIT ?`,
+        device, MAX_DELIVERY_BATCH,
+      )
       .toArray();
     const envs: Envelope[] = [];
     let bytes = 0;
@@ -308,23 +398,52 @@ export class InboxDO extends DurableObject<Env> {
       ws.close(1008, 'bad frame');
       return;
     }
+    const device = this.deviceOf(ws);
     if (frame.t === 'ack') {
-      let deleted = 0;
+      let added = 0;
       for (const k of frame.keys) {
-        deleted += this.sql.exec('DELETE FROM msgs WHERE sender = ? AND id = ?', k.from, k.id).rowsWritten;
+        added += this.sql.exec(
+          'INSERT OR IGNORE INTO acks (sender, id, device) SELECT sender, id, ? FROM msgs WHERE sender = ? AND id = ?',
+          device, k.from, k.id,
+        ).rowsWritten;
       }
-      // A batch was cleared: send the next one if more is waiting. (Unacked
-      // live messages may be resent; the client drops duplicates.)
-      if (deleted > 0 && this.sql.exec('SELECT 1 FROM msgs LIMIT 1').toArray().length) this.deliverPending(ws);
+      this.sweep();
+      // A batch was acked: send the next one if more is waiting for this device.
+      if (added > 0) this.deliverPending(ws, device);
       return;
     }
     if (frame.t === 'blobdone') {
-      this.sql.exec('DELETE FROM blobs WHERE id = ?', frame.id);
+      if (this.sql.exec('SELECT 1 FROM blobs WHERE id = ? LIMIT 1', frame.id).toArray().length) {
+        this.sql.exec('INSERT OR IGNORE INTO blob_done (id, device) VALUES (?, ?)', frame.id, device);
+        this.sweep();
+      }
+      return;
+    }
+    if (frame.t === 'push') {
+      if (frame.endpoint === null) this.sql.exec('DELETE FROM push WHERE device = ?', device);
+      else if (pushEndpointOk(this.env, frame.endpoint))
+        this.sql.exec('INSERT OR REPLACE INTO push (device, endpoint, last) VALUES (?, ?, 0)', device, frame.endpoint);
+      else ws.send(JSON.stringify({ t: 'error', code: 'push-endpoint' } satisfies ServerFrame));
+      return;
+    }
+    if (frame.t === 'unlink') {
+      if (frame.id !== device) {
+        this.dropDevice(frame.id);
+        this.sweep();
+        for (const s of this.ctx.getWebSockets()) {
+          try {
+            s.send(JSON.stringify(this.hello(this.deviceOf(s))));
+          } catch {
+            // closing
+          }
+        }
+      }
       return;
     }
     if (frame.t === 'contacts') {
+      // Merge, never replace: with several devices an older list must not
+      // undo a newer change. Removals arrive as single `contact` frames.
       this.ctx.storage.transactionSync(() => {
-        this.sql.exec('DELETE FROM contacts');
         for (const p of frame.accepted) this.setContact(p, 'accepted');
         for (const p of frame.blocked) this.setContact(p, 'blocked');
       });
@@ -426,6 +545,9 @@ export class InboxDO extends DurableObject<Env> {
           // Socket is closing; the message stays stored until acked.
         }
       }
+      // Wake closed apps for real messages (the sender marks them; receipts,
+      // edits and self-sync don't push). Own-device sync never pushes.
+      if (req.headers.get(PUSH_HEADER) === '1' && env.from !== inbox) this.ctx.waitUntil(this.pushAll(now));
     }
     return text(202);
   }
@@ -435,6 +557,9 @@ export class InboxDO extends DurableObject<Env> {
   async alarm(): Promise<void> {
     if (!this.hasSchema) return;
     const now = Date.now();
+    for (const d of this.sql.exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', now - DEVICE_STALE_MS).toArray())
+      this.dropDevice(d.id);
+    this.sweep();
     this.sql.exec('DELETE FROM msgs WHERE received < ?', now - RETENTION_MS);
     this.sql.exec('DELETE FROM blobs WHERE created < ?', now - RETENTION_MS);
     this.sql.exec('DELETE FROM seen WHERE exp < ?', now);

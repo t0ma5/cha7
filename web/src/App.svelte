@@ -23,11 +23,12 @@
         ? { kind: 'bootstrap' as const, secret: action.secret }
         : null;
   const contactLink = action?.kind === 'contact' ? { pub: action.pub, name: action.name } : null;
+  const deviceLink = action?.kind === 'link' ? { id: action.id, key: action.key } : null;
 
   onMount(async () => {
     try {
       me = await loadIdentity();
-      inviteIgnored = me !== null && invite !== null;
+      inviteIgnored = me !== null && (invite !== null || deviceLink !== null);
     } catch {
       loadError = 'This browser blocks local storage (private mode?). cha7 needs it to keep your account.';
     } finally {
@@ -43,11 +44,11 @@
   <main class="narrow"><p class="error">{loadError}</p></main>
 {:else if me}
   {#if inviteIgnored}
-    <p class="notice">You already have an account on this device, so the invite link was ignored.</p>
+    <p class="notice">You already have an account on this device, so the link was ignored.</p>
   {/if}
   <Home {me} {contactLink} />
 {:else}
-  <Welcome {invite} onReady={(id) => (me = id)} />
+  <Welcome {invite} {deviceLink} onReady={(id) => (me = id)} />
 {/if}
   {#snippet failed(_error, reset)}
     <main class="narrow">

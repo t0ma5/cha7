@@ -4,7 +4,7 @@
 //   deploy is picked up on the next online load.
 // - /assets/* (content-hashed): cache first.
 
-const CACHE = 'cha7-v3';
+const CACHE = 'cha7-v4';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -79,6 +79,24 @@ self.addEventListener('notificationclick', (event) => {
       if (!win) return;
       await win.focus?.();
       if (pub) win.postMessage({ t: 'open', pub });
+    })(),
+  );
+});
+
+// Web Push from the server carries no data (no sender, no text) by design.
+self.addEventListener('push', (event) => {
+  event.waitUntil(
+    (async () => {
+      // App already open and visible: the live connection shows the message.
+      const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      if (wins.some((w) => w.visibilityState === 'visible' && w.focused)) return;
+      await self.registration.showNotification('cha7', {
+        body: 'New message',
+        tag: 'cha7-new',
+        renotify: true,
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+      });
     })(),
   );
 });

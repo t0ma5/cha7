@@ -1,0 +1,122 @@
+<script lang="ts">
+  // My devices: list, link a new one by QR, forget an old one.
+  import { onDestroy } from 'svelte';
+  import type { Chats } from '../lib/chats.svelte.ts';
+  import type { Identity } from '../lib/identity.ts';
+  import { listAllMessages, listContacts } from '../lib/db.ts';
+  import { createLink } from '../lib/link.ts';
+  import LinkCard from './LinkCard.svelte';
+  import Icon from './Icon.svelte';
+
+  let { chats, me }: { chats: Chats; me: Identity } = $props();
+
+  let link = $state<{ link: string; exp: number } | null>(null);
+  let busy = $state(false);
+  let error = $state('');
+  let left = $state(0);
+  let confirmForget = $state<string | null>(null);
+  let timer: ReturnType<typeof setInterval> | null = null;
+
+  const fmt = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+
+  async function makeLink() {
+    busy = true;
+    error = '';
+    try {
+      link = await createLink(me, await listContacts(), await listAllMessages());
+      tickDown();
+      if (timer) clearInterval(timer);
+      timer = setInterval(tickDown, 1000);
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Could not create the link.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  function tickDown() {
+    if (!link) return;
+    left = Math.max(0, Math.round((link.exp - Date.now()) / 1000));
+    if (left === 0) {
+      link = null;
+      if (timer) clearInterval(timer);
+    }
+  }
+
+  onDestroy(() => timer && clearInterval(timer));
+</script>
+
+<section class="panel">
+  <h2>Devices</h2>
+  <ul class="devs">
+    {#each chats.devices as d (d.id)}
+      <li>
+        <Icon name="device" />
+        <span class="dname">
+          {d.id === chats.deviceId ? 'This device' : `Device ${d.id.slice(0, 4)}`}
+          <span class="muted small">· added {fmt(d.added)} · seen {fmt(d.seen)}{d.push ? ' · push on' : ''}</span>
+        </span>
+        {#if d.id !== chats.deviceId}
+          {#if confirmForget === d.id}
+            <button type="button" class="ghost danger" onclick={() => (chats.unlinkDevice(d.id), (confirmForget = null))}>Forget</button>
+            <button type="button" class="ghost" onclick={() => (confirmForget = null)}>Keep</button>
+          {:else}
+            <button type="button" class="ghost" onclick={() => (confirmForget = d.id)}>Forget</button>
+          {/if}
+        {/if}
+      </li>
+    {:else}
+      <li class="muted small">Connecting…</li>
+    {/each}
+  </ul>
+  <p class="muted small">
+    “Forget” stops the server keeping messages for that device. It does not lock it out: every device has the
+    account key. If a device is lost or stolen, make a new account.
+  </p>
+</section>
+
+<section class="panel">
+  <h2>Link a new device</h2>
+  {#if link}
+    <LinkCard link={link.link} label="Device link" />
+    <p class="note warn">
+      <span><Icon name="warn" /> Scan only with your own phone or computer. Whoever opens this link gets your whole
+      account. Expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</span>
+    </p>
+    <button type="button" class="ghost" onclick={() => (link = null)}>Hide</button>
+  {:else}
+    <p class="small">
+      Open the link (or scan the QR) on the new device. It gets your account, contacts and chat text. Photos and
+      audio stay here.
+    </p>
+    <button type="button" onclick={makeLink} disabled={busy}>
+      <Icon name="qr" /> {busy ? 'Encrypting…' : 'Show link and QR'}
+    </button>
+  {/if}
+  {#if error}<p class="error small">{error}</p>{/if}
+</section>
+
+<style>
+  .devs {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .devs li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .dname {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+  }
+  .danger {
+    color: var(--danger) !important;
+  }
+</style>

@@ -31,6 +31,7 @@ body {
 
 #app {
   height: 100%;
+  height: 100dvh;
 }
 
 h1 {
@@ -48,6 +49,12 @@ input,
 textarea {
   font: inherit;
   color: inherit;
+}
+
+/* 16px keeps iOS Safari from zooming into fields on focus. */
+input,
+textarea {
+  font-size: 16px;
 }
 
 input,
@@ -78,7 +85,8 @@ button {
   color: var(--accent-ink);
   border: 0;
   border-radius: 8px;
-  padding: 8px 14px;
+  padding: 7px 12px;
+  font-size: 0.95rem;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
@@ -116,7 +124,65 @@ button.link {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 14px;
+  padding: 12px;
+}
+
+/* Compact one-line notices (backup, install, offline, requests). */
+.note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  line-height: 1.3;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+  text-align: left;
+  font-weight: 400;
+  margin: 0;
+}
+.note.warn {
+  border-color: color-mix(in srgb, var(--danger) 60%, transparent);
+}
+.note > span {
+  flex: 1;
+  min-width: 0;
+}
+.note button {
+  padding: 4px 10px;
+  font-size: 0.8rem;
+}
+.note button.x {
+  background: none;
+  color: var(--muted);
+  padding: 2px 4px;
+}
+
+/* Round icon buttons (back, info, attach, mic, send). */
+.icon-btn {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 1.05rem;
+  line-height: 1;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.icon-btn.solid {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: 0;
+}
+.icon-btn[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .panel p {

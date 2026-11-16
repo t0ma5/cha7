@@ -14,11 +14,13 @@
     // Comma-separated. Local dev overrides this in worker/.dev.vars.
     "ALLOWED_ORIGINS": "https://cha7.pages.dev",
     // "1" lets the bootstrap secret be reused. Local dev only (.dev.vars).
-    "DEV_MODE": "0"
+    "DEV_MODE": "0",
+    // Web Push (VAPID) public key; the private key is the secret VAPID_PRIVATE_JWK.
+    "VAPID_PUBLIC": "BG6f2XWP_0J__HL378anzZlsGZ8V5zj_UPtE9qxNzT1iNbYd3zJ7C-4-yB497xg1kS9tGS49RSaiXHhOJTX3nOA"
   },
   // Secrets (wrangler secret put): CERT_KEY (32+ random bytes, base64url),
   // ADMIN_BOOTSTRAP (one-shot secret for the first admin, base64url).
-  "secrets": { "required": ["CERT_KEY", "ADMIN_BOOTSTRAP"] },
+  "secrets": { "required": ["CERT_KEY", "ADMIN_BOOTSTRAP", "VAPID_PRIVATE_JWK"] },
   "durable_objects": {
     "bindings": [
       { "name": "INBOX", "class_name": "InboxDO" },

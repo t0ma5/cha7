@@ -5,3 +5,6 @@ DEV_MODE="1"
 # Local-only values. Production uses `wrangler secret put` with fresh random values.
 CERT_KEY="bG9jYWwtZGV2LW9ubHktY2VydC1rZXktMzItYnl0ZXMhIQ"
 ADMIN_BOOTSTRAP="local-dev-bootstrap-secret-0001"
+# Web Push (local only): generate an ECDSA P-256 key pair; JWK private key in single quotes.
+VAPID_PRIVATE_JWK='{"kty":"EC",...}'
+VAPID_PUBLIC="<base64url raw public key>"

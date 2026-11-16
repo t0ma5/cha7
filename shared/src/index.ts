@@ -3,3 +3,4 @@ export * from './protocol.ts';
 export * from './membership.ts';
 export * from './payload.ts';
 export * from './blob.ts';
+export * from './devices.ts';

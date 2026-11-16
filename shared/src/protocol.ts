@@ -125,9 +125,10 @@ export function parseEnvelope(x: unknown): Envelope | null {
 
 // ---------- WebSocket frames ----------
 
-/** Server -> client. */
+/** Server -> client. `hello` comes first on every connect. */
 export type ServerFrame =
   | { t: 'msgs'; envs: Envelope[] }
+  | { t: 'hello'; device: string; devices: { id: string; added: number; seen: number; push: boolean }[]; vapid: string }
   | { t: 'error'; code: string };
 
 /** How the inbox treats a sender. Anyone not listed is a stranger (request). */
@@ -143,6 +144,10 @@ export type ContactState = 'accepted' | 'blocked';
 export type ClientFrame =
   | { t: 'ack'; keys: { from: string; id: string }[] }
   | { t: 'blobdone'; id: string }
+  /** This device's Web Push endpoint, or null to stop pushes. */
+  | { t: 'push'; endpoint: string | null }
+  /** Forget another device of this account (it stops holding messages). */
+  | { t: 'unlink'; id: string }
   | { t: 'contacts'; accepted: string[]; blocked: string[] }
   | { t: 'contact'; pub: string; state: ContactState | null };
 
@@ -186,6 +191,15 @@ export function parseClientFrame(raw: string): ClientFrame | null {
     }
     return { t: 'ack', keys };
   }
+  if (o.t === 'push') {
+    if (o.endpoint === null) return { t: 'push', endpoint: null };
+    if (typeof o.endpoint !== 'string' || o.endpoint.length > 1024) return null;
+    return { t: 'push', endpoint: o.endpoint };
+  }
+  if (o.t === 'unlink') {
+    if (typeof o.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(o.id)) return null;
+    return { t: 'unlink', id: o.id };
+  }
   if (o.t === 'blobdone') {
     if (typeof o.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(o.id)) return null;
     return { t: 'blobdone', id: o.id };
@@ -204,7 +218,7 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   return null;
 }
 
-export const API_ACTIONS = ['bootstrap', 'join', 'invite', 'members', 'remove', 'delete'] as const;
+export const API_ACTIONS = ['bootstrap', 'join', 'invite', 'members', 'remove', 'delete', 'linkput', 'linkget'] as const;
 export type ApiAction = (typeof API_ACTIONS)[number];
 
 /** /api/<action> path check, used by the Pages Function. */

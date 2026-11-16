@@ -7,6 +7,7 @@ import {
   MAX_TEXT_BYTES,
   MEMBER_HEADER,
   PROTOCOL_VERSION,
+  PUSH_HEADER,
   PUBKEY_RE,
   authSigningBytes,
   envelopeSigningBytes,
@@ -17,6 +18,7 @@ import {
   type ClientFrame,
   type Envelope,
   type Payload,
+  type ServerFrame,
 } from '@cha7/shared';
 import { verify, type Identity } from './identity.ts';
 import { open, seal } from './e2e.ts';
@@ -47,6 +49,10 @@ export interface InboxOptions {
   onMessage(m: Incoming): Promise<void>;
   /** Called on every (re)connect; the frame that syncs the contact list, or null to skip. */
   contactsFrame(): Promise<ClientFrame | null>;
+  /** This device's id (sent with every connect so the inbox tracks acks per device). */
+  deviceId(): string;
+  /** First frame after connecting: my devices and the push key. */
+  onHello(f: Extract<ServerFrame, { t: 'hello' }>): void;
 }
 
 const PING_MS = 30_000;
@@ -98,7 +104,7 @@ export class Inbox {
     const nonce = toB64url(randomBytes(16));
     const sig = this.me.sign(authSigningBytes(this.me.pub, location.origin, ts, nonce));
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${location.host}/inbox/${this.me.pub}/ws?ts=${ts}&n=${nonce}&s=${sig}`;
+    const url = `${proto}//${location.host}/inbox/${this.me.pub}/ws?ts=${ts}&n=${nonce}&s=${sig}&d=${this.opts.deviceId()}`;
     const ws = new WebSocket(url);
     this.ws = ws;
 
@@ -148,6 +154,11 @@ export class Inbox {
       return;
     }
     const f = frame as { t?: unknown; envs?: unknown };
+    if (f.t === 'hello') {
+      const h = frame as Extract<ServerFrame, { t: 'hello' }>;
+      if (typeof h.device === 'string' && Array.isArray(h.devices) && typeof h.vapid === 'string') this.opts.onHello(h);
+      return;
+    }
     if (f.t !== 'msgs' || !Array.isArray(f.envs)) return;
 
     const acks: { from: string; id: string }[] = [];
@@ -167,7 +178,8 @@ export class Inbox {
   }
 
   /** Throws with a user-facing reason on failure. */
-  async send(to: string, id: string, ts: number, payload: Payload): Promise<void> {
+  /** `push`: wake the recipient's closed apps (real messages only). */
+  async send(to: string, id: string, ts: number, payload: Payload, push = false): Promise<void> {
     if (!PUBKEY_RE.test(to)) throw new SendError('That is not a valid contact key.', false);
     if (payload.t === 'text') {
       const n = utf8(payload.text).length;
@@ -187,7 +199,7 @@ export class Inbox {
     try {
       res = await fetch(`/inbox/${to}/send`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.me.cert },
+        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.me.cert, [PUSH_HEADER]: push ? '1' : '0' },
         body: JSON.stringify(env),
       });
     } catch {

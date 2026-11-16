@@ -119,6 +119,31 @@ No forward secrecy yet (static keys).
 - CSP allows `blob:` for img/media; Permissions-Policy allows the microphone
   for this site only.
 
+## Several devices, push, icons
+
+- **Devices (same account key):** each device has a random id (`d` in the
+  WS URL). The inbox keeps a message until every known device acked it
+  (`acks` table; files: `blob_done`). Devices not seen for 30 days are
+  forgotten; Me -> Devices can forget one (it does not lock it out: every
+  device holds the key).
+- **Linking:** the old device encrypts account + contacts + text history
+  with a fresh key, uploads it to a 10-minute registry "link drop"
+  (`/api/linkput`, signed by a member; `/api/linkget`, the 128-bit id is the
+  secret) and shows `#link=<id>.<key>` as QR. The key never reaches the server.
+- **Self-sync:** with more than one device, every send/edit/delete/read/
+  contact change also goes to my own inbox as an encrypted `sync` payload
+  (accepted only from my own key). Media for my other devices is uploaded to
+  my own inbox too. The server merges (never replaces) accept/block lists.
+- **Web Push:** one endpoint per device (frame `push`), only real push
+  services allowed. Messages marked `Cha7-Push: 1` (texts/media; not
+  receipts or sync) wake devices without an open socket, at most every 15 s.
+  The push has no payload; the service worker shows "New message". VAPID
+  (ES256) public key in `wrangler.jsonc`, private key = secret
+  `VAPID_PRIVATE_JWK`. iPhone: only for the installed app (iOS 16.4+).
+- **Icons:** Font Awesome Free, generated from the official zip by
+  `python -I scripts/icons-fa.py <zip>` into `web/src/lib/fa.ts`
+  (SVG paths, CSP-safe), rendered by `Icon.svelte`.
+
 ## Protocol (Phase 0)
 
 - Identity = Ed25519 key. Public key (base64url) is the inbox id.

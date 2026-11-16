@@ -7,7 +7,16 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   AUTH_SKEW_MS,
   BOOTSTRAP_RE,
+  H_FROM,
+  H_SIG,
+  H_TS,
   HASH_RE,
+  LINK_ID_RE,
+  LINK_PART_BYTES,
+  LINK_TTL_MS,
+  MAX_LINK_PARTS,
+  linkPutSigningBytes,
+  toB64url,
   INVITE_TTL_MS,
   NONCE16_RE,
   PUBKEY_RE,
@@ -21,10 +30,12 @@ import {
   type MembersResponse,
   type SignedAction,
 } from '@cha7/shared';
-import { issueCert, json, noContent, readJsonObject, safeEqual, sha256b64, text, verifyEd25519 } from './util.ts';
+import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, text, verifyEd25519 } from './util.ts';
 
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
+/** Link drops held at once (each up to MAX_LINK_PARTS rows). */
+const MAX_LINK_ROWS = 64;
 
 export class RegistryDO extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -43,6 +54,11 @@ export class RegistryDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS deleted (pub TEXT PRIMARY KEY, at INTEGER NOT NULL);
       -- Single-use nonces for signed actions (replay guard within the skew window).
       CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
+      -- One-time encrypted bundles for linking a new device (key only in the QR).
+      CREATE TABLE IF NOT EXISTS linkdrop (
+        id TEXT NOT NULL, part INTEGER NOT NULL, total INTEGER NOT NULL, owner TEXT NOT NULL,
+        exp INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, part)
+      );
     `);
   }
 
@@ -50,14 +66,68 @@ export class RegistryDO extends DurableObject<Env> {
     const seg = new URL(req.url).pathname.split('/').filter(Boolean);
     const action = seg[0] === 'api' ? parseApiPath(seg.slice(1)) : null;
     if (!action) return text(404);
+    if (action === 'linkget') return req.method === 'GET' ? this.linkGet(new URL(req.url)) : text(405);
     if (req.method !== 'POST') return text(405);
+    if (action === 'linkput') return this.linkPut(req, new URL(req.url));
     const body = await readJsonObject(req, MAX_API_BODY);
     if (body instanceof Response) return body;
     if (action === 'invite') return this.createInvite(body);
     if (action === 'members') return this.listMembers(body);
     if (action === 'remove') return this.removeMember(body);
     if (action === 'delete') return this.deleteSelf(body);
-    return this.join(action, body);
+    return this.join(action as 'bootstrap' | 'join', body);
+  }
+
+  // ---------- Device link drop ----------
+
+  /** A member uploads one encrypted part of a link bundle (signed, binary body). */
+  private async linkPut(req: Request, url: URL): Promise<Response> {
+    const by = req.headers.get(H_FROM) ?? '';
+    const tsRaw = req.headers.get(H_TS) ?? '';
+    const sig = req.headers.get(H_SIG) ?? '';
+    const id = url.searchParams.get('id') ?? '';
+    const part = Number(url.searchParams.get('part'));
+    const total = Number(url.searchParams.get('n'));
+    if (!PUBKEY_RE.test(by) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig) || !LINK_ID_RE.test(id)) return text(400);
+    if (!Number.isInteger(part) || !Number.isInteger(total) || total < 1 || total > MAX_LINK_PARTS || part < 0 || part >= total)
+      return text(400);
+    const ts = Number(tsRaw);
+    const now = Date.now();
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    const body = await readBytesCapped(req, LINK_PART_BYTES + 64);
+    if (body === null) return text(413);
+    const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
+    if (!(await verifyEd25519(by, sig, linkPutSigningBytes(id, part, total, ts, hash)))) return text(401);
+    if (!this.isMember(by)) return text(403);
+    this.sql.exec('DELETE FROM linkdrop WHERE exp < ?', now);
+    const owner = this.sql.exec<{ owner: string }>('SELECT owner FROM linkdrop WHERE id = ? LIMIT 1', id).toArray()[0]?.owner;
+    if (owner && owner !== by) return text(409);
+    if (!owner && this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM linkdrop').one().n >= MAX_LINK_ROWS * MAX_LINK_PARTS)
+      return text(429);
+    this.sql.exec(
+      'INSERT OR REPLACE INTO linkdrop (id, part, total, owner, exp, data) VALUES (?, ?, ?, ?, ?, ?)',
+      id, part, total, by, now + LINK_TTL_MS, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
+    );
+    return noContent();
+  }
+
+  /**
+   * The new device fetches a part. No login (it has no account yet): the
+   * 128-bit id is the secret, the content is encrypted with a key that only
+   * travels in the QR code, and everything expires after 10 minutes.
+   */
+  private linkGet(url: URL): Response {
+    const id = url.searchParams.get('id') ?? '';
+    const part = Number(url.searchParams.get('part'));
+    if (!LINK_ID_RE.test(id) || !Number.isInteger(part) || part < 0 || part >= MAX_LINK_PARTS) return text(400);
+    const row = this.sql
+      .exec<{ data: ArrayBuffer; total: number }>('SELECT data, total FROM linkdrop WHERE id = ? AND part = ? AND exp > ?', id, part, Date.now())
+      .toArray()[0];
+    if (!row) return text(404);
+    return new Response(row.data, {
+      status: 200,
+      headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Cha7-Total': String(row.total) },
+    });
   }
 
   /** RPC from inboxes: is this key a current member? */

@@ -11,6 +11,9 @@
   import ChatList from './ChatList.svelte';
   import ChatView from './ChatView.svelte';
   import AddContact from './AddContact.svelte';
+  import Icon from './Icon.svelte';
+  import Devices from './Devices.svelte';
+  import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
   import {
     loadNotifySettings,
     notifyPermission,
@@ -38,7 +41,32 @@
   // svelte-ignore state_referenced_locally
   let view = $state<View>(contactLink ? 'add' : 'list');
   // svelte-ignore state_referenced_locally
-  let mePanel = $state<'link' | 'backup' | 'invite' | 'settings'>(initial.backedUpAt ? 'link' : 'backup');
+  let mePanel = $state<'link' | 'backup' | 'invite' | 'settings' | 'devices'>(initial.backedUpAt ? 'link' : 'backup');
+  let pushOn = $state(false);
+  let pushBusy = $state(false);
+  let pushMsg = $state('');
+
+  async function setPushOn(on: boolean) {
+    pushMsg = '';
+    pushBusy = true;
+    try {
+      if (on) {
+        if (!(await requestNotifyPermission())) throw new Error('The browser blocked notifications. Allow them in the site settings.');
+        if (!chats.vapid) throw new Error('Push is not set up on the server yet.');
+        chats.setPush(await subscribePush(chats.vapid));
+      } else {
+        await unsubscribePush();
+        chats.setPush(null);
+      }
+      await setPushWanted(on);
+      pushOn = on;
+    } catch (err) {
+      pushMsg = err instanceof Error ? err.message : 'Could not change push.';
+      pushOn = false;
+    } finally {
+      pushBusy = false;
+    }
+  }
   let notify = $state<NotifySettings>({ enabled: false, preview: false });
   let notifyMsg = $state('');
   let installDismissed = $state(true);
@@ -138,6 +166,7 @@
     chats.start();
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
     kvGet<boolean>('installDismissed').then((d) => (installDismissed = d === true));
+    pushWanted().then((w) => (pushOn = w && notifyPermission() === 'granted'));
     const offClick = onNotificationClick((pub) => void openChat(pub));
     persistStorage().then((p) => (persisted = p));
     document.addEventListener('visibilitychange', onVisible);
@@ -188,7 +217,7 @@
       <div class="brand">cha7 <span class="tag">beta</span></div>
       <div class="status {chats.status}" aria-live="polite"><span class="dot"></span>{chats.status}</div>
     </header>
-    <nav>
+    <nav class="main-nav">
       <button type="button" class="ghost" aria-pressed={view === 'list'} onclick={() => (view = 'list')}>
         Chats{#if chats.unreadTotal}&nbsp;<span class="count">{chats.unreadTotal}</span>{/if}
       </button>
@@ -198,40 +227,41 @@
   {/if}
 
   {#if view !== 'me' && view !== 'chat' && !me.backedUpAt}
-    <button type="button" class="banner warn" onclick={() => ((view = 'me'), (mePanel = 'backup'))}>
-      No backup yet. If this browser's data is cleared, your account is gone. Save a backup now.
-    </button>
+    <p class="note warn">
+      <span>No backup yet. Lose this browser, lose the account.</span>
+      <button type="button" onclick={() => ((view = 'me'), (mePanel = 'backup'))}>Back up</button>
+    </p>
   {/if}
 
   {#if chats.status === 'removed'}
-    <p class="banner warn" role="alert">
-      This account was removed from cha7 (by the admin or by deleting it). You can't send or receive any more.
+    <p class="note warn" role="alert">
+      <span>This account was removed from cha7. You can't send or receive any more.</span>
     </p>
   {/if}
 
   {#if chats.status === 'offline' && view !== 'chat'}
-    <p class="offline" role="status">
-      Offline. {chats.queued ? `${chats.queued} message${chats.queued > 1 ? 's' : ''} will send` : 'Messages will send'} when you're back online.
+    <p class="note" role="status">
+      <span>Offline{chats.queued ? ` · ${chats.queued} waiting to send` : ''}</span>
     </p>
   {/if}
 
   {#if view === 'list'}
     {#if !installed && !installDismissed && (canInstall || isIOS())}
-      <div class="banner">
+      <div class="note">
         {#if canInstall}
-          <span>Install cha7 as an app so your browser keeps its data.</span>
+          <span>Install the app so your data stays safe.</span>
           <button type="button" onclick={() => promptInstall()}>Install</button>
         {:else}
-          <span>On iPhone/iPad: tap Share, then “Add to Home Screen”. Safari deletes data of sites you don't visit for 7 days; the installed app is kept.</span>
+          <span>Tap Share, then “Add to Home Screen” to keep your data safe.</span>
         {/if}
         <button
           type="button"
-          class="ghost"
+          class="x"
           aria-label="Dismiss"
           onclick={() => {
             installDismissed = true;
             void kvSet('installDismissed', true);
-          }}>✕</button>
+          }}><Icon name="close" /></button>
       </div>
     {/if}
     <div class="scroll">
@@ -249,6 +279,7 @@
       <div class="tabs">
         <button type="button" class="ghost" aria-pressed={mePanel === 'link'} onclick={() => (mePanel = 'link')}>My link</button>
         <button type="button" class="ghost" aria-pressed={mePanel === 'backup'} onclick={() => (mePanel = 'backup')}>Backup</button>
+        <button type="button" class="ghost" aria-pressed={mePanel === 'devices'} onclick={() => (mePanel = 'devices')}>Devices</button>
         <button type="button" class="ghost" aria-pressed={mePanel === 'settings'} onclick={() => (mePanel = 'settings')}>Settings</button>
         {#if me.admin}
           <button type="button" class="ghost" aria-pressed={mePanel === 'invite'} onclick={() => (mePanel = 'invite')}>Admin</button>
@@ -277,9 +308,35 @@
           }}
           onCancel={() => (view = 'list')}
         />
+      {:else if mePanel === 'devices'}
+        <Devices {chats} {me} />
       {:else if mePanel === 'settings'}
         <section class="panel">
           <h2>Notifications</h2>
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={pushOn}
+              disabled={pushBusy || !pushSupported()}
+              onchange={async (e) => {
+                const el = e.currentTarget;
+                await setPushOn(el.checked);
+                el.checked = pushOn;
+              }}
+            />
+            Notify me when the app is closed
+          </label>
+          {#if !pushSupported()}
+            <p class="muted small">
+              {isIOS() && !installed ? 'On iPhone/iPad: add cha7 to the Home Screen first, then open it from there.' : "This browser can't do push here."}
+            </p>
+          {:else}
+            <p class="muted small">
+              Shows only “New message” — no name, no text. The push goes through your browser maker's push service
+              (Google, Apple, Mozilla or Microsoft): it sees when you get messages, never what.
+            </p>
+          {/if}
+          {#if pushMsg}<p class="error small">{pushMsg}</p>{/if}
           {#if notifySupported()}
             <label class="check">
               <input
@@ -291,7 +348,7 @@
                   el.checked = notify.enabled; // the browser may have refused
                 }}
               />
-              Notify me about new messages
+              Pop-ups while the app is open in the background
             </label>
             <label class="check">
               <input
@@ -382,8 +439,8 @@
     height: 100%;
     max-width: 760px;
     margin: 0 auto;
-    padding: 12px 16px;
-    gap: 10px;
+    padding: max(10px, env(safe-area-inset-top)) 12px max(10px, env(safe-area-inset-bottom));
+    gap: 8px;
   }
   header,
   nav,
@@ -415,7 +472,12 @@
   }
   .brand {
     font-weight: 700;
-    font-size: 1.25rem;
+    font-size: 1.1rem;
+  }
+  .main-nav button {
+    padding: 5px 12px;
+    font-size: 0.9rem;
+    border-radius: 999px;
   }
   .tag {
     font-size: 0.7rem;
@@ -451,31 +513,6 @@
   }
   .status.offline .dot {
     background: var(--danger);
-  }
-  .banner {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    justify-content: space-between;
-    text-align: left;
-    background: var(--panel);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 8px 12px;
-    font-size: 0.9rem;
-    font-weight: 400;
-  }
-  .banner.warn {
-    border-color: var(--danger);
-  }
-  .offline {
-    margin: 0;
-    padding: 6px 12px;
-    border-radius: var(--radius);
-    background: var(--panel-2);
-    color: var(--muted);
-    font-size: 0.85rem;
   }
   .check {
     display: flex;

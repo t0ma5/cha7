@@ -7,6 +7,7 @@
   import { fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage } from '../lib/media.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
   import MediaView from './MediaView.svelte';
+  import Icon from './Icon.svelte';
   import type { Quote } from '@cha7/shared';
 
   let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
@@ -59,7 +60,6 @@
   const newDay = (i: number) =>
     i === 0 || new Date(chats.messages[i - 1].ts).toDateString() !== new Date(chats.messages[i].ts).toDateString();
 
-  const TICKS: Record<string, string> = { sent: '✓', delivered: '✓✓', read: '✓✓' };
   const label = (st: string) =>
     st === 'sending'
       ? chats.status === 'online' ? 'Sending' : 'Waiting for connection'
@@ -334,13 +334,13 @@
     {#if dragging}<div class="drop">Drop a photo or audio file to send</div>{/if}
 
     <header>
-      <button type="button" class="ghost back" onclick={onBack} aria-label="Back to chats">←</button>
+      <button type="button" class="icon-btn" onclick={onBack} aria-label="Back to chats"><Icon name="back" /></button>
       <div class="title">
         <div class="name">{displayName(c)}</div>
-        <div class="sub">🔒 End-to-end encrypted</div>
+        <div class="sub"><Icon name="lock" /> encrypted</div>
         {#if c.alias && c.name && c.alias !== c.name}<div class="sub">calls themselves “{c.name}”</div>{/if}
       </div>
-      <button type="button" class="ghost" aria-pressed={info} onclick={() => (info = !info)}>Info</button>
+      <button type="button" class="icon-btn" aria-label="Chat info" aria-pressed={info} onclick={() => (info = !info)}><Icon name="info" /></button>
     </header>
 
     {#if info}
@@ -375,16 +375,14 @@
     {/if}
 
     {#if c.status === 'request'}
-      <div class="banner">
-        <span><strong>{displayName(c)}</strong> isn't in your contacts. Accept to keep chatting, or block. Photos and audio load only after you accept or tap them.</span>
-        <div class="row">
-          <button type="button" onclick={() => chats.accept(c.pub)}>Accept</button>
-          <button type="button" class="ghost danger" onclick={() => chats.block(c.pub)}>Block</button>
-        </div>
+      <div class="note">
+        <span>Not in your contacts.</span>
+        <button type="button" onclick={() => chats.accept(c.pub)}>Accept</button>
+        <button type="button" class="ghost danger" onclick={() => chats.block(c.pub)}>Block</button>
       </div>
     {:else if c.status === 'blocked'}
-      <div class="banner">
-        <span>You blocked this contact. Their messages are dropped.</span>
+      <div class="note">
+        <span>Blocked. Their messages are dropped.</span>
         <button type="button" class="ghost" onclick={() => chats.unblock(c.pub)}>Unblock</button>
       </div>
     {/if}
@@ -393,9 +391,19 @@
       {#each chats.messages as m, i (m.id)}
         {#if newDay(i)}<li class="day"><span>{day(m.ts)}</span></li>{/if}
         <li class:out={m.out} data-id={m.id}>
-          <div class="bubble" class:flash={flashId === m.id} class:deleted={m.deleted}>
+          <!-- Long-press (touch) or right-click opens the message menu. -->
+          <div
+            class="bubble"
+            class:flash={flashId === m.id}
+            class:deleted={m.deleted}
+            role="group"
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              menuFor = m.id;
+              confirmAll = null;
+            }}>
             {#if m.deleted}
-              <div class="text gone">🚫 {m.out ? 'You deleted this message' : 'This message was deleted'}</div>
+              <div class="text gone"><Icon name="ban" /> {m.out ? 'You deleted this message' : 'This message was deleted'}</div>
             {:else}
               {#if m.reply}
                 <button type="button" class="quote" onclick={() => jumpTo(m.reply!.id)}>
@@ -411,11 +419,13 @@
               {time(m.ts)}
               {#if m.out && !m.deleted}
                 {#if m.status === 'failed'}
-                  <button type="button" class="link retry" onclick={() => retry(m)}>Not sent · retry</button>
+                  <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
                 {:else if m.status === 'sending'}
-                  <span class="tick" title={label(m.status)} aria-label={label(m.status)}>🕓</span>
+                  <span class="tick" title={label(m.status)}><Icon name="clock" label={label(m.status)} /></span>
                 {:else}
-                  <span class="tick" class:read={m.status === 'read'} title={label(m.status)} aria-label={label(m.status)}>{TICKS[m.status] ?? ''}</span>
+                  <span class="tick" class:read={m.status === 'read'} title={label(m.status)}>
+                    <Icon name={m.status === 'sent' ? 'check' : 'check-double'} label={label(m.status)} />
+                  </span>
                 {/if}
               {/if}
               <button
@@ -423,26 +433,26 @@
                 class="more"
                 aria-label="Message options"
                 aria-expanded={menuFor === m.id}
-                onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}>⋯</button>
+                onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
             </div>
             {#if menuFor === m.id}
               <div class="menu" role="menu">
                 {#if !m.deleted && c.status !== 'blocked'}
-                  <button type="button" role="menuitem" onclick={() => startReply(m)}>Reply</button>
+                  <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
                 {/if}
                 {#if !m.deleted && m.text}
-                  <button type="button" role="menuitem" onclick={() => copy(m)}>Copy text</button>
+                  <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy text</button>
                 {/if}
                 {#if chats.canEdit(m) && c.status !== 'blocked'}
-                  <button type="button" role="menuitem" onclick={() => startEdit(m)}>Edit</button>
+                  <button type="button" role="menuitem" onclick={() => startEdit(m)}><Icon name="edit" /> Edit</button>
                 {/if}
-                <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}>Delete for me</button>
+                <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
                 {#if chats.canDeleteForAll(m)}
                   {#if confirmAll === m.id}
                     <button type="button" role="menuitem" class="danger" onclick={() => delForAll(m)}>Yes, delete for everyone</button>
                     <span class="muted small hint">Their app hides it. If they already saw it or saved a copy, that can't be undone.</span>
                   {:else}
-                    <button type="button" role="menuitem" class="danger" onclick={() => (confirmAll = m.id)}>Delete for everyone</button>
+                    <button type="button" role="menuitem" class="danger" onclick={() => (confirmAll = m.id)}><Icon name="trash" /> Delete for everyone</button>
                   {/if}
                 {/if}
               </div>
@@ -456,7 +466,7 @@
 
     {#if error || chats.error}<p class="error" role="alert">{error || chats.error}</p>{/if}
     {#if chats.status !== 'online' && chats.queued}
-      <p class="muted small" role="status">Offline. {chats.queued} waiting to send when you're back online.</p>
+      <p class="note" role="status"><span>Offline · {chats.queued} waiting to send</span></p>
     {/if}
 
     {#if pending}
@@ -481,7 +491,7 @@
           <span class="qname">Replying to {authorName(replyTo)}</span>
           <span class="qtext">{replyTo.snippet}</span>
         </div>
-        <button type="button" class="ghost" aria-label="Cancel reply" onclick={() => (replyTo = null)}>✕</button>
+        <button type="button" class="icon-btn" aria-label="Cancel reply" onclick={() => (replyTo = null)}><Icon name="close" /></button>
       </div>
     {:else if editing}
       <div class="bar">
@@ -489,7 +499,7 @@
           <span class="qname">Editing</span>
           <span class="qtext">{preview(editing)}</span>
         </div>
-        <button type="button" class="ghost" aria-label="Cancel edit" onclick={cancelEdit}>✕</button>
+        <button type="button" class="icon-btn" aria-label="Cancel edit" onclick={cancelEdit}><Icon name="close" /></button>
       </div>
     {/if}
 
@@ -497,8 +507,8 @@
       <div class="composer rec" role="status">
         <span class="dot-rec" aria-hidden="true"></span>
         <span class="rectime">Recording {fmtDur(recSeconds)}</span>
-        <button type="button" class="ghost" onclick={() => stopRecording(false)}>Cancel</button>
-        <button type="button" onclick={() => stopRecording(true)}>Send</button>
+        <button type="button" class="icon-btn" aria-label="Cancel recording" onclick={() => stopRecording(false)}><Icon name="trash" /></button>
+        <button type="button" class="icon-btn solid" aria-label="Send voice message" onclick={() => stopRecording(true)}><Icon name="send" /></button>
       </div>
     {:else}
       <form class="composer" onsubmit={send}>
@@ -516,10 +526,10 @@
           />
           <button
             type="button"
-            class="ghost icon"
+            class="icon-btn"
             aria-label="Attach photo or audio"
             disabled={c.status === 'blocked' || preparing}
-            onclick={() => fileInput?.click()}>{preparing ? '…' : '📎'}</button>
+            onclick={() => fileInput?.click()}>{#if preparing}…{:else}<Icon name="attach" />{/if}</button>
         {/if}
         <textarea
           bind:this={box}
@@ -532,11 +542,13 @@
           disabled={c.status === 'blocked'}
         ></textarea>
         {#if !editing && !draft.trim() && recordingSupported()}
-          <button type="button" class="icon" aria-label="Record voice message" disabled={c.status === 'blocked'} onclick={startRecording}>🎤</button>
+          <button type="button" class="icon-btn solid" aria-label="Record voice message" disabled={c.status === 'blocked'} onclick={startRecording}><Icon name="mic" /></button>
         {:else}
-          <button type="submit" disabled={c.status === 'blocked' || (!editing && draft.trim() === '')}>
-            {editing ? 'Save' : 'Send'}
-          </button>
+          <button
+            type="submit"
+            class="icon-btn solid"
+            aria-label={editing ? 'Save edit' : 'Send'}
+            disabled={c.status === 'blocked' || (!editing && draft.trim() === '')}><Icon name={editing ? 'check' : 'send'} /></button>
         {/if}
       </form>
     {/if}
@@ -576,9 +588,6 @@
     align-items: center;
     gap: 8px;
   }
-  .back {
-    padding: 6px 12px;
-  }
   .title {
     flex: 1;
     min-width: 0;
@@ -590,7 +599,7 @@
     white-space: nowrap;
   }
   .sub {
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     color: var(--muted);
   }
   .row {
@@ -612,16 +621,6 @@
   .danger {
     color: var(--danger) !important;
   }
-  .banner {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 10px 12px;
-    font-size: 0.9rem;
-  }
   .log {
     flex: 1;
     min-height: 120px;
@@ -641,7 +640,7 @@
   }
   .bubble {
     position: relative;
-    max-width: 80%;
+    max-width: 85%;
     background: var(--in);
     border-radius: var(--radius);
     padding: 6px 10px;
@@ -662,8 +661,10 @@
   }
   .gone {
     font-style: italic;
+    font-size: 0.8rem;
     color: var(--muted);
   }
+
   .quote {
     display: flex;
     flex-direction: column;
@@ -705,7 +706,12 @@
     font-style: italic;
   }
   .tick {
-    letter-spacing: -0.2em;
+    display: inline-flex;
+  }
+  .menu button {
+    display: flex;
+    gap: 8px;
+    align-items: center;
   }
   .tick.read {
     color: #6fd3ff;
@@ -738,6 +744,7 @@
     color: var(--text);
     text-align: left;
     font-weight: 500;
+    font-size: 0.9rem;
     padding: 6px 8px;
   }
   .menu button:hover {
@@ -780,8 +787,12 @@
   }
   .composer {
     display: flex;
-    gap: 8px;
+    gap: 6px;
     align-items: flex-end;
+  }
+  .composer textarea {
+    border-radius: 20px;
+    padding: 8px 14px;
   }
   .composer.rec {
     align-items: center;
@@ -805,11 +816,6 @@
     50% {
       opacity: 0.2;
     }
-  }
-  .icon {
-    padding: 8px 10px;
-    font-size: 1.1rem;
-    line-height: 1;
   }
   textarea {
     resize: none;

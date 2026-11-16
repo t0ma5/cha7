@@ -110,6 +110,7 @@ export function contactFragment(pub: string, name: string): string {
 }
 
 export type FragmentAction =
+  | { kind: 'link'; id: string; key: string }
   | { kind: 'contact'; pub: string; name: string }
   | { kind: 'invite'; token: string }
   | { kind: 'bootstrap'; secret: string };
@@ -123,6 +124,10 @@ export function parseFragment(hash: string): FragmentAction | null {
   const val = h.slice(eq + 1);
   if (key === 'invite' && TOKEN_RE.test(val)) return { kind: 'invite', token: val };
   if (key === 'admin' && BOOTSTRAP_RE.test(val)) return { kind: 'bootstrap', secret: val };
+  if (key === 'link') {
+    const m = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/.exec(val);
+    return m ? { kind: 'link', id: m[1], key: m[2] } : null;
+  }
   if (key === 'c') {
     const dot = val.indexOf('.');
     const pub = dot < 0 ? val : val.slice(0, dot);

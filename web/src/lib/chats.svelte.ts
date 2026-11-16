@@ -13,9 +13,11 @@ import {
   randomBytes,
   toB64url,
   type ClientFrame,
+  type DeviceInfo,
   type MediaPayload,
   type Payload,
   type Quote,
+  type SyncPayload,
 } from '@cha7/shared';
 import {
   deleteContact,
@@ -43,6 +45,7 @@ import {
 import type { Identity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Status } from './inbox.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
+import { pushSupported, pushWanted, subscribePush } from './push.ts';
 
 const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
 const RECEIPT_DELAY_MS = 400;
@@ -55,8 +58,8 @@ export const displayName = (c: Pick<Contact, 'alias' | 'name' | 'pub'>) =>
 /** One-line summary for the chat list, notifications and quotes. */
 export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted'>): string {
   if (m.deleted) return 'Message deleted';
-  if (m.kind === 'image') return m.text ? `📷 ${m.text}` : '📷 Photo';
-  if (m.kind === 'audio') return m.media?.fname ? `🎵 ${m.media.fname}` : '🎤 Voice message';
+  if (m.kind === 'image') return m.text ? `Photo: ${m.text}` : 'Photo';
+  if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
   return m.text;
 }
 
@@ -82,6 +85,11 @@ export class Chats {
   error = $state('');
   /** Messages written but not yet taken by the server. */
   queued = $state(0);
+  /** All devices of this account (from the server), and which one this is. */
+  devices = $state<DeviceInfo[]>([]);
+  deviceId = '';
+  /** Server's Web Push key (empty when push isn't configured). */
+  vapid = $state('');
 
   /** Set by the UI: called for a new message while the tab is hidden. */
   onNotify: ((title: string, body: string, pub: string) => void) | null = null;
@@ -107,6 +115,12 @@ export class Chats {
       },
       onMessage: (m) => this.receive(m),
       contactsFrame: () => this.contactsFrame(),
+      deviceId: () => this.deviceId,
+      onHello: (h) => {
+        this.devices = h.devices;
+        this.vapid = h.vapid;
+        void this.refreshPush();
+      },
     });
   }
 
@@ -123,7 +137,17 @@ export class Chats {
     return this.contacts.find((c) => c.pub === this.active);
   }
 
+  /** True when this account has other devices to keep in step. */
+  get multi(): boolean {
+    return this.devices.some((d) => d.id !== this.deviceId);
+  }
+
   async start(): Promise<void> {
+    this.deviceId = (await kvGet<string>('deviceId')) ?? '';
+    if (!this.deviceId) {
+      this.deviceId = toB64url(randomBytes(16));
+      await kvSet('deviceId', this.deviceId);
+    }
     this.contacts = await listContacts();
     this.queued = (await this.outbox()).length;
     void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
@@ -181,6 +205,9 @@ export class Chats {
     if (m.ts < now - RETENTION_MS - 24 * 3600_000 || m.ts > now + MAX_FUTURE_MS) return;
     if (await seenBefore(m.from, m.id)) return; // duplicate or replayed delivery
     await markSeen(m.from, m.id);
+    // Self-sync only counts when it comes from my own key (another of my devices).
+    if (p.t === 'sync') return m.from === this.me.pub ? this.applySync(p) : undefined;
+    if (m.from === this.me.pub) return;
     if (p.t === 'edit' || p.t === 'delete') return this.applyChange(m.from, m.ts, p);
 
     let c = await getContact(m.from);
@@ -245,6 +272,92 @@ export class Chats {
     await this.refreshLast(peer);
   }
 
+  // ---------- Self-sync between my devices ----------
+
+  /** Queues a sync item to my own inbox if I have other devices. */
+  private async syncOut(p: SyncPayload): Promise<void> {
+    if (this.multi) await this.queueControl(this.me.pub, p);
+  }
+
+  private async applySync(p: SyncPayload): Promise<void> {
+    const peer = p.peer;
+    if (peer === this.me.pub) return;
+    if (p.op === 'contact') {
+      const c = (await getContact(peer)) ?? this.blank(peer, p.name, p.status);
+      await this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias });
+      return;
+    }
+    if (p.op === 'remove') {
+      for (const m of await listMessages(peer, 100_000)) if (m.media) await deleteMedia(m.media.id);
+      await deleteMessages(peer);
+      const c = await getContact(peer);
+      if (c && c.status !== 'blocked') {
+        await deleteContact(peer);
+        this.contacts = this.contacts.filter((x) => x.pub !== peer);
+      }
+      if (this.active === peer) this.close();
+      return;
+    }
+    if (p.op === 'read') {
+      const c = await getContact(peer);
+      if (c?.unread) await this.save({ ...c, unread: 0 });
+      for (const m of await listMessages(peer, 100_000)) if (!m.out && m.status === 'received') await this.store({ ...m, status: 'seen' });
+      return;
+    }
+    if (p.op === 'msg') {
+      const existing = await getMessage(peer, p.msg.id);
+      if (existing) {
+        // My own copy: tell my inbox this device has the file.
+        if (existing.media?.have) this.inbox.sendFrame({ t: 'blobdone', id: existing.media.id });
+        return;
+      }
+      const c = (await getContact(peer)) ?? this.blank(peer, '', 'accepted');
+      const msg: Message = {
+        peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: p.msg.ts, status: 'sent',
+        ...(p.msg.reply ? { reply: p.msg.reply } : {}),
+        ...(p.msg.media
+          ? { media: { ...this.metaFrom({ ...p.msg.media, t: 'media', name: '' } as MediaPayload), uploaded: true } }
+          : {}),
+      };
+      await this.store(msg);
+      await this.save({ ...c, lastTs: Math.max(c.lastTs, msg.ts), lastText: preview(msg).slice(0, 120) });
+      if (msg.media) void this.fetchMedia(msg);
+      return;
+    }
+    const orig = await getMessage(peer, p.id);
+    if (!orig || !orig.out) return;
+    if (p.op === 'edit') await this.store({ ...orig, text: p.text, edited: Date.now() });
+    else await this.wipeMessage(orig);
+    await this.refreshLast(peer);
+  }
+
+  private async syncContact(pub: string): Promise<void> {
+    const c = await getContact(pub);
+    if (c && c.status !== 'request') {
+      await this.syncOut({ t: 'sync', op: 'contact', peer: pub, status: c.status, name: c.name, alias: c.alias });
+    }
+  }
+
+  // ---------- Push ----------
+
+  /** Re-registers this device's push endpoint after each connect (it can change). */
+  private async refreshPush(): Promise<void> {
+    if (!this.vapid || !pushSupported() || !(await pushWanted()) || Notification.permission !== 'granted') return;
+    try {
+      this.inbox.sendFrame({ t: 'push', endpoint: await subscribePush(this.vapid) });
+    } catch {
+      // Push service unreachable: try again next connect.
+    }
+  }
+
+  setPush(endpoint: string | null): void {
+    this.inbox.sendFrame({ t: 'push', endpoint });
+  }
+
+  unlinkDevice(id: string): void {
+    if (id !== this.deviceId) this.inbox.sendFrame({ t: 'unlink', id });
+  }
+
   /** Turns a message into a "deleted" placeholder and drops its media. */
   private async wipeMessage(m: Message): Promise<void> {
     if (m.media) {
@@ -303,7 +416,10 @@ export class Chats {
   private async readAll(pub: string): Promise<void> {
     const c = await getContact(pub);
     if (!c || document.hidden) return;
-    if (c.unread) await this.save({ ...c, unread: 0 });
+    if (c.unread) {
+      await this.save({ ...c, unread: 0 });
+      await this.syncOut({ t: 'sync', op: 'read', peer: pub });
+    }
     if (c.status !== 'accepted') return;
     for (const m of this.messages) {
       if (!m.out && m.status === 'received') {
@@ -318,7 +434,7 @@ export class Chats {
   /** Downloads, decrypts and stores a received photo/audio, then frees the server copy. */
   async fetchMedia(msg: Message): Promise<void> {
     const ref = msg.media;
-    if (!ref || ref.have || msg.out || this.downloading.has(ref.id)) return;
+    if (!ref || ref.have || this.downloading.has(ref.id)) return;
     this.downloading.add(ref.id);
     try {
       const bytes = await downloadFile(this.me, ref);
@@ -341,7 +457,7 @@ export class Chats {
     const c = this.activeContact;
     if (!c || c.status !== 'accepted') return;
     for (const m of this.messages) {
-      if (m.media && !m.out && !m.media.have && !m.deleted && !m.media.error) void this.fetchMedia(m);
+      if (m.media && !m.media.have && !m.deleted && !m.media.error) void this.fetchMedia(m);
     }
   }
 
@@ -373,6 +489,7 @@ export class Chats {
     if (!c.name && name) c.name = cleanName(name);
     await this.save({ ...c });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
+    await this.syncContact(pub);
     return pub;
   }
 
@@ -381,6 +498,7 @@ export class Chats {
     if (!c) return;
     await this.save({ ...c, status: 'accepted' });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
+    await this.syncContact(pub);
     if (this.active === pub) {
       await this.readAll(pub);
       void this.retryDownloads();
@@ -391,6 +509,7 @@ export class Chats {
     const c = (await getContact(pub)) ?? this.blank(pub, '', 'blocked');
     await this.save({ ...c, status: 'blocked', unread: 0 });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'blocked' });
+    await this.syncContact(pub);
   }
 
   async unblock(pub: string): Promise<void> {
@@ -398,11 +517,14 @@ export class Chats {
     if (!c) return;
     await this.save({ ...c, status: 'accepted' });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
+    await this.syncContact(pub);
   }
 
   async rename(pub: string, alias: string): Promise<void> {
     const c = await getContact(pub);
-    if (c) await this.save({ ...c, alias: cleanName(alias) });
+    if (!c) return;
+    await this.save({ ...c, alias: cleanName(alias) });
+    await this.syncContact(pub);
   }
 
   /** Deletes the chat history and the contact. A blocked contact stays blocked. */
@@ -422,6 +544,7 @@ export class Chats {
       this.contacts = this.contacts.filter((x) => x.pub !== pub);
       this.inbox.sendFrame({ t: 'contact', pub, state: null });
     }
+    await this.syncOut({ t: 'sync', op: 'remove', peer: pub });
     if (this.active === pub) this.close();
   }
 
@@ -474,6 +597,7 @@ export class Chats {
     await this.store(updated);
     await this.refreshLast(m.peer);
     // Not sent yet: the queued message simply goes out with the new text.
+    await this.syncOut({ t: 'sync', op: 'edit', peer: m.peer, id: m.id, text: t });
     if (m.status === 'sending' || m.status === 'failed') return;
     await this.queueControl(m.peer, { t: 'edit', id: m.id, text: t });
   }
@@ -497,6 +621,7 @@ export class Chats {
     await this.refreshLast(m.peer);
     if (unsent) await this.dropFromOutbox(`${m.peer} ${m.id}`);
     else await this.queueControl(m.peer, { t: 'delete', id: m.id });
+    await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id });
   }
 
   // ---------- Sending (outbox) ----------
@@ -523,11 +648,20 @@ export class Chats {
     return run;
   }
 
-  private async queueControl(peer: string, payload: Payload): Promise<void> {
+  private async queueControl(peer: string, payload: Payload, flush = true): Promise<void> {
     const id = toB64url(randomBytes(16));
     await kvSet(`ctrl:${id}`, { payload, ts: Date.now() });
     await this.mutateOutbox((k) => [...k, `ctrl ${peer} ${id}`]);
-    await this.flushOutbox();
+    if (flush) await this.flushOutbox();
+  }
+
+  /** My other devices need the file too: upload a copy to my own inbox. */
+  private async uploadSelfCopy(p: Payload): Promise<void> {
+    if (p.t !== 'sync' || p.op !== 'msg' || !p.msg.media) return;
+    const ref = p.msg.media.blob;
+    const data = await getMedia(ref.id);
+    if (!data) return;
+    await uploadChunks(this.me, this.me.pub, ref, encryptChunks(ref, new Uint8Array(await data.arrayBuffer())));
   }
 
   /** Makes sure the contact is accepted (replying accepts a request). */
@@ -544,6 +678,29 @@ export class Chats {
   private async enqueue(c: Contact, msg: Message): Promise<void> {
     await this.store(msg);
     await this.mutateOutbox((k) => [...k, `${msg.peer} ${msg.id}`]);
+    if (this.multi) {
+      const md = msg.media;
+      await this.queueControl(
+        this.me.pub,
+        {
+          t: 'sync', op: 'msg', peer: msg.peer,
+          msg: {
+            id: msg.id, ts: msg.ts, kind: msg.kind ?? 'text', text: msg.text,
+            ...(msg.reply ? { reply: msg.reply } : {}),
+            ...(md
+              ? {
+                  media: {
+                    kind: md.kind, mime: md.mime, blob: { id: md.id, key: md.key, nb: md.nb, n: md.n, size: md.size },
+                    ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}),
+                    ...(md.thumb ? { thumb: md.thumb } : {}), ...(md.fname ? { fname: md.fname } : {}),
+                  },
+                }
+              : {}),
+          },
+        },
+        false,
+      );
+    }
     await this.save({ ...c, lastTs: msg.ts, lastText: preview(msg).slice(0, 120) });
     await this.flushOutbox();
   }
@@ -619,7 +776,10 @@ export class Chats {
           try {
             if (ctrl) {
               const item = await kvGet<{ payload: Payload; ts: number }>(`ctrl:${id}`);
-              if (item) await this.inbox.send(peer, id, item.ts, item.payload);
+              if (item) {
+                await this.uploadSelfCopy(item.payload);
+                await this.inbox.send(peer, id, item.ts, item.payload);
+              }
               await kvDel(`ctrl:${id}`);
               await this.dropFromOutbox(key);
               continue;
@@ -629,7 +789,7 @@ export class Chats {
               await this.dropFromOutbox(key);
               continue;
             }
-            await this.inbox.send(peer, id, msg.ts, await this.payloadFor(msg));
+            await this.inbox.send(peer, id, msg.ts, await this.payloadFor(msg), true);
             // A receipt may already have arrived while the POST was in flight.
             const now = await getMessage(peer, id);
             if (now && RANK[now.status] < RANK.sent) await this.setStatus(now, 'sent');

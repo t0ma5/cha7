@@ -19,6 +19,7 @@ import {
   H_SIG,
   H_TS,
   blobGetSigningBytes,
+  linkPutSigningBytes,
   blobPutSigningBytes,
   RATE_PER_MINUTE,
   decodePayload,
@@ -400,6 +401,125 @@ async function main() {
     bw.ws.send(JSON.stringify({ t: 'contact', pub: a.pub, state: 'accepted' }));
     await new Promise((r) => setTimeout(r, 300));
     await close(bw);
+  }
+  // ---------- Devices, push, link drop ----------
+  {
+    const m = user();
+    const invM = await makeInvite(admin);
+    m.cert = (await api('join', joinBody(m, 'invite', invM.token))).json?.cert ?? '';
+    const devA = toB64url(randomBytes(16));
+    const devB = toB64url(randomBytes(16));
+    const openDev = async (dev: string) => {
+      const c = await open(`${wsUrl(m)}&d=${dev}`, ORIGIN, false);
+      const hello = await new Promise<any>((r) => {
+        const t = setTimeout(() => r(null), 2000);
+        c.ws.once('message', (d) => { clearTimeout(t); r(JSON.parse(d.toString())); });
+      });
+      return { c, hello };
+    };
+    // Note: `open` collects 'msgs' frames; hello is the first frame.
+    const A = await openDev(devA);
+    check('hello frame lists device and push key', A.hello?.t === 'hello' && A.hello.device === devA && typeof A.hello.vapid === 'string' && A.hello.vapid.length === 87);
+    const B = await openDev(devB);
+    check('second device registered', B.hello?.devices?.length === 2);
+    await post(m.pub, JSON.stringify(envelope(a, m.pub, 'to both devices')));
+    check('both devices get the message', (await A.c.waitFor(1, 2000)) && (await B.c.waitFor(1, 2000)));
+    const env0 = A.c.received[0];
+    A.c.ws.send(JSON.stringify({ t: 'ack', keys: [{ from: env0.from, id: env0.id }] }));
+    await new Promise((r) => setTimeout(r, 300));
+    await close(B.c);
+    const B2 = await openDev(devB);
+    await new Promise((r) => setTimeout(r, 500));
+    check('message kept until every device acked', B2.c.received.some((e) => e.id === env0.id));
+    B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [{ from: env0.from, id: env0.id }] }));
+    await new Promise((r) => setTimeout(r, 300));
+    await close(A.c);
+    const A2 = await openDev(devA);
+    await new Promise((r) => setTimeout(r, 500));
+    check('gone after all devices acked', !A2.c.received.some((e) => e.id === env0.id));
+
+    // Push to a local fake push service (DEV_MODE allows 127.0.0.1).
+    const http = await import('node:http');
+    const hits: { auth: string; ttl: string }[] = [];
+    const srv = http.createServer((req, res) => {
+      hits.push({ auth: String(req.headers.authorization ?? ''), ttl: String(req.headers.ttl ?? '') });
+      req.resume();
+      res.statusCode = 201;
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const port = (srv.address() as { port: number }).port;
+    B2.c.ws.send(JSON.stringify({ t: 'push', endpoint: `http://127.0.0.1:${port}/push/devB` }));
+    await new Promise((r) => setTimeout(r, 300));
+    await close(B2.c); // device B is now "closed": should get pushes
+    const pushPost = (text: string, push: string) =>
+      fetch(`${BASE}/inbox/${m.pub}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: a.cert, 'Cha7-Push': push },
+        body: JSON.stringify(envelope(a, m.pub, text)),
+      }).then((r) => r.status);
+    await pushPost('receipt-like, no push', '0');
+    await new Promise((r) => setTimeout(r, 800));
+    check('no push for messages not marked for push', hits.length === 0);
+    await pushPost('wake up', '1');
+    await new Promise((r) => setTimeout(r, 1500));
+    check('closed device gets one push', hits.length === 1, String(hits.length));
+    const auth = hits[0]?.auth ?? '';
+    const jwt = /t=([^,]+)/.exec(auth)?.[1] ?? '';
+    const k = /k=([A-Za-z0-9_-]+)/.exec(auth)?.[1] ?? '';
+    let jwtOk = false;
+    try {
+      const [h, b, sg] = jwt.split('.');
+      const key = await crypto.subtle.importKey('raw', Buffer.from(k, 'base64url'), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      jwtOk = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, Buffer.from(sg, 'base64url'), Buffer.from(`${h}.${b}`));
+      const claims = JSON.parse(Buffer.from(b, 'base64url').toString());
+      jwtOk &&= claims.aud === `http://127.0.0.1:${port}` && claims.exp > Date.now() / 1000;
+    } catch {
+      jwtOk = false;
+    }
+    check('push carries a valid VAPID signature', jwtOk && k === A.hello.vapid);
+    await pushPost('again soon', '1');
+    await new Promise((r) => setTimeout(r, 1000));
+    check('pushes throttled per device', hits.length === 1);
+    check('open device gets no push (only B was pushed)', hits.length === 1);
+    srv.close();
+    const errFrame = new Promise<string>((r) => {
+      const t = setTimeout(() => r(''), 1500);
+      A2.c.ws.on('message', (d) => {
+        const f = JSON.parse(d.toString());
+        if (f.t === 'error') { clearTimeout(t); r(f.code); }
+      });
+    });
+    A2.c.ws.send(JSON.stringify({ t: 'push', endpoint: 'https://evil.example/push' }));
+    check('push endpoint outside push services refused', (await errFrame) === 'push-endpoint');
+    A2.c.ws.send(JSON.stringify({ t: 'unlink', id: devB }));
+    await new Promise((r) => setTimeout(r, 300));
+    await close(A2.c);
+    const A3 = await openDev(devA);
+    check('unlinked device removed from the list', A3.hello?.devices?.length === 1);
+    await close(A3.c);
+
+    // Link drop
+    const linkId = toB64url(randomBytes(16));
+    const part = randomBytes(5000);
+    const linkPut = async (u: User, id: string, i: number, n: number, body: Uint8Array) => {
+      const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
+      const ts = Date.now();
+      const r = await fetch(`${BASE}/api/linkput?id=${id}&part=${i}&n=${n}`, {
+        method: 'POST',
+        headers: { [H_FROM]: u.pub, [H_TS]: String(ts), [H_SIG]: u.sign(linkPutSigningBytes(id, i, n, ts, hash)) },
+        body,
+      });
+      await r.arrayBuffer();
+      return r.status;
+    };
+    check('member uploads link part -> 204', (await linkPut(m, linkId, 0, 1, part)) === 204);
+    const lg = await fetch(`${BASE}/api/linkget?id=${linkId}&part=0`);
+    const lgBody = new Uint8Array(await lg.arrayBuffer());
+    check('new device downloads same bytes', lg.status === 200 && lg.headers.get('Cha7-Total') === '1' && Buffer.from(lgBody).equals(Buffer.from(part)));
+    check('other member cannot overwrite a link', (await linkPut(a, linkId, 0, 1, part)) === 409);
+    check('non-member cannot upload', (await linkPut(user(), toB64url(randomBytes(16)), 0, 1, part)) === 403);
+    check('unknown link -> 404', (await fetch(`${BASE}/api/linkget?id=${toB64url(randomBytes(16))}&part=0`)).status === 404);
   }
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);
