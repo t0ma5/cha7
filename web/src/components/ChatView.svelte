@@ -1668,8 +1668,13 @@
   .out .text a {
     color: #fff;
   }
+  /* Mic / send buttons match the own-bubble blue. */
+  .icon-btn.solid,
+  .icon-btn.solid:not(:disabled):hover {
+    background: var(--out);
+  }
   .text a {
-    color: var(--accent-text);
+    color: var(--out);
     text-decoration: underline;
     overflow-wrap: anywhere;
   }
