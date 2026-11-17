@@ -13,6 +13,9 @@
   const requestsShown = $derived(chats.requests.filter(hit));
   const chatsShown = $derived(chats.sorted.filter(hit));
 
+  /** Stable avatar tint per contact, from the logo's four colours. */
+  const tint = (pub: string) => `t${(pub.charCodeAt(0) + pub.charCodeAt(1)) % 4}`;
+
   const when = (ts: number) => {
     if (!ts) return '';
     const d = new Date(ts);
@@ -41,7 +44,7 @@
   <ul class="list">
     {#each requestsShown as c (c.pub)}
       <li>
-        <button type="button" class="row" onclick={() => onOpen(c.pub)}>
+        <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
           <span class="avatar req" aria-hidden="true">?</span>
           <span class="mid">
             <span class="name">{displayName(c)}</span>
@@ -62,8 +65,8 @@
   <ul class="list">
     {#each chatsShown as c (c.pub)}
       <li>
-        <button type="button" class="row" onclick={() => onOpen(c.pub)}>
-          <span class="avatar" class:blocked={c.status === 'blocked'} aria-hidden="true">
+        <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
+          <span class="avatar {tint(c.pub)}" class:blocked={c.status === 'blocked'} aria-hidden="true">
             {[...displayName(c)][0]?.toUpperCase() ?? '?'}
           </span>
           <span class="mid">
@@ -84,7 +87,7 @@
               {#if c.muted}<Icon name="mute" label="Muted" />{/if}
               {when(c.lastTs)}
             </span>
-            {#if c.unread && c.status !== 'blocked'}<span class="badge">{c.unread}</span>{/if}
+            {#if c.unread && c.status !== 'blocked'}<span class="badge" class:quiet={c.muted}>{c.unread}</span>{/if}
           </span>
         </button>
       </li>
@@ -107,10 +110,11 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 0 4px 6px;
-    padding: 6px 10px;
-    background: var(--panel);
-    border-radius: var(--radius);
+    margin: 0 0 6px;
+    padding: 4px 10px;
+    background: var(--panel-2);
+    border: 1px solid transparent;
+    border-radius: var(--radius-ctl);
     color: var(--muted);
   }
   .filter input {
@@ -124,12 +128,15 @@
   .filter input:focus {
     outline: none;
   }
+  .filter:focus-within {
+    border-color: var(--accent);
+  }
   .you {
     color: var(--muted);
   }
   .section {
-    margin: 8px 4px 0;
-    font-size: 0.8rem;
+    margin: 10px 8px 2px;
+    font-size: 0.72rem;
     font-weight: 600;
     color: var(--muted);
     text-transform: uppercase;
@@ -149,24 +156,41 @@
     gap: 12px;
     background: transparent;
     color: var(--text);
-    border-radius: var(--radius);
-    padding: 10px 8px;
+    border-radius: var(--radius-ctl);
+    padding: 9px 8px;
     text-align: left;
     font-weight: 400;
   }
   .row:hover {
     background: var(--panel);
   }
+  .row.active {
+    background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  }
   .avatar {
     width: 44px;
     height: 44px;
     border-radius: 50%;
-    background: var(--out);
+    background: var(--panel-2);
     color: var(--text);
+    font-size: 1.05rem;
     display: grid;
     place-items: center;
     font-weight: 700;
     flex-shrink: 0;
+  }
+  .avatar.t0 {
+    background: color-mix(in srgb, var(--logo-blue) 70%, var(--bg));
+  }
+  .avatar.t1 {
+    background: color-mix(in srgb, var(--logo-red) 55%, var(--bg));
+  }
+  .avatar.t2 {
+    background: color-mix(in srgb, var(--logo-green) 70%, var(--bg));
+  }
+  .avatar.t3 {
+    background: color-mix(in srgb, var(--logo-yellow) 30%, var(--bg));
+    color: var(--logo-yellow);
   }
   .avatar.req {
     background: var(--panel-2);
@@ -184,6 +208,7 @@
   }
   .name {
     font-weight: 600;
+    letter-spacing: -0.005em;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -209,14 +234,18 @@
     color: var(--muted);
   }
   .badge {
-    background: var(--accent);
-    color: var(--accent-ink);
+    background: var(--attn);
+    color: var(--attn-ink);
     border-radius: 999px;
     font-size: 0.75rem;
     font-weight: 700;
     padding: 0 7px;
     min-width: 20px;
     text-align: center;
+  }
+  .badge.quiet {
+    background: var(--panel-2);
+    color: var(--muted);
   }
   .empty {
     color: var(--muted);

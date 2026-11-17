@@ -1323,7 +1323,7 @@
     border: 2px dashed var(--accent);
     border-radius: var(--radius);
     background: color-mix(in srgb, var(--bg) 85%, transparent);
-    color: var(--accent);
+    color: var(--accent-text);
     font-weight: 600;
     pointer-events: none;
   }
@@ -1422,7 +1422,7 @@
   .bubble {
     position: relative;
     z-index: 1;
-    max-width: 85%;
+    max-width: min(85%, 620px);
     background: var(--in);
     border-radius: var(--radius);
     padding: 6px 10px;
@@ -1463,7 +1463,7 @@
   .swipe-hint.armed {
     opacity: 1;
     transform: scale(1.15);
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .swipe-hint.armed.del {
     color: var(--danger);
@@ -1522,7 +1522,7 @@
   .qname {
     font-size: 0.75rem;
     font-weight: 600;
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .qtext {
     font-size: 0.85rem;
@@ -1545,16 +1545,23 @@
     justify-content: flex-end;
     align-items: center;
   }
-  /* Inside a run: no repeated clock, just the menu button on hover. */
+  /* Inside a run: no repeated clock. The menu button sits outside the bubble,
+     beside it, so it never covers the text. */
   .time.float {
     position: absolute;
-    right: 4px;
-    bottom: 2px;
+    left: 100%;
+    bottom: 0;
+    padding-left: 2px;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.15s ease;
   }
-  .bubble:hover .time.float,
+  .out .time.float {
+    left: auto;
+    right: 100%;
+    padding: 0 2px 0 0;
+  }
+  .log li:hover .time.float,
   .bubble:focus-within .time.float,
   .time.float.open {
     opacity: 1;
@@ -1562,10 +1569,8 @@
   }
   @media (hover: none) {
     .time.float {
-      position: static;
-      opacity: 0.7;
+      opacity: 0.55;
       pointer-events: auto;
-      justify-content: flex-end;
     }
   }
   .edited {
@@ -1580,12 +1585,15 @@
     align-items: center;
   }
   .tick.read {
-    color: #6fd3ff;
+    color: var(--attn);
   }
   .retry {
     font-size: 0.7rem;
     color: var(--danger);
     padding: 0;
+  }
+  .time.float .more {
+    padding: 6px 4px;
   }
   .more {
     background: none;
@@ -1651,14 +1659,17 @@
   .unread span {
     font-size: 0.72rem;
     font-weight: 600;
-    color: var(--accent);
+    color: var(--accent-text);
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 999px;
     padding: 2px 10px;
   }
+  .out .text a {
+    color: #fff;
+  }
   .text a {
-    color: var(--accent);
+    color: var(--accent-text);
     text-decoration: underline;
     overflow-wrap: anywhere;
   }

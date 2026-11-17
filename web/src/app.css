@@ -1,20 +1,34 @@
 :root {
   color-scheme: dark;
-  --bg: #0f1115;
-  --panel: #171a21;
-  --panel-2: #1e222b;
-  --border: #2a2f3a;
-  --text: #e6e8ee;
-  --muted: #8b93a5;
-  --accent: #4fb38a;
-  --accent-ink: #07130d;
-  --out: #1f4d3a;
-  --in: #232834;
-  --danger: #e5676b;
-  --radius: 12px;
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  /* Neutral ink base; colour from the logo, used as signals:
+     blue = brand/action, green = online/ok, yellow = unread/attention, red = danger. */
+  --logo-red: #d81e05;
+  --logo-green: #007a3d;
+  --logo-yellow: #fcd116;
+  --logo-blue: #0038a8;
+  --bg: #0b0d12;
+  --panel: #12151c;
+  --panel-2: #191d26;
+  --border: #242936;
+  --text: #e9ebf1;
+  --muted: #8b92a4;
+  --accent: #2f66e8; /* deep blue, lifted so white text and focus rings read on dark */
+  --accent-text: #7ea3ff; /* links / active labels on dark backgrounds */
+  --accent-ink: #ffffff;
+  --out: #163a8c; /* own bubbles: deep blue */
+  --in: #1b1f29;
+  --ok: #22b26a;
+  --attn: #fcd116;
+  --attn-ink: #1a1400;
+  --danger: #f0503c;
+  --radius: 14px; /* bubbles */
+  --radius-card: 10px;
+  --radius-ctl: 8px;
+  font-family: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-feature-settings: 'cv11', 'ss03';
   font-size: 16px;
-  line-height: 1.4;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
 }
 
 * {
@@ -36,12 +50,16 @@ body {
 
 h1 {
   margin: 0;
-  font-size: 1.8rem;
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 h2 {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: 1rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
 }
 
 button,
@@ -63,8 +81,15 @@ textarea {
   min-width: 0;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  border-radius: var(--radius-ctl);
+  padding: 9px 11px;
+  transition: border-color 0.15s ease;
+}
+
+input:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 input.invalid {
@@ -84,12 +109,17 @@ button {
   background: var(--accent);
   color: var(--accent-ink);
   border: 0;
-  border-radius: 8px;
-  padding: 7px 12px;
-  font-size: 0.95rem;
+  border-radius: var(--radius-ctl);
+  padding: 8px 14px;
+  font-size: 0.92rem;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+button:not(:disabled):active {
+  transform: translateY(1px);
 }
 
 button:disabled {
@@ -104,14 +134,18 @@ button.ghost {
   font-weight: 500;
 }
 
+button.ghost:not(:disabled):hover {
+  background: var(--panel-2);
+}
+
 button.ghost[aria-pressed='true'] {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 button.link {
   background: none;
-  color: var(--accent);
+  color: var(--accent-text);
   padding: 4px 0;
   font-weight: 500;
   align-self: flex-start;
@@ -123,8 +157,8 @@ button.link {
   gap: 8px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 12px;
+  border-radius: var(--radius-card);
+  padding: 14px;
 }
 
 /* Compact one-line notices (backup, install, offline, requests). */
@@ -135,7 +169,7 @@ button.link {
   font-size: 0.8rem;
   line-height: 1.3;
   padding: 6px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius-ctl);
   background: var(--panel);
   border: 1px solid var(--border);
   color: var(--text);
@@ -144,7 +178,8 @@ button.link {
   margin: 0;
 }
 .note.warn {
-  border-color: color-mix(in srgb, var(--danger) 60%, transparent);
+  border-color: color-mix(in srgb, var(--attn) 45%, transparent);
+  background: color-mix(in srgb, var(--attn) 6%, var(--panel));
 }
 .note > span {
   flex: 1;
@@ -173,16 +208,57 @@ button.link {
   line-height: 1;
   background: transparent;
   color: var(--text);
-  border: 1px solid var(--border);
+  border: 0;
 }
-.icon-btn.solid {
+.icon-btn:not(:disabled):hover {
+  background: var(--panel-2);
+}
+.icon-btn.solid,
+.icon-btn.solid:not(:disabled):hover {
   background: var(--accent);
   color: var(--accent-ink);
   border: 0;
 }
 .icon-btn[aria-pressed='true'] {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-text);
+}
+
+/* Tag chip (beta, admin). */
+.tag {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 6px;
+  vertical-align: middle;
+}
+
+/* Underline tabs (Me section and similar). */
+.seg {
+  display: flex;
+  gap: 0;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.seg button {
+  background: none;
+  color: var(--muted);
+  border-radius: 0;
+  padding: 10px 10px;
+  font-weight: 550;
+  white-space: nowrap;
+  box-shadow: inset 0 -2px 0 transparent;
+}
+.seg button:hover {
+  color: var(--text);
+}
+.seg button[aria-pressed='true'] {
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .panel p {
@@ -212,6 +288,15 @@ button.link {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-text);
   outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
 }

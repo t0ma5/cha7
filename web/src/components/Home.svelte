@@ -203,6 +203,13 @@
     view = 'chat';
   }
 
+  /** Switch screens. Leaving a chat by any route closes it, so new messages
+   *  are not marked read while the user looks at something else. */
+  function show(v: 'list' | 'add' | 'me') {
+    if (chats.active) chats.close();
+    view = v;
+  }
+
   function back() {
     chats.close();
     view = 'list';
@@ -221,48 +228,43 @@
   }
 </script>
 
-<main>
-  {#if view !== 'chat'}
-    <header>
-      <div class="brand">cha7 <span class="tag">beta</span></div>
+<div class="shell" class:pane-open={view !== 'list'} class:in-chat={view === 'chat'}>
+  <aside class="side">
+    <header class="top">
+      <div class="brand"><span class="logo" aria-hidden="true"></span>cha7 <span class="tag">beta</span></div>
       <div class="status {chats.status}" aria-live="polite"><span class="dot"></span>{chats.status}</div>
+      <div class="side-actions">
+        <button type="button" class="icon-btn" aria-label="Add contact" title="Add contact" aria-pressed={view === 'add'} onclick={() => show('add')}><Icon name="add-user" /></button>
+        <button type="button" class="icon-btn" aria-label="Me and settings" title="Me" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="user" /></button>
+      </div>
     </header>
-    <nav class="main-nav">
-      <button type="button" class="ghost" aria-pressed={view === 'list'} onclick={() => (view = 'list')}>
-        Chats{#if chats.unreadTotal}&nbsp;<span class="count">{chats.unreadTotal}</span>{/if}
-      </button>
-      <button type="button" class="ghost" aria-pressed={view === 'add'} onclick={() => (view = 'add')}>Add</button>
-      <button type="button" class="ghost" aria-pressed={view === 'me'} onclick={() => (view = 'me')}>Me</button>
-    </nav>
-  {/if}
 
-  {#if view !== 'me' && view !== 'chat' && !me.backedUpAt}
-    <p class="note warn">
-      <span>No backup yet. Lose this browser, lose the account.</span>
-      <button type="button" onclick={() => ((view = 'me'), (mePanel = 'backup'))}>Back up</button>
-    </p>
-  {/if}
+    {#if !me.backedUpAt && view !== 'me'}
+      <p class="note warn">
+        <span>No backup yet. Lose this browser, lose the account.</span>
+        <button type="button" onclick={() => (show('me'), (mePanel = 'backup'))}>Back up</button>
+      </p>
+    {/if}
 
-  {#if update.ready}
-    <p class="note" role="status">
-      <span>A new version of cha7 is ready.</span>
-      <button type="button" onclick={applyUpdate}>Reload</button>
-    </p>
-  {/if}
+    {#if update.ready}
+      <p class="note" role="status">
+        <span>A new version of cha7 is ready.</span>
+        <button type="button" onclick={applyUpdate}>Reload</button>
+      </p>
+    {/if}
 
-  {#if chats.status === 'removed'}
-    <p class="note warn" role="alert">
-      <span>This account was removed from cha7. You can't send or receive any more.</span>
-    </p>
-  {/if}
+    {#if chats.status === 'removed'}
+      <p class="note warn" role="alert">
+        <span>This account was removed from cha7. You can't send or receive any more.</span>
+      </p>
+    {/if}
 
-  {#if chats.status === 'offline' && view !== 'chat'}
-    <p class="note" role="status">
-      <span>Offline{chats.queued ? ` · ${chats.queued} waiting to send` : ''}</span>
-    </p>
-  {/if}
+    {#if chats.status === 'offline'}
+      <p class="note" role="status">
+        <span>Offline{chats.queued ? ` · ${chats.queued} waiting to send` : ''}</span>
+      </p>
+    {/if}
 
-  {#if view === 'list'}
     {#if !installed && !installDismissed && (canInstall || isIOS())}
       <div class="note">
         {#if canInstall}
@@ -284,22 +286,32 @@
     <div class="scroll">
       <ChatList {chats} onOpen={openChat} />
     </div>
+  </aside>
+
+  <main class="pane">
+  {#if view === 'list'}
+    <div class="welcome-pane">
+      <span class="logo big" aria-hidden="true"></span>
+      <p class="muted">Pick a chat on the left, or add a contact.</p>
+      <p class="muted small"><Icon name="lock" /> End-to-end encrypted. The server only sees ciphertext.</p>
+    </div>
   {:else if view === 'chat'}
     {#key chats.active}<ChatView {chats} myPub={me.pub} onBack={back} />{/key}
   {:else if view === 'add'}
+    <header class="pane-head"><h1>Add contact</h1></header>
     <AddContact {chats} initial={contactLink} onAdded={openChat} onCancel={() => (view = 'list')} />
   {:else if view === 'me'}
     <div class="scroll col">
-      <div class="who">
-        <strong>{me.name}</strong>{#if me.admin}&nbsp;<span class="tag">admin</span>{/if}
-      </div>
-      <div class="tabs">
-        <button type="button" class="ghost" aria-pressed={mePanel === 'link'} onclick={() => (mePanel = 'link')}>My link</button>
-        <button type="button" class="ghost" aria-pressed={mePanel === 'backup'} onclick={() => (mePanel = 'backup')}>Backup</button>
-        <button type="button" class="ghost" aria-pressed={mePanel === 'devices'} onclick={() => (mePanel = 'devices')}>Devices</button>
-        <button type="button" class="ghost" aria-pressed={mePanel === 'settings'} onclick={() => (mePanel = 'settings')}>Settings</button>
+      <header class="pane-head">
+        <h1>{me.name}</h1>{#if me.admin}<span class="tag">admin</span>{/if}
+      </header>
+      <div class="seg">
+        <button type="button" aria-pressed={mePanel === 'link'} onclick={() => (mePanel = 'link')}>My link</button>
+        <button type="button" aria-pressed={mePanel === 'backup'} onclick={() => (mePanel = 'backup')}>Backup</button>
+        <button type="button" aria-pressed={mePanel === 'devices'} onclick={() => (mePanel = 'devices')}>Devices</button>
+        <button type="button" aria-pressed={mePanel === 'settings'} onclick={() => (mePanel = 'settings')}>Settings</button>
         {#if me.admin}
-          <button type="button" class="ghost" aria-pressed={mePanel === 'invite'} onclick={() => (mePanel = 'invite')}>Admin</button>
+          <button type="button" aria-pressed={mePanel === 'invite'} onclick={() => (mePanel = 'invite')}>Admin</button>
         {/if}
       </div>
 
@@ -447,27 +459,158 @@
       {/if}
     </div>
   {/if}
-</main>
+  </main>
+
+  <nav class="tabbar" aria-label="Main">
+    <button type="button" aria-pressed={view === 'list'} onclick={() => show('list')}>
+      <span class="ti"><Icon name="chats" />{#if chats.unreadTotal}<span class="count">{chats.unreadTotal}</span>{/if}</span>
+      Chats
+    </button>
+    <button type="button" aria-pressed={view === 'add'} onclick={() => show('add')}><span class="ti"><Icon name="add-user" /></span>Add</button>
+    <button type="button" aria-pressed={view === 'me'} onclick={() => show('me')}><span class="ti"><Icon name="user" /></span>Me</button>
+  </nav>
+</div>
 
 <style>
-  main {
+  .shell {
+    height: 100%;
     display: flex;
     flex-direction: column;
-    height: 100%;
-    max-width: 760px;
-    margin: 0 auto;
-    padding: max(10px, env(safe-area-inset-top)) 12px max(10px, env(safe-area-inset-bottom));
-    gap: 8px;
+    padding-top: env(safe-area-inset-top);
   }
+  .side,
+  .pane {
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .side {
+    flex: 1;
+  }
+  .pane {
+    display: none;
+  }
+  /* Phone: one screen at a time, tab bar at the bottom (hidden inside a chat). */
+  .shell.pane-open .side {
+    display: none;
+  }
+  .shell.pane-open .pane {
+    display: flex;
+    flex: 1;
+  }
+  .shell.in-chat .pane {
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  .shell.in-chat .tabbar {
+    display: none;
+  }
+  .tabbar {
+    display: flex;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+    padding: 4px 8px max(4px, env(safe-area-inset-bottom));
+  }
+  .tabbar button {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    background: none;
+    color: var(--muted);
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 6px 0 4px;
+  }
+  .tabbar button[aria-pressed='true'] {
+    color: var(--text);
+  }
+  .ti {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 54px;
+    height: 28px;
+    border-radius: 14px;
+    font-size: 1.1rem;
+    transition: background-color 0.15s ease;
+  }
+  .tabbar button[aria-pressed='true'] .ti {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    color: var(--accent-text);
+  }
+  .ti .count {
+    position: absolute;
+    top: -4px;
+    right: 2px;
+  }
+
+  /* Wide screens: chat list on the left, the open chat (or Add / Me) on the right. */
+  @media (min-width: 880px) {
+    .shell {
+      display: grid;
+      grid-template-columns: minmax(300px, 360px) 1fr;
+      grid-template-rows: minmax(0, 1fr);
+      padding-top: 0;
+    }
+    .side,
+    .shell.pane-open .side {
+      display: flex;
+      border-right: 1px solid var(--border);
+      background: var(--panel);
+      padding: 14px 12px;
+    }
+    .side :global(.filter) {
+      background: var(--bg);
+    }
+    .pane,
+    .shell.pane-open .pane {
+      display: flex;
+      padding: 14px 24px 16px;
+    }
+    .shell:not(.in-chat) .pane > :global(*) {
+      width: 100%;
+      max-width: 680px;
+      margin-inline: auto;
+    }
+    .tabbar {
+      display: none;
+    }
+    /* No "back" inside the chat: the list is right there. */
+    .pane :global(.chat > header:not(.selhead) > .icon-btn:first-child) {
+      display: none;
+    }
+  }
+  @media (max-width: 879px) {
+    .side-actions {
+      display: none;
+    }
+  }
+
   header,
-  nav,
-  .tabs {
+  .pane-head {
     display: flex;
     align-items: center;
     gap: 8px;
   }
-  header {
-    justify-content: space-between;
+  .top {
+    min-height: 40px;
+  }
+  .side-actions {
+    display: flex;
+    gap: 2px;
+  }
+  .pane-head {
+    padding: 4px 0 2px;
+  }
+  .pane-head h1 {
+    font-size: 1.5rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .scroll {
     flex: 1;
@@ -475,49 +618,73 @@
     overflow-y: auto;
     overflow-x: hidden;
   }
-  nav,
-  .tabs {
-    flex-wrap: wrap;
-  }
   .col {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-  }
-  .who {
-    font-size: 1.1rem;
+    gap: 12px;
   }
   .brand {
-    font-weight: 700;
-    font-size: 1.1rem;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 750;
+    font-size: 1.2rem;
+    letter-spacing: -0.03em;
+    margin-right: auto;
   }
-  .main-nav button {
-    padding: 5px 12px;
-    font-size: 0.9rem;
-    border-radius: 999px;
+  .brand .tag {
+    letter-spacing: 0.02em;
   }
-  .tag {
-    font-size: 0.7rem;
-    font-weight: 600;
-    color: var(--muted);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 1px 8px;
-    vertical-align: middle;
+  /* The logo's circle: red half, blue half. */
+  .logo {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: linear-gradient(90deg, var(--logo-red) 50%, var(--logo-blue) 50%);
+    box-shadow:
+      0 0 0 2px var(--bg),
+      0 0 0 3px color-mix(in srgb, var(--logo-yellow) 70%, transparent);
+    flex-shrink: 0;
+  }
+  .logo.big {
+    width: 72px;
+    height: 72px;
+    box-shadow:
+      0 0 0 5px var(--bg),
+      0 0 0 7px color-mix(in srgb, var(--logo-yellow) 60%, transparent),
+      0 0 0 12px var(--bg),
+      0 0 0 14px color-mix(in srgb, var(--logo-green) 55%, transparent);
+    margin-bottom: 18px;
+  }
+  .welcome-pane {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    text-align: center;
+  }
+  .welcome-pane p {
+    margin: 0;
   }
   .count {
-    background: var(--accent);
-    color: var(--accent-ink);
+    background: var(--attn);
+    color: var(--attn-ink);
     border-radius: 999px;
-    font-size: 0.75rem;
-    padding: 0 6px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1.4;
+    padding: 0 5px;
+    min-width: 18px;
+    text-align: center;
   }
   .status {
     display: flex;
     align-items: center;
     gap: 6px;
     color: var(--muted);
-    font-size: 0.85rem;
+    font-size: 0.8rem;
   }
   .dot {
     width: 8px;
@@ -526,7 +693,8 @@
     background: var(--muted);
   }
   .status.online .dot {
-    background: var(--accent);
+    background: var(--ok);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent);
   }
   .status.offline .dot {
     background: var(--danger);
@@ -540,6 +708,7 @@
   }
   .check input {
     width: auto;
+    accent-color: var(--accent);
   }
   .members {
     list-style: none;

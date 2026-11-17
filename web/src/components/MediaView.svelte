@@ -200,8 +200,8 @@
   }
   .rate:hover,
   .rate:focus-visible {
-    border-color: var(--accent);
-    color: var(--accent);
+    border-color: var(--accent-text);
+    color: var(--accent-text);
   }
   .meta {
     font-size: 0.75rem;

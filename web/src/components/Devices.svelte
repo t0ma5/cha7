@@ -128,7 +128,7 @@
     font-weight: 700;
     letter-spacing: 0.15em;
     text-align: center;
-    color: var(--accent);
+    color: var(--accent-text);
     user-select: all;
   }
 </style>
