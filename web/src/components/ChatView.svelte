@@ -1522,10 +1522,14 @@
   .quote.static {
     background: var(--panel-2);
   }
+  /* A quote inside my bubble looks like their bubble. */
+  .out .quote {
+    background: var(--in);
+  }
   .qname {
     font-size: 0.75rem;
     font-weight: 600;
-    color: var(--accent-text);
+    color: var(--text); /* the dark chat blue would not read on grey */
   }
   .qtext {
     font-size: 0.85rem;
