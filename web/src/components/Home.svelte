@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { contactFragment } from '@cha7/shared';
+  import { contactFragment, inviteProof } from '@cha7/shared';
   import { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
   import { createInvite, deleteAccount, listMembers, removeMember } from '../lib/api.ts';
@@ -30,7 +30,13 @@
   let {
     me: initial,
     contactLink = null,
-  }: { me: Identity; contactLink?: { pub: string; name: string } | null } = $props();
+    inviter = null,
+  }: {
+    me: Identity;
+    contactLink?: { pub: string; name: string } | null;
+    /** Just joined with an invite that named its sender: connect to them. */
+    inviter?: { pub: string; name: string; token: string } | null;
+  } = $props();
 
   // Props are read once on purpose: Home is remounted when the identity changes.
   // svelte-ignore state_referenced_locally
@@ -42,7 +48,7 @@
   // svelte-ignore state_referenced_locally
   let view = $state<View>(contactLink ? 'add' : 'list');
   // svelte-ignore state_referenced_locally
-  let mePanel = $state<'link' | 'backup' | 'invite' | 'settings' | 'devices'>(initial.backedUpAt ? 'link' : 'backup');
+  let mePanel = $state<'link' | 'backup' | 'invite' | 'admin' | 'settings' | 'devices'>(initial.backedUpAt ? 'link' : 'backup');
   let pushOn = $state(false);
   let pushBusy = $state(false);
   let pushMsg = $state('');
@@ -72,7 +78,7 @@
   let notifyMsg = $state('');
   let installDismissed = $state(true);
 
-  let members = $state<{ pub: string; joined: number; admin: boolean }[] | null>(null);
+  let members = $state<{ pub: string; joined: number; admin: boolean; invitedBy?: string }[] | null>(null);
   let membersError = $state('');
   let confirmRemove = $state<string | null>(null);
 
@@ -121,7 +127,7 @@
   };
 
   $effect(() => {
-    if (view === 'me' && mePanel === 'invite' && me.admin && members === null) void loadMembers();
+    if (view === 'me' && mePanel === 'admin' && me.admin && members === null) void loadMembers();
   });
 
   let installed = $state(isInstalled());
@@ -185,8 +191,9 @@
       installed = isInstalled();
       canInstall = canPromptInstall();
     });
-    // No backup yet: start on the backup screen.
-    if (!me.backedUpAt && !contactLink) view = 'me';
+    // No backup yet: the yellow card asks; using the app comes first.
+    // svelte-ignore state_referenced_locally
+    if (inviter) void connectInviter(inviter);
     return () => {
       off();
       offClick();
@@ -197,6 +204,17 @@
     document.removeEventListener('visibilitychange', onVisible);
     window.removeEventListener('online', onOnline);
   });
+
+  /** One-link onboarding: add whoever invited me, say hello (their app adds me back), open the chat. */
+  async function connectInviter(i: { pub: string; name: string; token: string }) {
+    try {
+      const pub = await chats.add(i.pub, i.name);
+      await chats.sendHello(pub, await inviteProof(i.token));
+      await openChat(pub);
+    } catch {
+      // Not fatal: they can still swap contact links by hand.
+    }
+  }
 
   async function openChat(pub: string) {
     await chats.open(pub);
@@ -309,9 +327,10 @@
         <button type="button" aria-pressed={mePanel === 'link'} onclick={() => (mePanel = 'link')}>My link</button>
         <button type="button" aria-pressed={mePanel === 'backup'} onclick={() => (mePanel = 'backup')}>Backup</button>
         <button type="button" aria-pressed={mePanel === 'devices'} onclick={() => (mePanel = 'devices')}>Devices</button>
+        <button type="button" aria-pressed={mePanel === 'invite'} onclick={() => (mePanel = 'invite')}>Invite</button>
         <button type="button" aria-pressed={mePanel === 'settings'} onclick={() => (mePanel = 'settings')}>Settings</button>
         {#if me.admin}
-          <button type="button" aria-pressed={mePanel === 'invite'} onclick={() => (mePanel = 'invite')}>Admin</button>
+          <button type="button" aria-pressed={mePanel === 'admin'} onclick={() => (mePanel = 'admin')}>Admin</button>
         {/if}
       </div>
 
@@ -415,10 +434,14 @@
             {#if deleteError}<p class="error small">{deleteError}</p>{/if}
           {/if}
         </section>
-      {:else if mePanel === 'invite' && me.admin}
+      {:else if mePanel === 'invite'}
         <section class="panel">
           <h2>Invite someone</h2>
-          <p class="small">Each link works once and expires in 7 days. Send it privately to one person.</p>
+          <p class="small">
+            One link does it all: it creates their account and connects you two. Each link works once and expires
+            in 7 days. Send it privately to one person.{#if !me.admin} You can have 3 open invites, 5 a day; the admin
+            sees who invited whom.{/if}
+          </p>
           {#if inviteLink}
             <LinkCard
               link={inviteLink.link}
@@ -431,6 +454,7 @@
           </button>
           {#if inviteError}<p class="error">{inviteError}</p>{/if}
         </section>
+      {:else if mePanel === 'admin' && me.admin}
         <section class="panel">
           <h2>Members {members ? `(${members.length})` : ''}</h2>
           <p class="muted small">The server only knows keys, not names. Names come from your contacts.</p>
@@ -439,7 +463,9 @@
               {#each members as m (m.pub)}
                 <li>
                   <span class="mname">{memberName(m.pub)}{#if m.admin}&nbsp;<span class="tag">admin</span>{/if}</span>
-                  <span class="muted small">joined {new Date(m.joined).toLocaleDateString()}</span>
+                  <span class="muted small">
+                    joined {new Date(m.joined).toLocaleDateString()}{#if m.invitedBy} · invited by {memberName(m.invitedBy)}{/if}
+                  </span>
                   {#if !m.admin}
                     {#if confirmRemove === m.pub}
                       <button type="button" class="ghost danger" onclick={() => doRemove(m.pub)}>Yes, remove</button>

@@ -18,12 +18,14 @@
 
   const invite =
     action?.kind === 'invite'
-      ? { kind: 'invite' as const, secret: action.token }
+      ? { kind: 'invite' as const, secret: action.token, inviterName: action.inviter?.name || undefined }
       : action?.kind === 'bootstrap'
         ? { kind: 'bootstrap' as const, secret: action.secret }
         : null;
   const contactLink = action?.kind === 'contact' ? { pub: action.pub, name: action.name } : null;
   const deviceLink = action?.kind === 'link' ? { id: action.id, key: action.key } : null;
+  /** Set only when this session created the account from an invite that names its sender. */
+  let joinedVia = $state<{ pub: string; name: string; token: string } | null>(null);
 
   onMount(async () => {
     try {
@@ -46,9 +48,15 @@
   {#if inviteIgnored}
     <p class="notice">You already have an account on this device, so the link was ignored.</p>
   {/if}
-  <Home {me} {contactLink} />
+  <Home {me} {contactLink} inviter={joinedVia} />
 {:else}
-  <Welcome {invite} {deviceLink} onReady={(id) => (me = id)} />
+  <Welcome
+    {invite}
+    {deviceLink}
+    onReady={(id) => {
+      if (action?.kind === 'invite' && action.inviter) joinedVia = { ...action.inviter, token: action.token };
+      me = id;
+    }} />
 {/if}
   {#snippet failed(_error, reset)}
     <main class="narrow">

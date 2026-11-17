@@ -90,7 +90,15 @@ export interface ReceiptPayload {
   ids: string[];
 }
 
-export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReceiptPayload | SyncPayload;
+/** First words of a new member to whoever invited them: "add me back". */
+export interface HelloPayload {
+  t: 'hello';
+  name: string;
+  /** inviteProof(token): the inviter's app matches it against invites it created. */
+  inv: string;
+}
+
+export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReceiptPayload | SyncPayload | HelloPayload;
 
 export const MAX_RECEIPT_IDS = 100;
 export const MAX_SNIPPET_CHARS = 200;
@@ -192,6 +200,11 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     return { t: 'delete', id: o.id };
   }
   if (o.t === 'sync') return parseSync(o);
+  if (o.t === 'hello') {
+    if (typeof o.name !== 'string' || o.name.length > MAX_NAME_CHARS * 4) return null;
+    if (typeof o.inv !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(o.inv)) return null;
+    return { t: 'hello', name: cleanName(o.name), inv: o.inv };
+  }
   if (o.t === 'receipt') {
     if (o.kind !== 'delivered' && o.kind !== 'read') return null;
     if (!Array.isArray(o.ids) || o.ids.length === 0 || o.ids.length > MAX_RECEIPT_IDS) return null;

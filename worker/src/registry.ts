@@ -36,8 +36,11 @@ import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual,
 
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
+/** Members (not the admin): open invites at once, and new invites per day. */
+const MEMBER_OPEN_INVITES = 3;
+const MEMBER_INVITES_PER_DAY = 5;
 /** Bump when migrate() changes. */
-const REGISTRY_SCHEMA = 2;
+const REGISTRY_SCHEMA = 3;
 /** Link drops held at once (each up to MAX_LINK_PARTS rows). */
 const MAX_LINK_ROWS = 64;
 
@@ -78,7 +81,13 @@ export class RegistryDO extends DurableObject<Env> {
         exp INTEGER NOT NULL, data BLOB NOT NULL, reads INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (id, part)
       );
     `);
+    // v3: who created each invite, and who invited each member (admin can trace and prune).
+    const inviteCols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('invites')").toArray();
+    if (!inviteCols.some((c) => c.name === 'created_by')) this.sql.exec('ALTER TABLE invites ADD COLUMN created_by TEXT');
+    const memberCols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('members')").toArray();
+    if (!memberCols.some((c) => c.name === 'invited_by')) this.sql.exec('ALTER TABLE members ADD COLUMN invited_by TEXT');
     this.sql.exec(`
+      CREATE INDEX IF NOT EXISTS invites_by ON invites (created_by, created);
       CREATE INDEX IF NOT EXISTS nonces_exp ON nonces (exp);
       CREATE INDEX IF NOT EXISTS invites_open ON invites (used_by, exp);
       CREATE INDEX IF NOT EXISTS linkdrop_exp ON linkdrop (exp);
@@ -232,10 +241,17 @@ export class RegistryDO extends DurableObject<Env> {
     const by = await this.checkSigned(b, 'members', [], this.adminGate);
     if (by instanceof Response) return by;
     const rows = this.sql
-      .exec<{ pub: string; joined: number; admin: number }>('SELECT pub, joined, admin FROM members ORDER BY joined')
+      .exec<{ pub: string; joined: number; admin: number; invited_by: string | null }>(
+        'SELECT pub, joined, admin, invited_by FROM members ORDER BY joined',
+      )
       .toArray();
     return json(200, {
-      members: rows.map((r) => ({ pub: r.pub, joined: r.joined, admin: r.admin === 1 })),
+      members: rows.map((r) => ({
+        pub: r.pub,
+        joined: r.joined,
+        admin: r.admin === 1,
+        ...(r.invited_by ? { invitedBy: r.invited_by } : {}),
+      })),
     } satisfies MembersResponse);
   }
 
@@ -339,11 +355,14 @@ export class RegistryDO extends DurableObject<Env> {
       this.sql.exec('UPDATE invites SET used_by = NULL WHERE hash = ?', hash);
       throw e;
     }
-    this.sql.exec('INSERT INTO members (pub, joined, admin) VALUES (?, ?, 0)', pub, now);
+    const inviter = this.sql
+      .exec<{ created_by: string | null }>('SELECT created_by FROM invites WHERE hash = ?', hash)
+      .toArray()[0]?.created_by ?? null;
+    this.sql.exec('INSERT INTO members (pub, joined, admin, invited_by) VALUES (?, ?, 0, ?)', pub, now, inviter);
     return json(200, { cert: await issueCert(this.env, pub), admin: false } satisfies JoinResponse);
   }
 
-  // ---------- Admin: create an invite ----------
+  // ---------- Any member: create an invite ----------
 
   private async createInvite(b: Record<string, unknown>): Promise<Response> {
     const { admin, hash, ts, nonce, sig } = b;
@@ -354,9 +373,11 @@ export class RegistryDO extends DurableObject<Env> {
     if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
-    // Signature first: otherwise 403 vs 401 would tell outsiders which key is the admin.
+    // Signature first: otherwise 403 vs 401 would tell outsiders which keys are members.
+    // (`admin` is the creator's key; the field name is kept for older clients.)
     if (!(await verifyEd25519(admin, sig, adminSigningBytes('invite', [hash], ts, nonce)))) return text(401);
-    if (!this.isMember(admin)?.admin) return text(403);
+    const creator = this.isMember(admin);
+    if (!creator) return text(403);
     this.sql.exec('DELETE FROM nonces WHERE exp < ?', now);
     if (this.sql.exec('INSERT OR IGNORE INTO nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS).rowsWritten === 0)
       return text(401);
@@ -366,9 +387,24 @@ export class RegistryDO extends DurableObject<Env> {
       .exec<{ n: number }>('SELECT COUNT(*) AS n FROM invites WHERE used_by IS NULL')
       .one().n;
     if (open >= MAX_OPEN_INVITES) return text(429, 'Too many open invites.');
+    if (!creator.admin) {
+      // Members invite too, within limits; the admin sees who invited whom.
+      const mine = this.sql
+        .exec<{ open: number; day: number }>(
+          `SELECT COALESCE(SUM(used_by IS NULL AND exp > ?), 0) AS open, COALESCE(SUM(created > ?), 0) AS day
+           FROM invites WHERE created_by = ?`,
+          now, now - 24 * 3600_000, admin,
+        )
+        .one();
+      if (mine.open >= MEMBER_OPEN_INVITES) return text(429, 'You have 3 open invites. Wait until one is used or expires.');
+      if (mine.day >= MEMBER_INVITES_PER_DAY) return text(429, 'Daily invite limit reached. Try again tomorrow.');
+    }
     const exp = now + INVITE_TTL_MS;
     // A replay of the same signed request inserts the same hash: ignored.
-    this.sql.exec('INSERT OR IGNORE INTO invites (hash, created, exp, used_by) VALUES (?, ?, ?, NULL)', hash, now, exp);
+    this.sql.exec(
+      'INSERT OR IGNORE INTO invites (hash, created, exp, used_by, created_by) VALUES (?, ?, ?, NULL, ?)',
+      hash, now, exp, admin,
+    );
     return json(201, { exp } satisfies InviteResponse);
   }
 }

@@ -12,8 +12,8 @@
     deviceLink = null,
     onReady,
   }: {
-    /** Invite token or bootstrap secret from the link, if any. */
-    invite: { kind: 'invite' | 'bootstrap'; secret: string } | null;
+    /** Invite token or bootstrap secret from the link, if any (+ who sent the invite). */
+    invite: { kind: 'invite' | 'bootstrap'; secret: string; inviterName?: string } | null;
     /** One-time link from my other device. */
     deviceLink?: { id: string; key: string } | null;
     onReady: (id: Identity) => void;
@@ -127,11 +127,18 @@
     </div>
   {:else if mode === 'join' && invite}
     <form class="panel" onsubmit={doJoin}>
-      <h2>{invite.kind === 'bootstrap' ? 'Set up the admin account' : "You're invited"}</h2>
+      <h2>
+        {invite.kind === 'bootstrap'
+          ? 'Set up the admin account'
+          : invite.inviterName
+            ? `${invite.inviterName} invited you`
+            : "You're invited"}
+      </h2>
       <label for="name">Your name, as contacts will see it</label>
       <input id="name" bind:value={name} maxlength="64" autocomplete="nickname" required />
       <p class="muted small">
-        Your account lives only on this device. Right after this you'll save an encrypted backup file.
+        Your account lives only on this device.{#if invite.inviterName}{' '}You'll be connected to {invite.inviterName} right away.{/if}
+        Save an encrypted backup soon after (the yellow card reminds you).
       </p>
       <button type="submit" disabled={busy || !cleaned}>{busy ? 'Creating…' : 'Create my account'}</button>
       <button type="button" class="link" onclick={() => (mode = 'restore')}>I already have a backup</button>
@@ -141,7 +148,7 @@
       <h2>Restore from backup</h2>
       {#if !invite}
         <p class="muted small">
-          New here? You need an invite link from the admin. Open it on this device.
+          New here? You need an invite link from a member. Open it on this device.
         </p>
       {/if}
       <label for="file">Backup file</label>

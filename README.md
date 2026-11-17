@@ -31,9 +31,27 @@ No forward secrecy yet (static keys).
 - **Admin bootstrap:** Worker secret `ADMIN_BOOTSTRAP`, one-shot. Opening
   `https://cha7.pages.dev/#admin=<secret>` creates the admin account. After
   first use it is dead (unless `DEV_MODE=1`, local only).
-- **Invites:** the admin's browser makes a random token, sends only its
-  SHA-256 (signed by the admin key) to `/api/invite`. Link `#invite=<token>`,
-  single use, 7 days. Redemption is signed by the new key, so it is bound to it.
+- **Invites:** any member's browser makes a random token, sends only its
+  SHA-256 (signed by the member key) to `/api/invite`. Single use, 7 days.
+  Redemption is signed by the new key, so it is bound to it. Members can have
+  3 open invites and create 5 a day; the admin has no per-person limit (100
+  open in total). Me › Invite.
+- **One link onboarding:** the link is `#invite=<token>&c=<pub>.<name>`, so
+  it also carries the inviter's contact (older `#invite=<token>` links still
+  work). After joining, the new member's app adds the inviter and sends an
+  E2EE `hello` with `inviteProof(token)` = SHA-256(`cha7-invite-proof-v1:` +
+  token). The inviter's app kept that proof when it made the invite (kv
+  `myInvites`, this device only) and, on a match, adds the newcomer as a
+  contact ("Joined with your invite") instead of a message request. Each proof
+  works once. The server stores SHA-256(token), a different value, so it
+  can't forge a hello; a hello without a matching proof is dropped. The new
+  member lands in the chat with the inviter; the backup is asked for by the
+  yellow card, not a blocking screen.
+- **Who invited whom:** the registry stores `invites.created_by` and
+  `members.invited_by`. Me › Admin › Members shows "invited by …" for each
+  member, so the admin can trace and remove unknown accounts and whoever
+  brought them in. A stolen invite link still lets one stranger in (as
+  before); the real invitee's link then fails, which shows the theft.
 - **Membership certificate:** `HMAC-SHA256(CERT_KEY, cha7-cert-v1|pub)`, sent
   as header `Cha7-Member` on every `/send`. Inboxes only exist (accept a
   socket, store mail) after the registry activates them.

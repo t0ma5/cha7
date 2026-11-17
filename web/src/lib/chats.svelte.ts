@@ -15,6 +15,7 @@ import {
   toB64url,
   type ClientFrame,
   type DeviceInfo,
+  type HelloPayload,
   type MediaPayload,
   type Payload,
   type Quote,
@@ -48,6 +49,7 @@ import {
   type MediaMeta,
   type Message,
 } from './db.ts';
+import { MY_INVITES_KEY, type MyInvites } from './api.ts';
 import type { Identity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Status } from './inbox.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
@@ -260,6 +262,10 @@ export class Chats {
       return markSeen(m.from, m.id);
     }
     if (m.from === this.me.pub) return markSeen(m.from, m.id);
+    if (p.t === 'hello') {
+      await this.applyHello(m.from, p);
+      return markSeen(m.from, m.id);
+    }
     if (p.t === 'edit' || p.t === 'delete') {
       await this.applyChange(m.from, m.ts, p);
       return markSeen(m.from, m.id);
@@ -901,6 +907,38 @@ export class Chats {
     }
     await this.save({ ...c, lastTs: msg.ts, lastText: preview(msg).slice(0, 120), lastOut: true });
     await this.flushOutbox();
+  }
+
+  /** New member: tell my inviter who I am (their app adds me back, see applyHello). */
+  async sendHello(pub: string, proof: string): Promise<void> {
+    await this.queueControl(pub, { t: 'hello', name: this.me.name, inv: proof });
+  }
+
+  /**
+   * Someone joined with one of my invites: add them as a contact. Only a
+   * proof from an invite this device created counts; anything else is
+   * dropped silently (a stranger can't use "hello" to skip the request list).
+   */
+  private async applyHello(from: string, p: HelloPayload): Promise<void> {
+    const mine = (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? {};
+    if (!(mine[p.inv] > Date.now())) return;
+    await kvUpdate<MyInvites>(MY_INVITES_KEY, (m) => {
+      const next = { ...(m ?? {}) };
+      delete next[p.inv]; // single use
+      return next;
+    });
+    const existing = await getContact(from);
+    if (existing?.status === 'blocked') return;
+    const c = existing ?? this.blank(from, p.name, 'accepted');
+    if (c.status === 'request' || !c.name) c.name = p.name;
+    c.status = 'accepted';
+    c.lastTs = Math.max(c.lastTs, Date.now());
+    c.lastText = 'Joined with your invite';
+    c.lastOut = false;
+    await this.save({ ...c });
+    this.inbox.sendFrame({ t: 'contact', pub: from, state: 'accepted' });
+    await this.syncContact(from);
+    if (document.hidden && !c.muted) this.onNotify?.(displayName(c), 'Joined with your invite', from);
   }
 
   async send(pub: string, text: string, reply?: Quote): Promise<void> {

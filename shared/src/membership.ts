@@ -60,7 +60,8 @@ export interface SignedRequest {
 }
 
 export interface MembersResponse {
-  members: { pub: string; joined: number; admin: boolean }[];
+  /** `invitedBy`: the member whose invite this key used (absent for the admin and older members). */
+  members: { pub: string; joined: number; admin: boolean; invitedBy?: string }[];
 }
 
 export interface JoinRequest {
@@ -77,7 +78,7 @@ export interface JoinResponse {
 }
 
 export interface InviteRequest {
-  /** Admin public key. */
+  /** Creator's public key (any member; the name is historical). */
   admin: string;
   /** SHA-256 of the token, base64url. The server never sees the token itself until redemption. */
   hash: string;
@@ -109,10 +110,25 @@ export function contactFragment(pub: string, name: string): string {
   return `c=${pub}.${toB64url(utf8(cleanName(name)))}`;
 }
 
+/** https://host/#invite=<token>&c=<pub>.<b64url(name)> — the inviter's contact rides along. */
+export function inviteFragment(token: string, pub: string, name: string): string {
+  return `invite=${token}&${contactFragment(pub, name)}`;
+}
+
+/**
+ * Proof that a "hello" comes from whoever redeemed this invite. Derived from
+ * the token, which only the inviter and the invitee hold; the server stores
+ * SHA-256(token), which is a different value, so it can't forge the proof.
+ */
+export async function inviteProof(token: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', utf8(`cha7-invite-proof-v1:${token}`));
+  return toB64url(new Uint8Array(d));
+}
+
 export type FragmentAction =
   | { kind: 'link'; id: string; key: string }
   | { kind: 'contact'; pub: string; name: string }
-  | { kind: 'invite'; token: string }
+  | { kind: 'invite'; token: string; inviter?: { pub: string; name: string } }
   | { kind: 'bootstrap'; secret: string };
 
 /** Parses location.hash (with or without '#'). Returns null for anything unexpected. */
@@ -122,7 +138,14 @@ export function parseFragment(hash: string): FragmentAction | null {
   if (eq < 0) return null;
   const key = h.slice(0, eq);
   const val = h.slice(eq + 1);
-  if (key === 'invite' && TOKEN_RE.test(val)) return { kind: 'invite', token: val };
+  if (key === 'invite') {
+    const amp = val.indexOf('&');
+    const token = amp < 0 ? val : val.slice(0, amp);
+    if (!TOKEN_RE.test(token)) return null;
+    // Older invite links have no contact part; a broken one just drops it.
+    const c = amp < 0 ? null : parseFragment(val.slice(amp + 1));
+    return c?.kind === 'contact' ? { kind: 'invite', token, inviter: { pub: c.pub, name: c.name } } : { kind: 'invite', token };
+  }
   if (key === 'admin' && BOOTSTRAP_RE.test(val)) return { kind: 'bootstrap', secret: val };
   if (key === 'link') {
     const m = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/.exec(val);

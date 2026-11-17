@@ -173,7 +173,7 @@ async function main() {
   const invA = await makeInvite(admin);
   const invB = await makeInvite(admin);
   check('admin creates invite -> 201', invA.status === 201 && invB.status === 201);
-  check('non-admin cannot invite', (await makeInvite(stranger)).status === 403);
+  check('non-member cannot invite', (await makeInvite(stranger)).status === 403);
   const ja = await api('join', joinBody(a, 'invite', invA.token));
   check('A joins with invite', ja.status === 200 && ja.json?.admin === false);
   a.cert = ja.json?.cert ?? '';
@@ -184,6 +184,10 @@ async function main() {
   check('join signed by another key refused', (await api('join', { ...forged, pub: b.pub })).status === 401);
   const jb = await api('join', joinBody(b, 'invite', invB.token));
   check('B joins with invite', jb.status === 200);
+  // Members invite too (3 open at once); the registry records who invited whom.
+  const mInv = [await makeInvite(a), await makeInvite(a), await makeInvite(a)];
+  check('member can create invites', mInv.every((x) => x.status === 201));
+  check('member limited to 3 open invites', (await makeInvite(a)).status === 429);
   b.cert = jb.json?.cert ?? '';
   senderCert = a.cert;
 
@@ -318,10 +322,14 @@ async function main() {
   c.cert = jc.json?.cert ?? '';
   check('C joins', jc.status === 200);
 
-  let got429 = false;
-  for (let i = 0; i < RATE_PER_MINUTE + 1 && !got429; i++) {
-    got429 = (await post(admin.pub, JSON.stringify(envelope(c, admin.pub, `burst ${i}`)), c.cert)) === 429;
-  }
+  // In parallel: with hold-and-forward each send may wait up to 1.5 s for acks,
+  // and a sequential burst would cross a minute boundary (fixed windows).
+  const burst = await Promise.all(
+    Array.from({ length: RATE_PER_MINUTE + 5 }, (_, i) =>
+      post(admin.pub, JSON.stringify(envelope(c, admin.pub, `burst ${i}`)), c.cert),
+    ),
+  );
+  const got429 = burst.includes(429);
   check(`rate limit: >${RATE_PER_MINUTE}/min from one sender -> 429`, got429);
 
   const membersReq = signedReq(admin, 'members', []);
