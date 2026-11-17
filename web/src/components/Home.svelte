@@ -635,26 +635,41 @@
   .brand .tag {
     letter-spacing: 0.02em;
   }
-  /* The logo's circle: a ring, blue on the left half, red on the right. */
+  /* The logo's circle: red|green|yellow|blue inside, ring blue left / red right.
+     Ring = 1/12 of the diameter (same shapes as icon.svg). */
   .logo {
-    --ring: 3px;
-    width: 20px;
-    height: 20px;
+    --ring: 2px;
+    position: relative;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: linear-gradient(
+      90deg,
+      var(--logo-red) 0 36%,
+      var(--logo-green) 36% 50%,
+      var(--logo-yellow) 50% 64%,
+      var(--logo-blue) 64%
+    );
+    flex-shrink: 0;
+  }
+  .logo::before {
+    content: '';
+    position: absolute;
+    inset: 0;
     border-radius: 50%;
     background: linear-gradient(90deg, var(--logo-blue) 50%, var(--logo-red) 50%);
     -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + 0.5px));
     mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + 0.5px));
-    flex-shrink: 0;
   }
   .logo.big {
-    --ring: 12px;
+    --ring: 7px;
     width: 88px;
     height: 88px;
     margin-bottom: 14px;
   }
   .storage {
     align-self: stretch;
-    text-align: left;
+    text-align: right;
   }
   .welcome-pane {
     flex: 1;
