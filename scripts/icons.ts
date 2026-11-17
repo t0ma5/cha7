@@ -34,7 +34,7 @@ function inRoundRect(x: number, y: number, r: number): boolean {
   return (x - cx) ** 2 + (y - cy) ** 2 <= r * r && x >= 0 && y >= 0 && x <= 512 && y <= 512;
 }
 
-/** The logo's circle: stripes red|green|yellow|blue inside, ring blue left / red right.
+/** The logo's circle: green and yellow stripes inside (background elsewhere), ring blue left / red right.
  *  Proportions: ring = 1/6 of the radius, green and yellow 0.28 R each. */
 const R = 196;
 function ring(x: number, y: number): number[] {
@@ -42,10 +42,10 @@ function ring(x: number, y: number): number[] {
   const d = Math.hypot(dx, y - 256);
   if (d > R) return BG;
   if (d > R * (5 / 6)) return dx < 0 ? BLUE : RED;
-  if (dx < -0.28 * R) return RED;
+  if (dx < -0.28 * R) return BG;
   if (dx < 0) return GREEN;
   if (dx < 0.28 * R) return YELLOW;
-  return BLUE;
+  return BG;
 }
 
 /** Returns [r,g,b,a] in 512-unit icon space. */

@@ -635,7 +635,8 @@
   .brand .tag {
     letter-spacing: 0.02em;
   }
-  /* The logo's circle: red|green|yellow|blue inside, ring blue left / red right.
+  /* The logo's circle: green and yellow stripes inside (rest see-through),
+     ring blue left / red right.
      Ring = 1/12 of the diameter (same shapes as icon.svg). */
   .logo {
     --ring: 2px;
@@ -645,10 +646,10 @@
     border-radius: 50%;
     background: linear-gradient(
       90deg,
-      var(--logo-red) 0 36%,
+      transparent 0 36%,
       var(--logo-green) 36% 50%,
       var(--logo-yellow) 50% 64%,
-      var(--logo-blue) 64%
+      transparent 64%
     );
     flex-shrink: 0;
   }

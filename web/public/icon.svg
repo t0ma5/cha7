@@ -2,10 +2,8 @@
   <defs><clipPath id="c"><circle cx="256" cy="256" r="196"/></clipPath></defs>
   <rect width="512" height="512" rx="112" fill="#0b0d12"/>
   <g clip-path="url(#c)">
-    <rect x="60" y="60" width="141.1" height="392" fill="#d81e05"/>
     <rect x="201.1" y="60" width="54.9" height="392" fill="#007a3d"/>
     <rect x="256" y="60" width="54.9" height="392" fill="#fcd116"/>
-    <rect x="310.9" y="60" width="141.1" height="392" fill="#0038a8"/>
   </g>
   <path d="M256 76.3a179.7 179.7 0 0 0 0 359.4" fill="none" stroke="#0038a8" stroke-width="32.7"/>
   <path d="M256 76.3a179.7 179.7 0 0 1 0 359.4" fill="none" stroke="#d81e05" stroke-width="32.7"/>
