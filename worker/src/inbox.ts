@@ -51,13 +51,11 @@ import { readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from
 import { pushEndpointOk, sendPush } from './push.ts';
 import { meteredSql } from './meter.ts';
 
-/** Old clients without a device id all count as this one device. */
-const LEGACY_DEVICE = 'legacy-device-00000000';
 
 interface Attachment {
   inbox: string;
   since: number;
-  device?: string;
+  device: string;
   /** The last delivery to this socket was a full batch: send more after its ack. */
   more?: boolean;
 }
@@ -121,38 +119,6 @@ export class InboxDO extends DurableObject<Env> {
 
   private ensureSchema(): void {
     this.hasSchema = true;
-    // Retired in v3: kept in memory now (member_cache, rate) or done by the client (seen).
-    this.sql.exec('DROP TABLE IF EXISTS seen');
-    this.sql.exec('DROP TABLE IF EXISTS member_cache');
-    this.sql.exec('DROP TABLE IF EXISTS rate');
-    // v4: deliveries go in insert order (rowid); the received index only cost a write per message.
-    this.sql.exec('DROP INDEX IF EXISTS msgs_received');
-    // v5: msgs without a hidden rowid: one write per insert/delete instead of two.
-    const msgsSql = this.sql
-      .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'msgs'")
-      .toArray()[0]?.sql;
-    if (msgsSql && !/WITHOUT ROWID/i.test(msgsSql)) {
-      this.sql.exec(`
-        CREATE TABLE msgs_v5 (sender TEXT NOT NULL, id TEXT NOT NULL, received INTEGER NOT NULL, env TEXT NOT NULL,
-          PRIMARY KEY (sender, id)) WITHOUT ROWID;
-        INSERT OR IGNORE INTO msgs_v5 SELECT sender, id, received, env FROM msgs;
-        DROP TABLE msgs;
-        ALTER TABLE msgs_v5 RENAME TO msgs;
-      `);
-    }
-    // v4: acks without a hidden rowid (one write per ack instead of two). Keep pending acks.
-    const acksSql = this.sql
-      .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'acks'")
-      .toArray()[0]?.sql;
-    if (acksSql && !/WITHOUT ROWID/i.test(acksSql)) {
-      this.sql.exec(`
-        CREATE TABLE acks_v4 (sender TEXT NOT NULL, id TEXT NOT NULL, device TEXT NOT NULL,
-          PRIMARY KEY (sender, id, device)) WITHOUT ROWID;
-        INSERT OR IGNORE INTO acks_v4 SELECT sender, id, device FROM acks;
-        DROP TABLE acks;
-        ALTER TABLE acks_v4 RENAME TO acks;
-      `);
-    }
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS msgs (
@@ -376,8 +342,8 @@ export class InboxDO extends DurableObject<Env> {
     const ins = this.sql.exec('INSERT OR IGNORE INTO auth_nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS);
     if (ins.rowsWritten === 0) return text(401); // replayed URL
 
-    const d = url.searchParams.get('d') ?? '';
-    const device = DEVICE_RE.test(d) ? d : LEGACY_DEVICE;
+    const device = url.searchParams.get('d') ?? '';
+    if (!DEVICE_RE.test(device)) return text(400); // every app sends its device id
     const up = this.sql.exec(
       `INSERT INTO devices (id, added, seen) VALUES (?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET seen = excluded.seen WHERE devices.seen < excluded.seen - ?`,
@@ -406,7 +372,7 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   private deviceOf(ws: WebSocket): string {
-    return (ws.deserializeAttachment() as Attachment | null)?.device ?? LEGACY_DEVICE;
+    return (ws.deserializeAttachment() as Attachment | null)?.device ?? '';
   }
 
   private deviceIds(): Set<string> {

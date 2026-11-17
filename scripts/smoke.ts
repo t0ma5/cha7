@@ -76,11 +76,18 @@ async function makeInvite(admin: User): Promise<{ status: number; token: string 
   return { status: r.status, token };
 }
 
-function wsUrl(u: User, origin = ORIGIN): string {
+/** Each test user is one device unless a test passes its own id (the server requires one). */
+const devices = new Map<string, string>();
+const deviceOf = (pub: string) => {
+  if (!devices.has(pub)) devices.set(pub, toB64url(randomBytes(16)));
+  return devices.get(pub)!;
+};
+
+function wsUrl(u: User, origin = ORIGIN, dev = deviceOf(u.pub)): string {
   const ts = Date.now();
   const n = toB64url(randomBytes(16));
   const s = u.sign(authSigningBytes(u.pub, origin, ts, n));
-  return `${WS_BASE}/inbox/${u.pub}/ws?ts=${ts}&n=${n}&s=${s}`;
+  return `${WS_BASE}/inbox/${u.pub}/ws?ts=${ts}&n=${n}&s=${s}&d=${dev}`;
 }
 
 interface Conn {
@@ -437,7 +444,7 @@ async function main() {
     const devA = toB64url(randomBytes(16));
     const devB = toB64url(randomBytes(16));
     const openDev = async (dev: string) => {
-      const c = await open(`${wsUrl(m)}&d=${dev}`, ORIGIN, false);
+      const c = await open(wsUrl(m, ORIGIN, dev), ORIGIN, false);
       const hello = await new Promise<any>((r) => {
         const t = setTimeout(() => r(null), 2000);
         c.ws.once('message', (d) => { clearTimeout(t); r(JSON.parse(d.toString())); });

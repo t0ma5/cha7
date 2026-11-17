@@ -71,9 +71,6 @@ export class RegistryDO extends DurableObject<Env> {
       -- Single-use nonces for signed actions (replay guard within the skew window).
       CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
     `);
-    // linkdrop gained a read counter; old rows are throwaway (10-minute TTL).
-    const cols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('linkdrop')").toArray();
-    if (cols.length && !cols.some((c) => c.name === 'reads')) this.sql.exec('DROP TABLE linkdrop');
     // One-time encrypted bundles for linking a new device (key: QR secret + typed code).
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS linkdrop (

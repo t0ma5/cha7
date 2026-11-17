@@ -40,7 +40,7 @@ log('joined as test member', pub.slice(0, 8));
 
 ts = Date.now();
 const n = toB64url(randomBytes(16));
-const ws = new WebSocket(`${BASE.replace('https', 'wss')}/inbox/${pub}/ws?ts=${ts}&n=${n}&s=${sign(authSigningBytes(pub, BASE, ts, n))}`, {
+const ws = new WebSocket(`${BASE.replace('https', 'wss')}/inbox/${pub}/ws?ts=${ts}&n=${n}&s=${sign(authSigningBytes(pub, BASE, ts, n))}&d=${toB64url(randomBytes(16))}`, {
   headers: { Origin: BASE },
 });
 ws.on('unexpected-response', (_q, r) => {

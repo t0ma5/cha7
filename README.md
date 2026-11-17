@@ -126,7 +126,7 @@ No forward secrecy yet (static keys).
   audio (voice notes via MediaRecorder, or mp3/m4a/ogg/wav/... files), max
   10 MB. Pick, paste, or drag & drop; preview + caption before sending.
 - Each file gets a fresh random key and nonce prefix; it is encrypted in
-  1.5 MB chunks (512 KB before; both accepted) (XChaCha20-Poly1305, AD = blob id | index | count) and
+  1.5 MB chunks, at most 7 (XChaCha20-Poly1305, AD = blob id | index | count) and
   uploaded to the recipient's InboxDO (`PUT /inbox/<to>/blob/<id>/<i>?n=`,
   signed by the sender, membership checked, blocked senders dropped).
   Only the owner can download (`GET`, signed). The key travels only inside
@@ -226,8 +226,8 @@ No forward secrecy yet (static keys).
 
 ## Staying in the Free plan
 
-Durable Objects on the Free plan: 5M SQL rows read and 100k rows written per
-day. `scripts/load.ts` plays a chat (2 members, one with an offline second
+Free plan per day: 100k Workers requests (Pages Functions count), 100k
+Durable Object requests, 5M SQL rows read, 100k rows written. `scripts/load.ts` plays a chat (2 members, one with an offline second
 device, receipts and self-sync) and sums the rows the dev meter logs
 (`[meter]` lines, `DEV_MODE=1` only). Cost before hold-and-forward: about 3 rows read and 3
 rows written per envelope (a chat message with its receipt and sync copy is
@@ -244,22 +244,35 @@ for the acks. All acked = **nothing is written**. Otherwise it is stored (one
 row, no hidden rowid) and only then does the sender get its 202, so nothing
 can be lost.
 
-| per envelope (load test) | receiver online | receiver (or one of its devices) offline |
+Measured with `scripts/load.ts` (2026-11-18, after dropping the old-format
+migrations):
+
+| per envelope | receiver online | receiver (or one of its devices) offline |
 |---|---|---|
 | SQL rows written | **0** | ~1.3 |
-| SQL rows read | ~1 | ~2.8 |
+| SQL rows read | ~1.0 | ~2.8 |
+| Workers requests (the Pages Function) | 1 | 1 |
+| Durable Object requests (incl. acks: 20 WebSocket frames = 1) | ~1.05 | ~1.05 |
 
-| daily limit | ≈ chat messages/day* |
+A chat message is 2–5 envelopes: the message and its receipt (2, both people
+on one device each), plus a "delivered" receipt that later becomes "read",
+plus sync copies when someone has several devices.
+
+| Free plan daily limit | ≈ chat messages/day |
 |---|---|
-| 100,000 rows written | ~25,000 if everyone is offline; far more for live chats (0 writes) |
-| 5,000,000 rows read | ~400,000+ |
-| 100,000 requests | **~10,000–15,000 — now the first ceiling** |
+| 100,000 Workers requests | ~20,000–50,000 |
+| 100,000 Durable Object requests | ~19,000–48,000 |
+| 100,000 rows written | no limit for live chats (0 writes); ~15,000–38,000 if every receiver is offline |
+| 5,000,000 rows read | ~360,000+ |
 
-\* One chat message = the message + its receipt(s) + a sync copy when the
-account has several devices = about 3–5 envelopes, about 6–10 requests.
-Photos and audio add one write per 1.5 MB chunk (a photo is one chunk).
-Going over a limit makes requests fail until 00:00 UTC; it never costs money
-on the Free plan.
+So **requests are the first ceiling** at roughly 20,000 chat messages a day
+in the worst case (multi-device, receipts in two steps), and rows written
+only bind if almost nobody is online. Fixed costs come on top: each app open
+or reconnect is 1 Workers + 1 DO request and ~11 rows (auth nonce, device
+"seen", pending delivery); photos and audio cost 1 request and 1 row per
+1.5 MB chunk each way. For a private group of a few dozen people this is far
+above real use. Going over a limit makes requests fail until 00:00 UTC; it
+never costs money on the Free plan.
 
 ```bash
 WORKER_LOG=<path to wrangler dev log> node scripts/load.ts 25 online   # or: offline

@@ -12,13 +12,13 @@ export const CTX_BLOB_AEAD = 'cha7-blob-v1';
 /**
  * Plaintext bytes per chunk. A Durable Object SQLite value can hold up to
  * 2 MB, and rows (not bytes) are what the Free plan limits, so chunks are as
- * big as comfortably fits. (Was 512 KB; files sent by older apps still work.)
+ * big as comfortably fits.
  */
 export const CHUNK_BYTES = 1536 * 1024;
 /** Max media file (after image shrinking). */
 export const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
-/** Kept at the old 512 KB value (20) so files from older apps are still accepted. */
-export const MAX_CHUNKS = 20;
+/** Chunks of the biggest allowed file: ceil(10 MB / 1.5 MB) = 7. */
+export const MAX_CHUNKS = Math.ceil(MAX_MEDIA_BYTES / CHUNK_BYTES);
 /** Ciphertext chunk = plaintext + 16-byte tag. */
 export const MAX_CHUNK_BODY = CHUNK_BYTES + 16;
 

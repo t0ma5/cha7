@@ -58,7 +58,10 @@ function connect(u: U, device: string, autoAck = true): Promise<{ ws: WebSocket;
       const f = JSON.parse(d.toString());
       if (f.t !== 'msgs') return;
       state.got += f.envs.length;
-      if (autoAck) ws.send(JSON.stringify({ t: 'ack', keys: f.envs.map((e: { from: string; id: string }) => ({ from: e.from, id: e.id })) }));
+      if (autoAck) {
+        wsFrames++;
+        ws.send(JSON.stringify({ t: 'ack', keys: f.envs.map((e: { from: string; id: string }) => ({ from: e.from, id: e.id })) }));
+      }
     });
     ws.on('open', () => resolve(state));
     ws.on('error', reject);
@@ -76,6 +79,9 @@ async function send(from: U, to: string, bytes: number, push: boolean) {
   await r.arrayBuffer();
   return r.status;
 }
+
+/** Client -> DO WebSocket frames (acks, contact frames): billed 20 frames = 1 request. */
+let wsFrames = 0;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const logSize = () => (LOG ? readFileSync(LOG, 'utf8').length : 0);
@@ -130,6 +136,9 @@ async function main() {
   }
   console.log(`mode=${MODE} rounds=${ROUNDS} envelopes=${sends} in ${((Date.now() - t0) / 1000).toFixed(1)}s statuses=${JSON.stringify(codes)}`);
   console.log(`rows read=${read} (${(read / sends).toFixed(1)}/envelope)  rows written=${written} (${(written / sends).toFixed(1)}/envelope)`);
+  // Each HTTP send = 1 Pages Function (Workers) request + 1 Durable Object request.
+  const doReq = sends + wsFrames / 20;
+  console.log(`requests: workers=${sends} (1.0/envelope)  durable objects=${doReq.toFixed(1)} (${(doReq / sends).toFixed(2)}/envelope, ws frames=${wsFrames})`);
   for (const [k, [n, r, w]] of Object.entries(by).sort((x, y) => y[1][1] - x[1][1]))
     console.log(`  ${k.padEnd(24)} events=${String(n).padStart(4)} read=${String(r).padStart(7)} written=${String(w).padStart(6)}`);
   A.ws.close();
