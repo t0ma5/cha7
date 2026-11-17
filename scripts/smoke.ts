@@ -6,7 +6,7 @@
 import WebSocket from 'ws';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
-  MAX_BODY_BYTES,
+  MAX_BATCH_BODY_BYTES,
   MEMBER_HEADER,
   PROTOCOL_VERSION,
   adminSigningBytes,
@@ -72,7 +72,7 @@ async function makeInvite(admin: User): Promise<{ status: number; token: string 
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  const r = await api('invite', { admin: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes('invite', [hash], ts, nonce)) });
+  const r = await api('invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes('invite', [hash], ts, nonce)) });
   return { status: r.status, token };
 }
 
@@ -263,7 +263,7 @@ async function main() {
     const { sig: _s, ...unsignedOld } = old;
     check('old v1 (plaintext) envelope -> 400', (await post(b.pub, JSON.stringify({ ...unsignedOld, sig: a.sign(envelopeSigningBytes(unsignedOld)) }))) === 400);
   }
-  check('oversize body -> 413', (await post(b.pub, 'x'.repeat(MAX_BODY_BYTES + 1))) === 413);
+  check('oversize body -> 413', (await post(b.pub, 'x'.repeat(MAX_BATCH_BODY_BYTES + 1))) === 413);
   check('GET on send -> 405', (await fetch(`${BASE}/inbox/${b.pub}/send`)).status === 405);
 
   // Offline delivery: stored, delivered on reconnect, deleted after ack
@@ -371,8 +371,8 @@ async function main() {
     const hash = toB64url(randomBytes(32));
     const ts = Date.now();
     const bad = { hash, ts, nonce: toB64url(randomBytes(16)), sig: toB64url(randomBytes(64)) };
-    const r1 = (await api('invite', { ...bad, admin: admin.pub })).status;
-    const r2 = (await api('invite', { ...bad, admin: a.pub })).status;
+    const r1 = (await api('invite', { ...bad, by: admin.pub })).status;
+    const r2 = (await api('invite', { ...bad, by: a.pub })).status;
     check('bad invite signature: same answer for admin and non-admin', r1 === 401 && r2 === 401, `${r1}/${r2}`);
   }
   {
@@ -467,6 +467,62 @@ async function main() {
     check('message kept until every device acked', B2.c.received.some((e) => e.id === env0.id));
     B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [{ from: env0.from, id: env0.id }] }));
     await new Promise((r) => setTimeout(r, 300));
+
+    // Sync copy over the socket: answered, delivered to the other device, not echoed back.
+    {
+      const selfEnv = envelope(m, m.pub, 'sync copy');
+      const seenA = A.c.received.length;
+      const answer = new Promise<any>((r) => {
+        const t = setTimeout(() => r(null), 3000);
+        const h = (d: unknown) => {
+          const f = JSON.parse(String(d));
+          if (f.t !== 'sent') return;
+          clearTimeout(t);
+          A.c.ws.off('message', h);
+          r(f);
+        };
+        A.c.ws.on('message', h);
+      });
+      A.c.ws.send(JSON.stringify({ t: 'self', env: selfEnv }));
+      const got = await answer;
+      check('self frame answered 202', got?.s === 202 && got.id === selfEnv.id, JSON.stringify(got));
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline && !B2.c.received.some((e) => e.id === selfEnv.id)) await new Promise((r) => setTimeout(r, 50));
+      check('self copy reaches the other device', B2.c.received.some((e) => e.id === selfEnv.id));
+      await new Promise((r) => setTimeout(r, 300));
+      check('self copy not echoed to the sending device', !A.c.received.slice(seenA).some((e) => e.id === selfEnv.id));
+      B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [{ from: selfEnv.from, id: selfEnv.id }] }));
+      const forged = envelope(a, a.pub, 'not mine');
+      A.c.ws.send(JSON.stringify({ t: 'self', env: forged }));
+      await new Promise((r) => setTimeout(r, 300));
+      check('self frame from another key is not delivered', !B2.c.received.some((e) => e.id === forged.id));
+    }
+    // Several envelopes in one POST: per-envelope answers, delivered in order.
+    {
+      const e1 = envelope(a, m.pub, 'batch 1');
+      const e2 = envelope(a, m.pub, 'batch 2');
+      const r = await fetch(`${BASE}/inbox/${m.pub}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, [MEMBER_HEADER]: a.cert },
+        body: JSON.stringify([e1, e2]),
+      });
+      const j = (await r.json().catch(() => null)) as { s?: number[] } | null;
+      check('batch POST answers per envelope', r.status === 200 && JSON.stringify(j?.s) === '[202,202]', `${r.status} ${JSON.stringify(j)}`);
+      const deadline = Date.now() + 3000;
+      const ids = () => B2.c.received.map((e) => e.id);
+      while (Date.now() < deadline && !ids().includes(e2.id)) await new Promise((r) => setTimeout(r, 50));
+      check('batch delivered in order', ids().indexOf(e1.id) >= 0 && ids().indexOf(e1.id) < ids().indexOf(e2.id));
+      const mixed = await fetch(`${BASE}/inbox/${m.pub}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, [MEMBER_HEADER]: a.cert },
+        body: JSON.stringify([envelope(a, m.pub, 'x'), envelope(b, m.pub, 'y')]),
+      });
+      check('batch from two senders refused', mixed.status === 400);
+      B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [e1, e2].map((e) => ({ from: e.from, id: e.id })) }));
+      A.c.ws.send(JSON.stringify({ t: 'ack', keys: [e1, e2].map((e) => ({ from: e.from, id: e.id })) }));
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    check('socket without device id refused', (await status(open(wsUrl(m).replace(/&d=[^&]*$/, '')))) === '400');
     await close(A.c);
     const A2 = await openDev(devA);
     await new Promise((r) => setTimeout(r, 500));

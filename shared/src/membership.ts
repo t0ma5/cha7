@@ -60,7 +60,7 @@ export interface SignedRequest {
 }
 
 export interface MembersResponse {
-  /** `invitedBy`: the member whose invite this key used (absent for the admin and older members). */
+  /** `invitedBy`: the member whose invite this key used (absent for the admin). */
   members: { pub: string; joined: number; admin: boolean; invitedBy?: string }[];
 }
 
@@ -78,8 +78,8 @@ export interface JoinResponse {
 }
 
 export interface InviteRequest {
-  /** Creator's public key (any member; the name is historical). */
-  admin: string;
+  /** Creator's public key (any member). */
+  by: string;
   /** SHA-256 of the token, base64url. The server never sees the token itself until redemption. */
   hash: string;
   ts: number;
@@ -128,7 +128,7 @@ export async function inviteProof(token: string): Promise<string> {
 export type FragmentAction =
   | { kind: 'link'; id: string; key: string }
   | { kind: 'contact'; pub: string; name: string }
-  | { kind: 'invite'; token: string; inviter?: { pub: string; name: string } }
+  | { kind: 'invite'; token: string; inviter: { pub: string; name: string } }
   | { kind: 'bootstrap'; secret: string };
 
 /** Parses location.hash (with or without '#'). Returns null for anything unexpected. */
@@ -142,9 +142,9 @@ export function parseFragment(hash: string): FragmentAction | null {
     const amp = val.indexOf('&');
     const token = amp < 0 ? val : val.slice(0, amp);
     if (!TOKEN_RE.test(token)) return null;
-    // Older invite links have no contact part; a broken one just drops it.
+    // The inviter's contact is part of every invite link.
     const c = amp < 0 ? null : parseFragment(val.slice(amp + 1));
-    return c?.kind === 'contact' ? { kind: 'invite', token, inviter: { pub: c.pub, name: c.name } } : { kind: 'invite', token };
+    return c?.kind === 'contact' ? { kind: 'invite', token, inviter: { pub: c.pub, name: c.name } } : null;
   }
   if (key === 'admin' && BOOTSTRAP_RE.test(val)) return { kind: 'bootstrap', secret: val };
   if (key === 'link') {

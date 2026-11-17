@@ -37,8 +37,8 @@ No forward secrecy yet (static keys).
   3 open invites and create 5 a day; the admin has no per-person limit (100
   open in total). Me › Invite.
 - **One link onboarding:** the link is `#invite=<token>&c=<pub>.<name>`, so
-  it also carries the inviter's contact (older `#invite=<token>` links still
-  work). After joining, the new member's app adds the inviter and sends an
+  it also carries the inviter's contact (a link without it is refused). After
+  joining, the new member's app adds the inviter and sends an
   E2EE `hello` with `inviteProof(token)` = SHA-256(`cha7-invite-proof-v1:` +
   token). The inviter's app kept that proof when it made the invite (kv
   `myInvites`, this device only) and, on a match, adds the newcomer as a
@@ -244,38 +244,53 @@ for the acks. All acked = **nothing is written**. Otherwise it is stored (one
 row, no hidden rowid) and only then does the sender get its 202, so nothing
 can be lost.
 
-Measured with `scripts/load.ts` (2026-11-18, after dropping the old-format
-migrations):
+**Saving requests** (requests are what runs out first):
 
-| per envelope | receiver online | receiver (or one of its devices) offline |
+- **Sync copies over the open socket.** With several devices, everything I
+  do (a sent message, "read", an edit) is copied to my own inbox for my other
+  devices. That copy goes as a `self` frame over the WebSocket the app
+  already has open (20 frames = 1 request) instead of a POST (1 Workers + 1
+  DO request). The inbox answers `sent` with a status, delivers to my other
+  devices only (never back to the sender) and stores it if one is offline.
+  No answer within 5 s: the app falls back to HTTP.
+- **Batches.** `POST /inbox/<to>/send` takes one envelope or an array of up to
+  16 from the same sender (answer `{"s": [202, ...]}`), so a backlog after
+  being offline, or a receipt together with a reply, is one request. The
+  outbox sends neighbouring items for the same inbox together, in order.
+- **Receipts wait 3 s** (was 0.4 s): a burst of messages gets one receipt,
+  "delivered" turns into "read" before it leaves if the chat is open, and a
+  reply sent in the meantime takes the waiting receipts along in its POST.
+- **Fewer reconnects.** Keepalive ping every 50 s (was 30; Cloudflare closes
+  idle sockets after ~100 s). A dropped socket is not reconnected while the
+  browser is offline, or while the page is hidden unless background pop-ups
+  are on (Web Push covers closed apps); becoming visible or online reconnects
+  at once.
+
+Measured with `scripts/load.ts`, which sends the way the app does (2026-11-18):
+
+| per chat message (a conversation) | receiver online | receiver has an offline device |
 |---|---|---|
-| SQL rows written | **0** | ~1.3 |
-| SQL rows read | ~1.0 | ~2.8 |
-| Workers requests (the Pages Function) | 1 | 1 |
-| Durable Object requests (incl. acks: 20 WebSocket frames = 1) | ~1.05 | ~1.05 |
-
-A chat message is 2–5 envelopes: the message and its receipt (2, both people
-on one device each), plus a "delivered" receipt that later becomes "read",
-plus sync copies when someone has several devices.
+| Workers requests | **1.02** (was 2.0) | **1.02** (was 3.0) |
+| Durable Object requests | **1.12** (was 2.1) | **1.17** (was 3.15) |
+| SQL rows written | 0 | ~4.0 |
+| SQL rows read | ~2.0 | ~5.5 |
 
 | Free plan daily limit | ≈ chat messages/day |
 |---|---|
-| 100,000 Workers requests | ~20,000–50,000 |
-| 100,000 Durable Object requests | ~19,000–48,000 |
-| 100,000 rows written | no limit for live chats (0 writes); ~15,000–38,000 if every receiver is offline |
-| 5,000,000 rows read | ~360,000+ |
+| 100,000 Workers requests | ~98,000 in conversations; ~50,000 if every message is read alone and never answered |
+| 100,000 Durable Object requests | ~85,000; ~48,000 in the same worst case |
+| 100,000 rows written | no limit while receivers are online; **~25,000 if every receiver has a device offline** |
+| 5,000,000 rows read | ~900,000+ |
 
-So **requests are the first ceiling** at roughly 20,000 chat messages a day
-in the worst case (multi-device, receipts in two steps), and rows written
-only bind if almost nobody is online. Fixed costs come on top: each app open
-or reconnect is 1 Workers + 1 DO request and ~11 rows (auth nonce, device
-"seen", pending delivery); photos and audio cost 1 request and 1 row per
-1.5 MB chunk each way. For a private group of a few dozen people this is far
-above real use. Going over a limit makes requests fail until 00:00 UTC; it
-never costs money on the Free plan.
+So the first ceiling is now **rows written (~25,000/day) when receivers keep
+a device offline**, otherwise **requests at ~50,000–98,000/day**. Fixed
+costs come on top: each app open or reconnect is 1 Workers + 1 DO request
+and ~11 rows; photos and audio cost 1 request and 1 row per 1.5 MB chunk each
+way. Going over a limit makes requests fail until 00:00 UTC; it never costs
+money on the Free plan.
 
 ```bash
-WORKER_LOG=<path to wrangler dev log> node scripts/load.ts 25 online   # or: offline
+BASE=http://127.0.0.1:8790 WORKER_LOG=<path to wrangler dev log> node scripts/load.ts 25 online   # or: offline
 ```
 
 ## Protocol (Phase 0)

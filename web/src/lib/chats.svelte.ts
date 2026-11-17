@@ -6,6 +6,7 @@ import {
   DELETE_WINDOW_MS,
   EDIT_WINDOW_MS,
   MAX_FUTURE_MS,
+  MAX_BATCH,
   MAX_RECEIPT_IDS,
   MAX_SNIPPET_CHARS,
   RETENTION_MS,
@@ -51,13 +52,14 @@ import {
 } from './db.ts';
 import { MY_INVITES_KEY, type MyInvites } from './api.ts';
 import type { Identity } from './identity.ts';
-import { Inbox, SendError, type Incoming, type Status } from './inbox.ts';
+import { Inbox, SendError, type Incoming, type Outgoing, type Status } from './inbox.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey } from './outbox.ts';
 import { pushSupported, pushWanted, subscribePush } from './push.ts';
 
 const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
-const RECEIPT_DELAY_MS = 400;
+/** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
+const RECEIPT_DELAY_MS = 3000;
 /** Messages loaded when a chat opens, and added by each "earlier messages" page. */
 const HISTORY_PAGE = 200;
 /** Slack for clock differences when checking edit/delete windows. */
@@ -122,6 +124,7 @@ export class Chats {
 
   constructor(private me: Identity) {
     this.inbox = new Inbox(me, {
+      keepAliveHidden: () => this.keepAliveHidden,
       onStatus: (s) => {
         this.status = s;
         if (s === 'online') {
@@ -191,6 +194,9 @@ export class Chats {
   stop(): void {
     this.inbox.stop();
   }
+  /** Background pop-ups are on: keep the socket while the page is hidden. */
+  keepAliveHidden = false;
+
   poke(): void {
     this.inbox.poke();
     void this.flushOutbox();
@@ -461,12 +467,21 @@ export class Chats {
 
   private async flushReceipts(): Promise<void> {
     this.flushTimer = null;
-    const batch = [...this.pending];
-    this.pending.clear();
-    if (!batch.length) return;
-    // Receipts go through the persistent outbox like messages: offline or a
-    // 5xx must not lose them, because the rows are already marked seen locally
-    // and will never be queued again.
+    if (!this.pending.size) return;
+    await this.queueReceipts();
+    await this.flushOutbox();
+  }
+
+  /**
+   * Moves waiting receipts (all, or one peer's) into the outbox. Receipts go
+   * through the persistent outbox like messages: offline or a 5xx must not
+   * lose them, because the rows are already marked seen locally and will
+   * never be queued again. Queued right before a reply, they leave in the
+   * same POST as the reply (one request for both).
+   */
+  private async queueReceipts(only?: string): Promise<void> {
+    const batch = [...this.pending].filter(([peer]) => !only || peer === only);
+    for (const [peer] of batch) this.pending.delete(peer);
     for (const [peer, p] of batch) {
       for (const kind of ['delivered', 'read'] as const) {
         const ids = [...p[kind]];
@@ -476,7 +491,6 @@ export class Chats {
         }
       }
     }
-    await this.flushOutbox();
   }
 
   /** Marks messages in the open chat as read and tells the sender. */
@@ -881,6 +895,7 @@ export class Chats {
 
   private async enqueue(c: Contact, msg: Message): Promise<void> {
     await this.store(msg);
+    await this.queueReceipts(msg.peer); // ride along with this message
     await this.mutateOutbox((k) => [...k, messageKey(msg.peer, msg.id)]);
     if (this.multi) {
       const md = msg.media;
@@ -992,7 +1007,87 @@ export class Chats {
     };
   }
 
-  /** Sends queued items oldest first; stops at the first network failure. */
+  /**
+   * Turns one outbox key into something to send, with what to do after.
+   * null = nothing to send now (dropped, or waiting for its message).
+   */
+  private async prepareOutbox(key: string): Promise<{
+    peer: string;
+    out: Outgoing;
+    done: () => Promise<void>;
+    failed: (err: SendError) => Promise<void>;
+  } | null> {
+    const entry = parseOutboxKey(key);
+    if (!entry) {
+      await this.dropFromOutbox(key); // a malformed key would block the queue forever
+      return null;
+    }
+    const peer = entry.peer;
+    const drop = () => this.dropFromOutbox(key);
+    const report = (err: SendError) => (this.error = err.message || 'Send failed.');
+    if (entry.type === 'receipt') {
+      return {
+        peer,
+        out: { id: toB64url(randomBytes(16)), ts: Date.now(), payload: { t: 'receipt', kind: entry.kind, ids: entry.ids } },
+        done: drop,
+        failed: drop, // refused for good (bad peer etc.): nothing to retry
+      };
+    }
+    if (entry.type === 'ctrl') {
+      const id = entry.id;
+      const item = await kvGet<{ payload: Payload; ts: number }>(`ctrl:${id}`);
+      if (!item) {
+        await drop();
+        return null;
+      }
+      const pl = item.payload;
+      if (pl.t === 'sync' && pl.op === 'msg' && (await this.outbox()).includes(messageKey(pl.peer, pl.msg.id))) {
+        return null; // the message itself hasn't gone out yet: keep its copy waiting
+      }
+      await this.uploadSelfCopy(pl);
+      const finish = async () => {
+        await kvDel(`ctrl:${id}`);
+        await drop();
+      };
+      return {
+        peer,
+        out: { id, ts: item.ts, payload: pl },
+        done: finish,
+        failed: async (err) => {
+          await finish();
+          report(err);
+        },
+      };
+    }
+    const id = entry.id;
+    const msg = await getMessage(peer, id);
+    if (!msg || msg.status !== 'sending' || msg.deleted) {
+      await drop();
+      return null;
+    }
+    return {
+      peer,
+      out: { id, ts: msg.ts, payload: await this.payloadFor(msg), push: true },
+      done: async () => {
+        // A receipt may already have arrived while the POST was in flight.
+        const now = await getMessage(peer, id);
+        if (now && RANK[now.status] < RANK.sent) await this.setStatus(now, 'sent');
+        await drop();
+      },
+      failed: async (err) => {
+        const m = await getMessage(peer, id);
+        if (m) await this.setStatus(m, 'failed');
+        await drop();
+        report(err);
+      },
+    };
+  }
+
+  /**
+   * Sends queued items oldest first; stops at the first network failure.
+   * Neighbouring items for the same inbox go in one request (a backlog after
+   * being offline, receipts with a reply, a photo's caption).
+   */
   async flushOutbox(): Promise<void> {
     if (this.flushing) {
       this.flushAgain = true;
@@ -1004,73 +1099,69 @@ export class Chats {
         this.flushAgain = false;
         // Peers whose inbox said "slow down": skip them, keep sending to others.
         const busy = new Set<string>();
-        for (const key of await this.outbox()) {
-          const entry = parseOutboxKey(key);
-          if (!entry) {
-            await this.dropFromOutbox(key); // a malformed key would block the queue forever
-            continue;
-          }
-          const peer = entry.peer;
-          if (busy.has(peer)) continue;
+        type Prepared = NonNullable<Awaited<ReturnType<Chats['prepareOutbox']>>>;
+        let run: Prepared[] = [];
+        /** false = no network: stop, try again when back online. */
+        const send = async (): Promise<boolean> => {
+          const items = run;
+          run = [];
+          if (!items.length) return true;
+          const peer = items[0].peer;
+          let res: (SendError | null)[];
           try {
-            if (entry.type === 'receipt') {
-              await this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), {
-                t: 'receipt',
-                kind: entry.kind,
-                ids: entry.ids,
-              });
-              await this.dropFromOutbox(key);
+            res = await this.inbox.sendMany(peer, items.map((x) => x.out));
+          } catch (e) {
+            res = items.map(() => (e instanceof SendError ? e : new SendError('Send failed.', true)));
+          }
+          for (let k = 0; k < items.length; k++) {
+            const err = res[k];
+            if (!err) {
+              await items[k].done();
               continue;
             }
-            if (entry.type === 'ctrl') {
-              const id = entry.id;
-              const item = await kvGet<{ payload: Payload; ts: number }>(`ctrl:${id}`);
-              const pl = item?.payload;
-              if (pl?.t === 'sync' && pl.op === 'msg' && (await this.outbox()).includes(messageKey(pl.peer, pl.msg.id))) {
-                continue; // the message itself hasn't gone out yet: keep its copy waiting
-              }
-              if (item) {
-                await this.uploadSelfCopy(item.payload);
-                await this.inbox.send(peer, id, item.ts, item.payload);
-              }
-              await kvDel(`ctrl:${id}`);
-              await this.dropFromOutbox(key);
-              continue;
-            }
-            const id = entry.id;
-            const msg = await getMessage(peer, id);
-            if (!msg || msg.status !== 'sending' || msg.deleted) {
-              await this.dropFromOutbox(key);
-              continue;
-            }
-            await this.inbox.send(peer, id, msg.ts, await this.payloadFor(msg), true);
-            // A receipt may already have arrived while the POST was in flight.
-            const now = await getMessage(peer, id);
-            if (now && RANK[now.status] < RANK.sent) await this.setStatus(now, 'sent');
-            await this.dropFromOutbox(key);
-          } catch (err) {
-            if (err instanceof SendError && err.retryable) {
+            if (err.retryable) {
               if (err.status === 429) {
                 busy.add(peer);
                 continue;
               }
-              return; // no network: try again when back online
+              return false;
             }
-            if (entry.type === 'receipt') {
-              // Refused for good (bad peer etc.): nothing to retry, drop quietly.
+            await items[k].failed(err);
+          }
+          return true;
+        };
+        for (const key of await this.outbox()) {
+          const peer = parseOutboxKey(key)?.peer;
+          if (peer && busy.has(peer)) continue;
+          // A different inbox, or a full batch: send what we have first (keeps order per inbox).
+          if (run.length && (peer !== run[0].peer || run.length >= MAX_BATCH)) {
+            if (!(await send())) return;
+          }
+          if (peer && busy.has(peer)) continue;
+          let p: Prepared | null;
+          try {
+            p = await this.prepareOutbox(key);
+          } catch (e) {
+            // e.g. a media upload that failed: same rules as a failed send
+            if (e instanceof SendError && !e.retryable) {
+              const m = parseOutboxKey(key);
+              if (m?.type === 'message') {
+                const msg = await getMessage(m.peer, m.id);
+                if (msg) await this.setStatus(msg, 'failed');
+              }
               await this.dropFromOutbox(key);
+              this.error = e.message;
               continue;
             }
-            if (entry.type === 'message') {
-              const msg = await getMessage(peer, entry.id);
-              if (msg) await this.setStatus(msg, 'failed');
-            } else {
-              await kvDel(`ctrl:${entry.id}`);
+            if (e instanceof SendError && e.status === 429 && peer) {
+              busy.add(peer);
+              continue;
             }
-            await this.dropFromOutbox(key);
-            this.error = err instanceof Error ? err.message : 'Send failed.';
+            return;
           }
+          if (p) run.push(p);
         }
+        if (!(await send())) return;
       } while (this.flushAgain);
     } finally {
       this.flushing = false;

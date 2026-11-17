@@ -21,8 +21,7 @@ const check = (name: string, ok: boolean) => {
 const token = 'i4_XLGKbVdnqI0QyDRm81A';
 const pub = 'iqfe_1cXrlbplbPKGt7Ib1mhE8ocdp9cNhCztgIm6TA';
 
-const old = parseFragment(`#invite=${token}`);
-check('old invite link still parses', old?.kind === 'invite' && old.token === token && !old.inviter);
+check('invite link without inviter rejected', parseFragment(`#invite=${token}`) === null);
 
 const neu = parseFragment(`#${inviteFragment(token, pub, 'Tester')}`);
 check(
@@ -30,8 +29,7 @@ check(
   neu?.kind === 'invite' && neu.token === token && neu.inviter?.pub === pub && neu.inviter.name === 'Tester',
 );
 
-const broken = parseFragment(`#invite=${token}&c=nonsense`);
-check('broken contact part: invite kept, inviter dropped', broken?.kind === 'invite' && !broken.inviter);
+check('broken contact part rejected', parseFragment(`#invite=${token}&c=nonsense`) === null);
 check('bad token rejected', parseFragment(`#invite=short&${contactFragment(pub, 'X')}`) === null);
 
 const p1 = await inviteProof(token);

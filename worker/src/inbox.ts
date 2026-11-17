@@ -27,7 +27,8 @@ import {
   blobGetSigningBytes,
   blobPutSigningBytes,
   toB64url,
-  MAX_BODY_BYTES,
+  MAX_BATCH,
+  MAX_BATCH_BODY_BYTES,
   MAX_FUTURE_MS,
   MAX_STORED_PER_SENDER,
   MAX_STORED_TOTAL,
@@ -47,7 +48,7 @@ import {
   type Envelope,
   type ServerFrame,
 } from '@cha7/shared';
-import { readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from './util.ts';
+import { json, readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
 import { meteredSql } from './meter.ts';
 
@@ -560,6 +561,26 @@ export class InboxDO extends DurableObject<Env> {
       }
       return;
     }
+    if (frame.t === 'self') {
+      // My sync copy for my other devices, over this socket: 1/20 of a request.
+      const env = frame.env;
+      const now = Date.now();
+      let st = 400;
+      if (
+        env.from === this.owner() &&
+        env.ts <= now + MAX_FUTURE_MS &&
+        env.ts >= now - RETENTION_MS &&
+        (await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))
+      ) {
+        st = this.rateOk(env.from) ? await this.acceptEnv(env, now, device) : 429;
+      }
+      try {
+        ws.send(JSON.stringify({ t: 'sent', id: env.id, s: st } satisfies ServerFrame));
+      } catch {
+        // closed meanwhile: the app retries over HTTP
+      }
+      return;
+    }
     if (frame.t === 'contacts') {
       // Merge, never replace: with several devices an older list must not
       // undo a newer change. Removals arrive as single `contact` frames.
@@ -619,95 +640,127 @@ export class InboxDO extends DurableObject<Env> {
 
   async webSocketError(): Promise<void> {}
 
-  // ---------- POST: a member delivers a signed envelope ----------
+  // ---------- POST: a member delivers signed envelopes ----------
+  // The body is one envelope (answer: its status) or an array of up to
+  // MAX_BATCH from the same sender (answer: {"s": [status, ...]}): a backlog,
+  // or receipts riding with a reply, costs one request instead of many.
 
   private async handleSend(req: Request, inbox: string): Promise<Response> {
     if (req.method !== 'POST') return text(405);
-    const body = await readBodyCapped(req, MAX_BODY_BYTES);
+    const body = await readBodyCapped(req, MAX_BATCH_BODY_BYTES);
     if (body === null) return text(413);
-    let json: unknown;
+    let parsed: unknown;
     try {
-      json = JSON.parse(body);
+      parsed = JSON.parse(body);
     } catch {
       return text(400);
     }
-    const env = parseEnvelope(json);
-    if (!env || env.to !== inbox) return text(400);
-    const now = Date.now();
-    if (env.ts > now + MAX_FUTURE_MS || env.ts < now - RETENTION_MS) return text(400);
-    if (!(await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))) return text(400);
-    if (!(await verifyCert(this.env, env.from, req.headers.get(MEMBER_HEADER)))) return text(403);
+    const batch = Array.isArray(parsed);
+    const raw = batch ? (parsed as unknown[]) : [parsed];
+    if (raw.length === 0 || raw.length > MAX_BATCH) return text(400);
+    const envs = raw.map((x) => parseEnvelope(x));
+    const from = envs[0]?.from;
+    if (!from || envs.some((e) => e !== null && e.from !== from)) return text(400);
+    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
     // Inactive inbox: answer like any other send, write nothing.
-    if (this.owner() !== inbox) return text(202);
-    if (!(await this.memberOk(env.from))) return text(403); // removed or deleted
-    if (!this.rateOk(env.from)) return text(429);
+    if (this.owner() !== inbox) return batch ? json(200, { s: envs.map(() => 202) }) : text(202);
+    if (!(await this.memberOk(from))) return text(403); // removed or deleted
+    const push = req.headers.get(PUSH_HEADER) === '1' && from !== inbox;
+    const now = Date.now();
+    const checks = await Promise.all(
+      envs.map(async (env) => {
+        if (!env || env.to !== inbox) return 400;
+        if (env.ts > now + MAX_FUTURE_MS || env.ts < now - RETENTION_MS) return 400;
+        if (!(await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))) return 400;
+        return 0;
+      }),
+    );
+    // Accepted ones run together (in order), so live deliveries share one ack wait.
+    let stored = false;
+    const out = await Promise.all(
+      envs.map((env, i) => {
+        if (checks[i] || !env) return checks[i] || 400;
+        return this.rateOk(from) ? this.acceptEnv(env, now, undefined, () => (stored = true)) : 429;
+      }),
+    );
+    // Wake closed apps for real messages that had to be stored (the sender
+    // marks them; receipts, edits and self-sync don't push).
+    if (push && stored) this.ctx.waitUntil(this.pushAll(now));
+    return batch ? json(200, { s: out }) : text(out[0]);
+  }
 
-    // From here on the answer is 202 whether the envelope is new, a
-    // duplicate, blocked or over the stranger limit: the sender learns nothing.
+  /**
+   * Holds a verified envelope for this inbox's devices (all, or all but
+   * `except`: my own sync copy needn't come back to the device that sent it).
+   * 202 also for duplicates, blocked senders and strangers over the limit:
+   * the sender learns nothing. 429 = full, try later.
+   */
+  private async acceptEnv(env: Envelope, now: number, except?: string, onStored?: () => void): Promise<number> {
     // Full inbox: refuse before marking the id as seen, so the sender can retry later.
     this.msgCount ??= this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM msgs').one().n;
-    if (this.msgCount >= MAX_STORED_TOTAL) return text(429);
+    if (this.msgCount >= MAX_STORED_TOTAL) return 429;
     // A sender can't hold more than their share while the whole inbox holds less.
     if (
       this.msgCount >= MAX_STORED_PER_SENDER &&
       this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM msgs WHERE sender = ?', env.from).one().n >= MAX_STORED_PER_SENDER
     )
-      return text(429);
+      return 429;
     // Still waiting here = duplicate (e.g. a retry after a lost response). After
     // delivery, duplicates are dropped by the app, which remembers ids it has seen.
     const key = `${env.from} ${env.id}`;
-    if (this.inflight.has(key)) return text(202); // a retry while the first copy is in flight
-    const dup = this.sql.exec('SELECT 1 FROM msgs WHERE sender = ? AND id = ?', env.from, env.id).toArray().length > 0;
-    if (!dup && this.admit(env.from)) {
-      const raw = JSON.stringify(env);
-      const frame = JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame);
-      const live = this.allDevicesOnline();
-      if (live) {
-        // Every device is connected: deliver first, store only if acks don't come.
-        const got = await this.deliverLive(key, live, frame);
-        if (got === null) return text(202); // all acked: zero writes
-        this.storeMsg(env, raw, now);
-        if (this.deviceCount() > 1) {
-          for (const d of got) this.sql.exec('INSERT OR IGNORE INTO acks (sender, id, device) VALUES (?, ?, ?)', env.from, env.id, d);
-        }
-        await this.ensureAlarm(now + RETENTION_MS);
-        return text(202);
-      }
-      this.storeMsg(env, raw, now);
+    if (this.inflight.has(key)) return 202; // a retry while the first copy is in flight
+    if (this.sql.exec('SELECT 1 FROM msgs WHERE sender = ? AND id = ?', env.from, env.id).toArray().length) return 202;
+    if (!this.admit(env.from)) return 202;
+    if (except && this.deviceIds().size <= 1) return 202; // no other device to sync to
+    const frame = JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame);
+    const live = this.allDevicesOnline(except);
+    if (live) {
+      // Every device that needs it is connected: deliver first, store only if acks don't come.
+      const got = await this.deliverLive(key, live, frame, except);
+      if (got === null) return 202; // all acked: zero writes
+      if (except) got.add(except);
+      this.storeMsg(env, JSON.stringify(env), now, got);
       await this.ensureAlarm(now + RETENTION_MS);
-      for (const ws of this.ctx.getWebSockets()) {
-        try {
-          ws.send(frame);
-        } catch {
-          // Socket is closing; the message stays stored until acked.
-        }
-      }
-      // Wake closed apps for real messages (the sender marks them; receipts,
-      // edits and self-sync don't push). Own-device sync never pushes.
-      if (req.headers.get(PUSH_HEADER) === '1' && env.from !== inbox) this.ctx.waitUntil(this.pushAll(now));
+      return 202;
     }
-    return text(202);
+    this.storeMsg(env, JSON.stringify(env), now, except ? new Set([except]) : undefined);
+    onStored?.(); // some device is offline: worth a push
+    for (const ws of this.ctx.getWebSockets()) {
+      if (except && this.deviceOf(ws) === except) continue;
+      try {
+        ws.send(frame);
+      } catch {
+        // Socket is closing; the message stays stored until acked.
+      }
+    }
+    await this.ensureAlarm(now + RETENTION_MS);
+    return 202;
   }
 
-  private storeMsg(env: Envelope, raw: string, now: number): void {
+  /** Stores an envelope; `acked`: devices that already have it (only matters with several). */
+  private storeMsg(env: Envelope, raw: string, now: number, acked?: Set<string>): void {
     this.sql.exec('INSERT OR IGNORE INTO msgs (sender, id, received, env) VALUES (?, ?, ?, ?)', env.from, env.id, now, raw);
     if (this.msgCount !== undefined) this.msgCount++;
+    if (acked && this.deviceCount() > 1) {
+      for (const d of acked) this.sql.exec('INSERT OR IGNORE INTO acks (sender, id, device) VALUES (?, ?, ?)', env.from, env.id, d);
+    }
   }
 
-  /** The inbox's devices, if every one of them has an open socket right now. */
-  private allDevicesOnline(): Set<string> | null {
-    const ids = this.deviceIds();
+  /** The inbox's devices (but `except`), if every one of them has an open socket right now. */
+  private allDevicesOnline(except?: string): Set<string> | null {
+    const ids = new Set(this.deviceIds());
+    if (except) ids.delete(except);
     if (ids.size === 0) return null;
     const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
     for (const d of ids) if (!online.has(d)) return null;
-    return new Set(ids);
+    return ids;
   }
 
   /**
    * Pushes a frame to every socket and waits for every device's ack.
    * Returns null if all acked in time, else the devices that did.
    */
-  private deliverLive(key: string, need: Set<string>, frame: string): Promise<Set<string> | null> {
+  private deliverLive(key: string, need: Set<string>, frame: string, except?: string): Promise<Set<string> | null> {
     return new Promise((resolve) => {
       const got = new Set<string>();
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -720,6 +773,7 @@ export class InboxDO extends DurableObject<Env> {
       this.inflight.set(key, { need, got, done: () => finish(true) });
       timer = setTimeout(() => finish(false), LIVE_ACK_WAIT_MS);
       for (const ws of this.ctx.getWebSockets()) {
+        if (except && this.deviceOf(ws) === except) continue;
         try {
           ws.send(frame);
         } catch {

@@ -362,8 +362,8 @@ export class RegistryDO extends DurableObject<Env> {
   // ---------- Any member: create an invite ----------
 
   private async createInvite(b: Record<string, unknown>): Promise<Response> {
-    const { admin, hash, ts, nonce, sig } = b;
-    if (typeof admin !== 'string' || !PUBKEY_RE.test(admin)) return text(400);
+    const { by, hash, ts, nonce, sig } = b;
+    if (typeof by !== 'string' || !PUBKEY_RE.test(by)) return text(400);
     if (typeof hash !== 'string' || !HASH_RE.test(hash)) return text(400);
     if (typeof nonce !== 'string' || !NONCE16_RE.test(nonce)) return text(400);
     if (typeof sig !== 'string' || !SIG_RE.test(sig)) return text(400);
@@ -371,9 +371,8 @@ export class RegistryDO extends DurableObject<Env> {
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
     // Signature first: otherwise 403 vs 401 would tell outsiders which keys are members.
-    // (`admin` is the creator's key; the field name is kept for older clients.)
-    if (!(await verifyEd25519(admin, sig, adminSigningBytes('invite', [hash], ts, nonce)))) return text(401);
-    const creator = this.isMember(admin);
+    if (!(await verifyEd25519(by, sig, adminSigningBytes('invite', [hash], ts, nonce)))) return text(401);
+    const creator = this.isMember(by);
     if (!creator) return text(403);
     this.sql.exec('DELETE FROM nonces WHERE exp < ?', now);
     if (this.sql.exec('INSERT OR IGNORE INTO nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS).rowsWritten === 0)
@@ -390,7 +389,7 @@ export class RegistryDO extends DurableObject<Env> {
         .exec<{ open: number; day: number }>(
           `SELECT COALESCE(SUM(used_by IS NULL AND exp > ?), 0) AS open, COALESCE(SUM(created > ?), 0) AS day
            FROM invites WHERE created_by = ?`,
-          now, now - 24 * 3600_000, admin,
+          now, now - 24 * 3600_000, by,
         )
         .one();
       if (mine.open >= MEMBER_OPEN_INVITES) return text(429, 'You have 3 open invites. Wait until one is used or expires.');
@@ -400,7 +399,7 @@ export class RegistryDO extends DurableObject<Env> {
     // A replay of the same signed request inserts the same hash: ignored.
     this.sql.exec(
       'INSERT OR IGNORE INTO invites (hash, created, exp, used_by, created_by) VALUES (?, ?, ?, NULL, ?)',
-      hash, now, exp, admin,
+      hash, now, exp, by,
     );
     return json(201, { exp } satisfies InviteResponse);
   }

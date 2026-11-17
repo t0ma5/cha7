@@ -33,6 +33,10 @@ export const MAX_PAYLOAD_BYTES = 14 * 1024;
 /** Hard cap on an HTTP body, checked before parsing. Room for a 10 KB text
  *  after encryption + base64url + envelope fields. */
 export const MAX_BODY_BYTES = 24 * 1024;
+/** One POST may carry several envelopes to the same inbox (a backlog, receipts
+ *  with a reply): one request instead of many. */
+export const MAX_BATCH = 16;
+export const MAX_BATCH_BODY_BYTES = MAX_BATCH * MAX_BODY_BYTES;
 /** Max length of the base64url ciphertext field. */
 export const MAX_CT_CHARS = 20 * 1024;
 /** Allowed clock skew for auth tokens. */
@@ -129,7 +133,9 @@ export function parseEnvelope(x: unknown): Envelope | null {
 export type ServerFrame =
   | { t: 'msgs'; envs: Envelope[] }
   | { t: 'hello'; device: string; devices: { id: string; added: number; seen: number; push: boolean }[]; vapid: string }
-  | { t: 'error'; code: string };
+  | { t: 'error'; code: string }
+  /** Answer to a `self` frame: HTTP-like status (202 = safely held for my other devices). */
+  | { t: 'sent'; id: string; s: number };
 
 /** How the inbox treats a sender. Anyone not listed is a stranger (request). */
 export type ContactState = 'accepted' | 'blocked';
@@ -149,7 +155,10 @@ export type ClientFrame =
   /** Forget another device of this account (it stops holding messages). */
   | { t: 'unlink'; id: string }
   | { t: 'contacts'; accepted: string[]; blocked: string[] }
-  | { t: 'contact'; pub: string; state: ContactState | null };
+  | { t: 'contact'; pub: string; state: ContactState | null }
+  /** An envelope from me to me (sync for my other devices), over the socket
+   *  that is already open instead of a separate HTTP request. */
+  | { t: 'self'; env: Envelope };
 
 export const MAX_ACK_KEYS = 500;
 export const MAX_CONTACTS = 1000;
@@ -209,6 +218,10 @@ export function parseClientFrame(raw: string): ClientFrame | null {
     const blocked = pubList(o.blocked, MAX_CONTACTS);
     if (!accepted || !blocked || accepted.length + blocked.length > MAX_CONTACTS) return null;
     return { t: 'contacts', accepted, blocked };
+  }
+  if (o.t === 'self') {
+    const env = parseEnvelope(o.env);
+    return env && env.from === env.to ? { t: 'self', env } : null;
   }
   if (o.t === 'contact') {
     if (typeof o.pub !== 'string' || !PUBKEY_RE.test(o.pub)) return null;

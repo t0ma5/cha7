@@ -145,6 +145,11 @@
     clearAppBadge?: () => Promise<void>;
   };
 
+  // Pop-ups while hidden need the socket; otherwise it may rest until visible.
+  $effect(() => {
+    chats.keepAliveHidden = notify.enabled;
+  });
+
   $effect(() => {
     const n = chats.unreadTotal;
     document.title = n ? `(${n}) cha7` : 'cha7';

@@ -18,7 +18,7 @@
 
   const invite =
     action?.kind === 'invite'
-      ? { kind: 'invite' as const, secret: action.token, inviterName: action.inviter?.name || undefined }
+      ? { kind: 'invite' as const, secret: action.token, inviterName: action.inviter.name || undefined }
       : action?.kind === 'bootstrap'
         ? { kind: 'bootstrap' as const, secret: action.secret }
         : null;
@@ -54,7 +54,7 @@
     {invite}
     {deviceLink}
     onReady={(id) => {
-      if (action?.kind === 'invite' && action.inviter) joinedVia = { ...action.inviter, token: action.token };
+      if (action?.kind === 'invite') joinedVia = { ...action.inviter, token: action.token };
       me = id;
     }} />
 {/if}

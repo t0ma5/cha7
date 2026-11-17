@@ -1,4 +1,4 @@
-// Calls to the registry: join (invite or bootstrap) and admin invite creation.
+// Calls to the registry: join (invite or bootstrap), invites, admin actions.
 
 import {
   adminSigningBytes,
@@ -59,7 +59,7 @@ export async function createInvite(me: Identity): Promise<{ link: string; exp: n
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
   const req: InviteRequest = {
-    admin: me.pub,
+    by: me.pub,
     hash,
     ts,
     nonce,

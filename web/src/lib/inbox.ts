@@ -1,9 +1,15 @@
 // Connection to the user's own inbox (WebSocket) plus sending to others (POST).
-// Reconnects with exponential backoff and jitter; keepalive pings are answered
-// by the DO without waking it. Messages are acked only after the app has
-// stored them, so a crash between receive and save loses nothing.
+// Reconnects with exponential backoff and jitter, but not while offline or
+// hidden (unless background pop-ups need the socket); keepalive pings are
+// answered by the DO without waking it. Messages are acked only after the app
+// has stored them, so a crash between receive and save loses nothing.
+// Requests are what the Free plan runs out of first, so: sync copies for my
+// other devices go over the open socket (20 frames = 1 request), and several
+// envelopes to one inbox go in one POST.
 
 import {
+  MAX_BATCH,
+  MAX_BODY_BYTES,
   MAX_TEXT_BYTES,
   MEMBER_HEADER,
   PROTOCOL_VERSION,
@@ -55,9 +61,24 @@ export interface InboxOptions {
   deviceId(): string;
   /** First frame after connecting: my devices and the push key. */
   onHello(f: Extract<ServerFrame, { t: 'hello' }>): void;
+  /** Keep reconnecting while the page is hidden (background pop-ups are on). */
+  keepAliveHidden?(): boolean;
 }
 
-const PING_MS = 30_000;
+/** One envelope to send. `push`: wake the recipient's closed apps (real messages only). */
+export interface Outgoing {
+  id: string;
+  ts: number;
+  payload: Payload;
+  push?: boolean;
+}
+
+/** Under Cloudflare's ~100 s idle cutoff; fewer pings, fewer billed frames. */
+const PING_MS = 50_000;
+/** How long a `self` frame waits for the server's answer before falling back to HTTP. */
+const SELF_WAIT_MS = 5_000;
+/** Bytes per batched POST (the server allows MAX_BATCH bodies of MAX_BODY_BYTES). */
+const BATCH_BYTES = MAX_BATCH * MAX_BODY_BYTES;
 const MAX_BACKOFF_MS = 30_000;
 
 export class Inbox {
@@ -68,6 +89,10 @@ export class Inbox {
   private closed = false;
   /** Frames are processed one at a time, in order. */
   private queue: Promise<void> = Promise.resolve();
+  /** `self` frames waiting for the server's `sent`, by envelope id. */
+  private selfWait = new Map<string, (status: number) => void>();
+  /** Gave up reconnecting while hidden/offline; poke() resumes. */
+  private parked = false;
 
   constructor(
     private me: Identity,
@@ -95,6 +120,7 @@ export class Inbox {
   /** Reconnect immediately (e.g. the tab became visible or the network came back). */
   poke(): void {
     if (this.closed || this.ws) return;
+    this.parked = false;
     if (this.timer) clearTimeout(this.timer);
     this.attempt = 0;
     this.connect();
@@ -126,6 +152,8 @@ export class Inbox {
       if (this.ping) clearInterval(this.ping);
       this.ping = null;
       if (this.ws === ws) this.ws = null;
+      for (const done of this.selfWait.values()) done(0); // fall back to HTTP
+      this.selfWait.clear();
       if (ev.code === 4001) {
         // The server ended this account; reconnecting would only fail.
         this.closed = true;
@@ -138,6 +166,13 @@ export class Inbox {
   }
 
   private scheduleReconnect(): void {
+    // Each connect costs requests: none while offline, and none while hidden
+    // unless pop-ups need the socket (push covers closed apps). poke() on
+    // "visible" / "online" picks it up again.
+    if (!navigator.onLine || (document.hidden && !this.opts.keepAliveHidden?.())) {
+      this.parked = true;
+      return;
+    }
     const base = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.attempt);
     this.attempt++;
     const delay = base / 2 + Math.random() * (base / 2);
@@ -156,6 +191,14 @@ export class Inbox {
       return;
     }
     const f = frame as { t?: unknown; envs?: unknown };
+    if (f.t === 'sent') {
+      const r = frame as { id?: unknown; s?: unknown };
+      if (typeof r.id === 'string' && typeof r.s === 'number') {
+        this.selfWait.get(r.id)?.(r.s);
+        this.selfWait.delete(r.id);
+      }
+      return;
+    }
     if (f.t === 'hello') {
       const h = frame as Extract<ServerFrame, { t: 'hello' }>;
       if (typeof h.device === 'string' && Array.isArray(h.devices) && typeof h.vapid === 'string') this.opts.onHello(h);
@@ -190,16 +233,16 @@ export class Inbox {
     }
   }
 
-  /** Throws with a user-facing reason on failure. */
-  /** `push`: wake the recipient's closed apps (real messages only). */
-  async send(to: string, id: string, ts: number, payload: Payload, push = false): Promise<void> {
+  /** Encrypts and signs one envelope. Throws SendError (not retryable) on bad input. */
+  private seal(to: string, o: Outgoing): Envelope {
     if (!PUBKEY_RE.test(to)) throw new SendError('That is not a valid contact key.', false);
+    const payload = o.payload;
     if (payload.t === 'text') {
       const n = utf8(payload.text).length;
       if (n === 0) throw new SendError('Message is empty.', false);
       if (n > MAX_TEXT_BYTES) throw new SendError('Message is over 10 KB.', false);
     }
-    const header = { v: PROTOCOL_VERSION, id, from: this.me.pub, to, ts, nonce: toB64url(randomBytes(24)) };
+    const header = { v: PROTOCOL_VERSION, id: o.id, from: this.me.pub, to, ts: o.ts, nonce: toB64url(randomBytes(24)) };
     let ct: string;
     try {
       ct = seal(this.me.seed, header, payload);
@@ -207,21 +250,106 @@ export class Inbox {
       throw new SendError(e instanceof Error ? e.message : 'Could not encrypt.', false);
     }
     const unsigned = { ...header, ct };
-    const env: Envelope = { ...unsigned, sig: this.me.sign(envelopeSigningBytes(unsigned)) };
+    return { ...unsigned, sig: this.me.sign(envelopeSigningBytes(unsigned)) };
+  }
+
+  /** One envelope. Throws SendError with a user-facing reason on failure. */
+  async send(to: string, id: string, ts: number, payload: Payload, push = false): Promise<void> {
+    const [r] = await this.sendMany(to, [{ id, ts, payload, push }]);
+    if (r) throw r;
+  }
+
+  /**
+   * Several envelopes to one inbox, in order. Returns one result per item
+   * (null = sent, else the SendError). Items that can't be sealed fail alone.
+   * To myself with the socket open: `self` frames instead of HTTP.
+   */
+  async sendMany(to: string, items: Outgoing[]): Promise<(SendError | null)[]> {
+    const out: (SendError | null)[] = items.map(() => null);
+    const envs: { i: number; env: Envelope; push: boolean }[] = [];
+    items.forEach((o, i) => {
+      try {
+        envs.push({ i, env: this.seal(to, o), push: !!o.push });
+      } catch (e) {
+        out[i] = e instanceof SendError ? e : new SendError('Could not send.', false);
+      }
+    });
+    let rest = envs;
+    if (to === this.me.pub && this.ws?.readyState === WebSocket.OPEN) {
+      const res = await Promise.all(envs.map((e) => this.sendSelf(e.env)));
+      rest = envs.filter((_, k) => res[k] === 0); // no answer: try HTTP
+      envs.forEach((e, k) => {
+        if (res[k]) out[e.i] = statusError(res[k]);
+      });
+    }
+    // Chunks that fit one POST each (count and bytes).
+    let chunk: typeof envs = [];
+    let bytes = 2;
+    const flush = async () => {
+      if (!chunk.length) return;
+      const part = chunk;
+      chunk = [];
+      bytes = 2;
+      const res = await this.post(to, part.map((p) => p.env), part.some((p) => p.push));
+      part.forEach((p, k) => (out[p.i] = res[k]));
+    };
+    for (const e of rest) {
+      const size = JSON.stringify(e.env).length + 1;
+      if (chunk.length >= MAX_BATCH || bytes + size > BATCH_BYTES) await flush();
+      chunk.push(e);
+      bytes += size;
+    }
+    await flush();
+    return out;
+  }
+
+  /** `self` frame; resolves with the server's status, or 0 if no answer (use HTTP). */
+  private sendSelf(env: Envelope): Promise<number> {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(0);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.selfWait.delete(env.id);
+        resolve(0);
+      }, SELF_WAIT_MS);
+      this.selfWait.set(env.id, (s) => {
+        clearTimeout(timer);
+        resolve(s);
+      });
+      try {
+        ws.send(JSON.stringify({ t: 'self', env } satisfies ClientFrame));
+      } catch {
+        this.selfWait.delete(env.id);
+        clearTimeout(timer);
+        resolve(0);
+      }
+    });
+  }
+
+  /** One POST: a single envelope as before, several as a JSON array. */
+  private async post(to: string, envs: Envelope[], push: boolean): Promise<(SendError | null)[]> {
+    const all = (e: SendError | null) => envs.map(() => e);
     let res: Response;
     try {
       res = await fetch(`/inbox/${to}/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.me.cert, [PUSH_HEADER]: push ? '1' : '0' },
-        body: JSON.stringify(env),
+        body: JSON.stringify(envs.length === 1 ? envs[0] : envs),
       });
     } catch {
-      throw new SendError('No connection.', true);
+      return all(new SendError('No connection.', true));
     }
-    if (res.status === 202) return;
-    if (res.status === 403)
-      throw new SendError('Your membership was not accepted. Restore your backup or ask for a new invite.', false);
-    // 5xx and rate limits: try again later. Other 4xx: this message will never go.
-    throw new SendError(`Send failed (${res.status}).`, res.status >= 500 || res.status === 429, res.status);
+    if (envs.length === 1 || res.status !== 200) return all(res.status === 202 ? null : statusError(res.status));
+    const body = (await res.json().catch(() => null)) as { s?: unknown } | null;
+    const s = Array.isArray(body?.s) && body.s.length === envs.length ? (body.s as unknown[]) : null;
+    if (!s) return all(new SendError('Send failed (bad answer).', true));
+    return s.map((x) => (x === 202 ? null : statusError(typeof x === 'number' ? x : 500)));
   }
+}
+
+/** HTTP-like status -> SendError. 5xx and 429: try later. 403: membership. Other 4xx: never goes. */
+function statusError(status: number): SendError {
+  if (status === 403)
+    return new SendError('Your membership was not accepted. Restore your backup or ask for a new invite.', false, 403);
+  return new SendError(`Send failed (${status}).`, status >= 500 || status === 429, status);
 }
