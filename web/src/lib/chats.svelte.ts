@@ -650,7 +650,8 @@ export class Chats {
 
   private async queueControl(peer: string, payload: Payload, flush = true): Promise<void> {
     const id = toB64url(randomBytes(16));
-    await kvSet(`ctrl:${id}`, { payload, ts: Date.now() });
+    // Plain copy: payload parts may come from Svelte state (proxies cannot be cloned into IndexedDB).
+    await kvSet(`ctrl:${id}`, { payload: JSON.parse(JSON.stringify(payload)) as Payload, ts: Date.now() });
     await this.mutateOutbox((k) => [...k, `ctrl ${peer} ${id}`]);
     if (flush) await this.flushOutbox();
   }

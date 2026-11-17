@@ -127,7 +127,8 @@
     }
     if (!draft.trim()) return;
     const text = draft;
-    const reply = replyTo ?? undefined;
+    // Snapshot: a live $state proxy cannot be stored in IndexedDB.
+    const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     draft = '';
     replyTo = null;
     try {
@@ -248,7 +249,8 @@
   async function sendPending() {
     if (!pending || !c) return;
     const { a } = pending;
-    const reply = replyTo ?? undefined;
+    // Snapshot: a live $state proxy cannot be stored in IndexedDB.
+    const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     const cap = caption;
     cancelPending();
     replyTo = null;
@@ -317,7 +319,8 @@
       return;
     }
     if (out.dur < 1) return; // accidental tap
-    const reply = replyTo ?? undefined;
+    // Snapshot: a live $state proxy cannot be stored in IndexedDB.
+    const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     replyTo = null;
     stick = true;
     try {
