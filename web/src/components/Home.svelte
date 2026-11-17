@@ -670,7 +670,12 @@
   }
   .storage {
     align-self: stretch;
-    text-align: right;
+    text-align: center;
+  }
+  @media (min-width: 880px) {
+    .storage {
+      text-align: right;
+    }
   }
   .welcome-pane {
     flex: 1;
@@ -719,7 +724,7 @@
     display: flex;
     gap: 10px;
     align-items: center;
-    font-size: 0.95rem;
+    font-size: 0.9rem;
     color: var(--text);
   }
   .check input {

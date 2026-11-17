@@ -271,6 +271,12 @@ button.link {
   margin: 0;
 }
 
+/* Full-width action buttons in cards: room above and below, taller. */
+.panel > button:not(.link):not(.icon-btn) {
+  margin-block: 6px;
+  padding-block: 10px;
+}
+
 .narrow {
   max-width: 440px;
   margin: 0 auto;

@@ -78,6 +78,7 @@
     display: flex;
     gap: 10px;
     align-items: center;
+    font-size: 0.9rem;
     color: var(--text);
   }
   .check input {
