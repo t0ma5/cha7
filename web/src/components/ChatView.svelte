@@ -1370,7 +1370,10 @@
   }
   /* The info sheet grows with pin/mute/export/clear: scroll it instead of
      squeezing the log and composer off a phone screen. */
+  /* Chat options panel: buttons in the same blue as the tab underlines. */
   .panel {
+    --accent: var(--brand);
+    --accent-text: var(--brand);
     flex: 0 1 auto;
     max-height: min(60vh, 480px);
     overflow-y: auto;
@@ -1672,16 +1675,14 @@
     border-radius: 999px;
     padding: 2px 10px;
   }
-  .out .text a {
-    color: #fff;
-  }
   /* Mic / send buttons match the own-bubble blue. */
   .icon-btn.solid,
   .icon-btn.solid:not(:disabled):hover {
     background: var(--out);
   }
+  /* Links keep the text colour; the underline marks them. */
   .text a {
-    color: var(--out);
+    color: inherit;
     text-decoration: underline;
     overflow-wrap: anywhere;
   }

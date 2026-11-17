@@ -3,8 +3,8 @@
 
   let { text, label }: { text: string; label: string } = $props();
   const qr = $derived(qrPath(text));
-  /** White quiet zone in modules: 15% under the usual 4, still scans fine on screens. */
-  const PAD = 3.4;
+  /** White border in modules (spec says 4; 2 still scans fine from a screen). */
+  const PAD = 2;
 </script>
 
 <svg
@@ -25,6 +25,6 @@
     height: auto;
     border-radius: 8px;
     display: block;
-    margin: 2px auto; /* 15% more room around the white square */
+    margin: 14px auto; /* room around the white square */
   }
 </style>
