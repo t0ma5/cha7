@@ -119,6 +119,8 @@ export class Chats {
       onHello: (h) => {
         this.devices = h.devices;
         this.vapid = h.vapid;
+        this.otherDevices = h.devices.some((d) => d.id !== this.deviceId);
+        void kvSet('otherDevices', this.otherDevices);
         void this.refreshPush();
       },
     });
@@ -138,8 +140,11 @@ export class Chats {
   }
 
   /** True when this account has other devices to keep in step. */
+  /** Last known answer, kept across reloads: sends right after opening (before the server lists devices) still sync. */
+  private otherDevices = false;
+
   get multi(): boolean {
-    return this.devices.some((d) => d.id !== this.deviceId);
+    return this.otherDevices || this.devices.some((d) => d.id !== this.deviceId);
   }
 
   async start(): Promise<void> {
@@ -148,6 +153,7 @@ export class Chats {
       this.deviceId = toB64url(randomBytes(16));
       await kvSet('deviceId', this.deviceId);
     }
+    this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
     this.contacts = await listContacts();
     this.queued = (await this.outbox()).length;
     void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
@@ -191,8 +197,15 @@ export class Chats {
     await putMessage(m);
     if (this.active !== m.peer) return;
     const i = this.messages.findIndex((x) => x.id === m.id);
-    if (i >= 0) this.messages[i] = m;
-    else this.messages.push(m);
+    if (i >= 0) {
+      this.messages[i] = m;
+      return;
+    }
+    // Late arrivals (e.g. my own message synced from another device) go to
+    // their place in time, not to the bottom.
+    let at = this.messages.length;
+    while (at > 0 && this.messages[at - 1].ts > m.ts) at--;
+    this.messages.splice(at, 0, m);
   }
 
   // ---------- Incoming ----------
@@ -313,7 +326,8 @@ export class Chats {
       }
       const c = (await getContact(peer)) ?? this.blank(peer, '', 'accepted');
       const msg: Message = {
-        peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: p.msg.ts, status: 'sent',
+        // Its clock may run ahead of mine: never place it in my future.
+        peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: Math.min(p.msg.ts, Date.now()), status: 'sent',
         ...(p.msg.reply ? { reply: p.msg.reply } : {}),
         ...(p.msg.media
           ? { media: { ...this.metaFrom({ ...p.msg.media, t: 'media', name: '' } as MediaPayload), uploaded: true } }
@@ -777,6 +791,10 @@ export class Chats {
           try {
             if (ctrl) {
               const item = await kvGet<{ payload: Payload; ts: number }>(`ctrl:${id}`);
+              const pl = item?.payload;
+              if (pl?.t === 'sync' && pl.op === 'msg' && (await this.outbox()).includes(`${pl.peer} ${pl.msg.id}`)) {
+                continue; // the message itself hasn't gone out yet: keep its copy waiting
+              }
               if (item) {
                 await this.uploadSelfCopy(item.payload);
                 await this.inbox.send(peer, id, item.ts, item.payload);
