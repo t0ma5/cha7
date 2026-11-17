@@ -1193,7 +1193,7 @@
     </ol>
 
     {#if !stick && chats.messages.length}
-      <button type="button" class="jump" onclick={jumpLatest}>
+      <button type="button" class="jump" class:new={unseen > 0} onclick={jumpLatest}>
         <Icon name="down" /> {unseen ? `${unseen} new` : 'Latest'}
       </button>
     {/if}
@@ -1306,10 +1306,9 @@
 {/if}
 
 <style>
-  /* One blue in the whole chat window: the own-bubble blue. */
+  /* One blue in the whole chat window: the tab-underline blue. */
   .chat {
-    --accent: var(--out);
-    --accent-text: var(--out);
+    --accent-text: var(--brand);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -1675,11 +1674,6 @@
     border-radius: 999px;
     padding: 2px 10px;
   }
-  /* Mic / send buttons match the own-bubble blue. */
-  .icon-btn.solid,
-  .icon-btn.solid:not(:disabled):hover {
-    background: var(--out);
-  }
   /* Links keep the text colour; the underline marks them. */
   .text a {
     color: inherit;
@@ -1753,6 +1747,11 @@
     border: 1px solid var(--border);
     color: var(--text);
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  }
+  .jump.new {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: #fff;
   }
   .composer {
     display: flex;

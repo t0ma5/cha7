@@ -16,7 +16,7 @@
   --accent: var(--brand); /* between deep blue and a lifted blue: buttons, active states */
   --accent-text: #3f65bd; /* links / active labels */
   --accent-ink: #ffffff;
-  --out: #002265; /* own bubbles, chat links, mic/send: the tone the quote box had */
+  --out: #272c38; /* own bubbles: a lighter shade of theirs, no blue */
   --in: #1b1f29;
   --ok: #22b26a;
   --attn: #fcd116;
@@ -181,6 +181,11 @@ button.link {
 .note.warn {
   border-color: color-mix(in srgb, var(--attn) 45%, transparent);
   background: color-mix(in srgb, var(--attn) 6%, var(--panel));
+}
+/* Mild alert: yellow action button (e.g. Back up). */
+.note.warn button:not(.x) {
+  background: var(--attn);
+  color: var(--attn-ink);
 }
 .note > span {
   flex: 1;
