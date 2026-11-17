@@ -24,6 +24,8 @@
   let draft = $state('');
   let error = $state('');
   let info = $state(false);
+  /** Chat options (tap the name): gallery, rename, mute/pin, export, clear, delete, block. */
+  let menu = $state(false);
   let gallery = $state(false);
   let dateInput: HTMLInputElement | undefined = $state();
   let alias = $state('');
@@ -325,6 +327,7 @@
     else if (selecting) endSelect();
     else if (viewer) viewer = null;
     else if (gallery) gallery = false;
+    else if (menu) menu = false;
     else if (menuFor) menuFor = null;
     else if (pending) cancelPending();
     else if (editing) cancelEdit();
@@ -1044,17 +1047,23 @@
     {:else}
       <header>
         <button type="button" class="icon-btn" onclick={onBack} aria-label="Back to chats"><Icon name="back" /></button>
-        <div class="title">
-          <div class="name">{displayName(c)}</div>
-          <div class="sub"><Icon name="lock" /> encrypted</div>
-          {#if c.alias && c.name && c.alias !== c.name}<div class="sub">calls themselves “{c.name}”</div>{/if}
-        </div>
+        <button
+          type="button"
+          class="title"
+          aria-label="Chat options"
+          aria-expanded={menu}
+          aria-controls="chat-menu"
+          onclick={() => ((menu = !menu), (info = false))}>
+          <span class="name"><span class="nm">{displayName(c)}</span><Icon name="down" /></span>
+          <span class="sub"><Icon name="lock" /> encrypted</span>
+          {#if c.alias && c.name && c.alias !== c.name}<span class="sub">calls themselves “{c.name}”</span>{/if}
+        </button>
         <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
         <span class="datepick">
           <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" onclick={() => pickDate()}><Icon name="calendar" /></button>
           <input bind:this={dateInput} type="date" tabindex="-1" aria-hidden="true" max={isoDay(Date.now())} onchange={onDatePicked} />
         </span>
-        <button type="button" class="icon-btn" aria-label="Chat info and safety number" aria-pressed={info} onclick={() => (info = !info)}><Icon name="fingerprint" /></button>
+        <button type="button" class="icon-btn" aria-label="Safety number" aria-pressed={info} onclick={() => ((info = !info), (menu = false))}><Icon name="fingerprint" /></button>
       </header>
     {/if}
 
@@ -1079,30 +1088,34 @@
 
     {#if info}
       <div class="panel">
-        <label for="alias">Name on this device</label>
-        <div class="row">
-          <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
-          <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
-        </div>
-        <button type="button" class="ghost" onclick={() => ((gallery = true), (info = false))}><Icon name="photos" /> Photos &amp; audio</button>
         <span class="label">Safety number</span>
         <code class="safety">{safety}</code>
         <p class="muted small">
           Ask {displayName(c)} to open this screen. If both numbers match, nobody swapped your contact links.
         </p>
+      </div>
+    {/if}
+
+    {#if menu}
+      <div class="panel chatmenu" id="chat-menu">
+        <button type="button" class="ghost" onclick={() => ((gallery = true), (menu = false))}><Icon name="photos" /> Photos &amp; audio</button>
+        <label for="alias">Name on this device</label>
+        <div class="row namerow">
+          <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
+          <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
+        </div>
         <div class="row">
-          <button type="button" class="ghost" aria-pressed={!!c.pinned} onclick={() => chats.setPinned(c.pub, !c.pinned)}>
-            <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
-          </button>
           <button type="button" class="ghost" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
             <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
+          </button>
+          <button type="button" class="ghost" aria-pressed={!!c.pinned} onclick={() => chats.setPinned(c.pub, !c.pinned)}>
+            <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
           </button>
         </div>
         <p class="muted small">
           Pinned and muted are kept on this device. Muted chats don't notify while the app is open and don't count in
           the badge; push while it is closed is anonymous, so it can't be filtered per chat.
         </p>
-        <span class="label">Export (this device)</span>
         <div class="row">
           <button type="button" class="ghost" onclick={() => exportChat('txt')}>Export .txt</button>
           <button type="button" class="ghost" onclick={() => exportChat('json')}>Export .json</button>
@@ -1118,26 +1131,21 @@
             <button type="button" class="ghost danger" onclick={() => (confirmClear = true)}>Clear history</button>
           {/if}
         </div>
-        <p class="muted small">
-          Clearing deletes every message and file in this chat on this device and discards unsent messages, but keeps the
-          contact. It can't be undone.
-        </p>
+        <div class="row">
+          {#if confirmDelete}
+            <button type="button" class="ghost danger" onclick={() => chats.remove(c.pub).then(onBack)}>Yes, delete chat</button>
+            <button type="button" class="ghost" onclick={() => (confirmDelete = false)}>Keep</button>
+          {:else}
+            <button type="button" class="ghost danger" onclick={() => (confirmDelete = true)}>Delete chat</button>
+          {/if}
+        </div>
         <div class="row">
           {#if c.status === 'blocked'}
             <button type="button" class="ghost" onclick={() => chats.unblock(c.pub)}>Unblock</button>
           {:else}
             <button type="button" class="ghost danger" onclick={() => chats.block(c.pub)}>Block</button>
           {/if}
-          {#if confirmDelete}
-            <button type="button" class="ghost danger" onclick={() => chats.remove(c.pub).then(onBack)}>
-              Yes, delete chat
-            </button>
-            <button type="button" class="ghost" onclick={() => (confirmDelete = false)}>Keep</button>
-          {:else}
-            <button type="button" class="ghost danger" onclick={() => (confirmDelete = true)}>Delete chat</button>
-          {/if}
         </div>
-        <p class="muted small">Deleting removes the history on this device only. It can't be undone.</p>
       </div>
     {/if}
 
@@ -1442,6 +1450,51 @@
   .title {
     flex: 1;
     min-width: 0;
+  }
+  button.title {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    background: none;
+    color: var(--text);
+    text-align: left;
+    padding: 2px 6px;
+    margin-left: -6px;
+    border-radius: var(--radius-ctl);
+    font-weight: 400;
+  }
+  button.title:hover {
+    background: var(--panel-2);
+  }
+  button.title .name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+  }
+  .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  button.title .name :global(svg) {
+    flex-shrink: 0;
+    font-size: 0.7em;
+    color: var(--muted);
+  }
+  .chatmenu > .row:not(.namerow) > button {
+    flex: 1;
+  }
+  /* Name field and Save on one line. */
+  .namerow {
+    flex-wrap: nowrap;
+  }
+  .namerow input {
+    flex: 1;
+  }
+  .chatmenu {
+    max-height: min(75vh, 640px);
   }
   .name {
     font-weight: 700;

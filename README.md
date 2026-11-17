@@ -183,9 +183,18 @@ Code: `web/src/components/Welcome.svelte`.
   turned off (`controlslist="nodownload"`). This stops casual saving, not a
   screenshot or screen recording.
 
+### Chat header
+
+- **Tap the contact's name** for the chat menu, in this order: Photos &
+  audio, name on this device (field + Save), Mute / Pin to top, Export .txt /
+  .json, Clear history, Delete chat, Block. Clear and delete ask once more.
+- **Fingerprint button:** only the safety number, to compare with the other
+  person.
+- Only one of the two is open at a time; Esc closes it.
+
 ### Media gallery and jump to date
 
-- **Photos & audio** (chat options, the fingerprint button): every photo and
+- **Photos & audio** (chat menu: tap the contact's name): every photo and
   audio of the chat from the whole local history, newest first. Photos in a
   grid, audio in a list, each with date and size. Tap a photo for the viewer,
   play audio in place, or "In chat" to scroll to the message (older pages are
