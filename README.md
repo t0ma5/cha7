@@ -346,3 +346,16 @@ Secrets (`CERT_KEY`, `ADMIN_BOOTSTRAP`) are set once with
 `wrangler secret put` / `--secrets-file`. Rotating `CERT_KEY` invalidates
 every member's certificate. The Worker must stay named `cha7-inbox`:
 Durable Object data is tied to the script name.
+
+## License
+
+cha7 is free software under the **GNU Affero General Public License v3.0
+only** (`AGPL-3.0-only`, full text in `LICENSE`). Anyone may use, study,
+change and host it; whoever runs a modified version for other people,
+including as a website or server, must offer those users the source of that
+version. For an encrypted messenger that matters: anyone can check what the
+code they talk through actually does. The landing page links to the source.
+
+Bundled third-party code (noble crypto, Svelte, qrcode-generator, Mediabunny,
+the Inter font, Font Awesome icons) keeps its own licenses: see
+`THIRD_PARTY_NOTICES.md`.

@@ -1,6 +1,7 @@
 {
   "name": "@cha7/shared",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

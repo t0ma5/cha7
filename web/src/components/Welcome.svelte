@@ -238,7 +238,7 @@
         <a class="gh" href="https://github.com/t0ma5/cha7" target="_blank" rel="noopener noreferrer">
           <Icon name="github" /> Source code on GitHub
         </a>
-        <span class="muted small">Open source · Runs on Cloudflare · Beta</span>
+        <span class="muted small">Open source (AGPL-3.0) · Runs on Cloudflare · Beta</span>
       </footer>
     </section>
   {/if}
