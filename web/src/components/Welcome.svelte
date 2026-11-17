@@ -320,7 +320,7 @@
     letter-spacing: -0.02em;
   }
   .about p {
-    margin: 0;
+    margin-block: 0; /* keep the auto side margins that centre the intro */
     color: var(--muted);
     line-height: 1.55;
   }
