@@ -1,7 +1,17 @@
 <script lang="ts">
   import { displayName, type Chats } from '../lib/chats.svelte.ts';
+  import type { Contact } from '../lib/db.ts';
+  import Icon from './Icon.svelte';
 
   let { chats, onOpen }: { chats: Chats; onOpen: (pub: string) => void } = $props();
+
+  let filter = $state('');
+  const q = $derived(filter.trim().toLowerCase());
+  /** Name or last-message text, case-insensitive; empty filter matches everything. */
+  const hit = (c: Contact) =>
+    !q || displayName(c).toLowerCase().includes(q) || (c.lastText ?? '').toLowerCase().includes(q);
+  const requestsShown = $derived(chats.requests.filter(hit));
+  const chatsShown = $derived(chats.sorted.filter(hit));
 
   const when = (ts: number) => {
     if (!ts) return '';
@@ -13,10 +23,23 @@
   };
 </script>
 
-{#if chats.requests.length}
+<div class="filter" role="search">
+  <Icon name="search" />
+  <input
+    bind:value={filter}
+    type="search"
+    placeholder="Search chats"
+    aria-label="Search chats"
+    autocomplete="off" />
+  {#if filter}
+    <button type="button" class="icon-btn" aria-label="Clear search" onclick={() => (filter = '')}><Icon name="close" /></button>
+  {/if}
+</div>
+
+{#if requestsShown.length}
   <h3 class="section">Message requests</h3>
   <ul class="list">
-    {#each chats.requests as c (c.pub)}
+    {#each requestsShown as c (c.pub)}
       <li>
         <button type="button" class="row" onclick={() => onOpen(c.pub)}>
           <span class="avatar req" aria-hidden="true">?</span>
@@ -34,10 +57,10 @@
   </ul>
 {/if}
 
-{#if chats.sorted.length}
-  {#if chats.requests.length}<h3 class="section">Chats</h3>{/if}
+{#if chatsShown.length}
+  {#if requestsShown.length}<h3 class="section">Chats</h3>{/if}
   <ul class="list">
-    {#each chats.sorted as c (c.pub)}
+    {#each chatsShown as c (c.pub)}
       <li>
         <button type="button" class="row" onclick={() => onOpen(c.pub)}>
           <span class="avatar" class:blocked={c.status === 'blocked'} aria-hidden="true">
@@ -46,18 +69,30 @@
           <span class="mid">
             <span class="name">{displayName(c)}</span>
             <span class="last">
-              {c.status === 'blocked' ? 'Blocked' : c.lastText || 'No messages yet'}
+              {#if c.status === 'blocked'}
+                Blocked
+              {:else if c.lastText}
+                {#if c.lastOut}<span class="you">You: </span>{/if}{c.lastText}
+              {:else}
+                No messages yet
+              {/if}
             </span>
           </span>
           <span class="meta">
-            <span class="time">{when(c.lastTs)}</span>
+            <span class="time">
+              {#if c.pinned}<Icon name="pin" label="Pinned" />{/if}
+              {#if c.muted}<Icon name="mute" label="Muted" />{/if}
+              {when(c.lastTs)}
+            </span>
             {#if c.unread && c.status !== 'blocked'}<span class="badge">{c.unread}</span>{/if}
           </span>
         </button>
       </li>
     {/each}
   </ul>
-{:else if !chats.requests.length}
+{:else if q}
+  <p class="empty">No chats match “{filter.trim()}”.</p>
+{:else if !requestsShown.length}
   <p class="empty">
     No chats yet. Tap <strong>Add</strong> and paste a friend's contact link, or share yours from
     <strong>Me</strong>.
@@ -65,6 +100,33 @@
 {/if}
 
 <style>
+  .filter {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 4px 6px;
+    padding: 6px 10px;
+    background: var(--panel);
+    border-radius: var(--radius);
+    color: var(--muted);
+  }
+  .filter input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: 0;
+    color: var(--text);
+    padding: 4px 0;
+  }
+  .filter input:focus {
+    outline: none;
+  }
+  .you {
+    color: var(--muted);
+  }
   .section {
     margin: 8px 4px 0;
     font-size: 0.8rem;
@@ -140,6 +202,9 @@
     gap: 4px;
   }
   .time {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     font-size: 0.75rem;
     color: var(--muted);
   }

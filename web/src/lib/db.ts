@@ -17,7 +17,13 @@ export interface Contact {
   added: number;
   lastTs: number;
   lastText: string;
+  /** I sent the newest message (`lastText` is shown as "You: …"). */
+  lastOut?: boolean;
   unread: number;
+  /** Pinned chats sort above the rest (local to this device). */
+  pinned?: boolean;
+  /** Muted chats make no notifications and don't count in the badge. */
+  muted?: boolean;
 }
 
 /**
@@ -55,6 +61,8 @@ export interface Message {
   edited?: number;
   /** Deleted for everyone: no text, no media, a placeholder in the chat. */
   deleted?: boolean;
+  /** Kept in the chat's starred list on this device only (never synced). */
+  starred?: boolean;
   /** Local time: send time for mine, arrival time for theirs (orders the chat). */
   ts: number;
   /** Sender's clock for received messages (shown only as a hint). */
@@ -102,6 +110,55 @@ function run<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore)
 }
 
 export const kvGet = <T>(key: string) => run<T | undefined>('kv', 'readonly', (s) => s.get(key));
+
+/**
+ * Read-modify-write of one kv key in a single IndexedDB transaction. IndexedDB
+ * serializes overlapping readwrite transactions, so this is safe across tabs
+ * (an in-memory lock is not). `fn` must be synchronous.
+ */
+export function kvUpdate<T>(key: string, fn: (v: T | undefined) => T): Promise<T> {
+  return db().then(
+    (d) =>
+      new Promise<T>((resolve, reject) => {
+        const tx = d.transaction('kv', 'readwrite');
+        const st = tx.objectStore('kv');
+        let next: T;
+        const g = st.get(key);
+        g.onsuccess = () => {
+          next = fn(g.result as T | undefined);
+          st.put(next, key);
+        };
+        tx.oncomplete = () => resolve(next);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      }),
+  );
+}
+
+/** Walks an index range with a cursor, newest first, until `visit` returns false. */
+function walk(
+  store: string,
+  index: string,
+  range: IDBKeyRange,
+  dir: IDBCursorDirection,
+  visit: (v: unknown, cur: IDBCursorWithValue) => boolean,
+  mode: IDBTransactionMode = 'readonly',
+): Promise<void> {
+  return db().then(
+    (d) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = d.transaction(store, mode);
+        const req = tx.objectStore(store).index(index).openCursor(range, dir);
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (cur && visit(cur.value, cur)) cur.continue();
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      }),
+  );
+}
 export const kvSet = (key: string, value: unknown) => run('kv', 'readwrite', (s) => s.put(value, key)).then(() => {});
 export const kvDel = (key: string) => run('kv', 'readwrite', (s) => s.delete(key)).then(() => {});
 
@@ -121,18 +178,117 @@ export const deleteMessage = (peer: string, id: string) =>
 export const getMessage = (peer: string, id: string) =>
   run<Message | undefined>('messages', 'readonly', (s) => s.get([peer, id]));
 
-/** Messages with one peer, oldest first, at most `limit` (newest kept). */
+/** Messages with one peer, oldest first, at most `limit` (newest kept). Reads only those rows. */
 export async function listMessages(peer: string, limit = 500): Promise<Message[]> {
-  const range = IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]);
-  const all = await run<Message[]>('messages', 'readonly', (s) => s.index('byPeerTs').getAll(range));
-  return all.length > limit ? all.slice(all.length - limit) : all;
+  const out: Message[] = [];
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
+    out.push(v as Message);
+    return out.length < limit;
+  });
+  return out.reverse();
+}
+
+/**
+ * The window of messages just before `cursor`, oldest first, at most `limit`.
+ * The `byPeerTs` index is ordered by `ts` and then by primary key, the same
+ * order `listMessages` returns, so the cursor splits the range exactly and
+ * messages sharing a millisecond are never skipped or duplicated.
+ */
+export async function listMessagesBefore(
+  peer: string,
+  cursor: { ts: number; id: string },
+  limit = 100,
+): Promise<Message[]> {
+  // Walk backwards from the cursor: reads only the page, not the whole history.
+  // Rows sharing the cursor's millisecond are ordered by id (primary key).
+  const out: Message[] = [];
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, cursor.ts]), 'prev', (v) => {
+    const m = v as Message;
+    if (m.ts === cursor.ts && m.id >= cursor.id) return true; // the cursor row and its later twins
+    out.push(m);
+    return out.length < limit;
+  });
+  return out.reverse();
 }
 
 export const listAllMessages = () => run<Message[]>('messages', 'readonly', (s) => s.getAll());
 
+/**
+ * Ids of every non-deleted message with one peer whose text contains `query`,
+ * oldest first, over the whole stored history (not just the loaded window).
+ * The chat view pages history in until the hit it needs is rendered. Extremely
+ * broad queries keep the newest `limit` hits, which are the useful ones.
+ */
+export async function searchMessages(peer: string, query: string, limit = 5000): Promise<string[]> {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  // Cursor, newest first: no full-history array in memory, stops at `limit` hits.
+  const hits: string[] = [];
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
+    const m = v as Message;
+    if (!m.deleted && m.text && m.text.toLowerCase().includes(q)) hits.push(m.id);
+    return hits.length < limit;
+  });
+  return hits.reverse();
+}
+
+/**
+ * Starred messages with one peer, newest first, over the whole stored history.
+ * Stars are local to this device; deleted rows are skipped.
+ */
+export async function listStarred(peer: string, limit = 200): Promise<Message[]> {
+  const range = IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]);
+  const all = await run<Message[]>('messages', 'readonly', (s) => s.index('byPeerTs').getAll(range));
+  const hits = all.filter((m) => m.starred && !m.deleted).reverse();
+  return hits.length > limit ? hits.slice(0, limit) : hits;
+}
+
 export async function seenBefore(peer: string, id: string): Promise<boolean> {
   return (await run<unknown>('seen', 'readonly', (s) => s.get([peer, id]))) !== undefined;
 }
+/**
+ * Stores a received message and records its id as seen in ONE transaction:
+ * either both happen or neither. (Seen first and the message later could
+ * lose the message: a redelivery would be treated as a duplicate.)
+ */
+export function putMessageSeen(m: Message): Promise<void> {
+  return db().then(
+    (d) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = d.transaction(['messages', 'seen'], 'readwrite');
+        tx.objectStore('messages').put($plain(m));
+        tx.objectStore('seen').put({ peer: m.peer, id: m.id, at: Date.now() });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      }),
+  );
+}
+
+/**
+ * Marks every unread received message with `peer` as seen, across the whole
+ * history (not just the loaded window). Returns their ids for read receipts.
+ */
+export async function markAllSeen(peer: string): Promise<string[]> {
+  const ids: string[] = [];
+  await walk(
+    'messages',
+    'byPeerTs',
+    IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]),
+    'prev',
+    (v, cur) => {
+      const m = v as Message;
+      if (!m.out && m.status === 'received') {
+        cur.update({ ...m, status: 'seen' });
+        ids.push(m.id);
+      }
+      return true;
+    },
+    'readwrite',
+  );
+  return ids;
+}
+
 export const markSeen = (peer: string, id: string) =>
   run('seen', 'readwrite', (s) => s.put({ peer, id, at: Date.now() })).then(() => {});
 

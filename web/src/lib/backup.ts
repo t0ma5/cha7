@@ -6,7 +6,7 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { canonical, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { canonB64url, canonical, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, Message } from './db.ts';
 
@@ -141,8 +141,12 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
       created: Number(p.created) || Date.now(),
       backedUpAt: Date.now(),
     },
-    contacts: Array.isArray(p.contacts) ? p.contacts.filter(validContact) : [],
-    messages: Array.isArray(p.messages) ? p.messages.filter(validMessage) : [],
+    contacts: Array.isArray(p.contacts)
+      ? p.contacts.filter(validContact).map((c) => ({ ...c, pub: canonB64url(c.pub, 32) ?? c.pub }))
+      : [],
+    messages: Array.isArray(p.messages)
+      ? p.messages.filter(validMessage).map((m) => ({ ...m, peer: canonB64url(m.peer, 32) ?? m.peer }))
+      : [],
   };
 }
 

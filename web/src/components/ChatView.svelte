@@ -1,11 +1,16 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { MAX_MEDIA_BYTES } from '@cha7/shared';
   import { displayName, preview, type Attachment, type Chats } from '../lib/chats.svelte.ts';
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
+  import { kvDel, kvGet, kvSet, listMessages, searchMessages } from '../lib/db.ts';
+  import { linkify } from '../lib/text.ts';
+  import { runEnd, runStart } from '../lib/group.ts';
+  import { chatToJson, chatToText, exportName } from '../lib/export.ts';
   import { fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage } from '../lib/media.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
+  import { swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
@@ -20,11 +25,12 @@
   let alias = $state('');
   let safety = $state('');
   let confirmDelete = $state(false);
+  let confirmClear = $state(false);
   let log: HTMLOListElement | undefined = $state();
   let box: HTMLTextAreaElement | undefined = $state();
   let fileInput: HTMLInputElement | undefined = $state();
   /** Only follow new messages if the user is already near the bottom. */
-  let stick = true;
+  let stick = $state(true);
 
   // Composer modes
   let replyTo = $state<Quote | null>(null);
@@ -48,6 +54,37 @@
   let viewer = $state<{ url: string; mime: string } | null>(null);
   let flashId = $state<string | null>(null);
 
+  // Delete-for-me undo (one message, or a whole selection)
+  let undoMsgs = $state<Message[]>([]);
+  let undoTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Selection mode
+  let selecting = $state(false);
+  let picked = $state<string[]>([]);
+
+  // In-chat search (the loaded window first, then the whole local history)
+  let searching = $state(false);
+  let query = $state('');
+  let hitIndex = $state(0);
+  let searchBox: HTMLInputElement | undefined = $state();
+  /** Whole-history hits from IndexedDB, tagged with the query they answer. */
+  let deep = $state<{ q: string; ids: string[] } | null>(null);
+  let deepTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A whole-history scan is running (the count shows "…" until it lands). */
+  let scanning = $state(false);
+  const localMatches = $derived(
+    (() => {
+      const q = query.trim().toLowerCase();
+      if (!q) return [] as string[];
+      return chats.messages.filter((m) => !m.deleted && m.text && m.text.toLowerCase().includes(q)).map((m) => m.id);
+    })(),
+  );
+  const matches = $derived(deep && deep.q === query.trim().toLowerCase() ? deep.ids : localMatches);
+  const hitSet = $derived(new Set(matches));
+  /** The match the arrows are on, clamped when the list shrinks under it. */
+  const hitId = $derived(matches[Math.min(hitIndex, matches.length - 1)] ?? null);
+  const hitNo = $derived(matches.length ? Math.min(hitIndex, matches.length - 1) + 1 : 0);
+
   const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const day = (ts: number) => {
     const d = new Date(ts);
@@ -61,25 +98,200 @@
   const newDay = (i: number) =>
     i === 0 || new Date(chats.messages[i - 1].ts).toDateString() !== new Date(chats.messages[i].ts).toDateString();
 
+  // Visual runs: same sender, close in time, same day, nothing deleted. The
+  // unread divider also splits a run so it never spans the "new" boundary.
+  const startsRun = (i: number) => runStart(chats.messages, i) || chats.messages[i]?.id === chats.unreadFrom;
+  const endsRun = (i: number) => runEnd(chats.messages, i) || chats.messages[i + 1]?.id === chats.unreadFrom;
+  /** A bubble that must show its footer even inside a run (sending or failed). */
+  const needsMeta = (m: Message) => m.out && (m.status === 'sending' || m.status === 'failed');
+
   const label = (st: string) =>
     st === 'sending'
       ? chats.status === 'online' ? 'Sending' : 'Waiting for connection'
       : ({ sent: 'Sent', delivered: 'Delivered', read: 'Read' } as Record<string, string>)[st] ?? '';
   const authorName = (q: Quote) => (q.author === myPub ? 'You' : c ? displayName(c) : '');
 
+  /** Messages that arrived while the reader was scrolled up (the "jump" pill). */
+  let unseen = $state(0);
+  let jumpedFor: string | null = null;
+  let lastSeenId: string | null = null;
+  /** Set while an undelivered message is re-inserted, so undo isn't counted as new. */
+  let quietTail = false;
+  /** Ignore scroll-driven auto-loading while the first render settles. */
+  let settleUntil = 0;
+
+  // Scroll memory: the message at the top of the log when the reader leaves,
+  // so reopening a chat resumes there instead of at the bottom.
+  let scrollPub: string | null = null;
+  let memoFor = $state<string | null>(null);
+  let memoTop = $state<string | null>(null);
+  let memoId: string | null = null;
+
+  // Land on the first unread message, else the remembered position, else the newest.
   $effect(() => {
-    void chats.messages.length;
-    if (stick) tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
+    const active = chats.active;
+    const unread = chats.unreadFrom;
+    if (!active || chats.messages.length === 0) return;
+    if (jumpedFor === active || memoFor !== active) return; // wait for the saved position
+    jumpedFor = active;
+    lastSeenId = chats.messages.at(-1)?.id ?? null;
+    settleUntil = Date.now() + 600;
+    stick = !unread;
+    const memo = unread ? null : memoTop;
+    tick().then(() => {
+      const el = unread ? log?.querySelector(`[data-id="${CSS.escape(unread)}"]`) : null;
+      if (el) {
+        el.scrollIntoView({ block: 'start' });
+        return;
+      }
+      const saved = memo ? log?.querySelector(`[data-id="${CSS.escape(memo)}"]`) : null;
+      if (saved) {
+        stick = false;
+        saved.scrollIntoView({ block: 'start' });
+        return;
+      }
+      log?.scrollTo({ top: log.scrollHeight });
+    });
   });
 
   $effect(() => {
-    void chats.active;
-    stick = true;
+    const pub = c?.pub;
+    if (!pub || scrollPub === pub) return;
+    scrollPub = pub;
+    memoTop = null;
+    memoFor = null;
+    memoId = null;
+    void kvGet<string>('scroll:' + pub)
+      .then((id) => {
+        if (scrollPub === pub) memoTop = id ?? null;
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (scrollPub === pub) memoFor = pub;
+      });
+  });
+
+  // Follow new messages, or count them while the reader is scrolled up.
+  $effect(() => {
+    const last = chats.messages.at(-1)?.id ?? null;
+    if (!chats.active || !last || last === lastSeenId) return;
+    lastSeenId = last;
+    if (quietTail) {
+      quietTail = false;
+      return;
+    }
+    if (!stick) {
+      unseen++;
+      return;
+    }
+    tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
   });
 
   function onScroll() {
-    if (log) stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    if (!log) return;
+    stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    if (stick) {
+      if (unseen) unseen = 0;
+      memoId = null;
+    } else {
+      memoId = topmostVisible();
+    }
+    if (chats.hasOlder && jumpedFor === chats.active && Date.now() > settleUntil && log.scrollTop < 120) void loadOlder();
   }
+
+  /** Id of the first message mostly visible at the top of the log. */
+  function topmostVisible(): string | null {
+    if (!log) return null;
+    const top = log.getBoundingClientRect().top;
+    for (const el of log.querySelectorAll<HTMLElement>('li[data-id]')) {
+      if (el.getBoundingClientRect().bottom > top + 4) return el.dataset.id ?? null;
+    }
+    return null;
+  }
+
+  /** Prepends a page of history without moving the message the reader is on. */
+  async function loadOlder() {
+    const el = log;
+    if (!el || chats.loadingOlder || !chats.hasOlder) return;
+    const before = el.scrollHeight;
+    const top = el.scrollTop;
+    const added = await chats.loadOlder();
+    if (!added) return;
+    await tick();
+    el.scrollTop = top + (el.scrollHeight - before);
+  }
+
+  function jumpLatest() {
+    stick = true;
+    unseen = 0;
+    lastSeenId = chats.messages.at(-1)?.id ?? null;
+    log?.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
+  }
+
+  // ---------- Drafts ----------
+  // The composer survives leaving the chat and reloading the app.
+
+  let draftPub: string | null = null;
+  let draftReady = false;
+  let draftTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    const pub = c?.pub;
+    if (!pub || draftPub === pub) return;
+    draftPub = pub;
+    draftReady = false;
+    draft = '';
+    void kvGet<string>('draft:' + pub)
+      .then((saved) => {
+        if (draftPub !== pub) return;
+        if (saved && !draft) draft = saved;
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (draftPub === pub) draftReady = true;
+      });
+  });
+
+  $effect(() => {
+    const pub = draftPub;
+    const text = draft;
+    if (!pub || !draftReady || editing) {
+      if (draftTimer) {
+        clearTimeout(draftTimer);
+        draftTimer = null;
+      }
+      return;
+    }
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      draftTimer = null;
+      if (text) void kvSet('draft:' + pub, text);
+      else void kvDel('draft:' + pub);
+    }, 400);
+  });
+
+  onDestroy(() => {
+    // Leaving the chat stops a running recording: mic off, nothing sent anywhere.
+    if (recTimer) clearInterval(recTimer);
+    recTimer = null;
+    if (rec) {
+      rec.onAutoStop = null;
+      rec.cancel();
+      rec = null;
+    }
+    if (draftTimer) clearTimeout(draftTimer);
+    if (undoTimer) clearTimeout(undoTimer);
+    if (deepTimer) clearTimeout(deepTimer);
+    clearHold();
+    // Leaving mid-read: remember where, so reopening resumes there.
+    if (scrollPub) {
+      if (memoId) void kvSet('scroll:' + scrollPub, memoId);
+      else void kvDel('scroll:' + scrollPub);
+    }
+    if (!draftPub || !draftReady || editing) return;
+    if (draft) void kvSet('draft:' + draftPub, draft);
+    else void kvDel('draft:' + draftPub);
+  });
 
   $effect(() => {
     void draft;
@@ -96,8 +308,16 @@
   });
 
   function onKeyWindow(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if (viewer) return;
+      e.preventDefault();
+      openSearch();
+      return;
+    }
     if (e.key !== 'Escape') return;
-    if (viewer) viewer = null;
+    if (searching) closeSearch();
+    else if (selecting) endSelect();
+    else if (viewer) viewer = null;
     else if (menuFor) menuFor = null;
     else if (pending) cancelPending();
     else if (editing) cancelEdit();
@@ -106,6 +326,54 @@
   }
 
   const fail = (err: unknown, fallback: string) => (error = err instanceof Error ? err.message : fallback);
+
+  // ---------- Export and clear ----------
+
+  function saveFile(blob: Blob, name: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+
+  async function exportChat(kind: 'txt' | 'json') {
+    if (!c) return;
+    error = '';
+    try {
+      const all = await listMessages(c.pub, 100_000);
+      const name = displayName(c);
+      const data =
+        kind === 'txt' ? chatToText(all, name, chats.myName) : chatToJson(all, name, chats.myName);
+      saveFile(
+        new Blob([data], { type: kind === 'txt' ? 'text/plain;charset=utf-8' : 'application/json' }),
+        exportName(name, kind),
+      );
+    } catch (err) {
+      fail(err, 'Export failed.');
+    }
+  }
+
+  async function clearHistory() {
+    if (!c) return;
+    error = '';
+    try {
+      await chats.clearHistory(c.pub);
+      confirmClear = false;
+      deep = null;
+      hitIndex = 0;
+      unseen = 0;
+      stick = true;
+      memoId = null;
+      await tick();
+      log?.scrollTo({ top: 0 });
+    } catch (err) {
+      fail(err, 'Could not clear the history.');
+    }
+  }
 
   // ---------- Sending ----------
 
@@ -131,6 +399,7 @@
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     draft = '';
     replyTo = null;
+    void kvDel('draft:' + c.pub);
     try {
       await chats.send(c.pub, text, reply);
     } catch (err) {
@@ -164,16 +433,21 @@
     box?.focus();
   }
 
+  /** What was typed before an edit started; it comes back after the edit. */
+  let draftBeforeEdit = '';
+
   function startEdit(m: Message) {
     menuFor = null;
     replyTo = null;
+    if (!editing) draftBeforeEdit = draft;
     editing = m;
     draft = m.text;
     box?.focus();
   }
 
   function cancelEdit() {
-    if (editing) draft = '';
+    if (editing) draft = draftBeforeEdit;
+    draftBeforeEdit = '';
     editing = null;
   }
 
@@ -186,9 +460,103 @@
     }
   }
 
+  /** Everything but media and unsent rows can come back from the undo bar. */
+  const undoable = (m: Message) => !m.media && !m.deleted && m.status !== 'sending' && m.status !== 'failed';
+
   async function delForMe(m: Message) {
     menuFor = null;
+    const copy = $state.snapshot(m) as Message;
+    const canUndo = undoable(copy);
     await chats.deleteForMe(m);
+    if (canUndo) showUndo([copy]);
+  }
+
+  function showUndo(ms: Message[]) {
+    if (undoTimer) clearTimeout(undoTimer);
+    undoMsgs = ms;
+    undoTimer = setTimeout(() => {
+      undoTimer = null;
+      undoMsgs = [];
+    }, 6000);
+  }
+
+  function dismissUndo() {
+    if (undoTimer) clearTimeout(undoTimer);
+    undoTimer = null;
+    undoMsgs = [];
+  }
+
+  async function undoDelete() {
+    const ms = undoMsgs;
+    if (!ms.length) return;
+    dismissUndo();
+    quietTail = true;
+    try {
+      await chats.restoreMany(ms);
+      await tick();
+    } catch (err) {
+      fail(err, 'Could not undo the delete.');
+    } finally {
+      quietTail = false;
+    }
+  }
+
+  // ---------- Selection mode ----------
+  // Long-press a bubble (or pick Select in its menu) to start; tap to toggle.
+
+  function startSelect(id: string) {
+    menuFor = null;
+    confirmAll = null;
+    if (searching) {
+      searching = false;
+      query = '';
+      hitIndex = 0;
+    }
+    selecting = true;
+    picked = [id];
+  }
+
+  function togglePick(id: string) {
+    picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
+  }
+
+  function endSelect() {
+    selecting = false;
+    picked = [];
+  }
+
+  /** Selected messages in the order they appear in the log. */
+  const pickedMessages = $derived(chats.messages.filter((m) => picked.includes(m.id)));
+
+  async function copyPicked() {
+    const text = pickedMessages
+      .filter((m) => !m.deleted && m.text)
+      .map((m) => m.text)
+      .join('\n\n');
+    if (!text) {
+      error = 'Those messages have no text to copy.';
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      endSelect();
+    } catch {
+      error = 'Copy failed.';
+    }
+  }
+
+  async function deletePicked() {
+    const ms = pickedMessages;
+    if (!ms.length) return;
+    // Snapshot before the rows disappear; undo only covers what can come back.
+    const undo = ms.filter(undoable).map((m) => $state.snapshot(m) as Message);
+    endSelect();
+    try {
+      await chats.deleteManyForMe(ms);
+      if (undo.length) showUndo(undo);
+    } catch (err) {
+      fail(err, 'Delete failed.');
+    }
   }
 
   async function delForAll(m: Message) {
@@ -201,6 +569,127 @@
     }
   }
 
+  // ---------- Swipe gestures ----------
+  // Right on mine: edit. Left on mine: delete for me. Right on theirs: quote
+  // reply. Vertical drags are released to the scroller, so the log scrolls.
+
+  let swipe = $state<{ id: string; dx: number; action: SwipeAction; armed: boolean } | null>(null);
+  /** Set while a drag ends, so the click that follows pointerup is swallowed. */
+  let suppressClick = false;
+  let swp: { id: string; x0: number; y0: number; pid: number; m: Message; el: HTMLElement; axis: 0 | 1 | -1 } | null = null;
+
+  /** Hold this long on a touch screen to start selecting messages. */
+  const HOLD_MS = 450;
+  let hold: { pid: number; id: string; x0: number; y0: number; timer: ReturnType<typeof setTimeout> } | null = null;
+
+  function clearHold() {
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    hold = null;
+  }
+
+  let holdFiredAt = 0;
+
+  /** Sets --sw via the CSSOM (allowed by the strict CSP), never a style attribute. */
+  function swipeOffset(node: HTMLElement, dx: number) {
+    node.style.setProperty('--sw', `${dx}px`);
+    return { update: (v: number) => node.style.setProperty('--sw', `${v}px`) };
+  }
+
+  function armHold(e: PointerEvent, m: Message) {
+    clearHold();
+    const timer = setTimeout(() => {
+      hold = null;
+      suppressClick = true; // the release is not a tap
+      swp = null;
+      swipe = null;
+      startSelect(m.id);
+      holdFiredAt = Date.now();
+      navigator.vibrate?.(8);
+    }, HOLD_MS);
+    hold = { pid: e.pointerId, id: m.id, x0: e.clientX, y0: e.clientY, timer };
+  }
+
+  function swipeAllowed(m: Message): SwipeAllowed {
+    return {
+      out: m.out,
+      deleted: !!m.deleted,
+      canEdit: chats.canEdit(m) && c?.status !== 'blocked',
+      canReply: !m.out && !!c && c.status !== 'blocked',
+    };
+  }
+
+  function swipeStart(e: PointerEvent, m: Message) {
+    // Swipes are a touch gesture. With a mouse, dragging selects text; it
+    // must never delete or edit a message.
+    if (e.pointerType === 'mouse') return;
+    if (selecting) {
+      suppressClick = false; // taps toggle the pick instead (onclickcapture)
+      return;
+    }
+    suppressClick = false;
+    // A touch long-press selects, even when it starts on a photo or link.
+    if (e.pointerType !== 'mouse' && !m.deleted) armHold(e, m);
+    // Buttons and media players keep their own gestures.
+    if ((e.target as Element).closest('button, a, audio, video, input, textarea, .menu')) return;
+    swp = { id: m.id, x0: e.clientX, y0: e.clientY, pid: e.pointerId, m, el: e.currentTarget as HTMLElement, axis: 0 };
+  }
+
+  function swipeMove(e: PointerEvent) {
+    if (hold && e.pointerId === hold.pid && (Math.abs(e.clientX - hold.x0) > 10 || Math.abs(e.clientY - hold.y0) > 10)) {
+      clearHold();
+    }
+    const s = swp;
+    if (!s || e.pointerId !== s.pid) return;
+    const dx = e.clientX - s.x0;
+    const dy = e.clientY - s.y0;
+    if (s.axis === 0) {
+      s.axis = swipeAxis(dx, dy);
+      if (s.axis === -1) {
+        swp = null; // vertical: hand the gesture back to the log
+        return;
+      }
+      if (s.axis === 1) {
+        s.el.setPointerCapture?.(e.pointerId);
+        menuFor = null;
+        confirmAll = null;
+      }
+    }
+    if (s.axis !== 1) return;
+    e.preventDefault();
+    const action = swipeAction(dx, swipeAllowed(s.m));
+    swipe = action ? { id: s.id, dx: swipeClamp(dx, action), action, armed: swipeArmed(dx, action) } : null;
+  }
+
+  function swipeEnd(e: PointerEvent) {
+    if (hold && e.pointerId === hold.pid) clearHold();
+    const s = swp;
+    if (!s || e.pointerId !== s.pid) return;
+    swp = null;
+    const st = swipe;
+    swipe = null;
+    if (!st) return;
+    suppressClick = true; // a drag is not a tap
+    if (!st.armed) return;
+    const m = chats.messages.find((x) => x.id === st.id) ?? s.m;
+    navigator.vibrate?.(8);
+    if (st.action === 'edit') startEdit(m);
+    else if (st.action === 'reply') startReply(m);
+    else if (undoable(m)) void delForMe(m).catch((err) => fail(err, 'Delete failed.'));
+    else {
+      // Photos, audio and unsent messages can't be undone: ask via the menu instead.
+      menuFor = m.id;
+      confirmAll = null;
+    }
+  }
+
+  function swipeCancel(e: PointerEvent) {
+    if (hold && e.pointerId === hold.pid) clearHold();
+    if (!swp || e.pointerId !== swp.pid) return;
+    swp = null;
+    swipe = null;
+  }
+
   async function jumpTo(id: string) {
     const el = log?.querySelector(`[data-id="${CSS.escape(id)}"]`);
     if (!el) {
@@ -210,6 +699,111 @@
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     flashId = id;
     setTimeout(() => (flashId = null), 1200);
+  }
+
+  // ---------- Search ----------
+  // The loaded window answers instantly; a debounced IndexedDB scan then finds
+  // matches in the whole stored history. Navigating to one pages older
+  // messages in until that row is rendered.
+
+  function openSearch() {
+    if (selecting) endSelect();
+    if (searching) {
+      searchBox?.select();
+      return;
+    }
+    searching = true;
+    hitIndex = 0;
+    tick().then(() => searchBox?.focus());
+  }
+
+  function closeSearch() {
+    searching = false;
+    query = '';
+    hitIndex = 0;
+    deep = null;
+    scanning = false;
+    if (deepTimer) clearTimeout(deepTimer);
+    deepTimer = null;
+    box?.focus();
+  }
+
+  function onQuery() {
+    hitIndex = 0;
+    deep = null;
+    tick().then(() => void scrollToHit().catch(() => {}));
+    searchHistory();
+  }
+
+  /** Scans every stored message with this peer, not just the loaded page. */
+  function searchHistory() {
+    if (deepTimer) clearTimeout(deepTimer);
+    deepTimer = null;
+    const q = query.trim().toLowerCase();
+    const peer = chats.active;
+    if (!q || !peer) {
+      scanning = false;
+      return;
+    }
+    const hadLocal = localMatches.length > 0;
+    // Keep the message the user is already looking at as the current hit.
+    const anchor = hitId;
+    scanning = true;
+    deepTimer = setTimeout(() => {
+      deepTimer = null;
+      searchMessages(peer, q)
+        .then((ids) => {
+          if (chats.active !== peer || query.trim().toLowerCase() !== q) return;
+          deep = { q, ids };
+          scanning = false;
+          if (anchor) {
+            const at = ids.indexOf(anchor);
+            if (at >= 0) hitIndex = at;
+          }
+          // Nothing matched in the loaded window: go to the first history hit.
+          if (!hadLocal && ids.length) void scrollToHit().catch(() => {});
+        })
+        .catch(() => {
+          if (chats.active === peer && query.trim().toLowerCase() === q) scanning = false;
+        });
+    }, 160);
+  }
+
+  function searchStep(dir: 1 | -1) {
+    const n = matches.length;
+    if (!n) return;
+    hitIndex = (hitIndex + dir + n) % n;
+    void scrollToHit().catch(() => {});
+  }
+
+  async function scrollToHit(): Promise<void> {
+    const id = hitId;
+    const peer = chats.active;
+    if (!id || !log || !peer) return;
+    const sel = `[data-id="${CSS.escape(id)}"]`;
+    let el = log.querySelector<HTMLElement>(sel);
+    // The hit can be older than the loaded window: page history in until it appears.
+    while (!el && chats.hasOlder) {
+      if (chats.active !== peer || hitId !== id) return;
+      const added = await chats.loadOlder();
+      if (!added) break;
+      await tick();
+      el = log.querySelector<HTMLElement>(sel);
+    }
+    if (!el) {
+      error = 'That message is no longer here.';
+      return;
+    }
+    error = '';
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    flashId = id;
+    setTimeout(() => (flashId = null), 1200);
+  }
+
+  function onSearchKey(e: KeyboardEvent) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    searchStep(e.shiftKey ? -1 : 1);
   }
 
   // ---------- Attachments ----------
@@ -248,6 +842,7 @@
 
   async function sendPending() {
     if (!pending || !c) return;
+    const to = c.pub;
     const { a } = pending;
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
@@ -256,7 +851,7 @@
     replyTo = null;
     stick = true;
     try {
-      await chats.sendMedia(c.pub, a, cap, reply);
+      await chats.sendMedia(to, a, cap, reply);
     } catch (err) {
       fail(err, 'Send failed.');
     }
@@ -313,8 +908,10 @@
       r.cancel();
       return;
     }
+    // Decide the chat now: the open chat may change while the recorder stops.
+    const to = c?.pub;
     const out = await r.stop();
-    if (!out || !c) {
+    if (!out || !to) {
       error = 'Nothing was recorded.';
       return;
     }
@@ -324,7 +921,7 @@
     replyTo = null;
     stick = true;
     try {
-      await chats.sendMedia(c.pub, { kind: 'audio', data: out.data, mime: out.mime, dur: out.dur }, '', reply);
+      await chats.sendMedia(to, { kind: 'audio', data: out.data, mime: out.mime, dur: out.dur }, '', reply);
     } catch (err) {
       fail(err, 'Send failed.');
     }
@@ -334,18 +931,50 @@
 <svelte:window onkeydown={onKeyWindow} />
 
 {#if c}
-  <section class="chat" ondragover={onDragOver} ondragleave={() => (dragging = false)} ondrop={onDrop} aria-label="Chat">
+  <section class="chat" class:selecting ondragover={onDragOver} ondragleave={() => (dragging = false)} ondrop={onDrop} aria-label="Chat">
     {#if dragging}<div class="drop">Drop a photo or audio file to send</div>{/if}
 
-    <header>
-      <button type="button" class="icon-btn" onclick={onBack} aria-label="Back to chats"><Icon name="back" /></button>
-      <div class="title">
-        <div class="name">{displayName(c)}</div>
-        <div class="sub"><Icon name="lock" /> encrypted</div>
-        {#if c.alias && c.name && c.alias !== c.name}<div class="sub">calls themselves “{c.name}”</div>{/if}
+    {#if selecting}
+      <header class="selhead">
+        <button type="button" class="icon-btn" aria-label="Cancel selection" onclick={endSelect}><Icon name="close" /></button>
+        <div class="title">
+          <div class="name">{picked.length} selected</div>
+          <div class="sub">tap messages to pick more</div>
+        </div>
+        <button type="button" class="icon-btn" aria-label="Copy selected messages" onclick={copyPicked} disabled={!picked.length}><Icon name="copy" /></button>
+        <button type="button" class="icon-btn danger" aria-label="Delete selected messages" onclick={deletePicked} disabled={!picked.length}><Icon name="trash" /></button>
+      </header>
+    {:else}
+      <header>
+        <button type="button" class="icon-btn" onclick={onBack} aria-label="Back to chats"><Icon name="back" /></button>
+        <div class="title">
+          <div class="name">{displayName(c)}</div>
+          <div class="sub"><Icon name="lock" /> encrypted</div>
+          {#if c.alias && c.name && c.alias !== c.name}<div class="sub">calls themselves “{c.name}”</div>{/if}
+        </div>
+        <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
+        <button type="button" class="icon-btn" aria-label="Chat info and safety number" aria-pressed={info} onclick={() => (info = !info)}><Icon name="fingerprint" /></button>
+      </header>
+    {/if}
+
+    {#if searching}
+      <div class="search" role="search">
+        <Icon name="search" />
+        <input
+          bind:this={searchBox}
+          bind:value={query}
+          oninput={onQuery}
+          onkeydown={onSearchKey}
+          type="search"
+          placeholder="Search this chat"
+          aria-label="Search this chat"
+          autocomplete="off" />
+        <span class="muted small count" aria-live="polite">{query.trim() ? (matches.length ? `${hitNo} / ${matches.length}` : scanning ? '…' : 'None') : ''}</span>
+        <button type="button" class="icon-btn" aria-label="Previous match" onclick={() => searchStep(-1)} disabled={!matches.length}><Icon name="up" /></button>
+        <button type="button" class="icon-btn" aria-label="Next match" onclick={() => searchStep(1)} disabled={!matches.length}><Icon name="down" /></button>
+        <button type="button" class="icon-btn" aria-label="Close search" onclick={closeSearch}><Icon name="close" /></button>
       </div>
-      <button type="button" class="icon-btn" aria-label="Chat info and safety number" aria-pressed={info} onclick={() => (info = !info)}><Icon name="fingerprint" /></button>
-    </header>
+    {/if}
 
     {#if info}
       <div class="panel">
@@ -358,6 +987,38 @@
         <code class="safety">{safety}</code>
         <p class="muted small">
           Ask {displayName(c)} to open this screen. If both numbers match, nobody swapped your contact links.
+        </p>
+        <div class="row">
+          <button type="button" class="ghost" aria-pressed={!!c.pinned} onclick={() => chats.setPinned(c.pub, !c.pinned)}>
+            <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
+          </button>
+          <button type="button" class="ghost" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
+            <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
+          </button>
+        </div>
+        <p class="muted small">
+          Pinned and muted are kept on this device. Muted chats don't notify while the app is open and don't count in
+          the badge; push while it is closed is anonymous, so it can't be filtered per chat.
+        </p>
+        <span class="label">Export (this device)</span>
+        <div class="row">
+          <button type="button" class="ghost" onclick={() => exportChat('txt')}>Export .txt</button>
+          <button type="button" class="ghost" onclick={() => exportChat('json')}>Export .json</button>
+        </div>
+        <p class="muted small">
+          Exports the whole stored chat as text or JSON: names, times, captions and sizes. Photos and audio files are not included.
+        </p>
+        <div class="row">
+          {#if confirmClear}
+            <button type="button" class="ghost danger" onclick={clearHistory}>Yes, clear history</button>
+            <button type="button" class="ghost" onclick={() => (confirmClear = false)}>Keep</button>
+          {:else}
+            <button type="button" class="ghost danger" onclick={() => (confirmClear = true)}>Clear history</button>
+          {/if}
+        </div>
+        <p class="muted small">
+          Clearing deletes every message and file in this chat on this device and discards unsent messages, but keeps the
+          contact. It can't be undone.
         </p>
         <div class="row">
           {#if c.status === 'blocked'}
@@ -392,17 +1053,72 @@
     {/if}
 
     <ol class="log" bind:this={log} onscroll={onScroll}>
+      {#if chats.hasOlder}
+        <li class="older">
+          <button type="button" class="ghost small" onclick={loadOlder} disabled={chats.loadingOlder}>
+            {chats.loadingOlder ? 'Loading…' : 'Earlier messages'}
+          </button>
+        </li>
+      {/if}
       {#each chats.messages as m, i (m.id)}
+        {@const first = startsRun(i)}
+        {@const last = endsRun(i)}
+        {@const showMeta = last || needsMeta(m)}
         {#if newDay(i)}<li class="day"><span>{day(m.ts)}</span></li>{/if}
-        <li class:out={m.out} data-id={m.id}>
-          <!-- Long-press (touch) or right-click opens the message menu. -->
+        {#if m.id === chats.unreadFrom}<li class="unread"><span>Unread messages</span></li>{/if}
+        <li
+          class="msg"
+          class:out={m.out}
+          data-id={m.id}
+          class:swiping={swipe?.id === m.id}
+          class:picked={selecting && picked.includes(m.id)}
+          class:g-cont={!first}
+          class:g-first={first && !last}
+          class:g-mid={!first && !last}
+          class:g-last={!first && last}>
+          <!-- Swipe: right edits mine / quotes theirs, left deletes mine. A touch
+               long-press (or right-click) starts selection; right-click alone opens the menu. -->
+          {#if swipe?.id === m.id}
+            <span
+              class="swipe-hint"
+              class:left={(swipe?.dx ?? 0) > 0}
+              class:right={(swipe?.dx ?? 0) < 0}
+              class:armed={swipe?.armed}
+              class:del={swipe?.action === 'delete'}
+              aria-hidden="true"><Icon name={swipe?.action === 'delete' ? 'trash' : swipe?.action === 'edit' ? 'edit' : 'reply'} /></span>
+          {/if}
           <div
             class="bubble"
+            use:swipeOffset={swipe?.id === m.id ? swipe.dx : 0}
             class:flash={flashId === m.id}
+            class:hit={searching && hitSet.has(m.id)}
+            class:cur={searching && hitId === m.id}
             class:deleted={m.deleted}
             role="group"
+            onpointerdown={(e) => swipeStart(e, m)}
+            onpointermove={swipeMove}
+            onpointerup={swipeEnd}
+            onpointercancel={swipeCancel}
+            onclickcapture={(e) => {
+              if (suppressClick) {
+                suppressClick = false;
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+              }
+              if (!selecting) return;
+              e.preventDefault();
+              e.stopPropagation();
+              togglePick(m.id);
+            }}
             oncontextmenu={(e) => {
               e.preventDefault();
+              // Android fires contextmenu for the same long-press that just started selecting.
+              if (Date.now() - holdFiredAt < 800) return;
+              if (selecting) {
+                togglePick(m.id);
+                return;
+              }
               menuFor = m.id;
               confirmAll = null;
             }}>
@@ -412,35 +1128,43 @@
               {#if m.reply}
                 <button type="button" class="quote" onclick={() => jumpTo(m.reply!.id)}>
                   <span class="qname">{authorName(m.reply)}</span>
-                  <span class="qtext">{m.reply.snippet}</span>
+                  <span class="qtext">
+                    {#if m.reply.kind === 'image'}<Icon name="image" />{:else if m.reply.kind === 'audio'}<Icon name="music" />{/if}
+                    <span>{m.reply.snippet}</span>
+                  </span>
                 </button>
               {/if}
               {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => (viewer = { url, mime })} />{/if}
-              {#if m.text}<div class="text">{m.text}</div>{/if}
+              {#if m.text}<div class="text">{#each linkify(m.text) as part}{#if part.kind === 'link'}<a href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a>{:else}{part.text}{/if}{/each}</div>{/if}
             {/if}
-            <div class="time">
-              {#if m.edited && !m.deleted}<span class="edited">edited</span>{/if}
-              {time(m.ts)}
-              {#if m.out && !m.deleted}
-                {#if m.status === 'failed'}
-                  <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
-                {:else if m.status === 'sending'}
-                  <span class="tick" title={label(m.status)}><Icon name="clock" label={label(m.status)} /></span>
-                {:else}
-                  <span class="tick" class:read={m.status === 'read'} title={label(m.status)}>
-                    <Icon name={m.status === 'sent' ? 'check' : 'check-double'} label={label(m.status)} />
-                  </span>
+            <div class="time" class:float={!showMeta} class:open={menuFor === m.id}>
+              {#if showMeta}
+                {time(m.ts)}
+                {#if m.edited && !m.deleted}<span class="edited">edited {time(m.edited)}</span>{/if}
+                {#if m.out && !m.deleted}
+                  {#if m.status === 'failed'}
+                    <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
+                  {:else if m.status === 'sending'}
+                    <span class="tick" title={label(m.status)}><Icon name="clock" label={label(m.status)} /></span>
+                  {:else}
+                    <span class="tick" class:read={m.status === 'read'} title={label(m.status)}>
+                      <Icon name={m.status === 'sent' ? 'check' : 'check-double'} label={label(m.status)} />
+                    </span>
+                  {/if}
                 {/if}
               {/if}
-              <button
-                type="button"
-                class="more"
-                aria-label="Message options"
-                aria-expanded={menuFor === m.id}
-                onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
+              {#if !selecting}
+                <button
+                  type="button"
+                  class="more"
+                  aria-label="Message options"
+                  aria-expanded={menuFor === m.id}
+                  onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
+              {/if}
             </div>
             {#if menuFor === m.id}
               <div class="menu" role="menu">
+                <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
                 {#if !m.deleted && c.status !== 'blocked'}
                   <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
                 {/if}
@@ -468,6 +1192,21 @@
       {/each}
     </ol>
 
+    {#if !stick && chats.messages.length}
+      <button type="button" class="jump" onclick={jumpLatest}>
+        <Icon name="down" /> {unseen ? `${unseen} new` : 'Latest'}
+      </button>
+    {/if}
+
+    {#if undoMsgs.length}
+      <div class="undo" role="status">
+        <Icon name="trash" />
+        <span class="grow">{undoMsgs.length === 1 ? 'Deleted for you' : `${undoMsgs.length} messages deleted`}</span>
+        <button type="button" class="ghost small" onclick={undoDelete}>Undo</button>
+        <button type="button" class="icon-btn" aria-label="Dismiss" onclick={dismissUndo}><Icon name="close" /></button>
+      </div>
+    {/if}
+
     {#if error || chats.error}<p class="error" role="alert">{error || chats.error}</p>{/if}
     {#if chats.status !== 'online' && chats.queued}
       <p class="note" role="status"><span>Offline · {chats.queued} waiting to send</span></p>
@@ -493,7 +1232,10 @@
       <div class="bar">
         <div class="quote static">
           <span class="qname">Replying to {authorName(replyTo)}</span>
-          <span class="qtext">{replyTo.snippet}</span>
+          <span class="qtext">
+            {#if replyTo.kind === 'image'}<Icon name="image" />{:else if replyTo.kind === 'audio'}<Icon name="music" />{/if}
+            <span>{replyTo.snippet}</span>
+          </span>
         </div>
         <button type="button" class="icon-btn" aria-label="Cancel reply" onclick={() => (replyTo = null)}><Icon name="close" /></button>
       </div>
@@ -623,10 +1365,18 @@
   .danger {
     color: var(--danger) !important;
   }
+  /* The info sheet grows with pin/mute/export/clear: scroll it instead of
+     squeezing the log and composer off a phone screen. */
+  .panel {
+    flex: 0 1 auto;
+    max-height: min(60vh, 480px);
+    overflow-y: auto;
+  }
   .log {
     flex: 1;
     min-height: 120px;
     overflow-y: auto;
+    overflow-x: hidden;
     list-style: none;
     margin: 0;
     padding: 4px 0;
@@ -636,12 +1386,42 @@
   }
   .log li {
     display: flex;
+    position: relative;
   }
   .log li.out {
     justify-content: flex-end;
   }
+  /* Runs of messages from one side: tighter spacing, joined corners. */
+  .log li.msg.g-cont {
+    margin-top: -4px;
+  }
+  .log li.g-first .bubble {
+    border-bottom-left-radius: 4px;
+  }
+  .log li.g-last .bubble {
+    border-top-left-radius: 4px;
+  }
+  .log li.g-mid .bubble {
+    border-top-left-radius: 4px;
+    border-bottom-left-radius: 4px;
+  }
+  .log li.out.g-first .bubble {
+    border-bottom-left-radius: var(--radius);
+    border-bottom-right-radius: 4px;
+  }
+  .log li.out.g-last .bubble {
+    border-top-left-radius: var(--radius);
+    border-top-right-radius: 4px;
+  }
+  .log li.out.g-mid .bubble {
+    border-top-left-radius: var(--radius);
+    border-bottom-left-radius: var(--radius);
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
+  }
   .bubble {
     position: relative;
+    z-index: 1;
     max-width: 85%;
     background: var(--in);
     border-radius: var(--radius);
@@ -649,13 +1429,68 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    transition: box-shadow 0.3s, transform 0.18s ease;
+    /* Swipe gestures move the bubble; --sw is set inline while dragging. */
+    transform: translateX(var(--sw, 0px));
+    touch-action: pan-y;
+  }
+  .log li.swiping .bubble {
     transition: box-shadow 0.3s;
+    will-change: transform;
+  }
+  .log li.swiping {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .swipe-hint {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    padding: 0 14px;
+    color: var(--muted);
+    opacity: 0.6;
+    pointer-events: none;
+    transition: opacity 0.12s ease, transform 0.12s ease;
+  }
+  .swipe-hint.left {
+    left: 0;
+  }
+  .swipe-hint.right {
+    right: 0;
+  }
+  .swipe-hint.armed {
+    opacity: 1;
+    transform: scale(1.15);
+    color: var(--accent);
+  }
+  .swipe-hint.armed.del {
+    color: var(--danger);
   }
   .out .bubble {
     background: var(--out);
   }
   .bubble.flash {
     box-shadow: 0 0 0 2px var(--accent);
+  }
+  .bubble.hit {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  .bubble.hit.cur {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .log li.picked .bubble {
+    box-shadow: 0 0 0 2px var(--accent);
+    background: color-mix(in srgb, var(--in) 82%, var(--accent) 18%);
+  }
+  .log li.out.picked .bubble {
+    background: color-mix(in srgb, var(--out) 82%, var(--accent) 18%);
+  }
+  .selecting .bubble {
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
   }
   .text {
     white-space: pre-wrap;
@@ -692,6 +1527,12 @@
   .qtext {
     font-size: 0.85rem;
     color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .qtext > span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -703,6 +1544,29 @@
     gap: 6px;
     justify-content: flex-end;
     align-items: center;
+  }
+  /* Inside a run: no repeated clock, just the menu button on hover. */
+  .time.float {
+    position: absolute;
+    right: 4px;
+    bottom: 2px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+  }
+  .bubble:hover .time.float,
+  .bubble:focus-within .time.float,
+  .time.float.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  @media (hover: none) {
+    .time.float {
+      position: static;
+      opacity: 0.7;
+      pointer-events: auto;
+      justify-content: flex-end;
+    }
   }
   .edited {
     font-style: italic;
@@ -772,6 +1636,32 @@
     border-radius: 999px;
     padding: 2px 10px;
   }
+  .older {
+    justify-content: center;
+    padding: 2px 0;
+  }
+  .older button {
+    font-size: 0.75rem;
+    padding: 4px 10px;
+  }
+  .unread {
+    justify-content: center;
+    margin: 6px 0;
+  }
+  .unread span {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 10px;
+  }
+  .text a {
+    color: var(--accent);
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+  }
   .preview img {
     max-width: 100%;
     max-height: 40vh;
@@ -786,6 +1676,59 @@
     display: flex;
     gap: 8px;
     align-items: center;
+  }
+  .undo {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 6px 10px;
+    font-size: 0.85rem;
+  }
+  .undo .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 4px 6px;
+  }
+  .search input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: none;
+    padding: 4px 2px;
+    color: var(--text);
+    font: inherit;
+  }
+  .search .count {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .jump {
+    align-self: center;
+    z-index: 3;
+    margin-top: -36px;
+    margin-bottom: 2px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--text);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
   }
   .composer {
     display: flex;

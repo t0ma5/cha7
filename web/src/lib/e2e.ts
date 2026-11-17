@@ -55,6 +55,36 @@ export function seal(mySeed: Uint8Array, h: Header, payload: Payload): string {
   return toB64url(xchacha20poly1305(key, nonce, aeadAD(h)).encrypt(encodePayload(payload)));
 }
 
+/**
+ * Like `open`, but tells "could not decrypt" (garbage: drop it) apart from
+ * "decrypted fine, but a payload type this app doesn't know" (sent by a newer
+ * app: keep it on the server until this app is updated).
+ */
+export function openDetailed(mySeed: Uint8Array, myPub: string, env: Envelope): { payload: Payload | null; unknown: boolean } {
+  if (env.to !== myPub) return { payload: null, unknown: false };
+  const nonce = fromB64url(env.nonce);
+  const ct = fromB64url(env.ct);
+  if (!nonce || nonce.length !== 24 || !ct || ct.length < 17) return { payload: null, unknown: false };
+  let plain: Uint8Array;
+  try {
+    plain = xchacha20poly1305(pairKey(mySeed, myPub, env.from), nonce, aeadAD(env)).decrypt(ct);
+  } catch {
+    return { payload: null, unknown: false };
+  }
+  const payload = decodePayload(plain);
+  if (payload) return { payload, unknown: false };
+  // Only a type this app has never heard of waits for an update; a broken
+  // payload of a known type is junk and gets dropped.
+  let t: unknown;
+  try {
+    t = (JSON.parse(new TextDecoder().decode(plain)) as { t?: unknown }).t;
+  } catch {
+    return { payload: null, unknown: false };
+  }
+  const known = ['text', 'media', 'edit', 'delete', 'receipt', 'sync'];
+  return { payload: null, unknown: typeof t === 'string' && t.length <= 32 && !known.includes(t) };
+}
+
 /** Decrypts an envelope addressed to me. Returns null if anything is off. */
 export function open(mySeed: Uint8Array, myPub: string, env: Envelope): Payload | null {
   if (env.to !== myPub) return null;

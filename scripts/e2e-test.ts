@@ -77,5 +77,33 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('edit + delete accepted', decodePayload(enc({ t: 'edit', id: reply.id, text: 'y' }))?.t === 'edit' && decodePayload(enc({ t: 'delete', id: reply.id }))?.t === 'delete');
 }
 
+// Canonical keys and unknown payload types (audit #4, #1).
+{
+  const { canonB64url, parseFragment, fromB64url, aeadAD } = await import('../shared/src/index.ts');
+  const { openDetailed } = await import('../web/src/lib/e2e.ts');
+  const { xchacha20poly1305 } = await import('@noble/ciphers/chacha.js');
+  const canon = a.pub;
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const last = alphabet.indexOf(canon[42]);
+  const variants = [0, 1, 2, 3].map((k) => canon.slice(0, 42) + alphabet[(last & ~3) | k]);
+  const same = variants.every((v) => Buffer.from(fromB64url(v)!).equals(Buffer.from(fromB64url(canon)!)));
+  check('4 spellings decode to the same key', same && new Set(variants).size === 4);
+  check('canonB64url maps every spelling to one', variants.every((v) => canonB64url(v, 32) === canon));
+  const odd = variants.find((v) => v !== canon)!;
+  const f = parseFragment(`#c=${odd}.QQ`);
+  check('contact link with a variant key names the real inbox', f?.kind === 'contact' && f.pub === canon);
+
+  const encRaw = (obj: object) => {
+    const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: a.pub, to: b.pub, ts: Date.now(), nonce: toB64url(randomBytes(24)) };
+    const ct = xchacha20poly1305(pairKey(a.seed, a.pub, b.pub), Buffer.from(h.nonce, 'base64url'), aeadAD(h)).encrypt(
+      new TextEncoder().encode(JSON.stringify(obj)),
+    );
+    return { ...h, ct: Buffer.from(ct).toString('base64url'), sig: 'x'.repeat(86) };
+  };
+  check('unknown payload type -> wait for update', openDetailed(b.seed, b.pub, encRaw({ t: 'poll', q: 'x' })).unknown === true);
+  check('broken known type -> dropped, not kept', openDetailed(b.seed, b.pub, encRaw({ t: 'text' })).unknown === false);
+  check('readable payload -> delivered', openDetailed(b.seed, b.pub, encRaw({ t: 'text', text: 'hi', name: 'A' })).payload?.t === 'text');
+}
+
 console.log(failures === 0 ? '\nAll e2e checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

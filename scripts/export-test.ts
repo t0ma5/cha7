@@ -1,0 +1,75 @@
+// Unit test for web/src/lib/export.ts. Run: node scripts/export-test.ts
+
+import { chatToJson, chatToText, exportName, stamp } from '../web/src/lib/export.ts';
+import type { Message } from '../web/src/lib/db.ts';
+
+let failures = 0;
+const check = (name: string, ok: boolean) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`);
+  if (!ok) failures++;
+};
+
+const t0 = new Date(2026, 10, 17, 14, 8).getTime();
+const msg = (over: Partial<Message>): Message => ({
+  peer: 'peer-pub',
+  id: 'id-' + Math.random().toString(36).slice(2),
+  out: false,
+  text: '',
+  ts: t0,
+  status: 'received',
+  ...over,
+});
+const exportedAt = new Date(2026, 10, 17, 15, 0).getTime();
+
+check('stamp is local YYYY-MM-DD HH:MM', stamp(t0) === '2026-11-17 14:08');
+
+const list: Message[] = [
+  msg({ id: 'a', text: 'hello there', ts: t0 }),
+  msg({ id: 'b', out: true, text: 'hi', ts: t0 + 60_000, status: 'sent' }),
+  msg({
+    id: 'c', out: true, kind: 'image', text: 'sunset', ts: t0 + 120_000, status: 'read',
+    media: { id: 'blob', key: 'k'.repeat(43), nb: 'n'.repeat(22), n: 1, size: 1024, kind: 'image', mime: 'image/jpeg', have: true },
+  }),
+  msg({ id: 'd', kind: 'audio', text: '', ts: t0 + 180_000 }),
+  msg({ id: 'e', text: '', deleted: true, ts: t0 + 240_000 }),
+  msg({ id: 'f', text: 'fixed typo', edited: t0 + 300_000, ts: t0 + 270_000 }),
+  msg({ id: 'g', out: true, text: 'replying', ts: t0 + 330_000, reply: { id: 'a', author: 'peer-pub', kind: 'text', snippet: 'hello there' } }),
+];
+
+const text = chatToText(list, 'Alice', 'Me', exportedAt);
+const lines = text.trimEnd().split('\n');
+check('text starts with the chat title', lines[0] === 'cha7 chat with Alice');
+check('text records the export time', lines[1] === 'Exported 2026-11-17 15:00');
+check('incoming line', lines.includes('[2026-11-17 14:08] Alice: hello there'));
+check('outgoing line uses my name', lines.includes('[2026-11-17 14:09] Me: hi'));
+check('photo caption line', lines.includes('[2026-11-17 14:10] Me: [photo] sunset'));
+check('photo without caption', chatToText([msg({ kind: 'image', text: '' })], 'Alice', 'Me', exportedAt).includes('Alice: [photo]'));
+check('audio line', lines.includes('[2026-11-17 14:11] Alice: [audio]'));
+check('deleted placeholder', lines.includes('[2026-11-17 14:12] Alice: [deleted]'));
+check('edited marker', lines.includes('[2026-11-17 14:12] Alice (edited): fixed typo'));
+check('reply snippet on its own line', lines.includes('  ↳ hello there'));
+check('deleted rows do not say edited', !text.includes('[deleted] (edited)'));
+
+const parsed = JSON.parse(chatToJson(list, 'Alice', 'Me', exportedAt)) as {
+  app: string;
+  exportedAt: string;
+  chat: { peer: string; me: string };
+  messages: Record<string, unknown>[];
+};
+check('json app name', parsed.app === 'cha7');
+check('json export time is ISO', parsed.exportedAt === new Date(exportedAt).toISOString());
+check('json chat names', parsed.chat.peer === 'Alice' && parsed.chat.me === 'Me');
+check('json keeps every row', parsed.messages.length === list.length);
+check('json marks the sender', parsed.messages[1].from === 'me' && parsed.messages[0].from === 'them');
+check('json media details', JSON.stringify(parsed.messages[2].media) === '{"kind":"image","mime":"image/jpeg","size":1024}');
+check('json deleted flag', parsed.messages[4].deleted === true);
+check('json edited time', parsed.messages[5].editedAt === new Date(t0 + 300_000).toISOString());
+check('json reply details', (parsed.messages[6].replyTo as { snippet?: string })?.snippet === 'hello there');
+check('json has no blob key', !JSON.stringify(parsed).includes('"blob"'));
+
+check('export name is safe', exportName('Alice', 'txt', new Date(2026, 10, 17)) === 'cha7-Alice-2026-11-17.txt');
+check('export name strips path characters', exportName('a/b:c*?', 'json', new Date(2026, 0, 2)) === 'cha7-a-b-c-2026-01-02.json');
+check('export name falls back to chat', exportName('///', 'txt', new Date(2026, 0, 2)) === 'cha7-chat-2026-01-02.txt');
+
+console.log(failures === 0 ? '\nAll export checks passed.' : `\n${failures} failed.`);
+process.exit(failures ? 1 : 0);

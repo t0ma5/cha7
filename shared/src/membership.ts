@@ -2,7 +2,7 @@
 // contact links. Pure functions and types only.
 
 import { canonical } from './protocol.ts';
-import { fromB64url, fromUtf8, toB64url, utf8 } from './bytes.ts';
+import { canonB64url, fromB64url, fromUtf8, toB64url, utf8 } from './bytes.ts';
 
 export const CTX_JOIN = 'cha7-join-v1';
 export const CTX_ADMIN = 'cha7-admin-v1';
@@ -130,8 +130,10 @@ export function parseFragment(hash: string): FragmentAction | null {
   }
   if (key === 'c') {
     const dot = val.indexOf('.');
-    const pub = dot < 0 ? val : val.slice(0, dot);
-    if (!/^[A-Za-z0-9_-]{43}$/.test(pub)) return null;
+    const raw = dot < 0 ? val : val.slice(0, dot);
+    if (!/^[A-Za-z0-9_-]{43}$/.test(raw)) return null;
+    const pub = canonB64url(raw, 32); // a hand-edited link still names the real inbox
+    if (!pub) return null;
     let name = '';
     if (dot >= 0) {
       const b = fromB64url(val.slice(dot + 1));

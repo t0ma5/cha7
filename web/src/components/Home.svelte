@@ -134,9 +134,18 @@
 
   const myLink = $derived(`${location.origin}/#${contactFragment(me.pub, me.name)}`);
 
+  type BadgeNavigator = Navigator & {
+    setAppBadge?: (n?: number) => Promise<void>;
+    clearAppBadge?: () => Promise<void>;
+  };
+
   $effect(() => {
     const n = chats.unreadTotal;
     document.title = n ? `(${n}) cha7` : 'cha7';
+    // Installed apps show the count on their icon where the browser allows it.
+    const nav = navigator as BadgeNavigator;
+    if (n && nav.setAppBadge) void nav.setAppBadge(n).catch(() => {});
+    else if (nav.clearAppBadge) void nav.clearAppBadge().catch(() => {});
   });
 
   const onVisible = () => {
@@ -276,7 +285,7 @@
       <ChatList {chats} onOpen={openChat} />
     </div>
   {:else if view === 'chat'}
-    <ChatView {chats} myPub={me.pub} onBack={back} />
+    {#key chats.active}<ChatView {chats} myPub={me.pub} onBack={back} />{/key}
   {:else if view === 'add'}
     <AddContact {chats} initial={contactLink} onAdded={openChat} onCancel={() => (view = 'list')} />
   {:else if view === 'me'}

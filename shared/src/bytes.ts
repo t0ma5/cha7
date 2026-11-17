@@ -38,6 +38,16 @@ export function fromB64url(s: string): Uint8Array<ArrayBuffer> | null {
   }
 }
 
+/**
+ * The canonical spelling of a base64url value of exactly `bytes` bytes, or
+ * null. The last character of a 43-char key has spare bits, so several
+ * spellings decode to the same key; only the canonical one names its inbox.
+ */
+export function canonB64url(s: string, bytes: number): string | null {
+  const b = fromB64url(s);
+  return b !== null && b.length === bytes ? toB64url(b) : null;
+}
+
 export function randomBytes(n: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(n));
 }

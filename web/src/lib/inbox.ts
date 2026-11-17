@@ -21,7 +21,7 @@ import {
   type ServerFrame,
 } from '@cha7/shared';
 import { verify, type Identity } from './identity.ts';
-import { open, seal } from './e2e.ts';
+import { openDetailed, seal } from './e2e.ts';
 
 export type Status = 'connecting' | 'online' | 'offline' | 'removed';
 
@@ -45,8 +45,10 @@ export interface Incoming {
 
 export interface InboxOptions {
   onStatus(s: Status): void;
-  /** Must resolve once the message is safely stored. */
+  /** Must resolve once the message is safely stored (reject = keep it on the server, retry later). */
   onMessage(m: Incoming): Promise<void>;
+  /** A message decrypted fine but its type is unknown: this app is out of date. */
+  onUnknown?(): void;
   /** Called on every (re)connect; the frame that syncs the contact list, or null to skip. */
   contactsFrame(): Promise<ClientFrame | null>;
   /** This device's id (sent with every connect so the inbox tracks acks per device). */
@@ -166,10 +168,21 @@ export class Inbox {
       const env = parseEnvelope(raw);
       if (!env) continue;
       if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
-        const payload = open(this.me.seed, this.me.pub, env);
-        if (payload) await this.opts.onMessage({ id: env.id, from: env.from, ts: env.ts, payload });
+        const { payload, unknown } = openDetailed(this.me.seed, this.me.pub, env);
+        if (unknown) {
+          // From a newer app: don't ack, so it waits on the server until this app updates.
+          this.opts.onUnknown?.();
+          continue;
+        }
+        if (payload) {
+          try {
+            await this.opts.onMessage({ id: env.id, from: env.from, ts: env.ts, payload });
+          } catch {
+            continue; // couldn't store it (e.g. storage full): no ack, it comes again later
+          }
+        }
       }
-      // Ack invalid ones too, so they don't sit in the inbox forever.
+      // Ack garbage too (bad signature, can't decrypt), so it doesn't sit in the inbox forever.
       acks.push({ from: env.from, id: env.id });
     }
     if (acks.length && ws.readyState === WebSocket.OPEN) {

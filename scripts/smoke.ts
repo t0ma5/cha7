@@ -511,11 +511,14 @@ async function main() {
     });
     A2.c.ws.send(JSON.stringify({ t: 'push', endpoint: 'https://evil.example/push' }));
     check('push endpoint outside push services refused', (await errFrame) === 'push-endpoint');
+    const B3 = await openDev(devB);
+    const b3Closed = new Promise<number>((r) => B3.c.ws.once('close', (code) => r(code)));
     A2.c.ws.send(JSON.stringify({ t: 'unlink', id: devB }));
     await new Promise((r) => setTimeout(r, 300));
     await close(A2.c);
     const A3 = await openDev(devA);
     check('unlinked device removed from the list', A3.hello?.devices?.length === 1);
+    check("forgotten device's open socket is closed (4002)", (await b3Closed) === 4002);
     await close(A3.c);
 
     // Link drop

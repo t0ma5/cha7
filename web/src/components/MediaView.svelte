@@ -1,8 +1,9 @@
 <script lang="ts">
   // Shows a photo or audio from a message. Photos show their tiny preview
-  // until the full file is here; tap opens the full view.
+  // until the full file is here; tap opens the full view. Audio gets a speed
+  // toggle and a save link, since the native player has neither.
   import type { Chats } from '../lib/chats.svelte.ts';
-  import type { Message } from '../lib/db.ts';
+  import { getMedia, type Message } from '../lib/db.ts';
   import { fmtDur, thumbUrl } from '../lib/media.ts';
   import Icon from './Icon.svelte';
 
@@ -10,11 +11,68 @@
 
   const media = $derived(m.media!);
   let url = $state<string | null>(null);
+  let audioEl: HTMLAudioElement | undefined = $state();
+  let rate = $state(1);
+  let saving = $state(false);
 
   $effect(() => {
     if (media.have) chats.mediaUrl(media.id).then((u) => (url = u));
     else url = null;
   });
+
+  // Keep the chosen speed across a URL arriving late (the player may remount).
+  $effect(() => {
+    if (audioEl) audioEl.playbackRate = rate;
+  });
+
+  const RATES = [1, 1.5, 2] as const;
+
+  function cycleRate() {
+    rate = RATES[(RATES.indexOf(rate as (typeof RATES)[number]) + 1) % RATES.length];
+    if (audioEl) audioEl.playbackRate = rate;
+  }
+
+  const AUDIO_EXT: Record<string, string> = {
+    'audio/ogg': 'ogg',
+    'audio/webm': 'webm',
+    'audio/mp4': 'm4a',
+    'audio/mpeg': 'mp3',
+    'audio/wav': 'wav',
+    'audio/x-wav': 'wav',
+  };
+
+  /** A safe file name: senders choose `fname`, so strip path characters. */
+  function audioName(): string {
+    const ext = AUDIO_EXT[media.mime] ?? 'audio';
+    const fallback = `cha7-audio-${new Date(m.ts).toISOString().slice(0, 10)}.${ext}`;
+    if (!media.fname) return fallback;
+    const safe = media.fname
+      .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+    if (!safe) return fallback;
+    return safe.includes('.') ? safe : `${safe}.${ext}`;
+  }
+
+  // Read the stored blob directly: no network, so this works offline.
+  async function saveAudio() {
+    if (saving) return;
+    saving = true;
+    try {
+      const blob = await getMedia(media.id);
+      if (!blob) return;
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = audioName();
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 10_000);
+    } finally {
+      saving = false;
+    }
+  }
 
   // Set through the CSSOM (allowed by the strict CSP), not a style attribute.
   function aspect(node: HTMLElement, r: string) {
@@ -53,7 +111,18 @@
 {:else}
   <div class="audio">
     {#if url}
-      <audio controls preload="metadata" src={url}></audio>
+      <audio bind:this={audioEl} controls preload="metadata" src={url}></audio>
+      <div class="ctl">
+        <button
+          type="button"
+          class="rate"
+          aria-label={`Playback speed ${rate}×. Change speed`}
+          title="Playback speed"
+          onclick={cycleRate}>{rate}×</button>
+        <button type="button" class="link small" aria-label="Save audio to this device" onclick={saveAudio} disabled={saving}>
+          <Icon name="download" /> {saving ? 'Saving…' : 'Save'}
+        </button>
+      </div>
     {:else}
       <span class="muted small">
         {#if media.error}<Icon name="warn" /> {media.error}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
@@ -113,6 +182,26 @@
   audio {
     width: min(260px, 60vw);
     height: 36px;
+  }
+  .ctl {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .rate {
+    padding: 1px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+  .rate:hover,
+  .rate:focus-visible {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   .meta {
     font-size: 0.75rem;

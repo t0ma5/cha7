@@ -8,7 +8,11 @@ and deletes it once the recipient acknowledges it (30 days if never delivered).
 **Status: Phase 5 (beta complete), deployed at https://cha7.pages.dev.** Invite-only
 membership, identities, passphrase backup, installable app, contacts with
 message requests and blocking, local chat history, end-to-end encryption,
-delivered/read ticks, offline send queue, opt-in notifications.
+delivered/read ticks, offline send queue (messages and receipts), opt-in
+notifications, swipe actions (edit mine, quote theirs, delete for me), paged
+local history, per-chat drafts, grouped messages, undo delete, whole-history
+in-chat search (Ctrl/Cmd+F), multi-select copy/delete, per-chat scroll memory,
+chat-list filter, pin/mute, badge count, and local chat export/clear.
 No forward secrecy yet (static keys).
 
 ## Layout
@@ -144,6 +148,21 @@ No forward secrecy yet (static keys).
   `python -I scripts/icons-fa.py <zip>` into `web/src/lib/fa.ts`
   (SVG paths, CSP-safe), rendered by `Icon.svelte`.
 
+## Reliability notes
+
+- A received message and its "seen" marker are written in one IndexedDB
+  transaction; only then is it acked. A storage failure means no ack, so the
+  server delivers it again.
+- Messages of a type this app doesn't know (sent by a newer app) are not
+  acked: they wait on the server and the app asks to be reloaded. Garbage
+  (bad signature, undecryptable, broken payload) is still acked and dropped.
+- The outbox is updated in a single IndexedDB transaction, so several tabs
+  can't lose each other's queued messages.
+- Devices with an open socket are never dropped as stale; "forget device"
+  closes its socket (code 4002) and its acks stop counting.
+- User-entered keys (contact links, manual add, backup restore) are turned
+  into their canonical base64url spelling.
+
 ## Staying in the Free plan
 
 Durable Objects on the Free plan: 5M SQL rows read and 100k rows written per
@@ -155,6 +174,20 @@ rows written per envelope (a chat message with its receipt and sync copy is
 device = no ack table; counts, owner, membership and rate limits live in
 memory; schema checked with one KV read per wake; deliveries in insert order
 (no extra index); contact lists only write on change; cleanup queries indexed.
+
+**Usage estimate (Free plan):**
+
+| | per envelope | per chat message* | daily limit | ≈ messages/day |
+|---|---|---|---|---|
+| SQL rows written | ~3 | ~10–15 | 100,000 | **~7,000** |
+| SQL rows read | ~3.3 | ~10–17 | 5,000,000 | ~300,000 |
+| Requests | ~2 | ~6–10 | 100,000 | ~10,000+ |
+
+\* One chat message = the message + its receipt(s) + a sync copy when the
+account has several devices = about 3–5 envelopes. **Rows written is the
+first ceiling: around 7,000 messages a day** for the whole service. Photos and
+audio add one write per 512 KB chunk. Going over a limit makes requests fail
+until 00:00 UTC; it never costs money on the Free plan.
 
 ```bash
 WORKER_LOG=<path to wrangler dev log> node scripts/load.ts 25
@@ -186,7 +219,8 @@ Second user: open the invite link on `http://localhost:8788` (a different
 origin, so separate storage).
 For UI work with hot reload, also run `npm run dev -w web` (5173, proxies /inbox).
 
-`npm run check` type-checks everything.
+`npm run check` type-checks everything. `npm run test:swipe`, `test:text`,
+`test:group`, `test:export` and `test:outbox` run the pure-node unit tests.
 
 ## Deploy
 

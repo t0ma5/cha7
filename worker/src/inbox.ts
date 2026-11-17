@@ -83,7 +83,7 @@ export class InboxDO extends DurableObject<Env> {
   // In-memory caches (rebuilt lazily after a wake; they save SQL rows read,
   // which the Free plan limits to 5 million per day).
   private ownerCache: string | null | undefined;
-  private devCount: number | undefined;
+  private devIds: Set<string> | undefined;
   private msgCount: number | undefined;
   private blobBytes: number | undefined;
   private alarmSet = false;
@@ -164,7 +164,7 @@ export class InboxDO extends DurableObject<Env> {
 
   /** Forget cached counts after bulk deletes. */
   private invalidate(): void {
-    this.devCount = undefined;
+    this.devIds = undefined;
     this.msgCount = undefined;
     this.blobBytes = undefined;
   }
@@ -259,11 +259,12 @@ export class InboxDO extends DurableObject<Env> {
       const mine = this.sql.exec<{ n: number | null }>('SELECT SUM(size) AS n FROM blobs WHERE sender = ?', from).one().n ?? 0;
       if (mine + body.length > MAX_BLOB_BYTES_PER_SENDER) return text(429);
     }
-    this.sql.exec(
-      'INSERT OR REPLACE INTO blobs (id, idx, sender, total, size, created, data) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    // Chunks are deterministic: a re-upload (retry) is the same bytes, keep the first.
+    const put = this.sql.exec(
+      'INSERT INTO blobs (id, idx, sender, total, size, created, data) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id, idx) DO NOTHING',
       id, idx, from, total, body.length, now, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
     );
-    this.blobBytes += body.length;
+    if (put.rowsWritten) this.blobBytes += body.length;
     await this.ensureAlarm(now + RETENTION_MS);
     return text(202);
   }
@@ -359,7 +360,7 @@ export class InboxDO extends DurableObject<Env> {
        ON CONFLICT(id) DO UPDATE SET seen = excluded.seen WHERE devices.seen < excluded.seen - ?`,
       device, now, now, DEVICE_SEEN_GRANULARITY_MS,
     );
-    if (up.rowsWritten) this.devCount = undefined;
+    if (up.rowsWritten) this.devIds = undefined;
 
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
@@ -385,13 +386,19 @@ export class InboxDO extends DurableObject<Env> {
     return (ws.deserializeAttachment() as Attachment | null)?.device ?? LEGACY_DEVICE;
   }
 
+  private deviceIds(): Set<string> {
+    this.devIds ??= new Set(this.sql.exec<{ id: string }>('SELECT id FROM devices').toArray().map((r) => r.id));
+    return this.devIds;
+  }
+
   private deviceCount(): number {
-    this.devCount ??= this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM devices').one().n;
-    return this.devCount;
+    return this.deviceIds().size;
   }
 
   /** One device acked one message: delete it once every device has it. Reads a handful of rows. */
   private ackOne(device: string, sender: string, id: string): boolean {
+    // An ack from a device this inbox no longer knows (forgotten) counts for nothing.
+    if (!this.deviceIds().has(device)) return false;
     const devs = this.deviceCount();
     if (devs <= 1) {
       // The common case: no per-device bookkeeping at all.
@@ -415,6 +422,7 @@ export class InboxDO extends DurableObject<Env> {
 
   /** One device has a file: delete its chunks once every device has it. */
   private blobDoneOne(device: string, id: string): void {
+    if (!this.deviceIds().has(device)) return;
     const devs = this.deviceCount();
     let done = devs <= 1;
     if (!done) {
@@ -447,7 +455,7 @@ export class InboxDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM push WHERE device = ?', id);
     this.sql.exec('DELETE FROM acks WHERE device = ?', id);
     this.sql.exec('DELETE FROM blob_done WHERE device = ?', id);
-    this.devCount = undefined;
+    this.devIds = undefined;
   }
 
   /** Pushes to devices that have no open socket (throttled per device). */
@@ -535,6 +543,14 @@ export class InboxDO extends DurableObject<Env> {
     }
     if (frame.t === 'unlink') {
       if (frame.id !== device) {
+        for (const s of this.ctx.getWebSockets()) {
+          if (this.deviceOf(s) !== frame.id) continue;
+          try {
+            s.close(4002, 'device forgotten');
+          } catch {
+            // already closing
+          }
+        }
         this.dropDevice(frame.id);
         this.sweep();
         for (const s of this.ctx.getWebSockets()) {
@@ -668,8 +684,10 @@ export class InboxDO extends DurableObject<Env> {
   async alarm(): Promise<void> {
     if (!this.hasSchema) return;
     const now = Date.now();
+    // "seen" is only written on connect: a socket open for weeks is not stale.
+    const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
     for (const d of this.sql.exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', now - DEVICE_STALE_MS).toArray())
-      this.dropDevice(d.id);
+      if (!online.has(d.id)) this.dropDevice(d.id);
     this.sweep();
     this.sql.exec('DELETE FROM msgs WHERE received < ?', now - RETENTION_MS);
     this.sql.exec('DELETE FROM blobs WHERE created < ?', now - RETENTION_MS);
