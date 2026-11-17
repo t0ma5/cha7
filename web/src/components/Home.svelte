@@ -13,6 +13,7 @@
   import AddContact from './AddContact.svelte';
   import Icon from './Icon.svelte';
   import Devices from './Devices.svelte';
+  import { applyUpdate, update } from '../lib/update.svelte.ts';
   import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
   import {
     loadNotifySettings,
@@ -230,6 +231,13 @@
     <p class="note warn">
       <span>No backup yet. Lose this browser, lose the account.</span>
       <button type="button" onclick={() => ((view = 'me'), (mePanel = 'backup'))}>Back up</button>
+    </p>
+  {/if}
+
+  {#if update.ready}
+    <p class="note" role="status">
+      <span>A new version of cha7 is ready.</span>
+      <button type="button" onclick={applyUpdate}>Reload</button>
     </p>
   {/if}
 

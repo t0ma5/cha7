@@ -2,8 +2,10 @@ import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
 import { initPwa } from './lib/pwa.ts';
+import { watchForUpdates } from './lib/update.svelte.ts';
 
 initPwa();
+watchForUpdates();
 
 // Opening an invite/contact link while the app is already loaded only changes
 // the hash; reload so App reads it like a fresh visit.
