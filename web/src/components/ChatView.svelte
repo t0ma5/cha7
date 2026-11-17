@@ -1747,8 +1747,8 @@
     align-items: flex-end;
   }
   .composer textarea {
-    border-radius: 20px;
-    padding: 8px 14px;
+    border-radius: var(--radius-ctl);
+    padding: 8px 12px;
   }
   .composer.rec {
     align-items: center;

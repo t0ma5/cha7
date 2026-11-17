@@ -323,7 +323,7 @@
             label="My contact link"
             note="Let friends scan it with their phone camera, or send it over a channel you trust. Only members can message you."
           />
-          <p class="muted small">
+          <p class="muted small storage">
             Storage: {persisted === null ? 'checking…' : persisted ? 'persistent' : 'may be cleared by the browser — install the app and keep a backup'}
             {#if me.backedUpAt}· Last backup {new Date(me.backedUpAt).toLocaleDateString()}{/if}
           </p>
@@ -534,7 +534,7 @@
     place-items: center;
     width: 54px;
     height: 28px;
-    border-radius: 14px;
+    border-radius: 8px;
     font-size: 1.1rem;
     transition: background-color 0.15s ease;
   }
@@ -635,26 +635,26 @@
   .brand .tag {
     letter-spacing: 0.02em;
   }
-  /* The logo's circle: red half, blue half. */
+  /* The logo's circle: a ring, blue on the left half, red on the right. */
   .logo {
-    width: 18px;
-    height: 18px;
+    --ring: 3px;
+    width: 20px;
+    height: 20px;
     border-radius: 50%;
-    background: linear-gradient(90deg, var(--logo-red) 50%, var(--logo-blue) 50%);
-    box-shadow:
-      0 0 0 2px var(--bg),
-      0 0 0 3px color-mix(in srgb, var(--logo-yellow) 70%, transparent);
+    background: linear-gradient(90deg, var(--logo-blue) 50%, var(--logo-red) 50%);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + 0.5px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + 0.5px));
     flex-shrink: 0;
   }
   .logo.big {
-    width: 72px;
-    height: 72px;
-    box-shadow:
-      0 0 0 5px var(--bg),
-      0 0 0 7px color-mix(in srgb, var(--logo-yellow) 60%, transparent),
-      0 0 0 12px var(--bg),
-      0 0 0 14px color-mix(in srgb, var(--logo-green) 55%, transparent);
-    margin-bottom: 18px;
+    --ring: 12px;
+    width: 88px;
+    height: 88px;
+    margin-bottom: 14px;
+  }
+  .storage {
+    align-self: stretch;
+    text-align: left;
   }
   .welcome-pane {
     flex: 1;

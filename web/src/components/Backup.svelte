@@ -66,11 +66,14 @@
   <button type="submit" disabled={busy || !!problem || !p1 || p1 !== p2}>
     {busy ? 'Encrypting… (a few seconds)' : 'Download backup file'}
   </button>
-  {#if onCancel}<button type="button" class="link" onclick={onCancel}>Later</button>{/if}
+  {#if onCancel}<button type="button" class="link later" onclick={onCancel}>Later</button>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </form>
 
 <style>
+  .later {
+    align-self: center;
+  }
   .check {
     display: flex;
     gap: 10px;

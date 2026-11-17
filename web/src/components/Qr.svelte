@@ -3,16 +3,18 @@
 
   let { text, label }: { text: string; label: string } = $props();
   const qr = $derived(qrPath(text));
+  /** White quiet zone in modules: 15% under the usual 4, still scans fine on screens. */
+  const PAD = 3.4;
 </script>
 
 <svg
   class="qr"
-  viewBox="-4 -4 {qr.size + 8} {qr.size + 8}"
+  viewBox="{-PAD} {-PAD} {qr.size + 2 * PAD} {qr.size + 2 * PAD}"
   role="img"
   aria-label={label}
   shape-rendering="crispEdges"
 >
-  <rect x="-4" y="-4" width={qr.size + 8} height={qr.size + 8} fill="#fff" />
+  <rect x={-PAD} y={-PAD} width={qr.size + 2 * PAD} height={qr.size + 2 * PAD} fill="#fff" />
   <path d={qr.d} fill="#000" />
 </svg>
 
@@ -23,6 +25,6 @@
     height: auto;
     border-radius: 8px;
     display: block;
-    margin: 0 auto;
+    margin: 2px auto; /* 15% more room around the white square */
   }
 </style>

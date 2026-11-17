@@ -12,17 +12,17 @@
   --border: #242936;
   --text: #e9ebf1;
   --muted: #8b92a4;
-  --accent: #2f66e8; /* deep blue, lifted so white text and focus rings read on dark */
-  --accent-text: #7ea3ff; /* links / active labels on dark backgrounds */
+  --accent: #184fc8; /* between deep blue and a lifted blue: buttons, active states */
+  --accent-text: #4a78e0; /* links / active labels: lightest blue that still reads on dark */
   --accent-ink: #ffffff;
-  --out: #163a8c; /* own bubbles: deep blue */
+  --out: #0038a8; /* own bubbles: deep blue */
   --in: #1b1f29;
   --ok: #22b26a;
   --attn: #fcd116;
   --attn-ink: #1a1400;
   --danger: #f0503c;
-  --radius: 14px; /* bubbles */
-  --radius-card: 10px;
+  --radius: 8px; /* bubbles */
+  --radius-card: 8px;
   --radius-ctl: 8px;
   font-family: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   font-feature-settings: 'cv11', 'ss03';
