@@ -8,6 +8,7 @@
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
+  import ImageViewer from './ImageViewer.svelte';
   import type { Quote } from '@cha7/shared';
 
   let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
@@ -44,7 +45,7 @@
   let recTimer: ReturnType<typeof setInterval> | null = null;
 
   // Full-screen photo
-  let viewer = $state<string | null>(null);
+  let viewer = $state<{ url: string; mime: string } | null>(null);
   let flashId = $state<string | null>(null);
 
   const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -411,7 +412,7 @@
                   <span class="qtext">{m.reply.snippet}</span>
                 </button>
               {/if}
-              {#if m.media}<MediaView {chats} {m} onOpenImage={(u) => (viewer = u)} />{/if}
+              {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => (viewer = { url, mime })} />{/if}
               {#if m.text}<div class="text">{m.text}</div>{/if}
             {/if}
             <div class="time">
@@ -556,9 +557,7 @@
 {/if}
 
 {#if viewer}
-  <button type="button" class="viewer" onclick={() => (viewer = null)} aria-label="Close photo">
-    <img src={viewer} alt="" />
-  </button>
+  <ImageViewer url={viewer.url} mime={viewer.mime} onClose={() => (viewer = null)} />
 {/if}
 
 <style>
@@ -820,21 +819,5 @@
   textarea {
     resize: none;
     max-height: 160px;
-  }
-  .viewer {
-    position: fixed;
-    inset: 0;
-    z-index: 50;
-    background: rgba(0, 0, 0, 0.92);
-    display: grid;
-    place-items: center;
-    padding: 12px;
-    border-radius: 0;
-    cursor: zoom-out;
-  }
-  .viewer img {
-    max-width: 100%;
-    max-height: 100%;
-    object-fit: contain;
   }
 </style>

@@ -6,7 +6,7 @@
   import { fmtDur, thumbUrl } from '../lib/media.ts';
   import Icon from './Icon.svelte';
 
-  let { chats, m, onOpenImage }: { chats: Chats; m: Message; onOpenImage: (url: string) => void } = $props();
+  let { chats, m, onOpenImage }: { chats: Chats; m: Message; onOpenImage: (url: string, mime: string) => void } = $props();
 
   const media = $derived(m.media!);
   let url = $state<string | null>(null);
@@ -31,7 +31,7 @@
     type="button"
     class="img"
     use:aspect={ratio}
-    onclick={() => url && onOpenImage(url)}
+    onclick={() => url && onOpenImage(url, media.mime)}
     aria-label="Open photo"
     disabled={!url}
   >

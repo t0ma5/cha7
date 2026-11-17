@@ -519,6 +519,17 @@ async function main() {
     check('new device downloads same bytes', lg.status === 200 && lg.headers.get('Cha7-Total') === '1' && Buffer.from(lgBody).equals(Buffer.from(part)));
     check('other member cannot overwrite a link', (await linkPut(a, linkId, 0, 1, part)) === 409);
     check('non-member cannot upload', (await linkPut(user(), toB64url(randomBytes(16)), 0, 1, part)) === 403);
+    {
+      const capId = toB64url(randomBytes(16));
+      await linkPut(m, capId, 0, 1, part);
+      const codes: number[] = [];
+      for (let i = 0; i < 6; i++) codes.push((await fetch(`${BASE}/api/linkget?id=${capId}&part=0`).then(async (r) => (await r.arrayBuffer(), r.status))));
+      check('link readable 5 times, then gone', codes.slice(0, 5).every((c) => c === 200) && codes[5] === 404, codes.join(','));
+      const doneId = toB64url(randomBytes(16));
+      await linkPut(m, doneId, 0, 1, part);
+      await fetch(`${BASE}/api/linkdone?id=${doneId}`, { method: 'POST' });
+      check('linkdone deletes the bundle', (await fetch(`${BASE}/api/linkget?id=${doneId}&part=0`)).status === 404);
+    }
     check('unknown link -> 404', (await fetch(`${BASE}/api/linkget?id=${toB64url(randomBytes(16))}&part=0`)).status === 404);
   }
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);

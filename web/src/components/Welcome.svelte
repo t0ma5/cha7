@@ -24,7 +24,7 @@
     busy = true;
     error = '';
     try {
-      const r = await fetchLink(deviceLink.id, deviceLink.key);
+      const r = await fetchLink(deviceLink.id, deviceLink.key, linkCode);
       for (const c of r.contacts.filter(validContact)) await putContact(c);
       for (const m of r.messages.filter(validMessage)) {
         await putMessage(m);
@@ -39,6 +39,7 @@
     }
   }
 
+  let linkCode = $state('');
   // svelte-ignore state_referenced_locally
   let mode = $state<'join' | 'restore' | 'link'>(deviceLink ? 'link' : invite ? 'join' : 'restore');
   let name = $state('');
@@ -109,7 +110,19 @@
         This brings your cha7 account, contacts and chat text from your other device. Only continue if you made
         this link yourself, just now.
       </p>
-      <button type="button" onclick={doLink} disabled={busy}>{busy ? 'Linking…' : 'Link this device'}</button>
+      <label for="lcode">Code shown on your other device</label>
+      <input
+        id="lcode"
+        bind:value={linkCode}
+        placeholder="XXXX-XXXX"
+        autocomplete="one-time-code"
+        autocapitalize="characters"
+        spellcheck="false"
+        maxlength="12"
+      />
+      <button type="button" onclick={doLink} disabled={busy || linkCode.replace(/[^0-9a-z]/gi, '').length !== 8}>
+        {busy ? 'Linking…' : 'Link this device'}
+      </button>
       <button type="button" class="link" onclick={() => (mode = 'restore')}>Restore from a backup instead</button>
     </div>
   {:else if mode === 'join' && invite}

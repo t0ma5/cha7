@@ -5,10 +5,12 @@
 // account, so it is shown only on the old device's screen.
 
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { scryptAsync } from '@noble/hashes/scrypt.js';
 import {
   H_FROM,
   H_SIG,
   H_TS,
+  LINK_CODE_ALPHABET,
   LINK_PART_BYTES,
   LINK_TTL_MS,
   MAX_LINK_PARTS,
@@ -17,6 +19,7 @@ import {
   fromUtf8,
   linkAD,
   linkPutSigningBytes,
+  normalizeLinkCode,
   randomBytes,
   toB64url,
   utf8,
@@ -31,6 +34,23 @@ interface Bundle {
   messages: Message[];
 }
 
+/** Bundle key = scrypt(QR secret + typed code). A leaked QR alone opens nothing. */
+async function bundleKey(id: string, qrSecret: string, code: string): Promise<Uint8Array> {
+  return scryptAsync(utf8(`${qrSecret}:${normalizeLinkCode(code)}`), utf8(`cha7-link:${id}`), {
+    N: 2 ** 15,
+    r: 8,
+    p: 1,
+    dkLen: 32,
+  });
+}
+
+function newCode(): string {
+  const b = randomBytes(8);
+  return [...b].map((x) => LINK_CODE_ALPHABET[x & 31]).join('');
+}
+
+export const formatCode = (c: string) => `${c.slice(0, 4)}-${c.slice(4)}`;
+
 export interface LinkResult {
   identity: StoredIdentity;
   contacts: Contact[];
@@ -38,7 +58,11 @@ export interface LinkResult {
 }
 
 /** Uploads the encrypted bundle. Returns the link to show as a QR code and its expiry. */
-export async function createLink(me: Identity, contacts: Contact[], messages: Message[]): Promise<{ link: string; exp: number }> {
+export async function createLink(
+  me: Identity,
+  contacts: Contact[],
+  messages: Message[],
+): Promise<{ link: string; code: string; exp: number }> {
   const { pub: _p, sign: _s, xSecret: _x, seed, ...rest } = me;
   // Media files stay on this device; the new one shows them as unavailable.
   const msgs = messages.map((m) =>
@@ -46,7 +70,9 @@ export async function createLink(me: Identity, contacts: Contact[], messages: Me
   );
   const bundle: Bundle = { v: 1, identity: { ...rest, seed: toB64url(seed) }, contacts, messages: msgs };
   const id = toB64url(randomBytes(16));
-  const key = randomBytes(32);
+  const qrSecret = toB64url(randomBytes(32));
+  const code = newCode();
+  const key = await bundleKey(id, qrSecret, code);
   const nonce = randomBytes(24);
   const data = concat([nonce, xchacha20poly1305(key, nonce, linkAD(id)).encrypt(utf8(JSON.stringify(bundle)))]);
   const n = Math.ceil(data.length / LINK_PART_BYTES);
@@ -67,13 +93,13 @@ export async function createLink(me: Identity, contacts: Contact[], messages: Me
     }).catch(() => null);
     if (!res || !res.ok) throw new Error(res ? `Upload failed (${res.status}).` : 'No connection.');
   }
-  return { link: `${location.origin}/#link=${id}.${toB64url(key)}`, exp: Date.now() + LINK_TTL_MS };
+  return { link: `${location.origin}/#link=${id}.${qrSecret}`, code, exp: Date.now() + LINK_TTL_MS };
 }
 
 /** Downloads and decrypts a link bundle on the new device. */
-export async function fetchLink(id: string, keyB64: string): Promise<LinkResult> {
-  const key = fromB64url(keyB64);
-  if (!key || key.length !== 32) throw new Error('This link is damaged.');
+export async function fetchLink(id: string, qrSecret: string, code: string): Promise<LinkResult> {
+  if (!fromB64url(qrSecret) || normalizeLinkCode(code).length !== 8) throw new Error('Type the 8-character code shown on your other device.');
+  const key = await bundleKey(id, qrSecret, code);
   const parts: Uint8Array[] = [];
   let total = 1;
   for (let i = 0; i < total; i++) {
@@ -89,8 +115,10 @@ export async function fetchLink(id: string, keyB64: string): Promise<LinkResult>
   try {
     plain = xchacha20poly1305(key, data.subarray(0, 24), linkAD(id)).decrypt(data.subarray(24));
   } catch {
-    throw new Error('This link is damaged or was changed.');
+    throw new Error('Wrong code (or the link was changed). Check the code on your other device.');
   }
+  // Linked: remove the bundle from the server right away.
+  await fetch(`/api/linkdone?id=${id}`, { method: 'POST' }).catch(() => {});
   const b = JSON.parse(fromUtf8(plain)) as Bundle;
   const seed = fromB64url(b.identity.seed);
   if (b.v !== 1 || !seed || seed.length !== 32) throw new Error('This link is damaged.');

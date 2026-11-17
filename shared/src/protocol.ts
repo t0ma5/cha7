@@ -218,7 +218,7 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   return null;
 }
 
-export const API_ACTIONS = ['bootstrap', 'join', 'invite', 'members', 'remove', 'delete', 'linkput', 'linkget'] as const;
+export const API_ACTIONS = ['bootstrap', 'join', 'invite', 'members', 'remove', 'delete', 'linkput', 'linkget', 'linkdone'] as const;
 export type ApiAction = (typeof API_ACTIONS)[number];
 
 /** /api/<action> path check, used by the Pages Function. */

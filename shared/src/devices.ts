@@ -49,6 +49,24 @@ export function linkPutSigningBytes(id: string, part: number, total: number, ts:
   return canonical(CTX_LINK_PUT, [id, String(part), String(total), String(ts), bodyHash]);
 }
 
+/** A link drop can be downloaded this many times, then it is deleted. */
+export const LINK_MAX_READS = 5;
+
+/**
+ * The 8-character code shown next to the QR (never inside it). The bundle
+ * key needs both, so a QR that leaks (e.g. a scanner sending it to a search
+ * engine) is useless alone. Crockford base32: no I, L, O, U.
+ */
+export const LINK_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+export function normalizeLinkCode(raw: string): string {
+  return raw
+    .toUpperCase()
+    .replace(/O/g, '0')
+    .replace(/[IL]/g, '1')
+    .replace(/[^0-9A-Z]/g, '')
+    .replace(/U/g, 'V');
+}
+
 export function linkAD(id: string): Uint8Array {
   return canonical(CTX_LINK_AEAD, [id]);
 }

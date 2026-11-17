@@ -12,6 +12,7 @@ import {
   H_TS,
   HASH_RE,
   LINK_ID_RE,
+  LINK_MAX_READS,
   LINK_PART_BYTES,
   LINK_TTL_MS,
   MAX_LINK_PARTS,
@@ -54,10 +55,15 @@ export class RegistryDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS deleted (pub TEXT PRIMARY KEY, at INTEGER NOT NULL);
       -- Single-use nonces for signed actions (replay guard within the skew window).
       CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
-      -- One-time encrypted bundles for linking a new device (key only in the QR).
+    `);
+    // linkdrop gained a read counter; old rows are throwaway (10-minute TTL).
+    const cols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('linkdrop')").toArray();
+    if (cols.length && !cols.some((c) => c.name === 'reads')) this.sql.exec('DROP TABLE linkdrop');
+    // One-time encrypted bundles for linking a new device (key: QR secret + typed code).
+    this.sql.exec(`
       CREATE TABLE IF NOT EXISTS linkdrop (
         id TEXT NOT NULL, part INTEGER NOT NULL, total INTEGER NOT NULL, owner TEXT NOT NULL,
-        exp INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, part)
+        exp INTEGER NOT NULL, data BLOB NOT NULL, reads INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (id, part)
       );
     `);
   }
@@ -69,6 +75,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (action === 'linkget') return req.method === 'GET' ? this.linkGet(new URL(req.url)) : text(405);
     if (req.method !== 'POST') return text(405);
     if (action === 'linkput') return this.linkPut(req, new URL(req.url));
+    if (action === 'linkdone') return this.linkDone(new URL(req.url));
     const body = await readJsonObject(req, MAX_API_BODY);
     if (body instanceof Response) return body;
     if (action === 'invite') return this.createInvite(body);
@@ -79,6 +86,14 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   // ---------- Device link drop ----------
+
+  /** The new device decrypted the bundle: delete it now instead of waiting for expiry. */
+  private linkDone(url: URL): Response {
+    const id = url.searchParams.get('id') ?? '';
+    if (!LINK_ID_RE.test(id)) return text(400);
+    this.sql.exec('DELETE FROM linkdrop WHERE id = ?', id);
+    return noContent();
+  }
 
   /** A member uploads one encrypted part of a link bundle (signed, binary body). */
   private async linkPut(req: Request, url: URL): Promise<Response> {
@@ -120,6 +135,15 @@ export class RegistryDO extends DurableObject<Env> {
     const id = url.searchParams.get('id') ?? '';
     const part = Number(url.searchParams.get('part'));
     if (!LINK_ID_RE.test(id) || !Number.isInteger(part) || part < 0 || part >= MAX_LINK_PARTS) return text(400);
+    // Each full download starts at part 0: count those and delete after a few.
+    if (part === 0) {
+      const r = this.sql.exec<{ reads: number }>('SELECT reads FROM linkdrop WHERE id = ? AND part = 0', id).toArray()[0];
+      if (r && r.reads >= LINK_MAX_READS) {
+        this.sql.exec('DELETE FROM linkdrop WHERE id = ?', id);
+        return text(404);
+      }
+      this.sql.exec('UPDATE linkdrop SET reads = reads + 1 WHERE id = ? AND part = 0', id);
+    }
     const row = this.sql
       .exec<{ data: ArrayBuffer; total: number }>('SELECT data, total FROM linkdrop WHERE id = ? AND part = ? AND exp > ?', id, part, Date.now())
       .toArray()[0];

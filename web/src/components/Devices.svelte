@@ -4,13 +4,13 @@
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
   import { listAllMessages, listContacts } from '../lib/db.ts';
-  import { createLink } from '../lib/link.ts';
+  import { createLink, formatCode } from '../lib/link.ts';
   import LinkCard from './LinkCard.svelte';
   import Icon from './Icon.svelte';
 
   let { chats, me }: { chats: Chats; me: Identity } = $props();
 
-  let link = $state<{ link: string; exp: number } | null>(null);
+  let link = $state<{ link: string; code: string; exp: number } | null>(null);
   let busy = $state(false);
   let error = $state('');
   let left = $state(0);
@@ -79,9 +79,11 @@
   <h2>Link a new device</h2>
   {#if link}
     <LinkCard link={link.link} label="Device link" />
+    <p class="small">Then type this code on the new device:</p>
+    <p class="code" aria-label="Link code">{formatCode(link.code)}</p>
     <p class="note warn">
-      <span><Icon name="warn" /> Scan only with your own phone or computer. Whoever opens this link gets your whole
-      account. Expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</span>
+      <span><Icon name="warn" /> Scan with the phone's <strong>camera app</strong> (not a search bar). Never send the
+      code together with the link. Expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</span>
     </p>
     <button type="button" class="ghost" onclick={() => (link = null)}>Hide</button>
   {:else}
@@ -118,5 +120,15 @@
   }
   .danger {
     color: var(--danger) !important;
+  }
+  .code {
+    margin: 0;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 1.8rem;
+    font-weight: 700;
+    letter-spacing: 0.15em;
+    text-align: center;
+    color: var(--accent);
+    user-select: all;
   }
 </style>

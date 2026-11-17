@@ -43,6 +43,9 @@ ICONS = {
     'key': ('solid', 'key'),
     'plus': ('solid', 'plus'),
     'down': ('solid', 'arrow-down'),
+    'download': ('solid', 'download'),
+    'zoom-in': ('solid', 'magnifying-glass-plus'),
+    'zoom-out': ('solid', 'magnifying-glass-minus'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')
