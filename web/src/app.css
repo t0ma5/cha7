@@ -15,7 +15,7 @@
   --accent: #184fc8; /* between deep blue and a lifted blue: buttons, active states */
   --accent-text: #3f65bd; /* links / active labels */
   --accent-ink: #ffffff;
-  --out: #3f65bd; /* own bubbles: same blue as links */
+  --out: #00308f; /* own bubbles: deep blue #0038a8, 15% darker */
   --in: #1b1f29;
   --ok: #22b26a;
   --attn: #fcd116;
