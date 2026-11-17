@@ -185,20 +185,21 @@ Code: `web/src/components/Welcome.svelte`.
 
 ### Chat header
 
-- **Tap the contact's name** for the chat menu, in this order: Photos &
-  audio, name on this device (field + Save), Mute / Pin to top, Export .txt /
-  .json, Clear history, Delete chat, Block. Clear and delete ask once more.
-- **Fingerprint button:** only the safety number, to compare with the other
-  person.
-- Only one of the two is open at a time; Esc closes it.
+- **Tap the contact's name** for the chat menu: name on this device (field +
+  Save), Mute / Pin to top, Export .txt / .json, then Clear history · Delete
+  chat · Block on one line (clear and delete ask once more), and last the
+  **safety number** to compare with the other person.
+- **Image button** (top right): opens Photos, audio & links directly.
+- Esc closes whichever is open.
 
 ### Media gallery and jump to date
 
-- **Photos & audio** (chat menu: tap the contact's name): every photo and
-  audio of the chat from the whole local history, newest first. Photos in a
-  grid, audio in a list, each with date and size. Tap a photo for the viewer,
+- **Photos, audio & links** (image button in the chat header): every photo,
+  audio and web link of the chat from the whole local history, newest first.
+  Photos in a grid, audio in a list (with size), links in a list, each with
+  its date. Tap a photo for the viewer,
   play audio in place, or "In chat" to scroll to the message (older pages are
-  loaded until it's on screen). One IndexedDB cursor walk (`listMedia`).
+  loaded until it's on screen). IndexedDB cursor walks (`listMedia`, `listWithLinks`).
 - **Jump to date:** the calendar button next to search, or tapping a date
   separator, opens the browser's date picker. Older history pages in until the
   chosen day is loaded, then the chat scrolls to its first message. A day

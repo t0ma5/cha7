@@ -258,6 +258,20 @@ export async function listMedia(peer: string, limit = 1000): Promise<Message[]> 
   return out;
 }
 
+/**
+ * Messages with one peer whose text has a web address, newest first (the
+ * gallery's Links tab picks the links out). Deleted rows are skipped.
+ */
+export async function listWithLinks(peer: string, limit = 1000): Promise<Message[]> {
+  const out: Message[] = [];
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
+    const m = v as Message;
+    if (!m.deleted && m.text && /https?:\/\//i.test(m.text)) out.push(m);
+    return out.length < limit;
+  });
+  return out;
+}
+
 export async function seenBefore(peer: string, id: string): Promise<boolean> {
   return (await run<unknown>('seen', 'readonly', (s) => s.get([peer, id]))) !== undefined;
 }
