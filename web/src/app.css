@@ -273,8 +273,19 @@ button.link {
 
 /* Full-width action buttons in cards: room above and below, taller. */
 .panel > button:not(.link):not(.icon-btn) {
-  margin-block: 6px;
+  margin-block: 8px;
   padding-block: 10px;
+}
+
+/* Error lines under card actions: centred on phones, right on wide screens
+   (same as the storage line). */
+.panel > p.error {
+  text-align: center;
+}
+@media (min-width: 880px) {
+  .panel > p.error {
+    text-align: right;
+  }
 }
 
 .narrow {

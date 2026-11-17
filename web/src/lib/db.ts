@@ -243,6 +243,21 @@ export async function listStarred(peer: string, limit = 200): Promise<Message[]>
   return hits.length > limit ? hits.slice(0, limit) : hits;
 }
 
+/**
+ * Photos and audio with one peer, newest first, over the whole stored history
+ * (the chat's media gallery). Deleted rows are skipped. Cursor walk: stops at
+ * `limit` without loading the whole chat into memory.
+ */
+export async function listMedia(peer: string, limit = 1000): Promise<Message[]> {
+  const out: Message[] = [];
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
+    const m = v as Message;
+    if (m.media && !m.deleted) out.push(m);
+    return out.length < limit;
+  });
+  return out;
+}
+
 export async function seenBefore(peer: string, id: string): Promise<boolean> {
   return (await run<unknown>('seen', 'readonly', (s) => s.get([peer, id]))) !== undefined;
 }

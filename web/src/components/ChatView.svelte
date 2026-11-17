@@ -9,11 +9,13 @@
   import { runEnd, runStart } from '../lib/group.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
   import { fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage } from '../lib/media.ts';
+  import { shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
   import { swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
+  import MediaGallery from './MediaGallery.svelte';
   import type { Quote } from '@cha7/shared';
 
   let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
@@ -22,6 +24,8 @@
   let draft = $state('');
   let error = $state('');
   let info = $state(false);
+  let gallery = $state(false);
+  let dateInput: HTMLInputElement | undefined = $state();
   let alias = $state('');
   let safety = $state('');
   let confirmDelete = $state(false);
@@ -42,6 +46,8 @@
   let pending = $state<{ a: Attachment; url: string } | null>(null);
   let caption = $state('');
   let preparing = $state(false);
+  /** 0–1 while an attached audio file is being compressed, else null. */
+  let shrinking = $state<number | null>(null);
   let dragging = $state(false);
 
   // Voice recording
@@ -318,6 +324,7 @@
     if (searching) closeSearch();
     else if (selecting) endSelect();
     else if (viewer) viewer = null;
+    else if (gallery) gallery = false;
     else if (menuFor) menuFor = null;
     else if (pending) cancelPending();
     else if (editing) cancelEdit();
@@ -701,6 +708,67 @@
     setTimeout(() => (flashId = null), 1200);
   }
 
+  /** Pages history in until message `id` is rendered, then scrolls to it. */
+  async function reveal(id: string) {
+    const peer = chats.active;
+    await tick();
+    if (!log || !peer) return;
+    const sel = `[data-id="${CSS.escape(id)}"]`;
+    while (!log.querySelector(sel) && chats.hasOlder) {
+      if (chats.active !== peer) return;
+      if (!(await chats.loadOlder())) break;
+      await tick();
+    }
+    stick = false;
+    await jumpTo(id);
+  }
+
+  // ---------- Jump to date ----------
+  // The calendar button (or a day separator) opens the browser's date picker.
+  // Older days page history in until that day is loaded.
+
+  const isoDay = (ts: number) => {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  function pickDate(ts?: number) {
+    const el = dateInput;
+    if (!el) return;
+    el.value = isoDay(ts ?? Date.now());
+    try {
+      el.showPicker();
+    } catch {
+      el.focus();
+      el.click();
+    }
+  }
+
+  async function onDatePicked() {
+    const v = dateInput?.value;
+    if (!v) return;
+    const [y, mo, d] = v.split('-').map(Number);
+    await jumpToDay(new Date(y, mo - 1, d).getTime());
+  }
+
+  async function jumpToDay(start: number) {
+    const peer = chats.active;
+    const end = start + 86_400_000;
+    // Load older pages until the window reaches back to that day (or history ends).
+    while (chats.hasOlder && chats.messages.length && chats.messages[0].ts >= start) {
+      if (chats.active !== peer) return;
+      if (!(await chats.loadOlder())) break;
+    }
+    const target = chats.messages.find((m) => m.ts >= start);
+    if (!target) {
+      error = 'No messages on or after that day.';
+      jumpLatest();
+      return;
+    }
+    error = target.ts >= end ? `No messages that day. Showing ${day(target.ts)}.` : '';
+    await reveal(target.id);
+  }
+
   // ---------- Search ----------
   // The loaded window answers instantly; a debounced IndexedDB scan then finds
   // matches in the whole stored history. Navigating to one pages older
@@ -816,10 +884,19 @@
       if (isImageFile(f)) {
         const p = await prepareImage(f);
         a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
-      } else if (normalizeAudioMime(f.type)) {
-        if (f.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
-        const p = await prepareAudio(f, f.name.slice(0, 120));
-        a = { kind: 'audio', data: p.data, mime: p.mime, dur: p.dur, fname: p.fname };
+      } else if (f.type.startsWith('audio/')) {
+        const fname = f.name.slice(0, 120);
+        // Big or uncompressed files: re-encode to Opus first (see lib/transcode.ts).
+        const small = wantsShrink(f) && f.size <= MAX_AUDIO_INPUT ? await shrinkWithProgress(f) : null;
+        if (small) {
+          if (small.data.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB even after compressing.');
+          a = { kind: 'audio', data: small.data, mime: small.mime, dur: small.dur, fname };
+        } else {
+          if (!normalizeAudioMime(f.type)) throw new Error('That audio format is not supported.');
+          if (f.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
+          const p = await prepareAudio(f, fname);
+          a = { kind: 'audio', data: p.data, mime: p.mime, dur: p.dur, fname: p.fname };
+        }
       } else {
         throw new Error('Only photos and audio files can be sent.');
       }
@@ -831,6 +908,18 @@
       fail(err, "Can't use that file.");
     } finally {
       preparing = false;
+    }
+  }
+
+  /** Inputs above this are refused before trying (reading takes too long). */
+  const MAX_AUDIO_INPUT = 300 * 1024 * 1024;
+
+  async function shrinkWithProgress(f: File) {
+    shrinking = 0;
+    try {
+      return await shrinkAudio(f, (p) => (shrinking = p));
+    } finally {
+      shrinking = null;
     }
   }
 
@@ -933,6 +1022,14 @@
 {#if c}
   <section class="chat" class:selecting ondragover={onDragOver} ondragleave={() => (dragging = false)} ondrop={onDrop} aria-label="Chat">
     {#if dragging}<div class="drop">Drop a photo or audio file to send</div>{/if}
+    {#if gallery}
+      <MediaGallery
+        {chats}
+        peer={c.pub}
+        onClose={() => (gallery = false)}
+        onShow={(id) => ((gallery = false), void reveal(id))}
+        onOpenImage={(url, mime) => (viewer = { url, mime })} />
+    {/if}
 
     {#if selecting}
       <header class="selhead">
@@ -953,6 +1050,10 @@
           {#if c.alias && c.name && c.alias !== c.name}<div class="sub">calls themselves “{c.name}”</div>{/if}
         </div>
         <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
+        <span class="datepick">
+          <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" onclick={() => pickDate()}><Icon name="calendar" /></button>
+          <input bind:this={dateInput} type="date" tabindex="-1" aria-hidden="true" max={isoDay(Date.now())} onchange={onDatePicked} />
+        </span>
         <button type="button" class="icon-btn" aria-label="Chat info and safety number" aria-pressed={info} onclick={() => (info = !info)}><Icon name="fingerprint" /></button>
       </header>
     {/if}
@@ -983,6 +1084,7 @@
           <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
           <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
         </div>
+        <button type="button" class="ghost" onclick={() => ((gallery = true), (info = false))}><Icon name="photos" /> Photos &amp; audio</button>
         <span class="label">Safety number</span>
         <code class="safety">{safety}</code>
         <p class="muted small">
@@ -1064,7 +1166,7 @@
         {@const first = startsRun(i)}
         {@const last = endsRun(i)}
         {@const showMeta = last || needsMeta(m)}
-        {#if newDay(i)}<li class="day"><span>{day(m.ts)}</span></li>{/if}
+        {#if newDay(i)}<li class="day"><button type="button" title="Jump to date" onclick={() => pickDate(m.ts)}>{day(m.ts)}</button></li>{/if}
         {#if m.id === chats.unreadFrom}<li class="unread"><span>Unread messages</span></li>{/if}
         <li
           class="msg"
@@ -1249,6 +1351,9 @@
       </div>
     {/if}
 
+    {#if shrinking !== null}
+      <p class="note" role="status"><span>Compressing audio… {Math.round(shrinking * 100)}%</span></p>
+    {/if}
     {#if recording}
       <div class="composer rec" role="status">
         <span class="dot-rec" aria-hidden="true"></span>
@@ -1646,7 +1751,28 @@
     justify-content: center;
     margin: 6px 0;
   }
-  .day span {
+  .datepick {
+    position: relative;
+    display: inline-flex;
+  }
+  /* Present for the native picker to anchor to, but never seen or tabbed to. */
+  .datepick input {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .day button:hover {
+    color: var(--text);
+  }
+  .day button {
+    font-weight: 500;
+    cursor: pointer;
     font-size: 0.75rem;
     color: var(--muted);
     background: var(--panel);

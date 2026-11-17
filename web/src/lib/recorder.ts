@@ -1,10 +1,14 @@
 // Voice notes with MediaRecorder. Opus in WebM where supported (Chrome,
-// Firefox, Edge); AAC in MP4 on Safari.
+// Firefox, Edge); AAC in MP4 on Safari. Mono at 24 kbps: clear speech at
+// about 180 KB a minute. The browser's echo cancelling, noise suppression and
+// auto gain clean the signal first, which also helps the codec.
 
 import { MAX_MEDIA_BYTES } from '@cha7/shared';
 import { normalizeAudioMime } from './media.ts';
 
 export const MAX_RECORD_SECONDS = 10 * 60;
+/** Voice bitrate (bits/s). Opus is clear for speech well below this. */
+export const VOICE_BITRATE = 24_000;
 
 export function recordingSupported(): boolean {
   return typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
@@ -35,7 +39,9 @@ export class VoiceRecorder {
 
   async start(): Promise<void> {
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
     } catch (e) {
       const name = (e as DOMException)?.name;
       throw new Error(
@@ -45,7 +51,7 @@ export class VoiceRecorder {
       );
     }
     const mime = pickMime();
-    this.rec = new MediaRecorder(this.stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined);
+    this.rec = new MediaRecorder(this.stream, mime ? { mimeType: mime, audioBitsPerSecond: VOICE_BITRATE } : undefined);
     this.parts = [];
     this.bytes = 0;
     this.rec.ondataavailable = (e) => {

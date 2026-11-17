@@ -123,6 +123,49 @@ No forward secrecy yet (static keys).
 - CSP allows `blob:` for img/media; Permissions-Policy allows the microphone
   for this site only.
 
+### Audio size
+
+- **Voice notes:** recorded mono at 24 kbps (Opus in WebM on Chrome, Edge and
+  Firefox; AAC in MP4 on Safari), about 180 KB a minute. The browser's echo
+  cancelling, noise suppression and automatic gain clean the signal first,
+  which also helps the codec. Code: `web/src/lib/recorder.ts`.
+- **Attached audio files** over 1 MB, and uncompressed or lossless files
+  (wav, aiff, flac) of any size, are re-encoded to Opus in WebM before
+  encryption: 64 kbps stereo, 40 kbps mono, 48 kHz. A 3-minute song goes
+  from about 5 MB (mp3) or 30 MB (wav) to about 1.4 MB, so long recordings fit
+  under the 10 MB cap. Tags (artist, cover art, comments) are dropped.
+  A progress line shows while it runs.
+- It runs **only in the sender's browser**: the open-source
+  [Mediabunny](https://mediabunny.dev) library (MPL-2.0, bundled with the
+  app, no service, no network) reads the file and drives the browser's own
+  WebCodecs decoder and Opus encoder. The plain audio never leaves the device;
+  the CSP (`connect-src 'self'`) would block any other host anyway. The code
+  (`web/src/lib/transcode.ts` + `transcode-opus.ts`, about 130 KB gzipped) is
+  loaded only the first time a big audio file is attached.
+- Falls back to sending the file unchanged when the browser has no WebCodecs
+  Opus encoder, the format can't be read, it's over an hour, or the result
+  wouldn't be at least 10% smaller.
+
+### Privacy in the chat
+
+- Photos stay **blurred** in the chat and the gallery until tapped; the
+  full-screen viewer shows them sharp (and keeps a Save button).
+- Audio has **no save button**, and the browser player's own download item is
+  turned off (`controlslist="nodownload"`). This stops casual saving, not a
+  screenshot or screen recording.
+
+### Media gallery and jump to date
+
+- **Photos & audio** (chat options, the fingerprint button): every photo and
+  audio of the chat from the whole local history, newest first. Photos in a
+  grid, audio in a list, each with date and size. Tap a photo for the viewer,
+  play audio in place, or "In chat" to scroll to the message (older pages are
+  loaded until it's on screen). One IndexedDB cursor walk (`listMedia`).
+- **Jump to date:** the calendar button next to search, or tapping a date
+  separator, opens the browser's date picker. Older history pages in until the
+  chosen day is loaded, then the chat scrolls to its first message. A day
+  without messages shows the next day that has some.
+
 ## Several devices, push, icons
 
 - **Devices (same account key):** each device has a random id (`d` in the
