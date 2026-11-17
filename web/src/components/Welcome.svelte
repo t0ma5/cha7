@@ -6,6 +6,7 @@
   import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
   import { fetchLink } from '../lib/link.ts';
   import { validContact, validMessage } from '../lib/backup.ts';
+  import Icon from './Icon.svelte';
 
   let {
     invite,
@@ -42,6 +43,9 @@
   let linkCode = $state('');
   // svelte-ignore state_referenced_locally
   let mode = $state<'join' | 'restore' | 'link'>(deviceLink ? 'link' : invite ? 'join' : 'restore');
+  /** The plain home URL (no invite, no device link): show the full promo page. */
+  // svelte-ignore state_referenced_locally
+  const landing = !invite && !deviceLink;
   let name = $state('');
   let busy = $state(false);
   let error = $state('');
@@ -99,9 +103,17 @@
   }
 </script>
 
-<main class="narrow">
-  <h1>cha7</h1>
-  <p class="muted">Private, end-to-end encrypted messages. Invite only.</p>
+<main class="welcome" class:landing>
+  <header class="hero">
+    <span class="logo big" aria-hidden="true"></span>
+    <h1>cha7</h1>
+    <p class="tagline">Private messages that only you and the people you invite can read.</p>
+    <ul class="chips" aria-label="In short">
+      <li><Icon name="lock" /> End-to-end encrypted</li>
+      <li><Icon name="add-user" /> Invite only</li>
+      <li><Icon name="incognito" /> No phone number</li>
+    </ul>
+  </header>
 
   {#if mode === 'link' && deviceLink}
     <div class="panel">
@@ -145,12 +157,7 @@
     </form>
   {:else}
     <form class="panel" onsubmit={doRestore}>
-      <h2>Restore from backup</h2>
-      {#if !invite}
-        <p class="muted small">
-          New here? You need an invite link from a member. Open it on this device.
-        </p>
-      {/if}
+      <h2>Restore identity</h2>
       <label for="file">Backup file</label>
       <input
         id="file"
@@ -169,4 +176,237 @@
   {/if}
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+  {#if landing}
+    <section class="about" aria-labelledby="about-h">
+      <h2 id="about-h">What is cha7?</h2>
+      <p>
+        A small, private messenger for people who know each other. It runs in the browser and installs like an
+        app on phones and computers. Messages are locked on your device before they leave it: the server only
+        passes sealed envelopes along and forgets them once they're delivered.
+      </p>
+
+      <ul class="features">
+        <li>
+          <span class="fi"><Icon name="lock" /></span>
+          <h3>End-to-end encrypted</h3>
+          <p>Text, photos and voice are encrypted on your device. The server never sees what you say.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="incognito" /></span>
+          <h3>No phone number, no email</h3>
+          <p>Your identity is a key that lives on your device. Nothing to sign up with, nothing to leak.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="add-user" /></span>
+          <h3>Invite only</h3>
+          <p>One link from a member creates your account and connects you to them. Strangers can't get in.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="fingerprint" /></span>
+          <h3>Verify who you talk to</h3>
+          <p>Compare safety numbers once to be sure nobody swapped a key in between.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="mic" /></span>
+          <h3>Photos and voice notes</h3>
+          <p>Compressed and encrypted on your device. Photos stay blurred until you open them.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="device" /></span>
+          <h3>All your devices</h3>
+          <p>Link a phone and a laptop with a QR code and a short code. Same account, same chats.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="eye-slash" /></span>
+          <h3>Quiet notifications</h3>
+          <p>Push says only "New message": no name, no text, so your lock screen tells nobody anything.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="key" /></span>
+          <h3>Your backup, your key</h3>
+          <p>One encrypted file and a passphrase only you know. Nobody can recover it for you, not even the admin.</p>
+        </li>
+      </ul>
+
+      <div class="join">
+        <h2>How to join</h2>
+        <p>Ask a member for an invite link and open it on your device. That's it: one link, and you're in the chat.</p>
+      </div>
+
+      <footer class="foot">
+        <a class="gh" href="https://github.com/t0ma5/cha7" target="_blank" rel="noopener noreferrer">
+          <Icon name="github" /> Source code on GitHub
+        </a>
+        <span class="muted small">Open source · Runs on Cloudflare · Beta</span>
+      </footer>
+    </section>
+  {/if}
 </main>
+
+<style>
+  .welcome {
+    max-width: 440px;
+    margin: 0 auto;
+    padding: max(32px, env(safe-area-inset-top)) 16px max(32px, env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .welcome.landing {
+    max-width: 960px;
+  }
+  .welcome > :global(.panel),
+  .welcome > .error {
+    width: 100%;
+    max-width: 440px;
+    margin-inline: auto;
+  }
+  .hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    padding: 16px 0 8px;
+  }
+  .hero h1 {
+    font-size: 2.6rem;
+    letter-spacing: -0.04em;
+    margin-top: 6px;
+  }
+  .tagline {
+    margin: 0;
+    max-width: 30ch;
+    font-size: 1.1rem;
+    color: var(--text);
+  }
+  .chips {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+  .chips li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-ctl);
+    padding: 4px 10px;
+  }
+  .about {
+    margin-top: 32px;
+    padding-top: 32px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .about > h2,
+  .about > p,
+  .join {
+    max-width: 640px;
+    margin-inline: auto;
+    text-align: center;
+  }
+  .about h2 {
+    font-size: 1.5rem;
+    letter-spacing: -0.02em;
+  }
+  .about p {
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.55;
+  }
+  .features {
+    list-style: none;
+    margin: 8px 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  /* 8 features: 2 or 4 per row, never a half-empty row. */
+  @media (min-width: 520px) {
+    .features {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+  @media (min-width: 900px) {
+    .features {
+      grid-template-columns: repeat(4, 1fr);
+    }
+  }
+  .features li {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .features h3 {
+    margin: 4px 0 0;
+    font-size: 0.98rem;
+    letter-spacing: -0.01em;
+  }
+  .features p {
+    font-size: 0.86rem;
+  }
+  .fi {
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-ctl);
+    background: color-mix(in srgb, var(--brand) 22%, transparent);
+    color: var(--accent-text);
+  }
+  /* The logo's four colours, one per row of features. */
+  .features li:nth-child(4n + 2) .fi {
+    background: color-mix(in srgb, var(--logo-green) 30%, transparent);
+    color: #4fd08a;
+  }
+  .features li:nth-child(4n + 3) .fi {
+    background: color-mix(in srgb, var(--logo-yellow) 18%, transparent);
+    color: var(--logo-yellow);
+  }
+  .features li:nth-child(4n + 4) .fi {
+    background: color-mix(in srgb, var(--logo-red) 25%, transparent);
+    color: #ff7a63;
+  }
+  .join {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 0;
+  }
+  .foot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding-top: 8px;
+  }
+  .gh {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+    text-decoration: none;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-ctl);
+    padding: 8px 14px;
+    font-weight: 600;
+  }
+  .gh:hover {
+    background: var(--panel-2);
+  }
+</style>

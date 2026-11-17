@@ -26,6 +26,17 @@ No forward secrecy yet (static keys).
 | `scripts/hibernation.ts` | Production check that an idle socket still receives (consumes an invite). |
 | `scripts/icons.ts` | Renders the PNG app icons. |
 
+## Landing page
+
+The plain home URL (no invite or device link in the fragment) is a small
+promo page: the circle logo, a one-line pitch, a **Restore identity**
+box (backup file + passphrase), then "What is cha7?", eight key features, how
+to join (ask a member for an invite link) and a link to the source on GitHub
+(`t0ma5/cha7`, private for now). Invite and device links show only the logo
+and their own box. Everything is self-hosted (no external fonts, images or
+scripts; the CSP allows none). Screenshots come later, when the UX settles.
+Code: `web/src/components/Welcome.svelte`.
+
 ## Membership (Phase 1)
 
 - **Admin bootstrap:** Worker secret `ADMIN_BOOTSTRAP`, one-shot. Opening

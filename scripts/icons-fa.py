@@ -53,6 +53,10 @@ ICONS = {
     'star': ('solid', 'star'),
     'calendar': ('regular', 'calendar'),
     'photos': ('regular', 'images'),
+    'github': ('brands', 'github'),
+    'code': ('solid', 'code'),
+    'eye-slash': ('regular', 'eye-slash'),
+    'incognito': ('solid', 'user-secret'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')
