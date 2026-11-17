@@ -20,6 +20,9 @@ import {
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8788';
 const LOG = process.env.WORKER_LOG ?? '';
 const ROUNDS = Number(process.argv[2] ?? 50);
+/** "offline": B has a second device that is offline (everything must be stored).
+ *  "online": everyone has one device, all connected (hold-and-forward path). */
+const MODE = process.argv[3] === 'online' ? 'online' : 'offline';
 
 const user = () => {
   const sk = ed25519.utils.randomSecretKey();
@@ -87,8 +90,10 @@ async function main() {
 
   const A = await connect(a, toB64url(randomBytes(16)));
   const B1 = await connect(b, toB64url(randomBytes(16)));
-  const B2 = await connect(b, toB64url(randomBytes(16)), false);
-  B2.ws.close(); // second device of B: registered, now offline
+  if (MODE === 'offline') {
+    const B2 = await connect(b, toB64url(randomBytes(16)), false);
+    B2.ws.close(); // second device of B: registered, now offline
+  }
   A.ws.send(JSON.stringify({ t: 'contacts', accepted: [b.pub], blocked: [] }));
   B1.ws.send(JSON.stringify({ t: 'contacts', accepted: [a.pub], blocked: [] }));
   await sleep(500);
@@ -105,9 +110,9 @@ async function main() {
   for (let i = 0; i < ROUNDS; i++) {
     await go(send(a, b.pub, 300, true)); // A's text
     await go(send(b, a.pub, 120, false)); // B's read receipt
-    await go(send(b, b.pub, 400, false)); // B's sync of "read" for its other device
+    if (MODE === 'offline') await go(send(b, b.pub, 400, false)); // B's sync of "read" for its other device
     await go(send(b, a.pub, 300, true)); // B's reply
-    await go(send(b, b.pub, 600, false)); // B's sync copy of the reply
+    if (MODE === 'offline') await go(send(b, b.pub, 600, false)); // B's sync copy of the reply
     await go(send(a, b.pub, 120, false)); // A's read receipt
   }
   await sleep(1500);
@@ -123,7 +128,7 @@ async function main() {
     by[m[1]][1] += Number(m[2]);
     by[m[1]][2] += Number(m[3]);
   }
-  console.log(`rounds=${ROUNDS} envelopes=${sends} in ${((Date.now() - t0) / 1000).toFixed(1)}s statuses=${JSON.stringify(codes)}`);
+  console.log(`mode=${MODE} rounds=${ROUNDS} envelopes=${sends} in ${((Date.now() - t0) / 1000).toFixed(1)}s statuses=${JSON.stringify(codes)}`);
   console.log(`rows read=${read} (${(read / sends).toFixed(1)}/envelope)  rows written=${written} (${(written / sends).toFixed(1)}/envelope)`);
   for (const [k, [n, r, w]] of Object.entries(by).sort((x, y) => y[1][1] - x[1][1]))
     console.log(`  ${k.padEnd(24)} events=${String(n).padStart(4)} read=${String(r).padStart(7)} written=${String(w).padStart(6)}`);

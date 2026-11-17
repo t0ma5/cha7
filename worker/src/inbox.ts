@@ -63,7 +63,15 @@ interface Attachment {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
+
+/**
+ * Hold-and-forward: when every device of the inbox is connected, a message is
+ * pushed live and the sender's request waits this long for all acks. Acked in
+ * time = nothing is ever written to SQLite. Otherwise it is stored as before,
+ * and only then does the sender get its 202, so nothing can be lost.
+ */
+const LIVE_ACK_WAIT_MS = 1500;
 
 const MAX_WS_FRAME_CHARS = 64 * 1024;
 const MAX_DELIVERY_BATCH = 200;
@@ -87,6 +95,8 @@ export class InboxDO extends DurableObject<Env> {
   private msgCount: number | undefined;
   private blobBytes: number | undefined;
   private alarmSet = false;
+  /** Live deliveries waiting for acks, by "<sender> <id>". */
+  private inflight = new Map<string, { need: Set<string>; got: Set<string>; done: () => void }>();
   private members = new Map<string, { ok: boolean; exp: number }>();
   private rates = new Map<string, { win: number; n: number }>();
 
@@ -117,6 +127,19 @@ export class InboxDO extends DurableObject<Env> {
     this.sql.exec('DROP TABLE IF EXISTS rate');
     // v4: deliveries go in insert order (rowid); the received index only cost a write per message.
     this.sql.exec('DROP INDEX IF EXISTS msgs_received');
+    // v5: msgs without a hidden rowid: one write per insert/delete instead of two.
+    const msgsSql = this.sql
+      .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'msgs'")
+      .toArray()[0]?.sql;
+    if (msgsSql && !/WITHOUT ROWID/i.test(msgsSql)) {
+      this.sql.exec(`
+        CREATE TABLE msgs_v5 (sender TEXT NOT NULL, id TEXT NOT NULL, received INTEGER NOT NULL, env TEXT NOT NULL,
+          PRIMARY KEY (sender, id)) WITHOUT ROWID;
+        INSERT OR IGNORE INTO msgs_v5 SELECT sender, id, received, env FROM msgs;
+        DROP TABLE msgs;
+        ALTER TABLE msgs_v5 RENAME TO msgs;
+      `);
+    }
     // v4: acks without a hidden rowid (one write per ack instead of two). Keep pending acks.
     const acksSql = this.sql
       .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'acks'")
@@ -135,7 +158,7 @@ export class InboxDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS msgs (
         sender TEXT NOT NULL, id TEXT NOT NULL, received INTEGER NOT NULL, env TEXT NOT NULL,
         PRIMARY KEY (sender, id)
-      );
+      ) WITHOUT ROWID;
       -- The owner's accept/block list, mirrored from the client.
       CREATE TABLE IF NOT EXISTS contacts (pub TEXT PRIMARY KEY, state TEXT NOT NULL);
       -- Messages accepted from each stranger so far (reset on accept/remove).
@@ -478,11 +501,11 @@ export class InboxDO extends DurableObject<Env> {
   private deliverPending(ws: WebSocket, device = this.deviceOf(ws)): void {
     const rows = (
       this.deviceCount() <= 1
-        ? this.sql.exec<{ env: string }>('SELECT env FROM msgs ORDER BY rowid LIMIT ?', MAX_DELIVERY_BATCH)
+        ? this.sql.exec<{ env: string }>('SELECT env FROM msgs ORDER BY received LIMIT ?', MAX_DELIVERY_BATCH)
         : this.sql.exec<{ env: string }>(
             `SELECT env FROM msgs m WHERE NOT EXISTS
                (SELECT 1 FROM acks a WHERE a.sender = m.sender AND a.id = m.id AND a.device = ?)
-             ORDER BY m.rowid LIMIT ?`,
+             ORDER BY m.received LIMIT ?`,
             device, MAX_DELIVERY_BATCH,
           )
     ).toArray();
@@ -525,7 +548,15 @@ export class InboxDO extends DurableObject<Env> {
     const device = this.deviceOf(ws);
     if (frame.t === 'ack') {
       let any = false;
-      for (const k of frame.keys) any = this.ackOne(device, k.from, k.id) || any;
+      for (const k of frame.keys) {
+        const live = this.inflight.get(`${k.from} ${k.id}`);
+        if (live) {
+          live.got.add(device);
+          if ([...live.need].every((d) => live.got.has(d))) live.done();
+          continue;
+        }
+        any = this.ackOne(device, k.from, k.id) || any;
+      }
       // Only if the last delivery to this socket was cut at the batch limit.
       if (any && (ws.deserializeAttachment() as Attachment | null)?.more) this.deliverPending(ws, device);
       return;
@@ -658,13 +689,26 @@ export class InboxDO extends DurableObject<Env> {
       return text(429);
     // Still waiting here = duplicate (e.g. a retry after a lost response). After
     // delivery, duplicates are dropped by the app, which remembers ids it has seen.
+    const key = `${env.from} ${env.id}`;
+    if (this.inflight.has(key)) return text(202); // a retry while the first copy is in flight
     const dup = this.sql.exec('SELECT 1 FROM msgs WHERE sender = ? AND id = ?', env.from, env.id).toArray().length > 0;
     if (!dup && this.admit(env.from)) {
       const raw = JSON.stringify(env);
-      this.sql.exec('INSERT INTO msgs (sender, id, received, env) VALUES (?, ?, ?, ?)', env.from, env.id, now, raw);
-      this.msgCount++;
-      await this.ensureAlarm(now + RETENTION_MS);
       const frame = JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame);
+      const live = this.allDevicesOnline();
+      if (live) {
+        // Every device is connected: deliver first, store only if acks don't come.
+        const got = await this.deliverLive(key, live, frame);
+        if (got === null) return text(202); // all acked: zero writes
+        this.storeMsg(env, raw, now);
+        if (this.deviceCount() > 1) {
+          for (const d of got) this.sql.exec('INSERT OR IGNORE INTO acks (sender, id, device) VALUES (?, ?, ?)', env.from, env.id, d);
+        }
+        await this.ensureAlarm(now + RETENTION_MS);
+        return text(202);
+      }
+      this.storeMsg(env, raw, now);
+      await this.ensureAlarm(now + RETENTION_MS);
       for (const ws of this.ctx.getWebSockets()) {
         try {
           ws.send(frame);
@@ -677,6 +721,46 @@ export class InboxDO extends DurableObject<Env> {
       if (req.headers.get(PUSH_HEADER) === '1' && env.from !== inbox) this.ctx.waitUntil(this.pushAll(now));
     }
     return text(202);
+  }
+
+  private storeMsg(env: Envelope, raw: string, now: number): void {
+    this.sql.exec('INSERT OR IGNORE INTO msgs (sender, id, received, env) VALUES (?, ?, ?, ?)', env.from, env.id, now, raw);
+    if (this.msgCount !== undefined) this.msgCount++;
+  }
+
+  /** The inbox's devices, if every one of them has an open socket right now. */
+  private allDevicesOnline(): Set<string> | null {
+    const ids = this.deviceIds();
+    if (ids.size === 0) return null;
+    const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
+    for (const d of ids) if (!online.has(d)) return null;
+    return new Set(ids);
+  }
+
+  /**
+   * Pushes a frame to every socket and waits for every device's ack.
+   * Returns null if all acked in time, else the devices that did.
+   */
+  private deliverLive(key: string, need: Set<string>, frame: string): Promise<Set<string> | null> {
+    return new Promise((resolve) => {
+      const got = new Set<string>();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (all: boolean) => {
+        if (!this.inflight.has(key)) return;
+        this.inflight.delete(key);
+        if (timer) clearTimeout(timer);
+        resolve(all ? null : got);
+      };
+      this.inflight.set(key, { need, got, done: () => finish(true) });
+      timer = setTimeout(() => finish(false), LIVE_ACK_WAIT_MS);
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.send(frame);
+        } catch {
+          // closing: its ack won't come, the timeout stores the message
+        }
+      }
+    });
   }
 
   // ---------- Retention ----------

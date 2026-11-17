@@ -9,11 +9,16 @@ export const CTX_BLOB_PUT = 'cha7-blobput-v1';
 export const CTX_BLOB_GET = 'cha7-blobget-v1';
 export const CTX_BLOB_AEAD = 'cha7-blob-v1';
 
-/** Plaintext bytes per chunk. */
-export const CHUNK_BYTES = 512 * 1024;
+/**
+ * Plaintext bytes per chunk. A Durable Object SQLite value can hold up to
+ * 2 MB, and rows (not bytes) are what the Free plan limits, so chunks are as
+ * big as comfortably fits. (Was 512 KB; files sent by older apps still work.)
+ */
+export const CHUNK_BYTES = 1536 * 1024;
 /** Max media file (after image shrinking). */
 export const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
-export const MAX_CHUNKS = Math.ceil(MAX_MEDIA_BYTES / CHUNK_BYTES);
+/** Kept at the old 512 KB value (20) so files from older apps are still accepted. */
+export const MAX_CHUNKS = 20;
 /** Ciphertext chunk = plaintext + 16-byte tag. */
 export const MAX_CHUNK_BODY = CHUNK_BYTES + 16;
 
