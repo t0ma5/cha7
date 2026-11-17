@@ -1306,7 +1306,10 @@
 {/if}
 
 <style>
+  /* One blue in the whole chat window: the own-bubble blue. */
   .chat {
+    --accent: var(--out);
+    --accent-text: var(--out);
     display: flex;
     flex-direction: column;
     gap: 10px;
