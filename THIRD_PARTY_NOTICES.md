@@ -28,5 +28,6 @@ Notes:
   generated file keeps this attribution in its header.
 - **Inter (OFL-1.1):** © The Inter Project Authors. The font files are served
   unmodified.
+
 Development tools (Vite, TypeScript, Wrangler, svelte-check) are not bundled
 into the app and are not listed.
