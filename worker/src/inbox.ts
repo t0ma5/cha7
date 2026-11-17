@@ -49,6 +49,7 @@ import {
 } from '@cha7/shared';
 import { readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
+import { meteredSql } from './meter.ts';
 
 /** Old clients without a device id all count as this one device. */
 const LEGACY_DEVICE = 'legacy-device-00000000';
@@ -57,7 +58,12 @@ interface Attachment {
   inbox: string;
   since: number;
   device?: string;
+  /** The last delivery to this socket was a full batch: send more after its ack. */
+  more?: boolean;
 }
+
+/** Bump when ensureSchema changes; checked with one KV read on every wake. */
+const SCHEMA_VERSION = 4;
 
 const MAX_WS_FRAME_CHARS = 64 * 1024;
 const MAX_DELIVERY_BATCH = 200;
@@ -65,46 +71,75 @@ const MAX_DELIVERY_BATCH = 200;
 const MAX_DELIVERY_BYTES = 512 * 1024;
 /** How long an inbox trusts the registry's "is a member" answer. */
 const MEMBER_CACHE_MS = 2 * 60 * 1000;
+/** Device "last seen" is rewritten at most this often. */
+const DEVICE_SEEN_GRANULARITY_MS = 60 * 60 * 1000;
 
 export class InboxDO extends DurableObject<Env> {
   private sql: SqlStorage;
+  private meter: (label: string) => void;
   /** Tables exist only after activation, so random ids leave no stored DO behind. */
   private hasSchema: boolean;
 
+  // In-memory caches (rebuilt lazily after a wake; they save SQL rows read,
+  // which the Free plan limits to 5 million per day).
+  private ownerCache: string | null | undefined;
+  private devCount: number | undefined;
+  private msgCount: number | undefined;
+  private blobBytes: number | undefined;
+  private alarmSet = false;
+  private members = new Map<string, { ok: boolean; exp: number }>();
+  private rates = new Map<string, { win: number; n: number }>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
-    this.hasSchema =
-      this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
-    // Active inboxes pick up tables added in later versions (all IF NOT EXISTS).
-    if (this.hasSchema) this.ensureSchema();
+    const m = meteredSql(ctx.storage.sql, env);
+    this.sql = m.sql;
+    this.meter = m.flush;
+    queueMicrotask(() => this.meter('inbox:wake'));
+    const v = ctx.storage.kv.get<number>('schema') ?? 0;
+    if (v >= SCHEMA_VERSION) {
+      this.hasSchema = true;
+    } else {
+      // First wake after an upgrade (or never activated): look once.
+      this.hasSchema =
+        this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
+      if (this.hasSchema) this.ensureSchema();
+    }
     // Keepalive pings are answered without waking the DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
   private ensureSchema(): void {
     this.hasSchema = true;
+    // Retired in v3: kept in memory now (member_cache, rate) or done by the client (seen).
+    this.sql.exec('DROP TABLE IF EXISTS seen');
+    this.sql.exec('DROP TABLE IF EXISTS member_cache');
+    this.sql.exec('DROP TABLE IF EXISTS rate');
+    // v4: deliveries go in insert order (rowid); the received index only cost a write per message.
+    this.sql.exec('DROP INDEX IF EXISTS msgs_received');
+    // v4: acks without a hidden rowid (one write per ack instead of two). Keep pending acks.
+    const acksSql = this.sql
+      .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'acks'")
+      .toArray()[0]?.sql;
+    if (acksSql && !/WITHOUT ROWID/i.test(acksSql)) {
+      this.sql.exec(`
+        CREATE TABLE acks_v4 (sender TEXT NOT NULL, id TEXT NOT NULL, device TEXT NOT NULL,
+          PRIMARY KEY (sender, id, device)) WITHOUT ROWID;
+        INSERT OR IGNORE INTO acks_v4 SELECT sender, id, device FROM acks;
+        DROP TABLE acks;
+        ALTER TABLE acks_v4 RENAME TO acks;
+      `);
+    }
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS msgs (
         sender TEXT NOT NULL, id TEXT NOT NULL, received INTEGER NOT NULL, env TEXT NOT NULL,
         PRIMARY KEY (sender, id)
       );
-      CREATE INDEX IF NOT EXISTS msgs_received ON msgs (received);
-      -- Every (sender, id) ever accepted, kept for the retention window, so a
-      -- replayed envelope is not delivered twice after it was acked.
-      CREATE TABLE IF NOT EXISTS seen (
-        sender TEXT NOT NULL, id TEXT NOT NULL, exp INTEGER NOT NULL,
-        PRIMARY KEY (sender, id)
-      );
       -- The owner's accept/block list, mirrored from the client.
       CREATE TABLE IF NOT EXISTS contacts (pub TEXT PRIMARY KEY, state TEXT NOT NULL);
       -- Messages accepted from each stranger so far (reset on accept/remove).
       CREATE TABLE IF NOT EXISTS strangers (sender TEXT PRIMARY KEY, n INTEGER NOT NULL);
-      -- Registry answers about senders' membership, cached briefly.
-      CREATE TABLE IF NOT EXISTS member_cache (pub TEXT PRIMARY KEY, ok INTEGER NOT NULL, exp INTEGER NOT NULL);
-      -- Messages per sender in the current minute.
-      CREATE TABLE IF NOT EXISTS rate (sender TEXT PRIMARY KEY, win INTEGER NOT NULL, n INTEGER NOT NULL);
       -- Encrypted media chunks, deleted after the owner has the whole file.
       CREATE TABLE IF NOT EXISTS blobs (
         id TEXT NOT NULL, idx INTEGER NOT NULL, sender TEXT NOT NULL, total INTEGER NOT NULL,
@@ -116,13 +151,22 @@ export class InboxDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS acks (
         sender TEXT NOT NULL, id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (sender, id, device)
-      );
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS blob_done (id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (id, device));
       -- One Web Push endpoint per device.
       CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL);
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS auth_nonces_exp ON auth_nonces (exp);
     `);
+    this.ctx.storage.kv.put('schema', SCHEMA_VERSION);
+  }
+
+  /** Forget cached counts after bulk deletes. */
+  private invalidate(): void {
+    this.devCount = undefined;
+    this.msgCount = undefined;
+    this.blobBytes = undefined;
   }
 
   /** RPC from the registry when a member is removed or deletes themselves. */
@@ -135,33 +179,36 @@ export class InboxDO extends DurableObject<Env> {
       }
     }
     await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll(); // drops the tables too: the inbox is inert again
+    await this.ctx.storage.deleteAll(); // drops the tables (and the schema key): the inbox is inert again
     this.hasSchema = false;
+    this.ownerCache = undefined;
+    this.alarmSet = false;
+    this.invalidate();
   }
 
   /** Is `pub` a current member? Asks the registry, caches the answer briefly. */
   private async memberOk(pub: string): Promise<boolean> {
     const now = Date.now();
-    const hit = this.sql
-      .exec<{ ok: number }>('SELECT ok FROM member_cache WHERE pub = ? AND exp > ?', pub, now)
-      .toArray()[0];
-    if (hit) return hit.ok === 1;
+    const hit = this.members.get(pub);
+    if (hit && hit.exp > now) return hit.ok;
     const reg = this.env.REGISTRY.get(this.env.REGISTRY.idFromName('registry'));
     const ok = await reg.memberStatus(pub);
-    this.sql.exec('DELETE FROM member_cache WHERE exp < ?', now);
-    this.sql.exec('INSERT OR REPLACE INTO member_cache (pub, ok, exp) VALUES (?, ?, ?)', pub, ok ? 1 : 0, now + MEMBER_CACHE_MS);
+    if (this.members.size > 1000) this.members.clear();
+    this.members.set(pub, { ok, exp: now + MEMBER_CACHE_MS });
     return ok;
   }
 
   /** Counts one event under `key`; false if over `limit` per minute. */
   private rateOk(key: string, limit = RATE_PER_MINUTE): boolean {
+    // In memory: an eviction resets the window, which is fine for a rate limit.
     const win = Math.floor(Date.now() / 60_000);
-    const row = this.sql.exec<{ win: number; n: number }>('SELECT win, n FROM rate WHERE sender = ?', key).toArray()[0];
-    if (row && row.win === win) {
-      if (row.n >= limit) return false;
-      this.sql.exec('UPDATE rate SET n = n + 1 WHERE sender = ?', key);
+    const r = this.rates.get(key);
+    if (r && r.win === win) {
+      if (r.n >= limit) return false;
+      r.n++;
     } else {
-      this.sql.exec('INSERT OR REPLACE INTO rate (sender, win, n) VALUES (?, ?, 1)', key, win);
+      if (this.rates.size > 1000) this.rates.clear();
+      this.rates.set(key, { win, n: 1 });
     }
     return true;
   }
@@ -171,7 +218,9 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   private async ensureAlarm(at: number): Promise<void> {
+    if (this.alarmSet) return;
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(at);
+    this.alarmSet = true;
   }
 
   // ---------- Media chunks ----------
@@ -203,18 +252,18 @@ export class InboxDO extends DurableObject<Env> {
       .exec<{ sender: string; total: number }>('SELECT sender, total FROM blobs WHERE id = ? LIMIT 1', id)
       .toArray()[0];
     if (existing && (existing.sender !== from || existing.total !== total)) return text(202); // not yours: ignore
-    const used = this.sql
-      .exec<{ mine: number | null; all: number | null }>(
-        'SELECT SUM(CASE WHEN sender = ? THEN size ELSE 0 END) AS mine, SUM(size) AS "all" FROM blobs',
-        from,
-      )
-      .one();
-    if ((used.mine ?? 0) + body.length > MAX_BLOB_BYTES_PER_SENDER || (used.all ?? 0) + body.length > MAX_BLOB_BYTES_TOTAL)
-      return text(429);
+    this.blobBytes ??= this.sql.exec<{ n: number | null }>('SELECT SUM(size) AS n FROM blobs').one().n ?? 0;
+    if (this.blobBytes + body.length > MAX_BLOB_BYTES_TOTAL) return text(429);
+    // A sender can't exceed their share while the whole inbox is below it.
+    if (this.blobBytes + body.length > MAX_BLOB_BYTES_PER_SENDER) {
+      const mine = this.sql.exec<{ n: number | null }>('SELECT SUM(size) AS n FROM blobs WHERE sender = ?', from).one().n ?? 0;
+      if (mine + body.length > MAX_BLOB_BYTES_PER_SENDER) return text(429);
+    }
     this.sql.exec(
       'INSERT OR REPLACE INTO blobs (id, idx, sender, total, size, created, data) VALUES (?, ?, ?, ?, ?, ?, ?)',
       id, idx, from, total, body.length, now, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
     );
+    this.blobBytes += body.length;
     await this.ensureAlarm(now + RETENTION_MS);
     return text(202);
   }
@@ -244,15 +293,26 @@ export class InboxDO extends DurableObject<Env> {
     if (current && current !== pub) throw new Error('inbox owned by another key');
     this.ensureSchema();
     this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('owner', ?)", pub);
+    this.ownerCache = pub;
   }
 
   /** The member this inbox belongs to, or null if never activated. */
   private owner(): string | null {
     if (!this.hasSchema) return null;
-    return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'owner'").toArray()[0]?.v ?? null;
+    if (this.ownerCache === undefined)
+      this.ownerCache = this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'owner'").toArray()[0]?.v ?? null;
+    return this.ownerCache;
   }
 
   async fetch(req: Request): Promise<Response> {
+    try {
+      return await this.route(req);
+    } finally {
+      this.meter(`inbox:${new URL(req.url).pathname.split('/')[3] ?? '?'}`);
+    }
+  }
+
+  private async route(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const seg = url.pathname.split('/').filter(Boolean);
     const route = seg[0] === 'inbox' ? parseInboxPath(seg.slice(1)) : null;
@@ -294,10 +354,12 @@ export class InboxDO extends DurableObject<Env> {
 
     const d = url.searchParams.get('d') ?? '';
     const device = DEVICE_RE.test(d) ? d : LEGACY_DEVICE;
-    this.sql.exec(
-      'INSERT INTO devices (id, added, seen) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET seen = excluded.seen',
-      device, now, now,
+    const up = this.sql.exec(
+      `INSERT INTO devices (id, added, seen) VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET seen = excluded.seen WHERE devices.seen < excluded.seen - ?`,
+      device, now, now, DEVICE_SEEN_GRANULARITY_MS,
     );
+    if (up.rowsWritten) this.devCount = undefined;
 
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
@@ -324,7 +386,46 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   private deviceCount(): number {
-    return this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM devices').one().n;
+    this.devCount ??= this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM devices').one().n;
+    return this.devCount;
+  }
+
+  /** One device acked one message: delete it once every device has it. Reads a handful of rows. */
+  private ackOne(device: string, sender: string, id: string): boolean {
+    const devs = this.deviceCount();
+    if (devs <= 1) {
+      // The common case: no per-device bookkeeping at all.
+      const del = this.sql.exec('DELETE FROM msgs WHERE sender = ? AND id = ?', sender, id).rowsWritten;
+      if (del && this.msgCount !== undefined) this.msgCount -= del;
+      return del > 0;
+    }
+    const ins = this.sql.exec(
+      'INSERT OR IGNORE INTO acks (sender, id, device) SELECT sender, id, ? FROM msgs WHERE sender = ? AND id = ?',
+      device, sender, id,
+    ).rowsWritten;
+    if (!ins) return false;
+    const n = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM acks WHERE sender = ? AND id = ?', sender, id).one().n;
+    if (n >= devs) {
+      const del = this.sql.exec('DELETE FROM msgs WHERE sender = ? AND id = ?', sender, id).rowsWritten;
+      this.sql.exec('DELETE FROM acks WHERE sender = ? AND id = ?', sender, id);
+      if (del && this.msgCount !== undefined) this.msgCount -= del;
+    }
+    return true;
+  }
+
+  /** One device has a file: delete its chunks once every device has it. */
+  private blobDoneOne(device: string, id: string): void {
+    const devs = this.deviceCount();
+    let done = devs <= 1;
+    if (!done) {
+      this.sql.exec('INSERT OR IGNORE INTO blob_done (id, device) VALUES (?, ?)', id, device);
+      done = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM blob_done WHERE id = ?', id).one().n >= devs;
+    }
+    if (done) {
+      this.sql.exec('DELETE FROM blobs WHERE id = ?', id);
+      this.sql.exec('DELETE FROM blob_done WHERE id = ?', id);
+      this.blobBytes = undefined;
+    }
   }
 
   /** Deletes messages and files every current device has. */
@@ -338,6 +439,7 @@ export class InboxDO extends DurableObject<Env> {
       DELETE FROM blobs WHERE (SELECT COUNT(*) FROM blob_done b JOIN devices d ON d.id = b.device
         WHERE b.id = blobs.id) >= (SELECT COUNT(*) FROM devices)`);
     this.sql.exec('DELETE FROM blob_done WHERE NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.id = blob_done.id)');
+    this.invalidate();
   }
 
   private dropDevice(id: string): void {
@@ -345,6 +447,7 @@ export class InboxDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM push WHERE device = ?', id);
     this.sql.exec('DELETE FROM acks WHERE device = ?', id);
     this.sql.exec('DELETE FROM blob_done WHERE device = ?', id);
+    this.devCount = undefined;
   }
 
   /** Pushes to devices that have no open socket (throttled per device). */
@@ -365,14 +468,16 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   private deliverPending(ws: WebSocket, device = this.deviceOf(ws)): void {
-    const rows = this.sql
-      .exec<{ env: string }>(
-        `SELECT env FROM msgs m WHERE NOT EXISTS
-           (SELECT 1 FROM acks a WHERE a.sender = m.sender AND a.id = m.id AND a.device = ?)
-         ORDER BY received LIMIT ?`,
-        device, MAX_DELIVERY_BATCH,
-      )
-      .toArray();
+    const rows = (
+      this.deviceCount() <= 1
+        ? this.sql.exec<{ env: string }>('SELECT env FROM msgs ORDER BY rowid LIMIT ?', MAX_DELIVERY_BATCH)
+        : this.sql.exec<{ env: string }>(
+            `SELECT env FROM msgs m WHERE NOT EXISTS
+               (SELECT 1 FROM acks a WHERE a.sender = m.sender AND a.id = m.id AND a.device = ?)
+             ORDER BY m.rowid LIMIT ?`,
+            device, MAX_DELIVERY_BATCH,
+          )
+    ).toArray();
     const envs: Envelope[] = [];
     let bytes = 0;
     for (const r of rows) {
@@ -380,11 +485,22 @@ export class InboxDO extends DurableObject<Env> {
       envs.push(JSON.parse(r.env) as Envelope);
       bytes += r.env.length;
     }
+    const more = rows.length === MAX_DELIVERY_BATCH || envs.length < rows.length;
+    const att = ws.deserializeAttachment() as Attachment | null;
+    if (att && !!att.more !== more) ws.serializeAttachment({ ...att, more });
     if (envs.length === 0) return;
     ws.send(JSON.stringify({ t: 'msgs', envs } satisfies ServerFrame));
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    try {
+      await this.onFrame(ws, message);
+    } finally {
+      this.meter(`inbox:frame`);
+    }
+  }
+
+  private async onFrame(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (!this.hasSchema) {
       ws.close(4001, 'account removed');
       return;
@@ -400,23 +516,14 @@ export class InboxDO extends DurableObject<Env> {
     }
     const device = this.deviceOf(ws);
     if (frame.t === 'ack') {
-      let added = 0;
-      for (const k of frame.keys) {
-        added += this.sql.exec(
-          'INSERT OR IGNORE INTO acks (sender, id, device) SELECT sender, id, ? FROM msgs WHERE sender = ? AND id = ?',
-          device, k.from, k.id,
-        ).rowsWritten;
-      }
-      this.sweep();
-      // A batch was acked: send the next one if more is waiting for this device.
-      if (added > 0) this.deliverPending(ws, device);
+      let any = false;
+      for (const k of frame.keys) any = this.ackOne(device, k.from, k.id) || any;
+      // Only if the last delivery to this socket was cut at the batch limit.
+      if (any && (ws.deserializeAttachment() as Attachment | null)?.more) this.deliverPending(ws, device);
       return;
     }
     if (frame.t === 'blobdone') {
-      if (this.sql.exec('SELECT 1 FROM blobs WHERE id = ? LIMIT 1', frame.id).toArray().length) {
-        this.sql.exec('INSERT OR IGNORE INTO blob_done (id, device) VALUES (?, ?)', frame.id, device);
-        this.sweep();
-      }
+      if (this.sql.exec('SELECT 1 FROM blobs WHERE id = ? LIMIT 1', frame.id).toArray().length) this.blobDoneOne(device, frame.id);
       return;
     }
     if (frame.t === 'push') {
@@ -456,7 +563,13 @@ export class InboxDO extends DurableObject<Env> {
     if (state === null) {
       this.sql.exec('DELETE FROM contacts WHERE pub = ?', pub);
     } else {
-      this.sql.exec('INSERT OR REPLACE INTO contacts (pub, state) VALUES (?, ?)', pub, state);
+      // Every connect re-sends the list: write only what actually changed.
+      const w = this.sql.exec(
+        `INSERT INTO contacts (pub, state) VALUES (?, ?)
+         ON CONFLICT(pub) DO UPDATE SET state = excluded.state WHERE contacts.state <> excluded.state`,
+        pub, state,
+      ).rowsWritten;
+      if (!w) return;
     }
     // Accepting gives a clean slate. Removing (null) keeps the stranger count,
     // so deleting a request doesn't hand the sender 10 fresh messages.
@@ -465,6 +578,7 @@ export class InboxDO extends DurableObject<Env> {
     if (state === 'blocked') {
       this.sql.exec('DELETE FROM msgs WHERE sender = ?', pub);
       this.sql.exec('DELETE FROM blobs WHERE sender = ?', pub);
+      this.invalidate();
     }
   }
 
@@ -518,25 +632,22 @@ export class InboxDO extends DurableObject<Env> {
     // From here on the answer is 202 whether the envelope is new, a
     // duplicate, blocked or over the stranger limit: the sender learns nothing.
     // Full inbox: refuse before marking the id as seen, so the sender can retry later.
-    const stored = this.sql
-      .exec<{ mine: number; total: number }>(
-        'SELECT SUM(sender = ?) AS mine, COUNT(*) AS total FROM msgs',
-        env.from,
-      )
-      .one();
-    if ((stored.mine ?? 0) >= MAX_STORED_PER_SENDER || stored.total >= MAX_STORED_TOTAL) return text(429);
-    const dup = this.sql.exec('SELECT 1 FROM seen WHERE sender = ? AND id = ?', env.from, env.id).toArray().length > 0;
-    // Only admitted messages are remembered, so dropped ones cost the inbox nothing.
+    this.msgCount ??= this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM msgs').one().n;
+    if (this.msgCount >= MAX_STORED_TOTAL) return text(429);
+    // A sender can't hold more than their share while the whole inbox holds less.
+    if (
+      this.msgCount >= MAX_STORED_PER_SENDER &&
+      this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM msgs WHERE sender = ?', env.from).one().n >= MAX_STORED_PER_SENDER
+    )
+      return text(429);
+    // Still waiting here = duplicate (e.g. a retry after a lost response). After
+    // delivery, duplicates are dropped by the app, which remembers ids it has seen.
+    const dup = this.sql.exec('SELECT 1 FROM msgs WHERE sender = ? AND id = ?', env.from, env.id).toArray().length > 0;
     if (!dup && this.admit(env.from)) {
-      this.sql.exec(
-        'INSERT INTO seen (sender, id, exp) VALUES (?, ?, ?)',
-        env.from, env.id, Math.max(now, env.ts) + RETENTION_MS,
-      );
       const raw = JSON.stringify(env);
       this.sql.exec('INSERT INTO msgs (sender, id, received, env) VALUES (?, ?, ?, ?)', env.from, env.id, now, raw);
-      if ((await this.ctx.storage.getAlarm()) === null) {
-        await this.ctx.storage.setAlarm(now + RETENTION_MS);
-      }
+      this.msgCount++;
+      await this.ensureAlarm(now + RETENTION_MS);
       const frame = JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame);
       for (const ws of this.ctx.getWebSockets()) {
         try {
@@ -562,21 +673,19 @@ export class InboxDO extends DurableObject<Env> {
     this.sweep();
     this.sql.exec('DELETE FROM msgs WHERE received < ?', now - RETENTION_MS);
     this.sql.exec('DELETE FROM blobs WHERE created < ?', now - RETENTION_MS);
-    this.sql.exec('DELETE FROM seen WHERE exp < ?', now);
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
-    this.sql.exec('DELETE FROM member_cache WHERE exp < ?', now);
-    this.sql.exec('DELETE FROM rate WHERE win < ?', Math.floor(now / 60_000));
+    this.invalidate();
     const next = this.sql
       .exec<{ t: number | null }>(
         `SELECT MIN(t) AS t FROM (
            SELECT MIN(received) + ? AS t FROM msgs
            UNION ALL SELECT MIN(created) + ? FROM blobs
-           UNION ALL SELECT MIN(exp) FROM seen
          )`,
         RETENTION_MS,
         RETENTION_MS,
       )
       .one().t;
+    this.alarmSet = next !== null;
     if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, now + 60_000));
   }
 }

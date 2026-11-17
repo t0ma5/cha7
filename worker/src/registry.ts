@@ -31,19 +31,31 @@ import {
   type MembersResponse,
   type SignedAction,
 } from '@cha7/shared';
+import { meteredSql } from './meter.ts';
 import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, text, verifyEd25519 } from './util.ts';
 
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
+/** Bump when migrate() changes. */
+const REGISTRY_SCHEMA = 2;
 /** Link drops held at once (each up to MAX_LINK_PARTS rows). */
 const MAX_LINK_ROWS = 64;
 
 export class RegistryDO extends DurableObject<Env> {
   private sql: SqlStorage;
+  private meter: (label: string) => void;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.sql = ctx.storage.sql;
+    const m = meteredSql(ctx.storage.sql, env);
+    this.sql = m.sql;
+    this.meter = m.flush;
+    queueMicrotask(() => this.meter('registry:wake'));
+    // One KV read per wake instead of re-checking every table (rows read are billed).
+    if ((ctx.storage.kv.get<number>('schema') ?? 0) < REGISTRY_SCHEMA) this.migrate();
+  }
+
+  private migrate(): void {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS members (
@@ -66,9 +78,23 @@ export class RegistryDO extends DurableObject<Env> {
         exp INTEGER NOT NULL, data BLOB NOT NULL, reads INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (id, part)
       );
     `);
+    this.sql.exec(`
+      CREATE INDEX IF NOT EXISTS nonces_exp ON nonces (exp);
+      CREATE INDEX IF NOT EXISTS invites_open ON invites (used_by, exp);
+      CREATE INDEX IF NOT EXISTS linkdrop_exp ON linkdrop (exp);
+    `);
+    this.ctx.storage.kv.put('schema', REGISTRY_SCHEMA);
   }
 
   async fetch(req: Request): Promise<Response> {
+    try {
+      return await this.route(req);
+    } finally {
+      this.meter(`registry:${new URL(req.url).pathname.split('/')[2] ?? '?'}`);
+    }
+  }
+
+  private async route(req: Request): Promise<Response> {
     const seg = new URL(req.url).pathname.split('/').filter(Boolean);
     const action = seg[0] === 'api' ? parseApiPath(seg.slice(1)) : null;
     if (!action) return text(404);
@@ -156,7 +182,11 @@ export class RegistryDO extends DurableObject<Env> {
 
   /** RPC from inboxes: is this key a current member? */
   async memberStatus(pub: string): Promise<boolean> {
-    return this.isMember(pub) !== null;
+    try {
+      return this.isMember(pub) !== null;
+    } finally {
+      this.meter('registry:memberStatus');
+    }
   }
 
   /**

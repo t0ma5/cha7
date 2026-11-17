@@ -199,7 +199,7 @@ async function main() {
 
   // Auth
   const url = wsUrl(b);
-  const bConn = await open(url);
+  let bConn = await open(url);
   check('B (member) connects through Pages Function -> DO', bConn.ws.readyState === WebSocket.OPEN);
   check('replayed auth URL rejected', (await status(open(url))) === '401');
   check('wrong Origin rejected', (await status(open(wsUrl(b, 'https://evil.example'), 'https://evil.example'))) === '403');
@@ -222,7 +222,26 @@ async function main() {
 
   // Duplicate is accepted (202) but not delivered again
   check('duplicate -> 202', (await post(b.pub, JSON.stringify(e1))) === 202);
-  check('duplicate not redelivered', !(await bConn.waitFor(2, 1000)));
+  // After delivery the app drops duplicates (it remembers ids); the server only
+  // guarantees no second copy while a message is still waiting.
+  {
+    const nb = await open(wsUrl(b), ORIGIN, false); // never acks
+    await new Promise((r) => setTimeout(r, 300));
+    const before = nb.received.length;
+    await close(bConn);
+    const ed = envelope(a, b.pub, 'dup while waiting');
+    await post(b.pub, JSON.stringify(ed));
+    await post(b.pub, JSON.stringify(ed));
+    await close(nb);
+    const nb2 = await open(wsUrl(b), ORIGIN, false);
+    await nb2.waitFor(1, 1500);
+    await new Promise((r) => setTimeout(r, 300));
+    check('duplicate not stored twice while waiting', nb2.received.filter((e) => e.id === ed.id).length === 1, `before=${before}`);
+    nb2.ws.send(JSON.stringify({ t: 'ack', keys: nb2.received.map((e) => ({ from: e.from, id: e.id })) }));
+    await new Promise((r) => setTimeout(r, 300));
+    await close(nb2);
+    bConn = await open(wsUrl(b));
+  }
 
   // Rejections
   const tampered = { ...envelope(a, b.pub, 'x'), ct: toB64url(utf8('changed')) };

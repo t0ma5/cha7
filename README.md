@@ -144,6 +144,22 @@ No forward secrecy yet (static keys).
   `python -I scripts/icons-fa.py <zip>` into `web/src/lib/fa.ts`
   (SVG paths, CSP-safe), rendered by `Icon.svelte`.
 
+## Staying in the Free plan
+
+Durable Objects on the Free plan: 5M SQL rows read and 100k rows written per
+day. `scripts/load.ts` plays a chat (2 members, one with an offline second
+device, receipts and self-sync) and sums the rows the dev meter logs
+(`[meter]` lines, `DEV_MODE=1` only). Current cost: about 3 rows read and 3
+rows written per envelope (a chat message with its receipt and sync copy is
+3-5 envelopes). What keeps it there: acks touch only the acked message; one
+device = no ack table; counts, owner, membership and rate limits live in
+memory; schema checked with one KV read per wake; deliveries in insert order
+(no extra index); contact lists only write on change; cleanup queries indexed.
+
+```bash
+WORKER_LOG=<path to wrangler dev log> node scripts/load.ts 25
+```
+
 ## Protocol (Phase 0)
 
 - Identity = Ed25519 key. Public key (base64url) is the inbox id.
