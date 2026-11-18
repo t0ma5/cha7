@@ -22,7 +22,8 @@
     "test:invite": "node scripts/invite-test.ts",
     "test:outbox": "node scripts/outbox-test.ts",
     "test:inbox": "node --experimental-transform-types --no-warnings scripts/inbox-test.ts",
-    "test:prefilter": "node scripts/prefilter-test.ts"
+    "test:prefilter": "node scripts/prefilter-test.ts",
+    "test:media": "node --experimental-transform-types --no-warnings scripts/media-test.ts"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",

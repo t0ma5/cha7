@@ -8,6 +8,7 @@
   import { linkify } from '../lib/text.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
+  import { trapFocus } from '../lib/focus.ts';
 
   let {
     chats,
@@ -75,7 +76,7 @@
   ]);
 </script>
 
-<div class="gallery" role="dialog" aria-modal="true" aria-label="Photos, audio and links">
+<div class="gallery" role="dialog" aria-modal="true" aria-label="Photos, audio and links" use:trapFocus>
   <header>
     <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}><Icon name="back" /></button>
     <div class="title">Shared in this chat</div>

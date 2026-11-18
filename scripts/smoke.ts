@@ -640,6 +640,12 @@ async function main() {
       check('linkdone deletes the bundle', (await fetch(`${BASE}/api/linkget?id=${doneId}&part=0`)).status === 404);
     }
     check('unknown link -> 404', (await fetch(`${BASE}/api/linkget?id=${toB64url(randomBytes(16))}&part=0`)).status === 404);
+    {
+      const r1 = await linkPut(a, toB64url(randomBytes(16)), 0, 1, part);
+      const r2 = await linkPut(a, toB64url(randomBytes(16)), 0, 1, part);
+      const r3 = await linkPut(a, toB64url(randomBytes(16)), 0, 1, part);
+      check('a member can hold 2 link drops, not 3', r1 === 204 && r2 === 204 && r3 === 429, `${r1}/${r2}/${r3}`);
+    }
   }
   // ---------- Audit quick wins ----------
   {

@@ -105,6 +105,26 @@ export function audioDuration(data: Blob): Promise<number> {
   });
 }
 
+/**
+ * Removes ID3 tags (artist, album, cover art, comments) from an mp3: the ID3v2
+ * block at the start and the 128-byte ID3v1 block at the end. Other formats
+ * are returned unchanged. Used when the browser can't re-encode.
+ */
+export async function stripId3(file: Blob): Promise<Blob> {
+  if (normalizeAudioMime(file.type) !== 'audio/mpeg') return file;
+  const b = new Uint8Array(await file.arrayBuffer());
+  let start = 0;
+  // ID3v2 (possibly repeated): "ID3", version(2), flags(1), size(4, syncsafe) [+ 10 footer]
+  while (b.length - start > 10 && b[start] === 0x49 && b[start + 1] === 0x44 && b[start + 2] === 0x33) {
+    const size = ((b[start + 6] & 0x7f) << 21) | ((b[start + 7] & 0x7f) << 14) | ((b[start + 8] & 0x7f) << 7) | (b[start + 9] & 0x7f);
+    const footer = b[start + 5] & 0x10 ? 10 : 0;
+    start += 10 + size + footer;
+  }
+  let end = b.length;
+  if (end - start > 128 && b[end - 128] === 0x54 && b[end - 127] === 0x41 && b[end - 126] === 0x47) end -= 128; // "TAG"
+  return start === 0 && end === b.length ? file : new Blob([b.subarray(Math.min(start, end), end)], { type: file.type });
+}
+
 export async function prepareAudio(file: Blob, fname?: string): Promise<PreparedAudio> {
   const mime = normalizeAudioMime(file.type);
   if (!mime) throw new Error('That audio format is not supported.');

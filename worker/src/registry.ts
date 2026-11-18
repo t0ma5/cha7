@@ -43,6 +43,8 @@ const MEMBER_INVITES_PER_DAY = 5;
 const REGISTRY_SCHEMA = 3;
 /** Link drops held at once (each up to MAX_LINK_PARTS rows). */
 const MAX_LINK_ROWS = 64;
+/** Device-link bundles one member can have waiting at once. */
+const MAX_LINK_DROPS_PER_MEMBER = 2;
 
 export class RegistryDO extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -149,10 +151,17 @@ export class RegistryDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM linkdrop WHERE exp < ?', now);
     const owner = this.sql.exec<{ owner: string }>('SELECT owner FROM linkdrop WHERE id = ? LIMIT 1', id).toArray()[0]?.owner;
     if (owner && owner !== by) return text(409);
-    if (!owner && this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM linkdrop').one().n >= MAX_LINK_ROWS * MAX_LINK_PARTS)
-      return text(429);
+    if (!owner) {
+      if (this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM linkdrop').one().n >= MAX_LINK_ROWS * MAX_LINK_PARTS)
+        return text(429);
+      // One member can't fill every slot and block device linking for everyone.
+      const mine = this.sql.exec<{ n: number }>('SELECT COUNT(DISTINCT id) AS n FROM linkdrop WHERE owner = ?', by).one().n;
+      if (mine >= MAX_LINK_DROPS_PER_MEMBER) return text(429);
+    }
+    // Re-uploading a part keeps its read counter (a replace would reset it).
     this.sql.exec(
-      'INSERT OR REPLACE INTO linkdrop (id, part, total, owner, exp, data) VALUES (?, ?, ?, ?, ?, ?)',
+      `INSERT INTO linkdrop (id, part, total, owner, exp, data) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id, part) DO UPDATE SET total = excluded.total, exp = excluded.exp, data = excluded.data`,
       id, part, total, by, now + LINK_TTL_MS, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
     );
     return noContent();

@@ -4,6 +4,7 @@
   // pan. Tap the dark area, the X, or press Esc to close.
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
+  import { trapFocus } from '../lib/focus.ts';
 
   let { url, mime, onClose }: { url: string; mime: string; onClose: () => void } = $props();
 
@@ -45,7 +46,7 @@
   const up = () => (drag = null);
 </script>
 
-<div class="ov" role="dialog" aria-modal="true" aria-label="Photo">
+<div class="ov" role="dialog" aria-modal="true" aria-label="Photo" use:trapFocus>
   <div class="bar">
     <a class="icon-btn" href={url} download={fileName} aria-label="Save photo"><Icon name="download" /></a>
     <button type="button" class="icon-btn" aria-label={zoom ? 'Fit to screen' : 'Full size'} onclick={() => toggle()}>

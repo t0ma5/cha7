@@ -8,6 +8,14 @@
   let p1 = $state('');
   let p2 = $state('');
   let busy = $state(false);
+  /** File name of the backup just offered for download, waiting for "it's saved". */
+  let saved = $state<string | null>(null);
+
+  async function confirmSaved() {
+    const { pub: _p, sign: _s, xSecret: _x, ...stored } = me;
+    saved = null;
+    onDone(await saveIdentity({ ...stored, backedUpAt: Date.now() }));
+  }
   let withHistory = $state(false);
   let error = $state('');
 
@@ -32,9 +40,10 @@
       document.body.append(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-      const { pub: _p, sign: _s, xSecret: _x, ...stored } = me;
-      onDone(await saveIdentity({ ...stored, backedUpAt: Date.now() }));
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      // The browser doesn't say whether the file was really saved (a cancelled
+      // download looks the same): ask before counting it as backed up.
+      saved = a.download;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Backup failed.';
     } finally {
@@ -63,8 +72,14 @@
     Store the file somewhere other than this device (cloud drive, USB stick, email to yourself) and the
     passphrase in a password manager. Forgetting the passphrase makes the file useless.
   </p>
-  <button type="submit" disabled={busy || !!problem || !p1 || p1 !== p2}>
-    {busy ? 'Encrypting… (a few seconds)' : 'Download backup file'}
+  {#if saved}
+    <p class="note" role="status">
+      <span>Check that <strong>{saved}</strong> is in your downloads, then confirm. Until then the yellow reminder stays.</span>
+    </p>
+    <button type="button" onclick={confirmSaved}>It's saved</button>
+  {/if}
+  <button type="submit" class:ghost={!!saved} disabled={busy || !!problem || !p1 || p1 !== p2}>
+    {busy ? 'Encrypting… (a few seconds)' : saved ? 'Download again' : 'Download backup file'}
   </button>
   {#if onCancel}<button type="button" class="link later" onclick={onCancel}>Later</button>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}

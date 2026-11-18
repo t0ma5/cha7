@@ -268,6 +268,11 @@ export class Chats {
 
   private async save(c: Contact): Promise<void> {
     await putContact(c);
+    this.remember(c);
+  }
+
+  /** Mirrors a stored contact into the UI list. */
+  private remember(c: Contact): void {
     if (c.status !== 'request') void kvSet('contactsEverSet', true);
     const i = this.contacts.findIndex((x) => x.pub === c.pub);
     if (i >= 0) this.contacts[i] = c;
@@ -347,13 +352,14 @@ export class Chats {
       ...(p.reply ? { reply: p.reply } : {}),
     };
     // Message and its seen marker in one transaction: both or neither.
-    await putMessageSeen(msg);
-    this.mirror(msg);
     c.lastTs = Math.max(c.lastTs, now);
     c.lastText = preview(msg).slice(0, 120);
     c.lastOut = false;
     if (!viewing) c.unread++;
-    await this.save({ ...c });
+    // Message, seen marker and chat entry: one transaction, all or nothing.
+    await putMessageSeen(msg, { ...c });
+    this.mirror(msg);
+    this.remember({ ...c });
     if (accepted) this.queueReceipt(m.from, viewing ? 'read' : 'delivered', m.id);
     // Photos and audio from contacts download by themselves; requests wait for a tap.
     if (msg.media && accepted) void this.fetchMedia(msg);

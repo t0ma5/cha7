@@ -66,7 +66,16 @@ interface Attachment {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
+/** Small tables that are rewritten without a rowid (v8). Same columns as in ensureSchema. */
+const SMALL_TABLES: [string, string][] = [
+  ['meta', 'k TEXT PRIMARY KEY, v TEXT NOT NULL'],
+  ['contacts', 'pub TEXT PRIMARY KEY, state TEXT NOT NULL'],
+  ['strangers', 'sender TEXT PRIMARY KEY, n INTEGER NOT NULL'],
+  ['devices', 'id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL'],
+  ['push', 'device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL'],
+  ['blob_done', 'id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (id, device)'],
+];
 /**
  * Below this many stored messages the count is taken with a capped COUNT (at
  * most HEAVY rows read, once per wake) and kept in memory. At or above it the
@@ -140,6 +149,17 @@ export class InboxDO extends DurableObject<Env> {
 
   private ensureSchema(): void {
     this.hasSchema = true;
+    // v8: the small tables without a hidden rowid (one write per change, not two). Data copied.
+    for (const [name, cols] of SMALL_TABLES) {
+      const def = this.sql
+        .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", name)
+        .toArray()[0]?.sql;
+      if (!def || /WITHOUT ROWID/i.test(def)) continue;
+      this.sql.exec(`CREATE TABLE ${name}_v8 (${cols}) WITHOUT ROWID`);
+      this.sql.exec(`INSERT OR IGNORE INTO ${name}_v8 SELECT * FROM ${name}`);
+      this.sql.exec(`DROP TABLE ${name}`);
+      this.sql.exec(`ALTER TABLE ${name}_v8 RENAME TO ${name}`);
+    }
     // v7: auth nonces without rowid/index (rows only live a few minutes: just recreate).
     const nonceSql = this.sql
       .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'auth_nonces'")
@@ -155,15 +175,15 @@ export class InboxDO extends DurableObject<Env> {
       this.sql.exec('DROP TABLE IF EXISTS acks');
     }
     this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
       -- seq = arrival time in microseconds (+1 on ties): insert order, and expiry by range.
       CREATE TABLE IF NOT EXISTS msgs (
         seq INTEGER PRIMARY KEY, sender TEXT NOT NULL, id TEXT NOT NULL, env TEXT NOT NULL
       ) WITHOUT ROWID;
       -- The owner's accept/block list, mirrored from the client.
-      CREATE TABLE IF NOT EXISTS contacts (pub TEXT PRIMARY KEY, state TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS contacts (pub TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
       -- Messages accepted from each stranger so far (reset on accept/remove).
-      CREATE TABLE IF NOT EXISTS strangers (sender TEXT PRIMARY KEY, n INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS strangers (sender TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
       -- Encrypted media chunks, deleted after the owner has the whole file.
       CREATE TABLE IF NOT EXISTS blobs (
         id TEXT NOT NULL, idx INTEGER NOT NULL, sender TEXT NOT NULL, total INTEGER NOT NULL,
@@ -172,11 +192,11 @@ export class InboxDO extends DurableObject<Env> {
       );
       CREATE INDEX IF NOT EXISTS blobs_created ON blobs (created);
       -- Devices of the owner (same key). Messages stay until every device acked.
-      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS acks (seq INTEGER NOT NULL, device TEXT NOT NULL, PRIMARY KEY (seq, device)) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS blob_done (id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (id, device));
+      CREATE TABLE IF NOT EXISTS blob_done (id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (id, device)) WITHOUT ROWID;
       -- One Web Push endpoint per device.
-      CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
       -- No rowid and no index: one write per connect; the few live rows are scanned to expire.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
@@ -224,15 +244,22 @@ export class InboxDO extends DurableObject<Env> {
 
   /** Counts one event under `key`; false if over `limit` per minute. */
   private rateOk(key: string, limit = RATE_PER_MINUTE): boolean {
-    // In memory: an eviction resets the window, which is fine for a rate limit.
+    // Counted in memory per one-minute window. An inbox that slept (about 10 s
+    // idle) would forget the count, so the count is also saved at a few
+    // checkpoints (half, three quarters, full): at most 3 writes per busy
+    // sender and minute, and a slow burst can't get much past the limit.
     const win = Math.floor(Date.now() / 60_000);
-    const r = this.rates.get(key);
-    if (r && r.win === win) {
-      if (r.n >= limit) return false;
-      r.n++;
-    } else {
+    let r = this.rates.get(key);
+    if (!r || r.win !== win) {
+      const saved = this.ctx.storage.kv.get<{ win: number; n: number }>(`rate:${key}`);
+      r = saved && saved.win === win ? { win, n: saved.n } : { win, n: 0 };
       if (this.rates.size > 1000) this.rates.clear();
-      this.rates.set(key, { win, n: 1 });
+      this.rates.set(key, r);
+    }
+    if (r.n >= limit) return false;
+    r.n++;
+    if (r.n === Math.ceil(limit / 2) || r.n === Math.ceil((limit * 3) / 4) || r.n === limit) {
+      this.ctx.storage.kv.put(`rate:${key}`, { win, n: r.n });
     }
     return true;
   }

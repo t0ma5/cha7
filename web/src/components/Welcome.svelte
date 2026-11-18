@@ -6,6 +6,10 @@
   import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
   import { fetchLink } from '../lib/link.ts';
   import { validContact, validMessage } from '../lib/backup.ts';
+  import type { Message } from '../lib/db.ts';
+
+  /** A message that was still on its way when the backup was made never left: show it as failed (retry). */
+  const unsentFailed = (m: Message): Message => (m.out && m.status === 'sending' ? { ...m, status: 'failed' } : m);
   import Icon from './Icon.svelte';
 
   let {
@@ -28,10 +32,11 @@
       const r = await fetchLink(deviceLink.id, deviceLink.key, linkCode);
       for (const c of r.contacts.filter(validContact)) await putContact(c);
       for (const m of r.messages.filter(validMessage)) {
-        await putMessage(m);
+        await putMessage(unsentFailed(m));
         await markSeen(m.peer, m.id);
       }
       if (r.contacts.some((c) => c.status !== 'request')) await kvSet('contactsEverSet', true);
+      await kvSet('askForgetDevices', true);
       onReady(await saveIdentity(r.identity));
     } catch (err) {
       error = err instanceof Error ? err.message : 'Linking failed.';
@@ -90,10 +95,11 @@
       const r = await restoreBackup(await file.text(), passphrase);
       for (const c of r.contacts) await putContact(c);
       for (const m of r.messages) {
-        await putMessage(m);
+        await putMessage(unsentFailed(m));
         if (!m.out) await markSeen(m.peer, m.id);
       }
       if (r.contacts.some((c) => c.status !== 'request')) await kvSet('contactsEverSet', true);
+      await kvSet('askForgetDevices', true);
       onReady(await saveIdentity(r.identity));
     } catch (err) {
       error = err instanceof Error ? err.message : 'Restore failed.';

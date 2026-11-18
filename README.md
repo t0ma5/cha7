@@ -140,6 +140,11 @@ signed envelopes along and deletes them once they're delivered.
   acked it. Everything I do (send, read, edit, delete, contact change) is
   copied to my own inbox as an encrypted `sync` envelope, sent as a `self`
   frame over the open socket and delivered to my other devices only.
+- **Linking a device:** the old device encrypts the account, contacts and
+  chat text with a fresh key and leaves it in a 10-minute "link drop" at the
+  registry; the QR code holds the drop id and key, and the new device also
+  needs a typed 8-character code. A drop can be read 5 times; a member can
+  have at most 2 waiting at once.
 - **Contacts on the server:** the inbox knows each sender's state (accepted,
   blocked, stranger) to drop blocked senders and cap strangers. The full list
   each app sends on connect only fills in unknown entries; changes travel as
@@ -154,6 +159,9 @@ signed envelopes along and deletes them once they're delivered.
   devices not seen for 30 days are forgotten.
 - **Server responses** carry `X-Content-Type-Options: nosniff` and a
   sandboxing CSP, so nothing the server returns can run as a page.
+- **Rate limits** are counted in memory and saved at a few checkpoints
+  (half, three quarters, full), so an inbox that sleeps between messages
+  doesn't forget a busy sender.
 - **Limits per inbox:** 60 messages a minute per sender, 1,000 stored per
   sender, 10,000 stored in total (429: the outbox retries later and keeps
   sending to others); 30 WebSocket connects a minute.
@@ -164,14 +172,15 @@ signed envelopes along and deletes them once they're delivered.
   as GPS dropped). **Voice notes** are recorded mono at 24 kbps (Opus/WebM;
   AAC/MP4 on Safari) with the browser's echo cancelling, noise suppression
   and auto gain, about 180 KB a minute.
-- **Audio files** over 1 MB, and wav/aiff/flac of any size, are re-encoded to
-  Opus/WebM in the sender's browser (64 kbps stereo, 40 kbps mono): a 3-minute
-  song goes from ~5 MB (mp3) or ~30 MB (wav) to ~1.4 MB, and tags and cover
-  art are dropped. This uses the open-source
+- **Audio files** of any size are re-encoded to Opus/WebM in the sender's
+  browser (64 kbps stereo, 40 kbps mono): a 3-minute song goes from ~5 MB
+  (mp3) or ~30 MB (wav) to ~1.4 MB, and tags and cover art (artist, album,
+  comments) are dropped. The original file name is never sent ("Audio"). This uses the open-source
   [Mediabunny](https://mediabunny.dev) library (MPL-2.0, bundled, no network)
   on top of the browser's own WebCodecs, loaded only the first time it's
-  needed. Smaller files, or browsers without an Opus encoder, send the
-  original file unchanged (tags included).
+  needed. If the browser has no Opus encoder, or the result would be clearly
+  bigger, the original is sent: mp3s with their ID3 tags stripped, other
+  formats unchanged.
 - **Encryption and transfer:** each file gets a fresh random key and nonce
   prefix, is encrypted in chunks of 1.5 MB (at most 7; AD = blob id | index |
   count) and uploaded to the recipient's inbox
@@ -183,8 +192,9 @@ signed envelopes along and deletes them once they're delivered.
   200 MB in total, 120 chunks a minute per sender. Image and audio types are
   allow-listed (no HTML or SVG).
 - **In the chat:** photos blurred until opened (the full-screen viewer can
-  save them); audio has no save button and the player's download item is
-  off. Neither stops a screenshot or a screen recording.
+  save them). Audio plays in the app's own small player (play/pause, seek
+  bar, time, 1× / 1.5× / 2×), with no download or menu. Neither stops a
+  screenshot or a screen recording.
 
 ## The app
 
@@ -194,8 +204,12 @@ signed envelopes along and deletes them once they're delivered.
   one screen at a time with a bottom tab bar (Chats / Add / Me) on phones.
 - **Chat header:** tap the contact's name for name on this device, mute /
   pin, export, clear history · delete chat · block, and the safety number.
-  The image button opens photos, audio & links; the calendar button jumps to
-  a date.
+  The image button opens photos, audio & links; the calendar button opens
+  the app's own month calendar (arrows, PageUp/PageDown, Enter, Esc; future
+  days disabled) to jump to a date.
+- **Keyboard:** text fields show a green focus ring; the gallery, photo viewer
+  and calendar keep focus inside while open and give it back on close; the
+  message menu moves with the arrow keys, Home and End.
 - **Shared in this chat** (the image button): segmented tabs Photos / Audio /
   Links with counts, items grouped by month. Photos are square blurred tiles,
   audio and links are cards (a link shows its site in bold and the address in
@@ -234,7 +248,14 @@ signed envelopes along and deletes them once they're delivered.
   acked: it waits on the server and the app asks to be reloaded. From anyone
   else, and garbage (bad signature, undecryptable), it is acked and dropped.
 - Received messages are ordered by arrival time; contact names are frozen
-  once accepted; a stranger's text never appears in a notification.
+  once accepted; a stranger's text never appears in a notification. A
+  received message, its seen marker and its chat entry are saved in one
+  transaction.
+- Backups: the app counts a backup only after you confirm the file was saved
+  (a cancelled download looks the same to the browser). After a restore or a
+  device link, a note offers to forget the old device (messages are kept for
+  every known device). Messages that were still on their way when the backup
+  was made come back as failed, with a retry button.
 
 ## Staying within the Cloudflare Free plan
 
@@ -260,8 +281,8 @@ What keeps usage low:
   origin and declared body size (`shared/src/prefilter.ts`), and refuse with
   the same status the Durable Object would. Only well-formed requests are
   forwarded; the Durable Objects still do every real check.
-- `WITHOUT ROWID` tables for messages, acks and auth nonces (one write per
-  connect), the push endpoint written only when it changes, a schema check with one KV
+- `WITHOUT ROWID` for every inbox table except file chunks (one write per
+  change instead of two), the push endpoint written only when it changes, a schema check with one KV
   read per wake, contact lists written only on change, inboxes created only
   on activation (random keys leave nothing behind).
 
@@ -303,7 +324,10 @@ rows per request; measure before and after any server change.
 - **No forward secrecy, no deniability** (see Encryption and protocol).
 - **Metadata:** the server sees who talks to whom and when, ciphertext sizes,
   and each member's accept/block list. Response timing can reveal whether a
-  recipient is online. Cloudflare's request logs contain member keys.
+  recipient is online. Persisted Worker logs are off (`observability` in
+  `worker/wrangler.jsonc`), so member keys and send times aren't kept in
+  Cloudflare's logs; anyone with access to the Cloudflare account can still
+  watch live traffic metadata (`wrangler tail`), never message content.
 - **Public endpoints:** anyone can send requests to `/inbox/*` and `/api/*`.
   Junk is refused in the Pages Function before it reaches a Durable Object
   (see below), so a flood can't use up the Durable Object quota, but every
@@ -316,13 +340,10 @@ rows per request; measure before and after any server change.
   then fails, and the admin sees who invited the stranger.
 - **Losing the admin key** is permanent (no transfer, no second admin).
 - Open items from the 2026-11-18 review: each cold wake of an inbox checks
-  membership with the registry (+1 request); rate limits reset when an inbox
-  sleeps; a restored account keeps its old device for 30 days; unsent
-  messages and open invites aren't in backups; small server tables still use
-  rowid tables; audio under 1 MB keeps its tags and file names are sent; a
-  duplicate retry after an inbox slept is stored twice (the app drops it);
-  keyboard focus is not visible on text fields, and the gallery and photo
-  viewer don't hold keyboard focus.
+  membership with the registry (+1 request); open invites aren't in backups
+  (a pending invitee's "hello" is then dropped); a duplicate retry after an
+  inbox slept is stored twice (the app drops it); a device registering during
+  a 1.5 s live hold can miss that message.
 
 ## Repository
 
@@ -354,7 +375,7 @@ BASE=http://127.0.0.1:8790 npm run smoke
   keeps the old values); the first requests after a restart can fail while
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
-  `test:backup`, `test:invite`, `test:inbox`, `test:prefilter`, `test:outbox`, `test:text`,
+  `test:backup`, `test:invite`, `test:inbox`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
   `test:group`, `test:swipe`, `test:export`.
 
 ## Deploy

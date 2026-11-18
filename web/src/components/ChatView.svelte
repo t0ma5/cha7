@@ -8,7 +8,7 @@
   import { linkify } from '../lib/text.ts';
   import { runEnd, runStart } from '../lib/group.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
-  import { fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage } from '../lib/media.ts';
+  import { fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage, stripId3 } from '../lib/media.ts';
   import { shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
   import { swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
@@ -16,6 +16,8 @@
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
   import MediaGallery from './MediaGallery.svelte';
+  import DatePicker from './DatePicker.svelte';
+  import { menuKeys } from '../lib/focus.ts';
   import type { Quote } from '@cha7/shared';
 
   let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
@@ -26,7 +28,6 @@
   /** Chat options (tap the name): gallery, rename, mute/pin, export, clear, delete, block. */
   let menu = $state(false);
   let gallery = $state(false);
-  let dateInput: HTMLInputElement | undefined = $state();
   let alias = $state('');
   let safety = $state('');
   let confirmDelete = $state(false);
@@ -332,6 +333,7 @@
     if (searching) closeSearch();
     else if (selecting) endSelect();
     else if (viewer) viewer = null;
+    else if (picker !== null) picker = null;
     else if (gallery) gallery = false;
     else if (menu) menu = false;
     else if (menuFor) menuFor = null;
@@ -740,43 +742,12 @@
   // The calendar button (or a day separator) opens the browser's date picker.
   // Older days page history in until that day is loaded.
 
-  const isoDay = (ts: number) => {
-    const d = new Date(ts);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
 
-  /** The date picker is open: the calendar button shows pressed (like search). */
-  let picking = $state(false);
+  /** The date picker is open (starting at this day): the calendar button shows pressed. */
+  let picker = $state<number | null>(null);
 
   function pickDate(ts?: number) {
-    const el = dateInput;
-    if (!el) return;
-    picking = true;
-    // Closed without picking: the next tap or key anywhere ends "pressed".
-    const done = () => {
-      picking = false;
-      removeEventListener('pointerdown', done, true);
-      removeEventListener('keydown', done, true);
-    };
-    setTimeout(() => {
-      addEventListener('pointerdown', done, true);
-      addEventListener('keydown', done, true);
-    }, 0);
-    el.value = isoDay(ts ?? Date.now());
-    try {
-      el.showPicker();
-    } catch {
-      el.focus();
-      el.click();
-    }
-  }
-
-  async function onDatePicked() {
-    picking = false;
-    const v = dateInput?.value;
-    if (!v) return;
-    const [y, mo, d] = v.split('-').map(Number);
-    await jumpToDay(new Date(y, mo - 1, d).getTime());
+    picker = picker === null ? (ts ?? Date.now()) : null;
   }
 
   async function jumpToDay(start: number) {
@@ -913,8 +884,9 @@
         const p = await prepareImage(f);
         a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
       } else if (f.type.startsWith('audio/')) {
-        const fname = f.name.slice(0, 120);
-        // Big or uncompressed files: re-encode to Opus first (see lib/transcode.ts).
+        // The original file name can say a lot about the sender: never sent.
+        const fname = 'Audio';
+        // Re-encode to Opus first: smaller, and tags are gone (see lib/transcode.ts).
         const small = wantsShrink(f) && f.size <= MAX_AUDIO_INPUT ? await shrinkWithProgress(f) : null;
         if (small) {
           if (small.data.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB even after compressing.');
@@ -922,7 +894,7 @@
         } else {
           if (!normalizeAudioMime(f.type)) throw new Error('That audio format is not supported.');
           if (f.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
-          const p = await prepareAudio(f, fname);
+          const p = await prepareAudio(await stripId3(f), fname);
           a = { kind: 'audio', data: p.data, mime: p.mime, dur: p.dur, fname: p.fname };
         }
       } else {
@@ -1050,6 +1022,9 @@
 {#if c}
   <section class="chat" class:selecting ondragover={onDragOver} ondragleave={() => (dragging = false)} ondrop={onDrop} aria-label="Chat">
     {#if dragging}<div class="drop">Drop a photo or audio file to send</div>{/if}
+    {#if picker !== null}
+      <DatePicker start={picker} onClose={() => (picker = null)} onPick={(d) => ((picker = null), void jumpToDay(d))} />
+    {/if}
     {#if gallery}
       <MediaGallery
         {chats}
@@ -1084,10 +1059,7 @@
           {#if c.alias && c.name && c.alias !== c.name}<span class="sub">calls themselves “{c.name}”</span>{/if}
         </button>
         <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
-        <span class="datepick">
-          <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" aria-pressed={picking} onclick={() => pickDate()}><Icon name="calendar" /></button>
-          <input bind:this={dateInput} type="date" tabindex="-1" aria-hidden="true" max={isoDay(Date.now())} onchange={onDatePicked} />
-        </span>
+        <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" aria-pressed={picker !== null} onclick={() => pickDate()}><Icon name="calendar" /></button>
         <button type="button" class="icon-btn" aria-label="Photos, audio and links" title="Photos, audio and links" onclick={() => ((gallery = true), (menu = false))}><Icon name="image" /></button>
       </header>
     {/if}
@@ -1104,7 +1076,7 @@
           placeholder="Search this chat"
           aria-label="Search this chat"
           autocomplete="off" />
-        <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo} / ${matches.length}` : scanning ? '…' : 'None') : query.trim() ? `${MIN_QUERY}+ letters` : ''}</span>
+        <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo} / ${matches.length}` : scanning ? '…' : 'None') : ''}</span>
         <button type="button" class="icon-btn" aria-label="Previous match" onclick={() => searchStep(-1)} disabled={!matches.length}><Icon name="up" /></button>
         <button type="button" class="icon-btn" aria-label="Next match" onclick={() => searchStep(1)} disabled={!matches.length}><Icon name="down" /></button>
         <button type="button" class="icon-btn" aria-label="Close search" onclick={closeSearch}><Icon name="close" /></button>
@@ -1294,7 +1266,7 @@
               {/if}
             </div>
             {#if menuFor === m.id}
-              <div class="menu" role="menu">
+              <div class="menu" role="menu" use:menuKeys>
                 <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
                 {#if !m.deleted && c.status !== 'blocked'}
                   <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
@@ -1849,25 +1821,6 @@
   .day {
     justify-content: center;
     margin: 6px 0;
-  }
-  .datepick {
-    position: relative;
-    display: inline-flex;
-  }
-  /* Present for the native picker to anchor to, but never seen or tabbed to. */
-  .datepick input {
-    /* The browser's own date picker: dark, in the app green (not its default blue). */
-    color-scheme: dark;
-    accent-color: var(--green);
-    position: absolute;
-    left: 0;
-    bottom: 0;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    border: 0;
-    opacity: 0;
-    pointer-events: none;
   }
   .day button:hover {
     color: var(--text);

@@ -13,6 +13,21 @@
   let url = $state<string | null>(null);
   let audioEl: HTMLAudioElement | undefined = $state();
   let rate = $state(1);
+  let playing = $state(false);
+  let pos = $state(0);
+  let length = $state(0);
+
+  function toggle() {
+    if (!audioEl) return;
+    if (audioEl.paused) void audioEl.play().catch(() => {});
+    else audioEl.pause();
+  }
+
+  function seek(t: number) {
+    if (!audioEl) return;
+    audioEl.currentTime = t;
+    pos = t;
+  }
 
   $effect(() => {
     if (media.have) chats.mediaUrl(media.id).then((u) => (url = u));
@@ -69,8 +84,32 @@
 {:else}
   <div class="audio">
     {#if url}
+      <!-- Our own small player: play/pause, seek bar, time, speed. The browser's
+           player brought a menu (speed again, download) and a volume button
+           that phones ignore. No controls = no download item either. -->
+      <audio
+        bind:this={audioEl}
+        preload="metadata"
+        src={url}
+        onloadedmetadata={() => (length = Number.isFinite(audioEl?.duration) ? audioEl!.duration : (media.dur ?? 0))}
+        ontimeupdate={() => (pos = audioEl?.currentTime ?? 0)}
+        onplay={() => (playing = true)}
+        onpause={() => (playing = false)}
+        onended={() => ((playing = false), (pos = 0))}></audio>
       <div class="ctl">
-        <audio bind:this={audioEl} controls controlslist="nodownload" preload="metadata" src={url}></audio>
+        <button type="button" class="play" aria-label={playing ? 'Pause' : 'Play'} onclick={toggle}>
+          <Icon name={playing ? 'pause' : 'play'} />
+        </button>
+        <input
+          class="seek"
+          type="range"
+          min="0"
+          max={length || media.dur || 0}
+          step="0.1"
+          value={pos}
+          aria-label="Position"
+          oninput={(e) => seek(Number(e.currentTarget.value))} />
+        <span class="t">{fmtDur(Math.round(playing || pos ? pos : length || media.dur || 0))}</span>
         <button
           type="button"
           class="rate"
@@ -134,20 +173,43 @@
     flex-direction: column;
     gap: 4px;
   }
-  audio {
-    flex: 1;
-    min-width: 0;
-    width: min(260px, 60vw);
-    height: 36px;
-  }
   .ctl {
     display: flex;
     align-items: center;
     gap: 8px;
+    width: min(280px, 64vw);
+  }
+  .play {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--green);
+    color: var(--accent-ink);
+    font-size: 0.85rem;
+  }
+  .seek {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    accent-color: var(--green);
+    height: 20px;
+  }
+  .t {
+    font-size: 0.72rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    min-width: 2.6em;
+    text-align: right;
   }
   .rate {
     padding: 1px 8px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--border);
     border-radius: 999px;
     background: transparent;
     color: var(--text);

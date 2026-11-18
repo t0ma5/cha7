@@ -25,7 +25,7 @@
     showNotification,
     type NotifySettings,
   } from '../lib/notify.ts';
-  import { kvGet, kvSet, wipeLocal } from '../lib/db.ts';
+  import { kvDel, kvGet, kvSet, wipeLocal } from '../lib/db.ts';
 
   let {
     me: initial,
@@ -77,6 +77,9 @@
   let notify = $state<NotifySettings>({ enabled: false, preview: false });
   let notifyMsg = $state('');
   let installDismissed = $state(true);
+  /** Just restored or linked: old devices still count until forgotten. */
+  let askForget = $state(false);
+  const oldDevices = $derived(askForget && chats.devices.some((d) => d.id !== chats.deviceId));
 
   let members = $state<{ pub: string; joined: number; admin: boolean; invitedBy?: string }[] | null>(null);
   let membersError = $state('');
@@ -191,6 +194,7 @@
     chats.start();
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
     kvGet<boolean>('installDismissed').then((d) => (installDismissed = d === true));
+    kvGet<boolean>('askForgetDevices').then((v) => (askForget = v === true));
     pushWanted().then((w) => (pushOn = w && notifyPermission() === 'granted'));
     const offClick = onNotificationClick((pub) => void openChat(pub));
     persistStorage().then((p) => (persisted = p));
@@ -273,6 +277,21 @@
         <span>No backup yet. Lose this browser, lose the account.</span>
         <button type="button" onclick={() => (show('me'), (mePanel = 'backup'))}>Back up</button>
       </p>
+    {/if}
+
+    {#if oldDevices}
+      <div class="note" role="status">
+        <span>Restored here. If your old phone or browser is gone, forget it in Devices: until then messages are kept for it.</span>
+        <button type="button" onclick={() => (show('me'), (mePanel = 'devices'))}>Devices</button>
+        <button
+          type="button"
+          class="x"
+          aria-label="Dismiss"
+          onclick={() => {
+            askForget = false;
+            void kvDel('askForgetDevices');
+          }}><Icon name="close" /></button>
+      </div>
     {/if}
 
     {#if update.ready}

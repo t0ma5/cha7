@@ -280,13 +280,16 @@ export async function seenBefore(peer: string, id: string): Promise<boolean> {
  * either both happen or neither. (Seen first and the message later could
  * lose the message: a redelivery would be treated as a duplicate.)
  */
-export function putMessageSeen(m: Message): Promise<void> {
+export function putMessageSeen(m: Message, contact?: Contact): Promise<void> {
   return db().then(
     (d) =>
       new Promise<void>((resolve, reject) => {
-        const tx = d.transaction(['messages', 'seen'], 'readwrite');
+        // With the contact in the same transaction: a first message from someone
+        // new can't end up stored (and marked seen) without its chat entry.
+        const tx = d.transaction(contact ? ['messages', 'seen', 'contacts'] : ['messages', 'seen'], 'readwrite');
         tx.objectStore('messages').put($plain(m));
         tx.objectStore('seen').put({ peer: m.peer, id: m.id, at: Date.now() });
+        if (contact) tx.objectStore('contacts').put($plain(contact));
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
         tx.onabort = () => reject(tx.error);

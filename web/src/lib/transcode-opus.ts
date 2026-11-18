@@ -55,6 +55,7 @@ export async function encodeOpus(
   if (onProgress) conv.onProgress = (p) => onProgress(p);
   await conv.execute();
   const buf = target.buffer;
-  if (!buf || buf.byteLength >= file.size * 0.9) return null;
+  // Smaller, or about the same (tags gone is worth it); clearly bigger: keep the original.
+  if (!buf || buf.byteLength > file.size * 1.1) return null;
   return { data: new Blob([buf], { type: 'audio/webm' }), mime: 'audio/webm', dur: Math.round(dur) };
 }

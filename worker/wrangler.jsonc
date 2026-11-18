@@ -9,7 +9,10 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
   "preview_urls": false,
-  "observability": { "enabled": true },
+  // Off: persisted request logs would keep every member key, device id and
+  // send time for days. Message content is never in them (end-to-end
+  // encrypted). Live debugging still works with `wrangler tail`.
+  "observability": { "enabled": false },
   "vars": {
     // Comma-separated. Local dev overrides this in worker/.dev.vars.
     "ALLOWED_ORIGINS": "https://cha7.pages.dev",
