@@ -448,7 +448,10 @@
           <span>Install the app so your data stays safe.</span>
           <button type="button" onclick={() => promptInstall()}>Install</button>
         {:else}
-          <span>Tap Share, then “Add to Home Screen” to keep your data safe.</span>
+          <span>
+            Tap Share, then “Add to Home Screen”. The Home Screen app starts empty (iPhone keeps its data apart
+            from Safari): there, paste a device link from here (Settings › Devices › Show link and QR, Copy).
+          </span>
         {/if}
         <button
           type="button"

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { cleanName } from '@cha7/shared';
+  import { cleanName, parseFragment, type FragmentAction } from '@cha7/shared';
+  import { isInstalled, isIOS } from '../lib/pwa.ts';
   import { join } from '../lib/api.ts';
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
   import { restoreBackup } from '../lib/backup.ts';
@@ -15,15 +16,68 @@
 
   let {
     invite,
+    inviteLink = null,
     deviceLink = null,
+    onPasted,
     onReady,
   }: {
     /** Invite token or bootstrap secret from the link, if any (+ who sent the invite). */
     invite: { kind: 'invite' | 'bootstrap'; secret: string; inviterName?: string } | null;
     /** One-time link from my other device. */
     deviceLink?: { id: string; key: string } | null;
+    /** The invite as a full link (for copying into the Home Screen app). */
+    inviteLink?: string | null;
+    /** A pasted invite or device link: start over with it. */
+    onPasted?: (a: FragmentAction) => void;
     onReady: (id: Identity) => void;
   } = $props();
+
+  // iPhone/iPad in Safari: the Home Screen app keeps its own, separate storage.
+  const iosSafari = isIOS() && !isInstalled();
+
+  // ---------- Paste an invite or device link ----------
+  // Links always open in Safari on iPhone; the Home Screen app has no address
+  // bar. Pasting is how an invite or a device link gets into it.
+  let pasted = $state('');
+  let pasteError = $state('');
+
+  function usePasted(e: SubmitEvent) {
+    e.preventDefault();
+    pasteError = '';
+    const text = pasted.trim();
+    const hash = text.indexOf('#');
+    if (hash < 0) {
+      pasteError = 'That is not a cha7 link. Copy the whole link (it has a # in it).';
+      return;
+    }
+    if (hash > 0) {
+      let host = '';
+      try {
+        host = new URL(text).host;
+      } catch {
+        // not a full URL: judge the part after # alone
+      }
+      if (host && host !== location.host) {
+        pasteError = `That link is for ${host}, not this cha7.`;
+        return;
+      }
+    }
+    const a = parseFragment(text.slice(hash));
+    if (!a) pasteError = 'That link is damaged or incomplete. Copy it again.';
+    else if (a.kind === 'contact') pasteError = 'That is a contact link. Join first with an invite link, then add contacts.';
+    else onPasted?.(a);
+  }
+
+  let copied = $state(false);
+  async function copyInvite() {
+    if (!inviteLink) return;
+    try {
+      await navigator.clipboard.writeText(inviteLink);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
 
   async function doLink() {
     if (!deviceLink) return;
@@ -163,6 +217,15 @@
       </p>
       <button type="submit" disabled={busy || !cleaned}>{busy ? 'Creating…' : 'Create my account'}</button>
       <button type="button" class="link" onclick={() => (mode = 'restore')}>I already have a backup</button>
+      {#if iosSafari && invite.kind === 'invite' && inviteLink}
+        <div class="note ios">
+          <span>
+            <strong>Want cha7 on your Home Screen?</strong> Do that first: the Home Screen app keeps its own data,
+            separate from Safari. Copy this invite, tap Share › Add to Home Screen, open cha7 from there and paste it.
+          </span>
+          <button type="button" class="ghost small" onclick={copyInvite}>{copied ? 'Copied' : 'Copy invite'}</button>
+        </div>
+      {/if}
     </form>
   {:else}
     <form class="panel" onsubmit={doRestore}>
@@ -182,6 +245,25 @@
         <button type="button" class="link" onclick={() => (mode = 'join')}>Back to invite</button>
       {/if}
     </form>
+    {#if !invite && !deviceLink}
+      <form class="panel" onsubmit={usePasted}>
+        <h2>Have a link?</h2>
+        <label for="paste">Paste an invite link, or a device link from your other device</label>
+        <input
+          id="paste"
+          bind:value={pasted}
+          placeholder="https://…/#invite=…"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false" />
+        <p class="muted small">
+          On iPhone, links open in Safari, not in the Home Screen app: copy the link there and paste it here.
+          To move an account you already use in Safari: Settings › Devices › Show link and QR, Copy.
+        </p>
+        <button type="submit" disabled={!pasted.trim()}>Open link</button>
+        {#if pasteError}<p class="error small" role="alert">{pasteError}</p>{/if}
+      </form>
+    {/if}
   {/if}
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}

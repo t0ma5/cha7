@@ -131,6 +131,19 @@ signed envelopes along and deletes them once they're delivered.
   still a member.
 - **Fragments** (`#invite=`, `#admin=`, `#c=`, `#link=`) are read once and
   wiped from the address bar; they never reach the server.
+- **Pasting a link:** the start screen has "Have a link?": paste an invite
+  link or a device link (the whole URL, or just the part from `#`). A link
+  for another host is refused, and a contact link says to join first.
+- **iPhone / iPad and the Home Screen app:** iOS gives the Home Screen app
+  its own storage, separate from Safari, and links always open in Safari.
+  So an account made in Safari isn't in the Home Screen app, and nothing
+  can be opened there by tapping a link. cha7 handles it like this:
+  - the invite page in Safari says to add cha7 to the Home Screen first,
+    with a *Copy invite* button, so the account can be made in the app;
+  - the install hint in Safari says the Home Screen app starts empty and
+    how to move the account: Settings › Devices › Show link and QR, Copy,
+    then paste it on the app's start screen and type the code;
+  - a backup file restore works in the Home Screen app too.
 
 ## Encryption and protocol
 

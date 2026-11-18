@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { parseFragment, type FragmentAction } from '@cha7/shared';
+  import { inviteFragment, parseFragment, type FragmentAction } from '@cha7/shared';
   import { loadIdentity, type Identity } from './lib/identity.ts';
   import Welcome from './components/Welcome.svelte';
   import Home from './components/Home.svelte';
 
   // Read the fragment once, then wipe it from the address bar and history so
   // invite tokens and bootstrap secrets don't linger.
-  const action: FragmentAction | null = parseFragment(location.hash);
+  // Also set when a link is pasted on the start screen (the installed iPhone
+  // app has no address bar, and links always open in Safari).
+  let action = $state<FragmentAction | null>(parseFragment(location.hash));
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 
   let me = $state<Identity | null>(null);
@@ -16,14 +18,20 @@
   let loading = $state(true);
   let loadError = $state('');
 
-  const invite =
+  const invite = $derived(
     action?.kind === 'invite'
       ? { kind: 'invite' as const, secret: action.token, inviterName: action.inviter.name || undefined }
       : action?.kind === 'bootstrap'
         ? { kind: 'bootstrap' as const, secret: action.secret }
-        : null;
+        : null,
+  );
+  /** The invite as a link again, to copy into the Home Screen app on iPhone. */
+  const inviteLink = $derived(
+    action?.kind === 'invite' ? `${location.origin}/#${inviteFragment(action.token, action.inviter.pub, action.inviter.name)}` : null,
+  );
+  // svelte-ignore state_referenced_locally
   const contactLink = action?.kind === 'contact' ? { pub: action.pub, name: action.name } : null;
-  const deviceLink = action?.kind === 'link' ? { id: action.id, key: action.key } : null;
+  const deviceLink = $derived(action?.kind === 'link' ? { id: action.id, key: action.key } : null);
   /** Set only when this session created the account from an invite that names its sender. */
   let joinedVia = $state<{ pub: string; name: string; token: string } | null>(null);
 
@@ -50,13 +58,17 @@
   {/if}
   <Home {me} {contactLink} inviter={joinedVia} />
 {:else}
-  <Welcome
-    {invite}
-    {deviceLink}
-    onReady={(id) => {
-      if (action?.kind === 'invite') joinedVia = { ...action.inviter, token: action.token };
-      me = id;
-    }} />
+  {#key action}
+    <Welcome
+      {invite}
+      {inviteLink}
+      {deviceLink}
+      onPasted={(a) => (action = a)}
+      onReady={(id) => {
+        if (action?.kind === 'invite') joinedVia = { ...action.inviter, token: action.token };
+        me = id;
+      }} />
+  {/key}
 {/if}
   {#snippet failed(_error, reset)}
     <main class="narrow">
