@@ -79,6 +79,8 @@ signed envelopes along and deletes them once they're delivered.
     export folder zipped so the photos come along. Exact times, replies,
     edits, formatting (bold, italic, strike, code) and the reactions that are
     among cha7's six.
+  - Files up to 500 MB (read whole into memory: on phones, big zips can be
+    too much for the browser tab).
   - A preview shows the count, the dates and "Which one is you?" ("You" on
     WhatsApp; on Telegram the id that isn't the chat's). Photos in a zip are
     kept like received ones; anything the export left out becomes a note

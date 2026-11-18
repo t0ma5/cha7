@@ -57,7 +57,7 @@
     error = '';
     importBusy = true;
     try {
-      if (file.size > 300 * 1024 * 1024) throw new Error('That file is too big to import (over 300 MB).');
+      if (file.size > 500 * 1024 * 1024) throw new Error('That file is too big to import (over 500 MB).');
       const picked = await readExport(source, file.name, new Uint8Array(await file.arrayBuffer()));
       if (!picked.chat.msgs.length) throw new Error('No messages found in that file.');
       importing = { picked };
