@@ -179,6 +179,7 @@ export class Chats {
       onHello: (h) => {
         this.devices = h.devices;
         if (typeof h.maxFile === 'number' && h.maxFile > 0) this.maxFile = Math.min(MAX_MEDIA_BYTES, h.maxFile);
+        if (typeof h.keep === 'number' && h.keep > 0) this.retention = Math.min(RETENTION_MS, h.keep);
         this.vapid = h.vapid;
         this.otherDevices = h.devices.some((d) => d.id !== this.deviceId);
         void kvSet('otherDevices', this.otherDevices);
@@ -262,6 +263,8 @@ export class Chats {
   }
   /** Largest photo/audio the server accepts (admin setting, from the inbox's hello). */
   maxFile = $state(MAX_MEDIA_BYTES);
+  /** How long the server keeps undelivered messages and files, in ms (admin setting, from the inbox's hello). */
+  retention = $state(RETENTION_MS);
 
   /** Background pop-ups are on: keep the socket while the page is hidden. */
   keepAliveHidden = false;

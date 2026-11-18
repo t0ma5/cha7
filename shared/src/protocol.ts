@@ -41,7 +41,7 @@ export const MAX_BATCH_BODY_BYTES = MAX_BATCH * MAX_BODY_BYTES;
 export const MAX_CT_CHARS = 20 * 1024;
 /** Allowed clock skew for auth tokens. */
 export const AUTH_SKEW_MS = 2 * 60 * 1000;
-/** Undelivered messages are deleted after this. */
+/** Undelivered messages are deleted after this, at the latest (the admin can set less: `keep` in the hello frame). */
 export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 /** Envelopes dated further in the future than this are rejected. */
 export const MAX_FUTURE_MS = 10 * 60 * 1000;
@@ -133,8 +133,16 @@ export function parseEnvelope(x: unknown): Envelope | null {
 export type ServerFrame =
   /** `ks`: the stored seq of each envelope (0 = pushed live, not stored); echo it in the ack. */
   | { t: 'msgs'; envs: Envelope[]; ks?: number[] }
-  /** `maxFile`: largest photo/audio this inbox's server accepts, in bytes (admin setting). */
-  | { t: 'hello'; device: string; devices: { id: string; added: number; seen: number; push: boolean }[]; vapid: string; maxFile?: number }
+  /** `maxFile`: largest photo/audio this inbox's server accepts, in bytes (admin setting).
+   *  `keep`: how long undelivered messages and files wait on the server, in ms (admin setting). */
+  | {
+      t: 'hello';
+      device: string;
+      devices: { id: string; added: number; seen: number; push: boolean }[];
+      vapid: string;
+      maxFile?: number;
+      keep?: number;
+    }
   | { t: 'error'; code: string }
   /** Answer to a `self` frame: HTTP-like status (202 = safely held for my other devices). */
   | { t: 'sent'; id: string; s: number };

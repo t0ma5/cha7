@@ -8,7 +8,8 @@
   // Read the fragment once, then wipe it from the address bar and history so
   // invite tokens and bootstrap secrets don't linger.
   // Also set when a link is pasted on the start screen (the installed iPhone
-  // app has no address bar, and links always open in Safari).
+  // app has no address bar, and links always open in Safari), and cleared by
+  // "Use a different link" (an expired or used link must not be a dead end).
   let action = $state<FragmentAction | null>(parseFragment(location.hash));
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 

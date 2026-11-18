@@ -5,7 +5,6 @@
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
   import { fmtDur, thumbUrl } from '../lib/media.ts';
-  import { RETENTION_MS } from '@cha7/shared';
   import Icon from './Icon.svelte';
 
   let { chats, m, onOpenImage }: { chats: Chats; m: Message; onOpenImage: (url: string, mime: string) => void } = $props();
@@ -69,7 +68,7 @@
   let asked = $state(false);
   /** Not downloaded because of the auto-download setting: waits for a tap. */
   /** Waited longer than the server keeps files: there is nothing left to load. */
-  const expired = $derived(!media.have && !m.out && Date.now() - m.ts > RETENTION_MS);
+  const expired = $derived(!media.have && !m.out && Date.now() - m.ts > chats.retention);
   const waiting = $derived(
     !media.have &&
       !media.error &&

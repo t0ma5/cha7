@@ -62,11 +62,17 @@ const LINK_BUDGET = MAX_LINK_PARTS * LINK_PART_BYTES - 24 - 16 - 4096;
 /** A bundle never unpacks to more than this (a damaged or hostile one can't fill memory). */
 const MAX_UNPACKED = 256 * 1024 * 1024;
 
-/** gzip, with the browser's own CompressionStream: chat text shrinks about 4–6×. */
+/** gzip, with the browser's own CompressionStream (iOS 16.4+): chat text shrinks about 4–6×. */
 export async function gzip(b: Uint8Array): Promise<Uint8Array> {
   const s = new Blob([b as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream('gzip'));
   return new Uint8Array(await new Response(s).arrayBuffer());
 }
+
+/** Browsers without CompressionStream (iOS before 16.4) send the bundle as plain JSON. */
+const canGzip = () => typeof CompressionStream !== 'undefined';
+
+/** gzip where the browser can, else the bytes as they are (unpackBundle reads both). */
+const squeeze = (b: Uint8Array): Promise<Uint8Array> => (canGzip() ? gzip(b) : Promise.resolve(b));
 
 export async function gunzip(b: Uint8Array, max = MAX_UNPACKED): Promise<Uint8Array> {
   const reader = new Blob([b as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
@@ -86,27 +92,47 @@ export async function gunzip(b: Uint8Array, max = MAX_UNPACKED): Promise<Uint8Ar
 }
 
 /**
- * Packs the bundle into at most `budget` gzipped bytes. If the whole history
- * doesn't fit, keeps the newest messages that do: it estimates from the
- * compression ratio and tries again (a few rounds at most).
+ * Packs the bundle into at most `budget` bytes (gzipped where the browser
+ * can). If the whole history doesn't fit, keeps the newest messages that do:
+ * it estimates from the compression ratio and tries again, each round with
+ * fewer messages, and in the end with none. Only when the account and
+ * contacts alone don't fit does it give up.
  */
 export async function packBundle<T extends { ts: number }>(
   base: object,
   all: T[],
   budget: number,
+  zip: (b: Uint8Array) => Promise<Uint8Array> = squeeze,
 ): Promise<{ packed: Uint8Array; kept: number }> {
   const baseLen = utf8(JSON.stringify(base)).length;
   let msgs = all;
-  for (let round = 0; round < 6; round++) {
+  for (let round = 0; ; round++) {
     const json = utf8(JSON.stringify({ ...base, messages: msgs }));
-    const packed = await gzip(json);
+    const packed = await zip(json);
     if (packed.length <= budget) return { packed, kept: msgs.length };
+    if (!msgs.length) throw new Error('Your contact list is too big to copy with a link. Use a backup instead.');
     const ratio = json.length / packed.length;
-    const room = Math.floor(budget * ratio * (0.95 - round * 0.1)) - baseLen;
-    if (room <= 0) break;
-    msgs = newestThatFit(all, room, (m) => m.ts);
+    const room = round < 6 ? Math.floor(budget * ratio * (0.95 - round * 0.1)) - baseLen : 0;
+    const next = room > 0 ? newestThatFit(all, room, (m) => m.ts) : [];
+    // Every round must shrink; when the estimate can't, the link goes without history.
+    msgs = next.length < msgs.length ? next : [];
   }
-  throw new Error('Your contact list is too big to copy with a link. Use a backup instead.');
+}
+
+/**
+ * Reads a decrypted bundle: gzipped (starts with the gzip magic bytes 1f 8b)
+ * or plain JSON (starts with "{"), as written by a browser without
+ * CompressionStream.
+ */
+export async function unpackBundle(plain: Uint8Array): Promise<unknown> {
+  const zipped = plain[0] === 0x1f && plain[1] === 0x8b;
+  if (zipped && typeof DecompressionStream === 'undefined')
+    throw new Error("This browser is too old to open this link. Update it, or use a backup instead.");
+  try {
+    return JSON.parse(fromUtf8(zipped ? await gunzip(plain) : plain));
+  } catch {
+    throw new Error('This link is damaged.');
+  }
 }
 
 /**
@@ -147,7 +173,7 @@ export async function createLink(
   const nonce = randomBytes(24);
   const data = concat([nonce, xchacha20poly1305(key, nonce, linkAD(id)).encrypt(packed)]);
   const n = Math.ceil(data.length / LINK_PART_BYTES);
-  if (n > MAX_LINK_PARTS) throw new Error('Your chat history is too big to copy. Use a backup instead.');
+  if (n > MAX_LINK_PARTS) throw new Error('Too big to copy with a link. Use a backup instead.');
   for (let i = 0; i < n; i++) {
     const body = data.subarray(i * LINK_PART_BYTES, (i + 1) * LINK_PART_BYTES);
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
@@ -188,16 +214,12 @@ export async function fetchLink(id: string, qrSecret: string, code: string): Pro
   } catch {
     throw new Error('Wrong code (or the link was changed). Check the code on your other device.');
   }
-  // Linked: remove the bundle from the server right away.
+  const b = (await unpackBundle(plain)) as Partial<Bundle> | null;
+  const seed = typeof b?.identity?.seed === 'string' ? fromB64url(b.identity.seed) : null;
+  if (!b || !b.identity || b.v !== 1 || !seed || seed.length !== 32) throw new Error('This link is damaged.');
+  // Linked: remove the bundle from the server right away. Only now that it
+  // was read: a bundle this app can't read stays for a retry (an updated app).
   await fetch(`/api/linkdone?id=${id}`, { method: 'POST' }).catch(() => {});
-  let b: Bundle;
-  try {
-    b = JSON.parse(fromUtf8(await gunzip(plain))) as Bundle;
-  } catch {
-    throw new Error('This link is damaged.');
-  }
-  const seed = fromB64url(b.identity.seed);
-  if (b.v !== 1 || !seed || seed.length !== 32) throw new Error('This link is damaged.');
   return {
     identity: { ...b.identity, seed, v: 1 },
     contacts: Array.isArray(b.contacts) ? b.contacts : [],

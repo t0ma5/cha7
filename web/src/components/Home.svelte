@@ -75,6 +75,8 @@
       pushBusy = false;
     }
   }
+  /** Days the server keeps a waiting file (admin setting, 1 to 30; known after the first connect). */
+  const keepDays = $derived(Math.max(1, Math.round(chats.retention / 86_400_000)));
   const AUTO_DL: { v: AutoDownload; label: string }[] = [
     { v: 'always', label: 'Always' },
     { v: 'small', label: 'Only photos and voice notes up to 1 MB' },
@@ -590,7 +592,7 @@
           <p class="muted small">
             Files that wait show their size; tap to load them. Useful on mobile data: browsers on iPhone can't tell
             Wi-Fi from mobile data, so this is a choice, not automatic. A waiting file stays on the server for up
-            to 30 days and uses your inbox's space (200 MB in all, 50 MB per contact; when it's full, contacts
+            to {keepDays} {keepDays === 1 ? 'day' : 'days'} and uses your inbox's space (200 MB in all, 50 MB per contact; when it's full, contacts
             can't send you files). After that it's gone.
           </p>
         </section>

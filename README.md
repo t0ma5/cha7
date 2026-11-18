@@ -111,9 +111,17 @@ signed envelopes along and deletes them once they're delivered.
 - **Telling every inbox** (removals, new settings): the registry first writes
   one row per inbox to a `fanout` table, then makes the calls, 40 per request
   or alarm (Workers Free allows 50 subrequests), and crosses each off when it
-  succeeds. A failed call is retried every minute, up to 10 times; after that
-  the inbox's daily membership check catches up. Removing an already removed
-  member, or repeating a self-delete, sends the removal again.
+  succeeds. Calls with the fewest tries go first, so inboxes that keep
+  failing can't hold up the rest. A failed call is retried every minute, up
+  to 10 times; after that the inbox's daily membership check catches up. A
+  call queued again while it still waits starts over with all 10 tries.
+  Removing an already removed member, or repeating a self-delete, sends the
+  removal again, but at most once an hour per removed key and only during
+  the day after the removal (`deleted.told` holds the last time). A removed
+  member's key still signs a valid "delete", so without that limit they could
+  loop it and use up the day's rows and requests for everyone. A repeat that
+  isn't due writes nothing; one that is due first uses up the request's
+  nonce (no replay).
 - **Invites (any member):** the inviting app makes a random token and sends
   the server only `SHA-256(redeem)`, where
   `redeem = SHA-256("cha7-invite-redeem-v1:" + token)`. The link is
@@ -138,7 +146,11 @@ signed envelopes along and deletes them once they're delivered.
   wiped from the address bar; they never reach the server.
 - **Pasting a link:** the start screen has "Have a link?": paste an invite
   link or a device link (the whole URL, or just the part from `#`). A link
-  for another host is refused, and a contact link says to join first.
+  for another host is refused, and a contact link says to join first. The
+  join, link and restore screens that follow have "Use a different link",
+  which drops the link and returns to the start screen: an expired device
+  link or a used invite is not a dead end in the installed iPhone app (no
+  address bar, no way to reload without the link).
 - **iPhone / iPad and the Home Screen app:** iOS gives the Home Screen app
   its own storage, separate from Safari, and links always open in Safari.
   So an account made in Safari isn't in the Home Screen app, and nothing
@@ -204,9 +216,15 @@ signed envelopes along and deletes them once they're delivered.
   needs a typed 8-character code. A drop can be read 5 times; a member can
   have at most 2 waiting at once. The bundle is gzipped before it is
   encrypted (chat text shrinks about 4–6×) and unpacks to at most 256 MB. A
+  browser without `CompressionStream` (iOS before 16.4) sends it as plain
+  JSON; the new device tells the two apart by the gzip magic bytes (`1f 8b`)
+  and reads both. A
   drop holds up to 8 MB: a longer history doesn't block linking, the newest
-  messages that fit go along and the app says how many older ones stay on
-  the old device (a backup carries all). Re-sending a part (a retry or a
+  messages that fit go along (none, if it comes to that) and the app says
+  how many older ones stay on the old device (a backup carries all); only an
+  account and contact list that don't fit on their own stop it. The new
+  device deletes the drop only after it could read the bundle, so one it
+  can't read (an outdated cached app) is still there for a retry. Re-sending a part (a retry or a
   replayed request) never extends the drop's 10 minutes. Contacts and
   messages from a link are checked and their keys and names cleaned exactly
   like a backup's.
@@ -221,7 +239,10 @@ signed envelopes along and deletes them once they're delivered.
   payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
   secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
 - **Retention:** undelivered messages and files are deleted after 30 days,
-  devices not seen for 30 days are forgotten (both adjustable by the admin).
+  devices not seen for 30 days are forgotten (both adjustable by the admin;
+  retention 1 to 30 days). The inbox's `hello` frame tells the app the
+  retention in force (`keep`, in ms, next to `maxFile`), so what the app
+  says about waiting files matches the server.
 - **Server responses** carry `X-Content-Type-Options: nosniff` and a
   sandboxing CSP, so nothing the server returns can run as a page.
 - **Duplicates:** a retry while the first copy is in flight, or stored during
@@ -271,9 +292,10 @@ signed envelopes along and deletes them once they're delivered.
   that waits shows its size and loads on a tap. Browsers on iPhone can't tell
   Wi-Fi from mobile data, so this is a choice, not automatic. A waiting file
   stays on the server (counting toward the quotas below: when the inbox's
-  file space is full, contacts can't send files) until it's loaded or 30 days
-  pass; after that the chat shows "No longer on the server". The setting
-  says so. Applies to copies from my other devices too.
+  file space is full, contacts can't send files) until it's loaded or the
+  retention time passes (30 days unless the admin set less; the app knows
+  it from `hello`); after that the chat shows "No longer on the server".
+  The setting says so, with the real number of days. Applies to copies from my other devices too.
 - **In the chat:** photos blurred until opened (the full-screen viewer can
   save them). Audio plays in the app's own compact player (play/pause, grey
   seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. Neither stops a

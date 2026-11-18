@@ -27,8 +27,8 @@
     deviceLink?: { id: string; key: string } | null;
     /** The invite as a full link (for copying into the Home Screen app). */
     inviteLink?: string | null;
-    /** A pasted invite or device link: start over with it. */
-    onPasted?: (a: FragmentAction) => void;
+    /** A pasted invite or device link: start over with it. null: drop the current link, back to the start screen. */
+    onPasted?: (a: FragmentAction | null) => void;
     onReady: (id: Identity) => void;
   } = $props();
 
@@ -199,6 +199,9 @@
         {busy ? 'Linking…' : 'Link this device'}
       </button>
       <button type="button" class="link" onclick={() => (mode = 'restore')}>Restore from a backup instead</button>
+      {#if onPasted}
+        <button type="button" class="link" onclick={() => onPasted(null)}>Use a different link</button>
+      {/if}
     </div>
   {:else if mode === 'join' && invite}
     <form class="panel" onsubmit={doJoin}>
@@ -217,6 +220,9 @@
       </p>
       <button type="submit" disabled={busy || !cleaned}>{busy ? 'Creating…' : 'Create my account'}</button>
       <button type="button" class="link" onclick={() => (mode = 'restore')}>I already have a backup</button>
+      {#if onPasted}
+        <button type="button" class="link" onclick={() => onPasted(null)}>Use a different link</button>
+      {/if}
       {#if iosSafari && invite.kind === 'invite' && inviteLink}
         <div class="note ios">
           <span>
@@ -243,6 +249,11 @@
       <button type="submit" disabled={busy || !file || !passphrase}>{busy ? 'Decrypting…' : 'Restore'}</button>
       {#if invite}
         <button type="button" class="link" onclick={() => (mode = 'join')}>Back to invite</button>
+      {:else if deviceLink}
+        <button type="button" class="link" onclick={() => (mode = 'link')}>Back to linking this device</button>
+      {/if}
+      {#if (invite || deviceLink) && onPasted}
+        <button type="button" class="link" onclick={() => onPasted(null)}>Use a different link</button>
       {/if}
     </form>
     {#if !invite && !deviceLink}

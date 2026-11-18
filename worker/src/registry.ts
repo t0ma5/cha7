@@ -42,11 +42,15 @@ const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
 /** Members (not the admin): open invites at once, and new invites per day. */
 /** Bump when migrate() changes. */
-const REGISTRY_SCHEMA = 4;
+const REGISTRY_SCHEMA = 5;
 /** Inbox calls per request or alarm (Workers Free allows 50 subrequests). */
 const FANOUT_BATCH = 40;
 /** A call that keeps failing is dropped after this many tries (the inbox's daily check catches up). */
 const FANOUT_TRIES = 10;
+/** A removal is sent to every inbox again (on a repeated delete or remove) at most this often per removed key... */
+const RESEND_EVERY_MS = 3600_000;
+/** ...and only this long after the removal: by then every inbox's daily membership check has caught up anyway. */
+const RESEND_WINDOW_MS = DAY_MS;
 /** Link drops held at once (each up to MAX_LINK_PARTS rows). */
 const MAX_LINK_ROWS = 64;
 /** Device-link bundles one member can have waiting at once. */
@@ -77,7 +81,7 @@ export class RegistryDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS invites (
         hash TEXT PRIMARY KEY, created INTEGER NOT NULL, exp INTEGER NOT NULL, used_by TEXT
       );
-      CREATE TABLE IF NOT EXISTS deleted (pub TEXT PRIMARY KEY, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS deleted (pub TEXT PRIMARY KEY, at INTEGER NOT NULL, told INTEGER NOT NULL DEFAULT 0);
       -- Single-use nonces for signed actions (replay guard within the skew window).
       CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
     `);
@@ -107,6 +111,9 @@ export class RegistryDO extends DurableObject<Env> {
         PRIMARY KEY (pub, kind, arg)
       ) WITHOUT ROWID;
     `);
+    // v5: when a removal was last sent to every inbox again (see resendForget).
+    const deletedCols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('deleted')").toArray();
+    if (!deletedCols.some((c) => c.name === 'told')) this.sql.exec('ALTER TABLE deleted ADD COLUMN told INTEGER NOT NULL DEFAULT 0');
     this.ctx.storage.kv.put('schema', REGISTRY_SCHEMA);
   }
 
@@ -308,7 +315,7 @@ export class RegistryDO extends DurableObject<Env> {
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
     if (!(await verifyEd25519(by, sig, adminSigningBytes(action, fields, ts, nonce)))) return text(401);
-    // Non-members never get to write a nonce row.
+    // Non-members never get to write a nonce row (but see deleteSelf's gate).
     const stop = gate(by);
     if (stop) return stop;
     this.sql.exec('DELETE FROM nonces WHERE exp < ?', now);
@@ -330,8 +337,24 @@ export class RegistryDO extends DurableObject<Env> {
     await this.toAllInboxes('forget', pub);
   }
 
-  private isDeleted(pub: string): boolean {
-    return this.sql.exec('SELECT 1 FROM deleted WHERE pub = ?', pub).toArray().length > 0;
+  /**
+   * May the removal of this key be sent to every inbox again now? Only for a
+   * removed key, within a day of the removal, and at most once an hour: each
+   * round costs one row and one inbox wake-up per member, and the caller may
+   * be the removed member (their key still signs a valid "delete").
+   */
+  private resendDue(pub: string, now: number): boolean {
+    const r = this.sql.exec<{ at: number; told: number }>('SELECT at, told FROM deleted WHERE pub = ?', pub).toArray()[0];
+    return !!r && now - r.at <= RESEND_WINDOW_MS && now - Math.max(r.at, r.told) >= RESEND_EVERY_MS;
+  }
+
+  /** A repeated delete or remove of an already removed key: tell the inboxes again, if it is due. */
+  private async resendForget(pub: string): Promise<void> {
+    const now = Date.now();
+    if (!this.resendDue(pub, now)) return;
+    // Written before the calls: requests that arrive while they run find it not due.
+    this.sql.exec('UPDATE deleted SET told = ? WHERE pub = ?', now, pub);
+    await this.toAllInboxes('forget', pub);
   }
 
   /**
@@ -342,13 +365,26 @@ export class RegistryDO extends DurableObject<Env> {
    * inboxes trusting a removed key.
    */
   private async toAllInboxes(kind: 'forget' | 'config', arg: string): Promise<void> {
-    this.sql.exec('INSERT OR IGNORE INTO fanout (pub, kind, arg) SELECT pub, ?, ? FROM members', kind, arg);
+    // A call that is still waiting from an earlier round starts over with all
+    // its tries (otherwise one more failure could drop the fresh one).
+    // "WHERE true": SQLite needs it between SELECT and ON CONFLICT.
+    this.sql.exec(
+      `INSERT INTO fanout (pub, kind, arg) SELECT pub, ?, ? FROM members WHERE true
+       ON CONFLICT(pub, kind, arg) DO UPDATE SET tries = 0 WHERE fanout.tries > 0`,
+      kind, arg,
+    );
     await this.runFanout();
   }
 
   private async runFanout(): Promise<void> {
+    // Fewest tries first: inboxes that keep failing can't hold up the others.
+    // (No index on tries: the table is small and short-lived, and an index
+    // would double the rows written.)
     const rows = this.sql
-      .exec<{ pub: string; kind: string; arg: string; tries: number }>('SELECT pub, kind, arg, tries FROM fanout LIMIT ?', FANOUT_BATCH)
+      .exec<{ pub: string; kind: string; arg: string; tries: number }>(
+        'SELECT pub, kind, arg, tries FROM fanout ORDER BY tries LIMIT ?',
+        FANOUT_BATCH,
+      )
       .toArray();
     if (!rows.length) return;
     const cfg = this.config();
@@ -407,8 +443,8 @@ export class RegistryDO extends DurableObject<Env> {
     if (by instanceof Response) return by;
     if (target === by) return text(409, "The admin can't remove themselves.");
     if (!this.isMember(target)) {
-      // Already removed: tell the inboxes again (the first round may have been cut short).
-      if (this.isDeleted(target)) await this.toAllInboxes('forget', target);
+      // Already removed: tell the inboxes again (a call may have been given up on), at most once an hour.
+      await this.resendForget(target);
       return text(404, 'Not a member.');
     }
     await this.tombstone(target);
@@ -422,15 +458,20 @@ export class RegistryDO extends DurableObject<Env> {
     if (!isCanonicalPub(pub)) return text(400);
     const by = await this.checkSigned(b, 'delete', [pub], (k) => {
       const m = this.isMember(k);
-      if (!m) return noContent(); // already gone: idempotent
+      // Already gone: idempotent, and nothing is written. Only when a re-send to
+      // the inboxes is due does the request go on, to use up its nonce first.
+      if (!m) return this.resendDue(k, Date.now()) ? null : noContent();
       // The bootstrap secret is single-use: without an admin nobody could invite again.
       if (m.admin) return text(409, "The admin account can't be deleted.");
       return null;
     });
-    if (by instanceof Response) {
-      // Already gone (a repeat after a cut-short first try): tell the inboxes again.
-      if (by.status === 204 && this.isDeleted(pub)) await this.toAllInboxes('forget', pub);
-      return by;
+    if (by instanceof Response) return by;
+    if (!this.isMember(by)) {
+      // A removed key repeating its delete (its nonce is used up: no replay):
+      // tell the inboxes again, at most once an hour and only for a day, so a
+      // removed member can't burn the day's rows and requests in a loop.
+      await this.resendForget(by);
+      return noContent();
     }
     await this.tombstone(by);
     return noContent();

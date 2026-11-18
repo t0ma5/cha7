@@ -525,7 +525,7 @@ export class InboxDO extends DurableObject<Env> {
       )
       .toArray()
       .map((r) => ({ id: r.id, added: r.added, seen: r.seen, push: r.push === 1 }));
-    return { t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '', maxFile: this.cfg().maxFileMB * MB };
+    return { t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '', maxFile: this.cfg().maxFileMB * MB, keep: this.retention() };
   }
 
   private deviceOf(ws: WebSocket): string {
