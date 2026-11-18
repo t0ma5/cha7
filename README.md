@@ -255,7 +255,7 @@ signed envelopes along and deletes them once they're delivered.
   pin, export, clear history · delete chat · block, and the safety number.
   The image button opens photos, audio & links; the calendar button opens a
   small day / month / year selector, four rows per column (future dates
-  greyed out; arrows, Enter, Esc); the search button shows that day.
+  greyed out; arrows, Enter, Esc); the green magnifier (like "Today", no button background) shows that day.
 - **Back gesture:** a chat, Add or Settings is one step in the browser
   history, so the phone's back swipe or back button returns to the chat list
   instead of leaving cha7.

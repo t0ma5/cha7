@@ -127,7 +127,7 @@
   </div>
   <div class="actions">
     <button type="button" class="link" onclick={() => onPick(today)}>Today</button>
-    <button type="button" class="gobtn" aria-label="Show messages from this day" title="Show this day" onclick={go}><Icon name="search" /></button>
+    <button type="button" class="link gobtn" aria-label="Show messages from this day" title="Show this day" onclick={go}><Icon name="search" /></button>
   </div>
 </div>
 
@@ -217,9 +217,10 @@
   .actions .link {
     font-size: 0.85rem;
   }
-  .gobtn {
-    padding: 7px 16px;
-    font-size: 1rem;
+  /* Same look as "Today": just the green icon, no button background. */
+  .actions .gobtn {
+    padding: 4px 2px;
+    font-size: 1.05rem;
     line-height: 1;
   }
 </style>
