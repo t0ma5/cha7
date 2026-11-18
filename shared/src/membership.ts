@@ -40,7 +40,7 @@ export function joinSigningBytes(kind: 'invite' | 'bootstrap', secret: string, p
   return canonical(CTX_JOIN, [kind, secret, pub, String(ts)]);
 }
 
-export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config';
+export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config' | 'turn';
 
 /**
  * Admin actions (invite, members, remove) and a member deleting their own

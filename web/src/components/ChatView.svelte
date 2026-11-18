@@ -122,7 +122,7 @@
   const p2pNote = $derived.by(() => {
     const n = c ? chats.p2p.notes[c.pub] : undefined;
     if (!n || !c) return '';
-    if (n === 'failed') return "Couldn't connect directly from these networks. Try on Wi-Fi, or keep using the normal chat.";
+    if (n === 'failed') return "Couldn't connect the P2P chat. Try again, or keep using the normal chat.";
     if (n === 'declined') return `${displayName(c)} declined the P2P chat.`;
     if (n === 'noanswer') return `${displayName(c)} didn't join the P2P chat.`;
     if (n === 'nosend') return "Couldn't start the P2P chat. Check your connection.";

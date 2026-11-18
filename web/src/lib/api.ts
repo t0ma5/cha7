@@ -88,6 +88,46 @@ function signed(me: Identity, action: SignedAction, fields: string[]) {
   return { by: me.pub, ts, nonce, sig: me.sign(adminSigningBytes(action, fields, ts, nonce)) };
 }
 
+/**
+ * TURN relay servers for P2P chats, per account: reused while at least 2 hours
+ * of the 4 are left (a relayed chat can't outlive its credentials). An empty
+ * answer (TURN not set up, limit reached, server busy) is remembered for 15
+ * minutes, so each Start doesn't ask again. One request at a time.
+ */
+let turnCache: { pub: string; servers: RTCIceServer[]; until: number } | null = null;
+let turnAsking: { pub: string; p: Promise<RTCIceServer[]> } | null = null;
+const TURN_REUSE_LEFT_MS = 2 * 3600_000;
+const TURN_EMPTY_FOR_MS = 15 * 60_000;
+
+/**
+ * Short-lived TURN credentials (Cloudflare Realtime) for a P2P chat. Empty
+ * when the server has no TURN set up or can't be reached: the chat then
+ * tries STUN only.
+ */
+export function turnServers(me: Identity): Promise<RTCIceServer[]> {
+  if (turnCache?.pub === me.pub && turnCache.until > Date.now()) return Promise.resolve(turnCache.servers);
+  if (turnAsking?.pub === me.pub) return turnAsking.p;
+  const p = (async () => {
+    let servers: RTCIceServer[] = [];
+    let until = Date.now() + TURN_EMPTY_FOR_MS;
+    try {
+      const r = await post<{ iceServers: RTCIceServer[]; exp: number }>('/api/turn', signed(me, 'turn', []));
+      if (Array.isArray(r.iceServers) && r.iceServers.length && r.exp - TURN_REUSE_LEFT_MS > Date.now()) {
+        servers = r.iceServers;
+        until = r.exp - TURN_REUSE_LEFT_MS;
+      }
+    } catch {
+      // no connection, limit reached, TURN broken: STUN only for a while
+    }
+    turnCache = { pub: me.pub, servers, until };
+    return servers;
+  })().finally(() => {
+    if (turnAsking?.p === p) turnAsking = null;
+  });
+  turnAsking = { pub: me.pub, p };
+  return p;
+}
+
 /** Admin: every member key, oldest first. */
 export async function listMembers(me: Identity): Promise<MembersResponse['members']> {
   return (await post<MembersResponse>('/api/members', signed(me, 'members', []))).members;

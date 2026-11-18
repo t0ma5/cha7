@@ -90,7 +90,7 @@ export function prefilterApi(action: ApiAction, req: Request, now = Date.now()):
     if (ts === 'bad') return 400;
     return ts === 'stale' ? 401 : null;
   }
-  // Signed JSON actions (join, bootstrap, invite, members, remove, delete).
+  // Signed JSON actions (join, bootstrap, invite, members, remove, delete, config, turn).
   if (!lengthOk(req, MAX_API_JSON_BYTES)) return 413;
   return null;
 }

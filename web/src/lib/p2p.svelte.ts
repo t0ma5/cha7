@@ -5,10 +5,11 @@
 // Setting up takes two sealed, signed envelopes over the normal send path
 // (offer, answer; the whole SDP at once, no trickle ICE). The DTLS fingerprint
 // is inside those envelopes, so the channel is authenticated end to end and
-// needs no encryption layer of its own. STUN only: where no direct path
-// exists, it fails and says so; nothing falls back to the server.
+// needs no encryption layer of its own. STUN finds a direct path; where there
+// is none, Cloudflare TURN relays the (DTLS-encrypted) traffic. Nothing falls
+// back to the cha7 server.
 
-import { MSG_ID_RE, P2P_SIGNAL_TTL_MS, randomBytes, toB64url, type P2pPayload } from '@cha7/shared';
+import { MAX_SDP_CHARS, MSG_ID_RE, P2P_SIGNAL_TTL_MS, randomBytes, toB64url, type P2pPayload } from '@cha7/shared';
 import { encodeFrame, parseFrame } from './p2pwire.ts';
 
 export interface P2pMessage {
@@ -23,9 +24,12 @@ export type P2pState = 'calling' | 'connecting' | 'connected';
 /** Why the last P2P chat with someone ended (shown once in the normal chat, never stored). */
 export type P2pNote = 'ended' | 'declined' | 'noanswer' | 'failed' | 'nosend';
 
-const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.cloudflare.com:3478' }];
-/** Wait this long for all ICE candidates, then send what there is. */
-const GATHER_MS = 4_000;
+/** Finds a direct path. TURN servers (a relay, when there is none) are added per chat; see `relays`. */
+const STUN: RTCIceServer = { urls: 'stun:stun.cloudflare.com:3478' };
+/** Wait this long for all ICE candidates, then send what there is (relay candidates take a moment). */
+const GATHER_MS = 6_000;
+/** Longest wait for TURN credentials before going on with STUN only. */
+const RELAYS_WAIT_MS = 3_000;
 /** From "both sides have the SDP" to an open channel. */
 const CONNECT_MS = 20_000;
 /** Hidden for longer than this ends the chat (phones freeze background pages anyway). */
@@ -62,12 +66,16 @@ export class P2p {
   /** Session ids already handled: a replayed offer doesn't bring a banner back. */
   private seen = new Set<string>();
   private hiddenAt = 0;
+  /** Bumped by every start, join and end: a start/join that awaited the relay servers checks it's still wanted. */
+  private gen = 0;
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private myPub: string,
     /** Sends one signaling payload now, as a normal sealed envelope. No outbox: a late offer is useless. */
     private signal: (peer: string, p: P2pPayload) => Promise<void>,
+    /** TURN servers for this chat (short-lived credentials from the server), or [] for STUN only. */
+    private relays: () => Promise<RTCIceServer[]> = async () => [],
   ) {
     if (typeof document === 'undefined') return;
     document.addEventListener('visibilitychange', this.onVisibility);
@@ -103,12 +111,18 @@ export class P2p {
   async start(peer: string): Promise<void> {
     if (this.offers.has(peer)) return this.join(peer); // they asked first: just join
     this.end();
-    const s = this.open(peer, toB64url(randomBytes(16)), true);
+    const g = ++this.gen;
+    const ice = await this.iceServers();
+    // Ended, blocked, logged out or another start meanwhile: don't send my addresses.
+    if (g !== this.gen || this.busy()) return;
+    if (this.offers.has(peer)) return this.join(peer); // they asked while I waited
+    const s = this.open(peer, toB64url(randomBytes(16)), true, ice);
     this.wire(s, s.pc.createDataChannel('cha7'));
     try {
       await s.pc.setLocalDescription(await s.pc.createOffer());
       const sdp = await this.gathered(s.pc);
       if (this.cur !== s) return;
+      if (sdp.length > MAX_SDP_CHARS) throw new Error('sdp too big'); // the other side would drop it
       // Unanswered after a minute, the offer is dead on the other side too.
       s.timer = setTimeout(() => this.finish(s, 'noanswer'), P2P_SIGNAL_TTL_MS);
       await this.signal(peer, { t: 'p2p', kind: 'offer', sid: s.sid, sdp });
@@ -123,7 +137,10 @@ export class P2p {
     if (!offer) return;
     this.dropOffer(peer);
     this.end();
-    const s = this.open(peer, offer.sid, false);
+    const g = ++this.gen;
+    const ice = await this.iceServers();
+    if (g !== this.gen || this.busy()) return; // ended, blocked or another chat meanwhile
+    const s = this.open(peer, offer.sid, false, ice);
     s.pc.ondatachannel = (ev) => this.wire(s, ev.channel);
     s.timer = setTimeout(() => this.finish(s, 'failed'), CONNECT_MS);
     try {
@@ -131,10 +148,27 @@ export class P2p {
       await s.pc.setLocalDescription(await s.pc.createAnswer());
       const sdp = await this.gathered(s.pc);
       if (this.cur !== s) return;
+      if (sdp.length > MAX_SDP_CHARS) throw new Error('sdp too big');
       await this.signal(peer, { t: 'p2p', kind: 'answer', sid: s.sid, sdp });
     } catch {
       this.finish(s, 'failed');
     }
+  }
+
+  /**
+   * The relay servers, or none after RELAYS_WAIT_MS: a slow credential fetch
+   * must not leave Start or Join hanging with nothing on screen.
+   */
+  private iceServers(): Promise<RTCIceServer[]> {
+    return Promise.race([
+      this.relays().catch(() => []),
+      new Promise<RTCIceServer[]>((r) => setTimeout(() => r([]), RELAYS_WAIT_MS)),
+    ]);
+  }
+
+  /** A chat is open or opening (a method, so a check after an await isn't narrowed away). */
+  private busy(): boolean {
+    return this.cur !== null;
   }
 
   decline(peer: string): void {
@@ -144,8 +178,8 @@ export class P2p {
     void this.signal(peer, { t: 'p2p', kind: 'decline', sid: offer.sid }).catch(() => {});
   }
 
-  private open(peer: string, sid: string, offerer: boolean): Live {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  private open(peer: string, sid: string, offerer: boolean, relays: RTCIceServer[]): Live {
+    const pc = new RTCPeerConnection({ iceServers: [STUN, ...relays] });
     const s: Live = { peer, sid, offerer, pc, dc: null, timer: null, ids: new Set() };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed') this.finish(s, this.session?.state === 'connected' ? 'ended' : 'failed');
@@ -283,6 +317,7 @@ export class P2p {
 
   /** Closes the chat for both sides: over the channel if it is up, else over signaling. */
   end(): void {
+    this.gen++; // a start or join still waiting for relay servers stops there
     const s = this.cur;
     if (!s) return;
     let told = false;

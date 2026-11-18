@@ -72,12 +72,20 @@ signed envelopes along and deletes them once they're delivered.
     loses the connection, keeps the app in the background for more than a
     minute, or blocks / deletes the contact. Both sides then see "P2P chat
     ended." in the normal chat: a line on screen, not a message.
-  - *Connection:* STUN only (`stun.cloudflare.com:3478`, free, no account or
-    secret) finds a direct path. Where none exists (both sides behind strict
-    carrier or company NAT, or UDP blocked: roughly 10–20% of pairs, mostly
-    phone to phone on mobile data) the app says "Couldn't connect directly
-    from these networks. Try on Wi-Fi, or keep using the normal chat." after
-    20 seconds. Nothing falls back to the server.
+  - *Connection:* STUN (`stun.cloudflare.com:3478`, free) finds a direct
+    path. Where none exists (strict carrier or company NAT, UDP blocked),
+    Cloudflare Realtime TURN relays the encrypted traffic: over UDP, TCP or
+    TLS on port 443, so it gets through most firewalls. The app gets TURN
+    credentials from the Worker (`/api/turn`, signed, members only, at most
+    30 fetches a day per member), which makes them from its secret TURN key;
+    they last 4 hours and the app reuses them while 2 hours are left. The
+    Worker keeps three URLs (UDP 3478, TCP 3478, TLS 443) and never port 53
+    (browsers block it). The relay sees only DTLS ciphertext and costs
+    $0.05 per GB (text is tiny). Without TURN set up (no secrets), or if the
+    credentials don't come within 3 seconds, it tries STUN only (an empty
+    answer is remembered for 15 minutes). If nothing
+    connects within 20 seconds: "Couldn't connect the P2P chat. Try again,
+    or keep using the normal chat." Nothing falls back to the cha7 server.
 - Message requests: strangers can send up to 10 messages until accepted;
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out
@@ -679,7 +687,14 @@ rows per request; measure before and after any server change.
     and Cloudflare's STUN server sees each side's address when it starts. The
     cha7 server sees that two sealed envelopes passed between the two
     members, not what they were.
-  - STUN only, no relay: some pairs of networks can't connect (see Roadmap).
+  - Relayed through TURN, each side still offers its own addresses first,
+    so the contact can still learn your IP (direct is tried first). The TURN
+    relay sees both addresses, never the content.
+  - TURN cost: the daily cap limits credential fetches, not traffic. One
+    credential relays for 4 hours, so a member running a modified app (or
+    one removed less than 4 hours ago) could push large amounts of data
+    through it at $0.05 per GB. Set a billing alert in Cloudflare; credentials
+    aren't revoked when a member is removed.
   - The offer is a normal envelope: if no device of the contact is open, it
     waits on the server (sealed) until one opens cha7, which then drops it
     as too old. Nothing wakes a closed app (no push), and a hidden app
@@ -718,11 +733,8 @@ rows per request; measure before and after any server change.
   on the server and handed to senders, the rotating private keys synced to my
   devices and carried in backups and device links, and old envelopes still
   readable during the change-over. Nothing visible changes for people.
-- **A relay for P2P chat (TURN).** P2P chat is STUN only: where no direct
-  path exists it doesn't connect. Cloudflare Realtime TURN ($0.05 per GB,
-  short-lived credentials handed out by the Worker to members) may come
-  later as a relay for those pairs. The relay would see only DTLS
-  ciphertext, and the two sides would no longer see each other's IP.
+- **P2P chat "relay only".** An option to use TURN even when a direct path
+  exists, so neither side learns the other's IP (at the relay's GB cost).
 
 ## Repository
 
@@ -767,7 +779,12 @@ cd ../web && npm run build && npx wrangler pages deploy dist --project-name cha7
 ```
 
 Secrets (`CERT_KEY`, `ADMIN_BOOTSTRAP`, `VAPID_PRIVATE_JWK`) are set once with
-`wrangler secret put`. Rotating `CERT_KEY` invalidates every member's
+`wrangler secret put`. Optional, for the P2P chat relay: create a TURN key in
+the Cloudflare dashboard (Realtime › TURN Server), then set `TURN_KEY_ID` and
+`TURN_KEY_API_TOKEN` the same way (`cd worker`, `npx wrangler secret put
+TURN_KEY_ID`, then `TURN_KEY_API_TOKEN`). Without them P2P chat uses STUN only.
+
+Rotating `CERT_KEY` invalidates every member's
 certificate. The Worker must stay named `cha7-inbox`: Durable Object data is
 tied to the script name.
 

@@ -50,6 +50,39 @@ const FANOUT_BATCH = 40;
 const FANOUT_TRIES = 10;
 /** A removal is sent to every inbox again (on a repeated delete or remove) at most this often per removed key... */
 const RESEND_EVERY_MS = 3600_000;
+/** TURN credentials last this long: longer than any P2P chat (a relayed allocation can't outlive them). */
+const TURN_TTL_S = 4 * 3600;
+/** Credentials a member may fetch per day (one per P2P chat they start or join). */
+const TURN_PER_MEMBER_PER_DAY = 30;
+
+/**
+ * Only well-formed ICE servers from Cloudflare's answer. URLs on port 53 are
+ * dropped: browsers block that port, and without trickle ICE a dead URL only
+ * delays the gathering.
+ */
+function cleanIceServers(x: unknown): { urls: string[]; username?: string; credential?: string }[] {
+  if (!Array.isArray(x)) return [];
+  const out: { urls: string[]; username?: string; credential?: string }[] = [];
+  for (const s of x.slice(0, 4) as Record<string, unknown>[]) {
+    if (typeof s !== 'object' || s === null) continue;
+    const raw = Array.isArray(s.urls) ? s.urls : typeof s.urls === 'string' ? [s.urls] : [];
+    // TURN only (the app adds its own STUN), well-formed, never port 53.
+    const ok = raw.filter(
+      (u): u is string => typeof u === 'string' && u.length < 200 && /^turns?:[a-z0-9.-]+(:\d{1,5})?(\?transport=(udp|tcp))?$/i.test(u) && !/:53(\?|$)/.test(u),
+    );
+    // Three are enough (UDP, TCP, TLS on 443 for strict firewalls): every URL
+    // adds relay candidates, a slower gathering and a bigger SDP.
+    const pick = (re: RegExp) => ok.find((u) => re.test(u));
+    const urls = [pick(/^turn:.*transport=udp/i), pick(/^turn:.*:3478\?transport=tcp/i) ?? pick(/^turn:.*transport=tcp/i), pick(/^turns:.*:443(\?|$)/i) ?? pick(/^turns:/i)]
+      .filter((u): u is string => !!u);
+    if (!urls.length) continue;
+    const entry: { urls: string[]; username?: string; credential?: string } = { urls };
+    if (typeof s.username === 'string' && s.username.length < 512) entry.username = s.username;
+    if (typeof s.credential === 'string' && s.credential.length < 512) entry.credential = s.credential;
+    out.push(entry);
+  }
+  return out;
+}
 /** ...and only this long after the removal: by then every inbox's daily membership check has caught up anyway. */
 const RESEND_WINDOW_MS = DAY_MS;
 /** Link drops held at once (each up to MAX_LINK_PARTS rows). */
@@ -169,6 +202,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (action === 'remove') return this.removeMember(body);
     if (action === 'delete') return this.deleteSelf(body);
     if (action === 'config') return this.configAction(body);
+    if (action === 'turn') return this.turnServers(body);
     return this.join(action as 'bootstrap' | 'join', body);
   }
 
@@ -333,12 +367,56 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   private adminGate = (by: string): Response | null => (this.isMember(by)?.admin ? null : text(403));
+  private memberGate = (by: string): Response | null => (this.isMember(by) ? null : text(403));
+
+  // ---------- P2P chat: TURN relay credentials ----------
+
+  /**
+   * Short-lived Cloudflare Realtime TURN credentials for a P2P chat, for
+   * members only (signed). TURN relays the chat when no direct path exists
+   * and is billed per GB, so the long-lived key stays here (Worker secrets
+   * TURN_KEY_ID, TURN_KEY_API_TOKEN) and each member may fetch a few per
+   * day. Not set up: an empty list, and P2P chats use STUN only.
+   */
+  private async turnServers(b: Record<string, unknown>): Promise<Response> {
+    const by = await this.checkSigned(b, 'turn', [], this.memberGate);
+    if (by instanceof Response) return by;
+    const env = this.env as Env & { TURN_KEY_ID?: string; TURN_KEY_API_TOKEN?: string };
+    if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return json(200, { iceServers: [], exp: 0 });
+    const day = Math.floor(Date.now() / DAY_MS);
+    const key = `turn:${by}`;
+    const used = this.ctx.storage.kv.get<{ day: number; n: number }>(key);
+    const n = used && used.day === day ? used.n : 0;
+    if (n >= TURN_PER_MEMBER_PER_DAY) return text(429, 'Too many P2P chats today. Try again tomorrow.');
+    this.ctx.storage.kv.put(key, { day, n: n + 1 });
+    let res: Response;
+    try {
+      res = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ttl: TURN_TTL_S }),
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+    } catch {
+      return text(502);
+    }
+    if (!res.ok) {
+      console.warn(`TURN credentials: Cloudflare answered ${res.status}`); // wrong key or token shows here (wrangler tail)
+      return text(502);
+    }
+    const data = (await res.json().catch(() => null)) as { iceServers?: unknown } | null;
+    return json(200, { iceServers: cleanIceServers(data?.iceServers), exp: Date.now() + TURN_TTL_S * 1000 });
+  }
 
   private async tombstone(pub: string): Promise<void> {
     // Wipe first: if it fails the member still exists and the call can be retried.
     await this.env.INBOX.get(this.env.INBOX.idFromName(pub)).wipe();
     this.sql.exec('DELETE FROM members WHERE pub = ?', pub);
     this.sql.exec('INSERT OR REPLACE INTO deleted (pub, at) VALUES (?, ?)', pub, Date.now());
+    this.ctx.storage.kv.delete(`turn:${pub}`); // their TURN fetch counter
     // Their open invites die with them: a removed member can't come back through one.
     this.sql.exec('DELETE FROM invites WHERE created_by = ? AND used_by IS NULL', pub);
     // Inboxes remember "is a member" for a day: tell each one now.

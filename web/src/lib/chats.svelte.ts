@@ -58,7 +58,7 @@ import {
   type MediaMeta,
   type Message,
 } from './db.ts';
-import { MY_INVITES_KEY, type MyInvites } from './api.ts';
+import { MY_INVITES_KEY, turnServers, type MyInvites } from './api.ts';
 import type { Identity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status } from './inbox.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
@@ -167,7 +167,11 @@ export class Chats {
   private downloading = new Set<string>();
 
   constructor(private me: Identity) {
-    this.p2p = new P2p(me.pub, (peer, payload) => this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), payload));
+    this.p2p = new P2p(
+      me.pub,
+      (peer, payload) => this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), payload),
+      () => turnServers(me),
+    );
     this.inbox = new Inbox(me, {
       keepAliveHidden: () => this.keepAliveHidden,
       onStatus: (s) => {

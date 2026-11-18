@@ -1,4 +1,4 @@
-// Forwards /api/(bootstrap|join|invite) to the single RegistryDO in "cha7-inbox".
+// Forwards /api/<action> (join, invites, admin actions, device links, TURN credentials) to the single RegistryDO in "cha7-inbox".
 
 import { parseApiPath, prefilterApi } from '@cha7/shared';
 

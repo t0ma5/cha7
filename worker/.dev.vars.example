@@ -8,3 +8,6 @@ ADMIN_BOOTSTRAP="local-dev-bootstrap-secret-0001"
 # Web Push (local only): generate an ECDSA P-256 key pair; JWK private key in single quotes.
 VAPID_PRIVATE_JWK='{"kty":"EC",...}'
 VAPID_PUBLIC="<base64url raw public key>"
+# Optional: P2P chat relay (Cloudflare Realtime TURN). Without them P2P chat uses STUN only.
+# TURN_KEY_ID="<turn key id>"
+# TURN_KEY_API_TOKEN="<turn key api token>"
