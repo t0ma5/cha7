@@ -49,70 +49,102 @@
   const audio = $derived((items ?? []).filter((m) => m.media?.kind === 'audio').map(live));
 
   const size = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
-  const when = (ts: number) =>
-    new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+  const when = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  const monthOf = (ts: number) => new Date(ts).toLocaleDateString([], { month: 'long', year: 'numeric' });
+  /** Splits a newest-first list into month sections. */
+  function byMonth<T extends { ts: number }>(list: T[]): { month: string; items: T[] }[] {
+    const out: { month: string; items: T[] }[] = [];
+    for (const x of list) {
+      const m = monthOf(x.ts);
+      if (out.at(-1)?.month !== m) out.push({ month: m, items: [] });
+      out.at(-1)!.items.push(x);
+    }
+    return out;
+  }
+  const host = (href: string) => {
+    try {
+      return new URL(href).hostname.replace(/^www\./, '');
+    } catch {
+      return href;
+    }
+  };
+  const tabs = $derived([
+    { id: 'image' as const, icon: 'image' as const, label: 'Photos', n: photos.length },
+    { id: 'audio' as const, icon: 'music' as const, label: 'Audio', n: audio.length },
+    { id: 'link' as const, icon: 'link' as const, label: 'Links', n: links.length },
+  ]);
 </script>
 
-<div class="gallery" role="dialog" aria-label="Photos, audio and links">
+<div class="gallery" role="dialog" aria-modal="true" aria-label="Photos, audio and links">
   <header>
     <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}><Icon name="back" /></button>
-    <div class="title">Photos, audio &amp; links</div>
+    <div class="title">Shared in this chat</div>
   </header>
-  <div class="seg">
-    <button type="button" aria-pressed={tab === 'image'} onclick={() => (tab = 'image')}>Photos ({photos.length})</button>
-    <button type="button" aria-pressed={tab === 'audio'} onclick={() => (tab = 'audio')}>Audio ({audio.length})</button>
-    <button type="button" aria-pressed={tab === 'link'} onclick={() => (tab = 'link')}>Links ({links.length})</button>
+  <div class="tabs" role="tablist">
+    {#each tabs as t (t.id)}
+      <button type="button" role="tab" aria-selected={tab === t.id} class:on={tab === t.id} onclick={() => (tab = t.id)}>
+        <Icon name={t.icon} />
+        <span>{t.label}</span>
+        <span class="n">{t.n}</span>
+      </button>
+    {/each}
   </div>
 
   <div class="body">
     {#if items === null}
-      <p class="muted small empty">Loading…</p>
+      <p class="empty"><span class="muted small">Loading…</span></p>
     {:else if tab === 'image'}
-      {#if photos.length}
+      {#each byMonth(photos) as g (g.month)}
+        <h3 class="month">{g.month}</h3>
         <ul class="grid">
-          {#each photos as m (m.id)}
-            <li>
+          {#each g.items as m (m.id)}
+            <li class="tile">
               <MediaView {chats} {m} {onOpenImage} />
-              <div class="cap">
-                <span>{when(m.ts)} · {size(m.media!.size)}</span>
-                <button type="button" class="link" onclick={() => onShow(m.id)}>In chat</button>
-              </div>
+              <button type="button" class="goto" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>
+              <span class="tcap">{when(m.ts)} · {size(m.media!.size)}</span>
             </li>
           {/each}
         </ul>
       {:else}
-        <p class="muted small empty">No photos in this chat.</p>
-      {/if}
-    {:else if tab === 'link'}
-      {#if links.length}
-        <ul class="list links">
-          {#each links as l (l.key)}
-            <li>
-              <a href={l.href} target="_blank" rel="noopener noreferrer">{l.href}</a>
-              <div class="cap">
-                <span>{l.out ? 'You' : 'Them'} · {when(l.ts)}</span>
-                <button type="button" class="link" onclick={() => onShow(l.id)}>In chat</button>
+        <p class="empty"><Icon name="image" /><span>No photos in this chat yet.</span></p>
+      {/each}
+    {:else if tab === 'audio'}
+      {#each byMonth(audio) as g (g.month)}
+        <h3 class="month">{g.month}</h3>
+        <ul class="cards">
+          {#each g.items as m (m.id)}
+            <li class="card">
+              <span class="badge" aria-hidden="true"><Icon name={m.media?.fname ? 'music' : 'mic'} /></span>
+              <div class="main">
+                <MediaView {chats} {m} {onOpenImage} />
+                <span class="sub">{m.out ? 'You' : 'Them'} · {when(m.ts)}</span>
               </div>
+              <button type="button" class="goto flat" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>
             </li>
           {/each}
         </ul>
       {:else}
-        <p class="muted small empty">No links in this chat.</p>
-      {/if}
-    {:else if audio.length}
-      <ul class="list">
-        {#each audio as m (m.id)}
-          <li>
-            <MediaView {chats} {m} {onOpenImage} />
-            <div class="cap">
-              <span>{m.out ? 'You' : 'Them'} · {when(m.ts)}</span>
-              <button type="button" class="link" onclick={() => onShow(m.id)}>In chat</button>
-            </div>
-          </li>
-        {/each}
-      </ul>
+        <p class="empty"><Icon name="music" /><span>No audio in this chat yet.</span></p>
+      {/each}
     {:else}
-      <p class="muted small empty">No audio in this chat.</p>
+      {#each byMonth(links) as g (g.month)}
+        <h3 class="month">{g.month}</h3>
+        <ul class="cards">
+          {#each g.items as l (l.key)}
+            <li class="card">
+              <span class="badge" aria-hidden="true"><Icon name="link" /></span>
+              <a class="main linkmain" href={l.href} target="_blank" rel="noopener noreferrer">
+                <span class="host">{host(l.href)}</span>
+                <span class="url">{l.href}</span>
+                <span class="sub">{l.out ? 'You' : 'Them'} · {when(l.ts)}</span>
+              </a>
+              <button type="button" class="goto flat" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(l.id)}><Icon name="chats" /></button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="empty"><Icon name="link" /><span>No links in this chat yet.</span></p>
+      {/each}
     {/if}
   </div>
 </div>
@@ -124,7 +156,7 @@
     z-index: 6;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     background: var(--bg);
   }
   header {
@@ -134,60 +166,197 @@
   }
   .title {
     font-weight: 700;
+    font-size: 1.05rem;
+    letter-spacing: -0.01em;
+  }
+  /* Segmented tabs: icon, label, count. */
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    padding: 4px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+  }
+  .tabs button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: none;
+    color: var(--muted);
+    padding: 8px 6px;
+    border-radius: var(--radius-ctl);
+    font-weight: 600;
+    font-size: 0.85rem;
+    min-width: 0;
+  }
+  .tabs button:hover {
+    color: var(--text);
+  }
+  .tabs button.on {
+    background: var(--panel-2);
+    color: var(--text);
+  }
+  .tabs button.on :global(svg) {
+    color: var(--green);
+  }
+  .n {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--muted);
+    background: var(--bg);
+    border-radius: 999px;
+    padding: 0 7px;
+    line-height: 1.5;
   }
   .body {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-bottom: 8px;
+    padding-bottom: 12px;
   }
+  .month {
+    margin: 14px 2px 8px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .month:first-child {
+    margin-top: 4px;
+  }
+  /* Photos: square tiles. */
   .grid {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    gap: 6px;
   }
-  .grid :global(.img) {
+  .tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .tile :global(.img) {
     width: 100%;
     aspect-ratio: 1 / 1 !important;
+    border-radius: var(--radius-ctl);
   }
-  .list {
+  .tcap {
+    font-size: 0.68rem;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .goto {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    color: var(--text);
+    font-size: 0.8rem;
+  }
+  .tile .goto {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 2;
+  }
+  .goto.flat {
+    background: var(--panel-2);
+    flex-shrink: 0;
+  }
+  .goto:hover {
+    color: var(--green);
+  }
+  /* Audio and links: cards. */
+  .cards {
     list-style: none;
     margin: 0;
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
-  .list li {
-    background: var(--in);
-    border-radius: var(--radius);
-    padding: 8px 10px;
-  }
-  .links a {
-    color: var(--text);
-    text-decoration: underline;
-    overflow-wrap: anywhere;
-    font-size: 0.9rem;
-  }
-  .cap {
+  .card {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    margin-top: 4px;
+    gap: 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    padding: 10px 12px;
+  }
+  .badge {
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-ctl);
+    background: var(--panel-2);
+    color: var(--green);
+  }
+  .main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .main :global(audio) {
+    width: 100%;
+  }
+  .sub {
     font-size: 0.72rem;
     color: var(--muted);
   }
-  .cap .link {
-    font-size: 0.72rem;
-    padding: 0;
+  .linkmain {
+    text-decoration: none;
+    color: var(--text);
+  }
+  .host {
+    font-weight: 600;
+    font-size: 0.92rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Links: the app green, no underline (same as in the chat). */
+  .url {
+    color: var(--green);
+    font-size: 0.8rem;
+    text-decoration: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .linkmain:hover .host {
+    color: var(--green);
   }
   .empty {
-    text-align: center;
-    padding: 32px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
     margin: 0;
+    padding: 56px 16px;
+    color: var(--muted);
+    font-size: 0.9rem;
+    text-align: center;
+  }
+  .empty :global(svg) {
+    font-size: 2rem;
+    opacity: 0.5;
   }
 </style>

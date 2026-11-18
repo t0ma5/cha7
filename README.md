@@ -196,6 +196,11 @@ signed envelopes along and deletes them once they're delivered.
   pin, export, clear history · delete chat · block, and the safety number.
   The image button opens photos, audio & links; the calendar button jumps to
   a date.
+- **Shared in this chat** (the image button): segmented tabs Photos / Audio /
+  Links with counts, items grouped by month. Photos are square blurred tiles,
+  audio and links are cards (a link shows its site in bold and the address in
+  the app green, not underlined); every item has a button to show it in the
+  chat. Loaded from the whole local history (`listMedia`, `listWithLinks`).
 - **Me:** my contact link (QR), invite, backup, devices, notification
   settings, delete account; the members list for the admin.
 - **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
