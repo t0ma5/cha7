@@ -53,8 +53,12 @@ export interface InboxOptions {
   onStatus(s: Status): void;
   /** Must resolve once the message is safely stored (reject = keep it on the server, retry later). */
   onMessage(m: Incoming): Promise<void>;
-  /** A message decrypted fine but its type is unknown: this app is out of date. */
-  onUnknown?(): void;
+  /**
+   * A message decrypted fine but its type is unknown: this app may be out of
+   * date. Return true to leave it on the server for a newer app (only for
+   * people I trust: contacts and my own devices); false acks it as junk.
+   */
+  onUnknown?(from: string): boolean;
   /** Called on every (re)connect; the frame that syncs the contact list, or null to skip. */
   contactsFrame(): Promise<ClientFrame | null>;
   /** This device's id (sent with every connect so the inbox tracks acks per device). */
@@ -112,6 +116,19 @@ export class Inbox {
     this.ws = null;
   }
 
+  private away = false;
+
+  /**
+   * Tells the inbox whether this app is in the background. A hidden app (a
+   * frozen phone keeps its socket open) counts as offline: messages for it
+   * are stored and pushed instead of held for an ack that won't come.
+   */
+  setAway(away: boolean): void {
+    if (this.away === away) return;
+    this.away = away;
+    this.sendFrame({ t: away ? 'away' : 'here' });
+  }
+
   /** Sends a frame if connected; the next connect re-syncs contacts anyway. */
   sendFrame(frame: ClientFrame): void {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(frame));
@@ -138,6 +155,8 @@ export class Inbox {
 
     ws.onopen = () => {
       this.attempt = 0;
+      // A new socket starts as "here" on the server.
+      if (this.away) ws.send(JSON.stringify({ t: 'away' } satisfies ClientFrame));
       this.opts.onStatus('online');
       this.ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('ping'), PING_MS);
       this.opts
@@ -206,15 +225,18 @@ export class Inbox {
     }
     if (f.t !== 'msgs' || !Array.isArray(f.envs)) return;
 
-    const acks: { from: string; id: string }[] = [];
-    for (const raw of f.envs) {
+    const acks: { from: string; id: string; k?: number }[] = [];
+    const ks = Array.isArray((frame as { ks?: unknown }).ks) ? ((frame as { ks: unknown[] }).ks) : [];
+    for (let n = 0; n < f.envs.length; n++) {
+      const raw = f.envs[n];
       const env = parseEnvelope(raw);
       if (!env) continue;
+      // The stored seq comes back with the ack: the server deletes by key, no lookup.
+      const k = typeof ks[n] === 'number' && (ks[n] as number) > 0 ? (ks[n] as number) : undefined;
       if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
         const { payload, unknown } = openDetailed(this.me.seed, this.me.pub, env);
-        if (unknown) {
+        if (unknown && this.opts.onUnknown?.(env.from)) {
           // From a newer app: don't ack, so it waits on the server until this app updates.
-          this.opts.onUnknown?.();
           continue;
         }
         if (payload) {
@@ -226,7 +248,7 @@ export class Inbox {
         }
       }
       // Ack garbage too (bad signature, can't decrypt), so it doesn't sit in the inbox forever.
-      acks.push({ from: env.from, id: env.id });
+      acks.push(k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id });
     }
     if (acks.length && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ t: 'ack', keys: acks } satisfies ClientFrame));
@@ -279,7 +301,7 @@ export class Inbox {
       const res = await Promise.all(envs.map((e) => this.sendSelf(e.env)));
       rest = envs.filter((_, k) => res[k] === 0); // no answer: try HTTP
       envs.forEach((e, k) => {
-        if (res[k]) out[e.i] = statusError(res[k]);
+        if (res[k]) out[e.i] = outcome(res[k]); // 202 = held for my other devices
       });
     }
     // Chunks that fit one POST each (count and bytes).
@@ -339,12 +361,17 @@ export class Inbox {
     } catch {
       return all(new SendError('No connection.', true));
     }
-    if (envs.length === 1 || res.status !== 200) return all(res.status === 202 ? null : statusError(res.status));
+    if (envs.length === 1 || res.status !== 200) return all(outcome(res.status));
     const body = (await res.json().catch(() => null)) as { s?: unknown } | null;
     const s = Array.isArray(body?.s) && body.s.length === envs.length ? (body.s as unknown[]) : null;
     if (!s) return all(new SendError('Send failed (bad answer).', true));
-    return s.map((x) => (x === 202 ? null : statusError(typeof x === 'number' ? x : 500)));
+    return s.map((x) => outcome(typeof x === 'number' ? x : 500));
   }
+}
+
+/** Server answer for one envelope: 202 = accepted (null), anything else = its SendError. */
+export function outcome(status: number): SendError | null {
+  return status === 202 ? null : statusError(status);
 }
 
 /** HTTP-like status -> SendError. 5xx and 429: try later. 403: membership. Other 4xx: never goes. */

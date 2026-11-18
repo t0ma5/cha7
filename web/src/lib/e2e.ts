@@ -81,7 +81,7 @@ export function openDetailed(mySeed: Uint8Array, myPub: string, env: Envelope): 
   } catch {
     return { payload: null, unknown: false };
   }
-  const known = ['text', 'media', 'edit', 'delete', 'receipt', 'sync'];
+  const known = ['text', 'media', 'edit', 'delete', 'receipt', 'sync', 'hello'];
   return { payload: null, unknown: typeof t === 'string' && t.length <= 32 && !known.includes(t) };
 }
 

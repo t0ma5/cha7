@@ -148,6 +148,7 @@
   // Pop-ups while hidden need the socket; otherwise it may rest until visible.
   $effect(() => {
     chats.keepAliveHidden = notify.enabled;
+    chats.setVisible(!document.hidden); // also right at start (opened in a background tab)
   });
 
   $effect(() => {
@@ -160,6 +161,7 @@
   });
 
   const onVisible = () => {
+    chats.setVisible(!document.hidden);
     if (!document.hidden) {
       chats.poke();
       if (view === 'chat') chats.markRead();

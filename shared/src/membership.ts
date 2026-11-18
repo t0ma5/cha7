@@ -14,6 +14,8 @@ export const MEMBER_HEADER = 'Cha7-Member';
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Invite tokens: 16 random bytes, base64url. Only their SHA-256 is stored. */
 export const TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
+/** What a joining app sends for an invite: inviteRedeem(token), never the token. */
+export const REDEEM_RE = /^[A-Za-z0-9_-]{43}$/;
 /** Bootstrap secret: at least 16 bytes, base64url. */
 export const BOOTSTRAP_RE = /^[A-Za-z0-9_-]{22,128}$/;
 /** HMAC-SHA256 certificate, 32 bytes base64url. */
@@ -116,9 +118,19 @@ export function inviteFragment(token: string, pub: string, name: string): string
 }
 
 /**
+ * The value the server gets when an invite is redeemed (it stores SHA-256 of
+ * it at creation). Derived from the token with its own label, so the server
+ * never sees the token itself and can't compute inviteProof from it.
+ */
+export async function inviteRedeem(token: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', utf8(`cha7-invite-redeem-v1:${token}`));
+  return toB64url(new Uint8Array(d));
+}
+
+/**
  * Proof that a "hello" comes from whoever redeemed this invite. Derived from
- * the token, which only the inviter and the invitee hold; the server stores
- * SHA-256(token), which is a different value, so it can't forge the proof.
+ * the token, which only the inviter and the invitee hold. The server only
+ * ever sees inviteRedeem(token) (a different label), so it can't forge it.
  */
 export async function inviteProof(token: string): Promise<string> {
   const d = await crypto.subtle.digest('SHA-256', utf8(`cha7-invite-proof-v1:${token}`));

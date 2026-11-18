@@ -7,6 +7,7 @@ import {
   encodePayload,
   inviteFragment,
   inviteProof,
+  inviteRedeem,
   parseFragment,
   toB64url,
   utf8,
@@ -38,6 +39,9 @@ const serverHash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256',
 check('proof is stable', p1 === p2 && /^[A-Za-z0-9_-]{43}$/.test(p1));
 check('proof differs from the hash the server stores', p1 !== serverHash);
 check('different token, different proof', p1 !== (await inviteProof('AAAAAAAAAAAAAAAAAAAAAA')));
+const redeem = await inviteRedeem(token);
+check('server-side redeem value is not the token', redeem !== token && /^[A-Za-z0-9_-]{43}$/.test(redeem));
+check('redeem value is not the proof (server cannot forge a hello)', redeem !== p1);
 
 const hello = decodePayload(encodePayload({ t: 'hello', name: '  Newbie  ', inv: p1 }));
 check('hello round-trips (name cleaned)', hello?.t === 'hello' && hello.name === 'Newbie' && hello.inv === p1);

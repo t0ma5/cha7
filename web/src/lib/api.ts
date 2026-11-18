@@ -4,6 +4,7 @@ import {
   adminSigningBytes,
   inviteFragment,
   inviteProof,
+  inviteRedeem,
   joinSigningBytes,
   randomBytes,
   toB64url,
@@ -41,7 +42,9 @@ async function post<T>(path: string, body: unknown, expectJson = true): Promise<
   throw new Error(`Server error (${res.status}). Try again.`);
 }
 
-export function join(kind: 'invite' | 'bootstrap', secret: string, seed: Uint8Array): Promise<JoinResponse> {
+export async function join(kind: 'invite' | 'bootstrap', secretIn: string, seed: Uint8Array): Promise<JoinResponse> {
+  // Invites: the server gets a value derived from the token, never the token.
+  const secret = kind === 'invite' ? await inviteRedeem(secretIn) : secretIn;
   const pub = pubFromSeed(seed);
   const ts = Date.now();
   const req: JoinRequest = { kind, secret, pub, ts, sig: signWith(seed, joinSigningBytes(kind, secret, pub, ts)) };
@@ -55,7 +58,7 @@ export function join(kind: 'invite' | 'bootstrap', secret: string, seed: Uint8Ar
  */
 export async function createInvite(me: Identity): Promise<{ link: string; exp: number }> {
   const token = toB64url(randomBytes(16));
-  const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
+  const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(await inviteRedeem(token)))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
   const req: InviteRequest = {

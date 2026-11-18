@@ -1,0 +1,127 @@
+// Client test for web/src/lib/inbox.ts: drives the real Inbox class with a
+// fake WebSocket and fetch (no servers). Run: npm run test:inbox
+// (needs --experimental-transform-types: inbox.ts uses parameter properties)
+
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { toB64url } from '../shared/src/index.ts';
+
+let failures = 0;
+const check = (name: string, ok: boolean, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  (${detail})`}`);
+  if (!ok) failures++;
+};
+
+// ---------- browser stand-ins ----------
+type Sent = { t: string; env?: { id: string } };
+class FakeWS {
+  static OPEN = 1;
+  static last: FakeWS | null = null;
+  readyState = 0;
+  sent: Sent[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onclose: ((ev: { code: number }) => void) | null = null;
+  /** How the fake server answers `self` frames (null = never answers). */
+  static selfStatus: number | null = 202;
+  constructor(public url: string) {
+    FakeWS.last = this;
+  }
+  send(data: string) {
+    if (data === 'ping') return;
+    const f = JSON.parse(data) as Sent;
+    this.sent.push(f);
+    if (f.t === 'self' && FakeWS.selfStatus !== null) {
+      const s = FakeWS.selfStatus;
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ t: 'sent', id: f.env!.id, s }) }));
+    }
+  }
+  close() {
+    this.readyState = 3;
+    this.onclose?.({ code: 1000 });
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+}
+const posts: { url: string; body: unknown }[] = [];
+let postStatus = 202;
+const g = globalThis as Record<string, unknown>;
+g.WebSocket = FakeWS;
+g.location = { origin: 'http://test', host: 'test', protocol: 'http:' };
+g.document = { hidden: false };
+Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true });
+g.fetch = async (url: string, init: { body: string }) => {
+  posts.push({ url, body: JSON.parse(init.body) });
+  return new Response(null, { status: postStatus });
+};
+
+const { Inbox, outcome } = await import('../web/src/lib/inbox.ts');
+
+const seed = ed25519.utils.randomSecretKey();
+const pub = toB64url(ed25519.getPublicKey(seed));
+const me = {
+  v: 1 as const, seed, name: 'Me', cert: 'c'.repeat(43), admin: false, created: 0, backedUpAt: null, pub,
+  sign: (d: Uint8Array) => toB64url(ed25519.sign(d, seed)),
+  xSecret: () => new Uint8Array(32),
+};
+const inbox = new Inbox(me, {
+  onStatus: () => {},
+  onMessage: async () => {},
+  contactsFrame: async () => null,
+  deviceId: () => 'd'.repeat(22),
+  onHello: () => {},
+});
+const peer = toB64url(ed25519.getPublicKey(ed25519.utils.randomSecretKey()));
+const item = (id: string) => ({ id, ts: Date.now(), payload: { t: 'text' as const, text: 'hi', name: 'Me' } });
+
+// ---------- outcome() ----------
+check('202 is success', outcome(202) === null);
+check('429 is retryable', outcome(429)?.retryable === true);
+check('500 is retryable', outcome(500)?.retryable === true);
+check('400 is final', outcome(400)?.retryable === false);
+check('403 is final', outcome(403)?.retryable === false);
+
+// ---------- self frames over the socket ----------
+inbox.start();
+FakeWS.last!.open();
+const r1 = await inbox.sendMany(pub, [item('a'.repeat(22)), item('b'.repeat(22))]);
+check('self frames answered 202 are sent (audit H4)', r1.every((r) => r === null), JSON.stringify(r1.map((r) => r?.message)));
+check('self copies went over the socket, not HTTP', FakeWS.last!.sent.filter((f) => f.t === 'self').length === 2 && posts.length === 0);
+
+FakeWS.selfStatus = 429;
+const r2 = await inbox.sendMany(pub, [item('c'.repeat(22))]);
+check('self frame answered 429 is retryable', r2[0]?.retryable === true && r2[0].status === 429);
+
+FakeWS.selfStatus = null; // no answer: falls back to HTTP after the wait
+const t0 = Date.now();
+const r3 = await inbox.sendMany(pub, [item('d'.repeat(22))]);
+check('no answer to a self frame falls back to HTTP', r3[0] === null && posts.length === 1 && Date.now() - t0 >= 4000);
+
+// ---------- batches to someone else ----------
+posts.length = 0;
+const r4 = await inbox.sendMany(peer, [item('e'.repeat(22))]);
+check('single envelope is posted as an object', r4[0] === null && posts.length === 1 && !Array.isArray(posts[0].body));
+posts.length = 0;
+g.fetch = async (url: string, init: { body: string }) => {
+  const body = JSON.parse(init.body);
+  posts.push({ url, body });
+  return new Response(JSON.stringify({ s: (body as unknown[]).map((_, i) => (i === 1 ? 429 : 202)) }), { status: 200 });
+};
+const r5 = await inbox.sendMany(peer, [item('f'.repeat(22)), item('g'.repeat(22)), item('h'.repeat(22))]);
+check('three envelopes go in one POST', posts.length === 1 && Array.isArray(posts[0].body) && (posts[0].body as unknown[]).length === 3);
+check('per-envelope answers map back in order', r5[0] === null && r5[1]?.status === 429 && r5[2] === null);
+
+postStatus = 202;
+g.fetch = async () => {
+  throw new TypeError('offline');
+};
+const r6 = await inbox.sendMany(peer, [item('i'.repeat(22))]);
+check('network failure is retryable', r6[0]?.retryable === true);
+
+inbox.stop();
+if (failures) {
+  console.log(`${failures} inbox check(s) failed.`);
+  process.exit(1);
+}
+console.log('All inbox checks passed.');

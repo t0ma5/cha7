@@ -22,7 +22,7 @@ import {
   NONCE16_RE,
   PUBKEY_RE,
   SIG_RE,
-  TOKEN_RE,
+  REDEEM_RE,
   adminSigningBytes,
   joinSigningBytes,
   parseApiPath,
@@ -230,6 +230,8 @@ export class RegistryDO extends DurableObject<Env> {
     await this.env.INBOX.get(this.env.INBOX.idFromName(pub)).wipe();
     this.sql.exec('DELETE FROM members WHERE pub = ?', pub);
     this.sql.exec('INSERT OR REPLACE INTO deleted (pub, at) VALUES (?, ?)', pub, Date.now());
+    // Their open invites die with them: a removed member can't come back through one.
+    this.sql.exec('DELETE FROM invites WHERE created_by = ? AND used_by IS NULL', pub);
   }
 
   // ---------- Admin: list and remove members ----------
@@ -303,7 +305,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (typeof sig !== 'string' || !SIG_RE.test(sig)) return text(400);
     if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
     if (typeof secret !== 'string') return text(400);
-    if (expectKind === 'bootstrap' ? !BOOTSTRAP_RE.test(secret) : !TOKEN_RE.test(secret)) return text(400);
+    if (expectKind === 'bootstrap' ? !BOOTSTRAP_RE.test(secret) : !REDEEM_RE.test(secret)) return text(400);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
     if (!(await verifyEd25519(pub, sig, joinSigningBytes(expectKind, secret, pub, ts)))) return text(401);

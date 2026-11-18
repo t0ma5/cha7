@@ -20,7 +20,8 @@
     "test:group": "node scripts/group-test.ts",
     "test:export": "node scripts/export-test.ts",
     "test:invite": "node scripts/invite-test.ts",
-    "test:outbox": "node scripts/outbox-test.ts"
+    "test:outbox": "node scripts/outbox-test.ts",
+    "test:inbox": "node --experimental-transform-types --no-warnings scripts/inbox-test.ts"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",

@@ -39,7 +39,7 @@ const joinBody = (u: U, kind: 'invite' | 'bootstrap', secret: string) => {
   return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(kind, secret, u.pub, ts)) };
 };
 async function invite(admin: U) {
-  const token = toB64url(randomBytes(16));
+  const token = toB64url(randomBytes(32)); // stands for inviteRedeem(token)
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));

@@ -68,7 +68,7 @@ function joinBody(u: User, kind: 'invite' | 'bootstrap', secret: string) {
 }
 
 async function makeInvite(admin: User): Promise<{ status: number; token: string }> {
-  const token = toB64url(randomBytes(16));
+  const token = toB64url(randomBytes(32)); // stands for inviteRedeem(token): what apps send
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
@@ -96,6 +96,9 @@ interface Conn {
   waitFor(count: number, ms: number): Promise<boolean>;
 }
 
+/** Ack key for a received envelope: from, id and (if it was stored) its seq. */
+const ackKey = (e: Envelope & { k?: number }) => (e.k ? { from: e.from, id: e.id, k: e.k } : { from: e.from, id: e.id });
+
 /** Resolves with an open connection, or rejects with the HTTP status. */
 function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
   return new Promise((resolve, reject) => {
@@ -107,8 +110,10 @@ function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
       if (s === 'pong') return;
       const f = JSON.parse(s);
       if (f.t === 'msgs') {
-        received.push(...f.envs);
-        if (autoAck) ws.send(JSON.stringify({ t: 'ack', keys: f.envs.map((e: Envelope) => ({ from: e.from, id: e.id })) }));
+        // Like the app: remember each stored seq and echo it in the ack.
+        const got: Envelope[] = f.envs.map((e: Envelope, i: number) => ({ ...e, k: f.ks?.[i] || undefined }));
+        received.push(...got);
+        if (autoAck) ws.send(JSON.stringify({ t: 'ack', keys: got.map(ackKey) }));
         waiters.forEach((w) => w());
       }
     });
@@ -186,7 +191,7 @@ async function main() {
   a.cert = ja.json?.cert ?? '';
   check('used invite refused for another key', (await api('join', joinBody(stranger, 'invite', invA.token))).status === 403);
   check('same key re-join is idempotent', (await api('join', joinBody(a, 'invite', invA.token))).status === 200);
-  check('unknown invite refused', (await api('join', joinBody(stranger, 'invite', toB64url(randomBytes(16))))).status === 403);
+  check('unknown invite refused', (await api('join', joinBody(stranger, 'invite', toB64url(randomBytes(32))))).status === 403);
   const forged = joinBody(stranger, 'invite', invB.token);
   check('join signed by another key refused', (await api('join', { ...forged, pub: b.pub })).status === 401);
   const jb = await api('join', joinBody(b, 'invite', invB.token));
@@ -248,7 +253,7 @@ async function main() {
     await nb2.waitFor(1, 1500);
     await new Promise((r) => setTimeout(r, 300));
     check('duplicate not stored twice while waiting', nb2.received.filter((e) => e.id === ed.id).length === 1, `before=${before}`);
-    nb2.ws.send(JSON.stringify({ t: 'ack', keys: nb2.received.map((e) => ({ from: e.from, id: e.id })) }));
+    nb2.ws.send(JSON.stringify({ t: 'ack', keys: nb2.received.map(ackKey) }));
     await new Promise((r) => setTimeout(r, 300));
     await close(nb2);
     bConn = await open(wsUrl(b));
@@ -347,12 +352,15 @@ async function main() {
   check('non-admin cannot list members', (await api('members', signedReq(a, 'members', []))).status === 403);
   check('admin cannot delete own account', (await api('delete', signedReq(admin, 'delete', [admin.pub]))).status === 409);
 
+  const invByC = await makeInvite(c);
+  check('member C creates an invite', invByC.status === 201);
   const cConn = await open(wsUrl(c));
   const cClosed = new Promise<number>((r) => cConn.ws.once('close', (code) => r(code)));
   const rm = await api('remove', { ...signedReq(admin, 'remove', [c.pub]), target: c.pub });
   check('admin removes C -> 204', rm.status === 204, String(rm.status));
   check("removed member's open socket closed with 4001", (await cClosed) === 4001);
   check('removed member cannot open inbox', (await status(open(wsUrl(c)))) === '401');
+  check("removed member's open invite no longer works", (await api('join', joinBody(user(), 'invite', invByC.token))).status === 403);
   const fresh = user();
   const invF = await makeInvite(admin);
   fresh.cert = (await api('join', joinBody(fresh, 'invite', invF.token))).json?.cert ?? '';
@@ -424,6 +432,14 @@ async function main() {
     check('index beyond count -> 400', (await put(a, b.pub, blobId, 2, 2, chunk)) === 400);
     check('oversize chunk -> 413', (await put(a, b.pub, blobId, 1, 2, new Uint8Array(MAX_CHUNK_BODY + 1))) === 413);
     check('other sender cannot overwrite the file', (await put(admin, b.pub, blobId, 1, 2, chunk)) === 202 && (await get(b, b, blobId, 1)).status === 404);
+    {
+      // admin is a stranger to b: one photo's worth (2 MB), not more.
+      const sid = toB64url(randomBytes(16));
+      const big = new Uint8Array(MAX_CHUNK_BODY - 16).fill(7); // random fill is capped at 64 KB
+      const first = await put(admin, b.pub, sid, 0, 2, big);
+      const second = await put(admin, b.pub, sid, 1, 2, big);
+      check('stranger file budget: 1.5 MB ok, 3 MB refused', first === 202 && second === 429, `${first}/${second}`);
+    }
     const bw = await open(wsUrl(b));
     bw.ws.send(JSON.stringify({ t: 'blobdone', id: blobId }));
     await new Promise((r) => setTimeout(r, 300));
@@ -459,13 +475,13 @@ async function main() {
     await post(m.pub, JSON.stringify(envelope(a, m.pub, 'to both devices')));
     check('both devices get the message', (await A.c.waitFor(1, 2000)) && (await B.c.waitFor(1, 2000)));
     const env0 = A.c.received[0];
-    A.c.ws.send(JSON.stringify({ t: 'ack', keys: [{ from: env0.from, id: env0.id }] }));
+    A.c.ws.send(JSON.stringify({ t: 'ack', keys: [ackKey(env0)] }));
     await new Promise((r) => setTimeout(r, 300));
     await close(B.c);
     const B2 = await openDev(devB);
     await new Promise((r) => setTimeout(r, 500));
     check('message kept until every device acked', B2.c.received.some((e) => e.id === env0.id));
-    B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [{ from: env0.from, id: env0.id }] }));
+    B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [ackKey(env0)] }));
     await new Promise((r) => setTimeout(r, 300));
 
     // Sync copy over the socket: answered, delivered to the other device, not echoed back.
@@ -624,6 +640,26 @@ async function main() {
       check('linkdone deletes the bundle', (await fetch(`${BASE}/api/linkget?id=${doneId}&part=0`)).status === 404);
     }
     check('unknown link -> 404', (await fetch(`${BASE}/api/linkget?id=${toB64url(randomBytes(16))}&part=0`)).status === 404);
+  }
+  // ---------- Away devices (app in the background) ----------
+  {
+    const x = user();
+    x.cert = (await api('join', joinBody(x, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    const xs = await open(wsUrl(x), ORIGIN, false); // connected, never acks (a frozen phone)
+    let t0 = Date.now();
+    await post(x.pub, JSON.stringify(envelope(a, x.pub, 'held')), a.cert);
+    const held = Date.now() - t0;
+    xs.ws.send(JSON.stringify({ t: 'away' }));
+    await new Promise((r) => setTimeout(r, 200));
+    t0 = Date.now();
+    await post(x.pub, JSON.stringify(envelope(a, x.pub, 'stored')), a.cert);
+    const away = Date.now() - t0;
+    check('connected device that never acks: held ~1.5 s, then stored', held >= 1300, String(held));
+    check('away device: stored at once, no wait', away < 700, String(away));
+    await close(xs);
+    const x2 = await open(wsUrl(x));
+    check('both reach the device when it comes back', await x2.waitFor(2, 3000));
+    await close(x2);
   }
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);

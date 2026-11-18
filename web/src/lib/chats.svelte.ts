@@ -133,10 +133,15 @@ export class Chats {
         }
       },
       onMessage: (m) => this.receive(m),
-      onUnknown: () => {
-        if (this.unknownShown) return;
-        this.unknownShown = true;
-        this.error = 'A message came from a newer cha7. Reload the app to read it (it waits on the server).';
+      onUnknown: (from) => {
+        // Only people I trust can make a message wait for an app update.
+        const trusted = from === this.me.pub || this.contacts.some((c) => c.pub === from && c.status === 'accepted');
+        if (!trusted) return false;
+        if (!this.unknownShown) {
+          this.unknownShown = true;
+          this.error = 'A message came from a newer cha7. Reload the app to read it (it waits on the server).';
+        }
+        return true;
       },
       contactsFrame: () => this.contactsFrame(),
       deviceId: () => this.deviceId,
@@ -196,6 +201,15 @@ export class Chats {
   }
   /** Background pop-ups are on: keep the socket while the page is hidden. */
   keepAliveHidden = false;
+
+  /**
+   * Page shown or hidden. Hidden with pop-ups off: tell the inbox this device
+   * is away, so new messages are stored and pushed (a frozen phone can't ack).
+   * With pop-ups on, the page itself notifies, so it stays "here".
+   */
+  setVisible(visible: boolean): void {
+    this.inbox.setAway(!visible && !this.keepAliveHidden);
+  }
 
   poke(): void {
     this.inbox.poke();
@@ -355,6 +369,8 @@ export class Chats {
     if (p.op === 'contact') {
       const c = (await getContact(peer)) ?? this.blank(peer, p.name, p.status);
       await this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias });
+      // Tell the server too (idempotent): the device that made the change may have been offline.
+      if (p.status === 'accepted' || p.status === 'blocked') this.inbox.sendFrame({ t: 'contact', pub: peer, state: p.status });
       return;
     }
     if (p.op === 'remove') {
@@ -880,6 +896,9 @@ export class Chats {
     const data = await getMedia(ref.id);
     if (!data) return;
     await uploadChunks(this.me, this.me.pub, ref, encryptChunks(ref, new Uint8Array(await data.arrayBuffer())));
+    // This device already has the file: count it as done, or the copy would wait
+    // 30 days for an ack this device never sends (it doesn't receive its own sync).
+    this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
   }
 
   /** Makes sure the contact is accepted (replying accepts a request). */

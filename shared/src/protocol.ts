@@ -131,7 +131,8 @@ export function parseEnvelope(x: unknown): Envelope | null {
 
 /** Server -> client. `hello` comes first on every connect. */
 export type ServerFrame =
-  | { t: 'msgs'; envs: Envelope[] }
+  /** `ks`: the stored seq of each envelope (0 = pushed live, not stored); echo it in the ack. */
+  | { t: 'msgs'; envs: Envelope[]; ks?: number[] }
   | { t: 'hello'; device: string; devices: { id: string; added: number; seen: number; push: boolean }[]; vapid: string }
   | { t: 'error'; code: string }
   /** Answer to a `self` frame: HTTP-like status (202 = safely held for my other devices). */
@@ -148,7 +149,10 @@ export type ContactState = 'accepted' | 'blocked';
  * - contact: change one entry; state null removes it (back to stranger).
  */
 export type ClientFrame =
-  | { t: 'ack'; keys: { from: string; id: string }[] }
+  | { t: 'ack'; keys: { from: string; id: string; k?: number }[] }
+  /** The app went to the background / came back: hidden devices count as offline (push). */
+  | { t: 'away' }
+  | { t: 'here' }
   | { t: 'blobdone'; id: string }
   /** This device's Web Push endpoint, or null to stop pushes. */
   | { t: 'push'; endpoint: string | null }
@@ -190,13 +194,14 @@ export function parseClientFrame(raw: string): ClientFrame | null {
 
   if (o.t === 'ack') {
     if (!Array.isArray(o.keys) || o.keys.length > MAX_ACK_KEYS) return null;
-    const keys: { from: string; id: string }[] = [];
-    for (const k of o.keys) {
-      if (typeof k !== 'object' || k === null) return null;
-      const { from, id } = k as Record<string, unknown>;
+    const keys: { from: string; id: string; k?: number }[] = [];
+    for (const key of o.keys) {
+      if (typeof key !== 'object' || key === null) return null;
+      const { from, id, k } = key as Record<string, unknown>;
       if (typeof from !== 'string' || !PUBKEY_RE.test(from)) return null;
       if (typeof id !== 'string' || !MSG_ID_RE.test(id)) return null;
-      keys.push({ from, id });
+      if (k !== undefined && (typeof k !== 'number' || !Number.isSafeInteger(k) || k < 0)) return null;
+      keys.push(k ? { from, id, k } : { from, id });
     }
     return { t: 'ack', keys };
   }
@@ -219,6 +224,7 @@ export function parseClientFrame(raw: string): ClientFrame | null {
     if (!accepted || !blocked || accepted.length + blocked.length > MAX_CONTACTS) return null;
     return { t: 'contacts', accepted, blocked };
   }
+  if (o.t === 'away' || o.t === 'here') return { t: o.t };
   if (o.t === 'self') {
     const env = parseEnvelope(o.env);
     return env && env.from === env.to ? { t: 'self', env } : null;
