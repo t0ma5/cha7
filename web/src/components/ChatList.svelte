@@ -75,7 +75,7 @@
               {#if c.status === 'blocked'}
                 Blocked
               {:else if c.lastText}
-                {#if c.lastOut}<span class="you">You: </span>{/if}{c.lastText}
+                {#if c.lastOut}<span class="you">You:</span>{' '}{/if}{c.lastText}
               {:else}
                 No messages yet
               {/if}
