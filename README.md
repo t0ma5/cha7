@@ -52,7 +52,7 @@ signed envelopes along and deletes them once they're delivered.
   themselves stay in the flow and scroll away). It shows only for older
   days, for someone scrolling back through the past; over today's messages
   it stays hidden. Clicking it, or a separator, opens the jump-to-date picker.
-- **P2P chat** (optional, per contact; "Start P2P chat" in the chat's name
+- **P2P chat** (optional, per contact; "P2P Cha7" in the chat's name
   menu): a second, separate chat with an accepted contact that runs straight
   between the two browsers over a WebRTC data channel, while both have cha7
   open. Text only (formatting and links as in the normal chat). Nothing in
@@ -491,7 +491,7 @@ signed envelopes along and deletes them once they're delivered.
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Chat header:** tap the contact's name for name on this device, mute /
-  pin, Start P2P chat (accepted contacts only; asks first, see Features),
+  pin, P2P Cha7 (accepted contacts only; asks first, see Features),
   import (WhatsApp, Telegram), export (.txt, .json), clear history ·
   block · delete chat (button groups in the same
   segmented style as the gallery tabs), and the safety number. The name menu,

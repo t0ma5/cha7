@@ -1375,9 +1375,9 @@
               </div>
             {:else}
               <div class="seg">
-                <button type="button" disabled={p2pHere} onclick={() => (p2pAsk = true)}><Icon name="p2p" /> Start P2P chat</button>
+                <button type="button" disabled={p2pHere} onclick={() => (p2pAsk = true)}><Icon name="p2p" /> P2P Cha7</button>
               </div>
-              <p class="muted small">A direct chat between your two browsers, while both are open. Not saved anywhere.</p>
+              <p class="muted small">Peer to peer chat when both parties are online. Not saved anywhere.</p>
             {/if}
           </div>
         {/if}

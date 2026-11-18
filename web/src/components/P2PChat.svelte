@@ -1,7 +1,7 @@
 <script lang="ts">
   // The P2P chat with one contact: its own panel over the normal chat. Text
   // only, in memory only (see lib/p2p.svelte.ts). Nothing here is ever stored.
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { Chats } from '../lib/chats.svelte.ts';
   import { formatText } from '../lib/text.ts';
   import Icon from './Icon.svelte';
@@ -18,6 +18,14 @@
   const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   /** Phones and tablets: Enter makes a new line; the send button sends (as in the normal chat). */
   const touchKeyboard = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+
+  // Phones: the keyboard of the normal chat may have left the page scrolled
+  // (iPhone keeps that offset), which pushed this panel's top and bottom off
+  // screen. Start from a clean, unscrolled screen.
+  onMount(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    window.scrollTo(0, 0);
+  });
 
   // New messages keep the view at the bottom.
   $effect(() => {
@@ -122,6 +130,17 @@
     gap: 10px;
     background: var(--bg);
   }
+  /* Phones (one screen at a time): cover the whole screen, sized to what is
+     visible, so the message box is always on screen. */
+  @media (max-width: 879px) {
+    .p2p {
+      position: fixed;
+      inset: 0;
+      height: 100dvh;
+      z-index: 40;
+      padding: max(10px, env(safe-area-inset-top)) var(--pane-x, 12px) max(10px, env(safe-area-inset-bottom));
+    }
+  }
   header {
     display: flex;
     align-items: center;
@@ -207,6 +226,7 @@
     align-self: flex-end;
   }
   .empty {
+    margin-block: auto; /* centred in the empty chat, not stuck at the top */
     color: var(--muted);
     justify-content: center;
     text-align: center;
