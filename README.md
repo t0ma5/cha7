@@ -661,12 +661,13 @@ rows per request; measure before and after any server change.
   other's IP address, which the app says before opening (it's for people who
   know each other). Setting up the connection (offer, answer, ICE candidates)
   travels over the existing inbox WebSocket as sync-free control messages.
-  Connection: STUN (`stun.cloudflare.com`, free) finds a direct path; when
-  none exists (strict mobile carrier NAT), Cloudflare Realtime TURN relays the
-  encrypted traffic at $0.05 per GB (text is tiny; photos would be the cost),
-  with short-lived TURN credentials made by the Worker from a secret. An
-  optional "relay only" mode would use TURN even when a direct path works, so
-  neither side learns the other's IP.
+  Connection: STUN only (`stun.cloudflare.com:3478`, free, no account or
+  secret) finds a direct path. Where none exists (both sides behind strict
+  carrier or company NAT, or UDP blocked: roughly 10–20% of pairs, mostly
+  phone to phone on mobile data) the app says it couldn't connect directly
+  and to try on Wi-Fi or keep using the normal chat; nothing falls back to
+  the server. Cloudflare Realtime TURN ($0.05 per GB, short-lived
+  credentials from the Worker) may come later as a relay for those cases.
 
 ## Repository
 
