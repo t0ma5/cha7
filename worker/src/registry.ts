@@ -5,6 +5,9 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import {
+  DEFAULT_CONFIG,
+  parseConfig,
+  type ServerConfig,
   AUTH_SKEW_MS,
   BOOTSTRAP_RE,
   H_FROM,
@@ -37,8 +40,6 @@ import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual,
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
 /** Members (not the admin): open invites at once, and new invites per day. */
-const MEMBER_OPEN_INVITES = 3;
-const MEMBER_INVITES_PER_DAY = 5;
 /** Bump when migrate() changes. */
 const REGISTRY_SCHEMA = 3;
 /** Link drops held at once (each up to MAX_LINK_PARTS rows). */
@@ -48,7 +49,9 @@ const MAX_LINK_DROPS_PER_MEMBER = 2;
 
 export class RegistryDO extends DurableObject<Env> {
   private sql: SqlStorage;
-  private meter: (label: string) => void;
+  private meter: (label: string) => unknown;
+  /** Server settings (admin-editable), cached until changed. */
+  private cfg: ServerConfig | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -116,6 +119,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (action === 'members') return this.listMembers(body);
     if (action === 'remove') return this.removeMember(body);
     if (action === 'delete') return this.deleteSelf(body);
+    if (action === 'config') return this.configAction(body);
     return this.join(action as 'bootstrap' | 'join', body);
   }
 
@@ -196,12 +200,48 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   /** RPC from inboxes: is this key a current member? */
-  async memberStatus(pub: string): Promise<boolean> {
+  /** RPC from inboxes: is this key a current member? Also hands over the server settings. */
+  async memberCheck(pub: string): Promise<{ ok: boolean; cfg: ServerConfig }> {
     try {
-      return this.isMember(pub) !== null;
+      return { ok: this.isMember(pub) !== null, cfg: this.config() };
     } finally {
-      this.meter('registry:memberStatus');
+      this.meter('registry:memberCheck');
     }
+  }
+
+  private config(): ServerConfig {
+    if (!this.cfg) {
+      let raw: unknown = {};
+      try {
+        raw = JSON.parse(this.meta('config') ?? '{}');
+      } catch {
+        // a broken value falls back to the defaults
+      }
+      this.cfg = parseConfig(raw);
+    }
+    return this.cfg;
+  }
+
+  // ---------- Admin: server settings ----------
+
+  /** Read (no `set`) or change (`set` = JSON of the new settings) the server settings. */
+  private async configAction(b: Record<string, unknown>): Promise<Response> {
+    const set = typeof b.set === 'string' ? b.set : '';
+    if (set.length > 2048) return text(400);
+    const by = await this.checkSigned(b, 'config', [set], this.adminGate);
+    if (by instanceof Response) return by;
+    if (set) {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(set);
+      } catch {
+        return text(400);
+      }
+      const cfg = parseConfig({ ...this.config(), ...(raw as object) });
+      this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('config', ?)", JSON.stringify(cfg));
+      this.cfg = cfg;
+    }
+    return json(200, { config: this.config(), defaults: DEFAULT_CONFIG });
   }
 
   /**
@@ -394,7 +434,9 @@ export class RegistryDO extends DurableObject<Env> {
       .exec<{ n: number }>('SELECT COUNT(*) AS n FROM invites WHERE used_by IS NULL')
       .one().n;
     if (open >= MAX_OPEN_INVITES) return text(429, 'Too many open invites.');
+    const cfg = this.config();
     if (!creator.admin) {
+      if (!cfg.membersCanInvite) return text(429, 'Only the admin can invite right now.');
       // Members invite too, within limits; the admin sees who invited whom.
       const mine = this.sql
         .exec<{ open: number; day: number }>(
@@ -403,8 +445,9 @@ export class RegistryDO extends DurableObject<Env> {
           now, now - 24 * 3600_000, by,
         )
         .one();
-      if (mine.open >= MEMBER_OPEN_INVITES) return text(429, 'You have 3 open invites. Wait until one is used or expires.');
-      if (mine.day >= MEMBER_INVITES_PER_DAY) return text(429, 'Daily invite limit reached. Try again tomorrow.');
+      if (mine.open >= cfg.memberOpenInvites)
+        return text(429, `You have ${cfg.memberOpenInvites} open invites. Wait until one is used or expires.`);
+      if (mine.day >= cfg.memberInvitesPerDay) return text(429, 'Daily invite limit reached. Try again tomorrow.');
     }
     const exp = now + INVITE_TTL_MS;
     // A replay of the same signed request inserts the same hash: ignored.

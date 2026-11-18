@@ -14,6 +14,7 @@ import {
   type JoinRequest,
   type JoinResponse,
   type MembersResponse,
+  type ServerConfig,
   type SignedAction,
 } from '@cha7/shared';
 import { pubFromSeed, signWith, type Identity } from './identity.ts';
@@ -90,6 +91,12 @@ function signed(me: Identity, action: SignedAction, fields: string[]) {
 /** Admin: every member key, oldest first. */
 export async function listMembers(me: Identity): Promise<MembersResponse['members']> {
   return (await post<MembersResponse>('/api/members', signed(me, 'members', []))).members;
+}
+
+/** Admin: the server settings (and their defaults); with `set`, changes them first. */
+export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig }> {
+  const json = set ? JSON.stringify(set) : '';
+  return post<{ config: ServerConfig; defaults: ServerConfig }>('/api/config', { ...signed(me, 'config', [json]), set: json });
 }
 
 /** Admin: removes a member. Their inbox is wiped and their messages stop. */

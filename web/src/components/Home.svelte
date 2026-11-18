@@ -3,7 +3,8 @@
   import { contactFragment, inviteProof } from '@cha7/shared';
   import { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
-  import { createInvite, deleteAccount, listMembers, removeMember } from '../lib/api.ts';
+  import { createInvite, deleteAccount, listMembers, removeMember, serverConfig } from '../lib/api.ts';
+  import { CONFIG_RANGES, type ServerConfig } from '@cha7/shared';
   import { displayName } from '../lib/chats.svelte.ts';
   import { canPromptInstall, isIOS, isInstalled, onInstallChange, persistStorage, promptInstall } from '../lib/pwa.ts';
   import Backup from './Backup.svelte';
@@ -79,6 +80,14 @@
   let installDismissed = $state(true);
   /** Just restored or linked: old devices still count until forgotten. */
   let askForget = $state(false);
+  const meTabs = $derived([
+    { id: 'link' as const, icon: 'qr' as const, label: 'My link' },
+    { id: 'backup' as const, icon: 'key' as const, label: 'Backup' },
+    { id: 'devices' as const, icon: 'device' as const, label: 'Devices' },
+    { id: 'invite' as const, icon: 'add-user' as const, label: 'Invite' },
+    { id: 'settings' as const, icon: 'gear' as const, label: 'Settings' },
+    ...(me.admin ? [{ id: 'admin' as const, icon: 'shield' as const, label: 'Admin' }] : []),
+  ]);
   const oldDevices = $derived(askForget && chats.devices.some((d) => d.id !== chats.deviceId));
 
   let members = $state<{ pub: string; joined: number; admin: boolean; invitedBy?: string }[] | null>(null);
@@ -88,6 +97,39 @@
   let deleteText = $state('');
   let deleteBusy = $state(false);
   let deleteError = $state('');
+
+  // ---------- Admin: server settings ----------
+  let cfg = $state<ServerConfig | null>(null);
+  let cfgDefaults = $state<ServerConfig | null>(null);
+  let cfgBusy = $state(false);
+  let cfgMsg = $state('');
+  /** Number settings, in the order shown, with a label and a hint. */
+  const cfgFields: { key: keyof typeof CONFIG_RANGES; label: string; hint: string }[] = [
+    {
+      key: 'inboxDailyReads',
+      label: 'Daily read limit per inbox (SQL rows)',
+      hint: 'Past it, that inbox pauses until 00:00 UTC, so one runaway inbox can never use up the Free plan for everyone (5,000,000 rows a day in total).',
+    },
+    { key: 'sendsPerMinute', label: 'Messages per minute from one sender', hint: 'Per inbox. Receipts and sync copies count too.' },
+    { key: 'strangerMessages', label: 'Messages a stranger can send before being accepted', hint: '0 = message requests are dropped.' },
+    { key: 'memberOpenInvites', label: 'Open invites per member', hint: 'Unused, not expired invites at once.' },
+    { key: 'memberInvitesPerDay', label: 'New invites per member per day', hint: '' },
+  ];
+
+  async function loadCfg(set?: Partial<ServerConfig>) {
+    cfgBusy = true;
+    cfgMsg = '';
+    try {
+      const r = await serverConfig(me, set);
+      cfg = r.config;
+      cfgDefaults = r.defaults;
+      if (set) cfgMsg = 'Saved. Inboxes pick it up within a few minutes.';
+    } catch (err) {
+      cfgMsg = err instanceof Error ? err.message : 'Could not load the settings.';
+    } finally {
+      cfgBusy = false;
+    }
+  }
 
   async function loadMembers() {
     membersError = '';
@@ -131,6 +173,7 @@
 
   $effect(() => {
     if (view === 'me' && mePanel === 'admin' && me.admin && members === null) void loadMembers();
+    if (view === 'me' && mePanel === 'admin' && me.admin && cfg === null) void loadCfg();
   });
 
   let installed = $state(isInstalled());
@@ -354,14 +397,9 @@
         <h1>{me.name}</h1>{#if me.admin}<span class="tag">admin</span>{/if}
       </header>
       <div class="seg">
-        <button type="button" aria-pressed={mePanel === 'link'} onclick={() => (mePanel = 'link')}>My link</button>
-        <button type="button" aria-pressed={mePanel === 'backup'} onclick={() => (mePanel = 'backup')}>Backup</button>
-        <button type="button" aria-pressed={mePanel === 'devices'} onclick={() => (mePanel = 'devices')}>Devices</button>
-        <button type="button" aria-pressed={mePanel === 'invite'} onclick={() => (mePanel = 'invite')}>Invite</button>
-        <button type="button" aria-pressed={mePanel === 'settings'} onclick={() => (mePanel = 'settings')}>Settings</button>
-        {#if me.admin}
-          <button type="button" aria-pressed={mePanel === 'admin'} onclick={() => (mePanel = 'admin')}>Admin</button>
-        {/if}
+        {#each meTabs as t (t.id)}
+          <button type="button" aria-pressed={mePanel === t.id} onclick={() => (mePanel = t.id)}><Icon name={t.icon} /> {t.label}</button>
+        {/each}
       </div>
 
       {#if mePanel === 'link'}
@@ -485,6 +523,47 @@
           {#if inviteError}<p class="error">{inviteError}</p>{/if}
         </section>
       {:else if mePanel === 'admin' && me.admin}
+        <section class="panel">
+          <h2>Server settings</h2>
+          {#if cfg}
+            <form
+              class="cfg"
+              onsubmit={(e) => {
+                e.preventDefault();
+                void loadCfg($state.snapshot(cfg) as ServerConfig);
+              }}>
+              {#each cfgFields as f (f.key)}
+                <label class="field">
+                  <span class="fl">{f.label}</span>
+                  <input
+                    type="number"
+                    inputmode="numeric"
+                    min={CONFIG_RANGES[f.key][0]}
+                    max={CONFIG_RANGES[f.key][1]}
+                    bind:value={cfg[f.key]} />
+                  <span class="muted small">
+                    {f.hint}{f.hint ? ' ' : ''}Range {CONFIG_RANGES[f.key][0].toLocaleString()}–{CONFIG_RANGES[f.key][1].toLocaleString()}{cfgDefaults
+                      ? `, default ${cfgDefaults[f.key].toLocaleString()}`
+                      : ''}.
+                  </span>
+                </label>
+              {/each}
+              <label class="check">
+                <input type="checkbox" bind:checked={cfg.membersCanInvite} />
+                Members can invite (off: only the admin)
+              </label>
+              <div class="row-actions">
+                <button type="submit" disabled={cfgBusy}>{cfgBusy ? 'Saving…' : 'Save settings'}</button>
+                {#if cfgDefaults}
+                  <button type="button" class="link" disabled={cfgBusy} onclick={() => void loadCfg($state.snapshot(cfgDefaults) as ServerConfig)}>Reset to defaults</button>
+                {/if}
+              </div>
+            </form>
+          {:else if !cfgMsg}
+            <p class="muted small">Loading…</p>
+          {/if}
+          {#if cfgMsg}<p class="small" class:error={!cfgMsg.startsWith('Saved')}>{cfgMsg}</p>{/if}
+        </section>
         <section class="panel">
           <h2>Members {members ? `(${members.length})` : ''}</h2>
           <p class="muted small">The server only knows keys, not names. Names come from your contacts.</p>
@@ -690,6 +769,30 @@
   }
   .brand .tag {
     letter-spacing: 0.02em;
+  }
+  .cfg {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .fl {
+    color: var(--text);
+    font-size: 0.9rem;
+    font-weight: 500;
+  }
+  .field input {
+    max-width: 200px;
+  }
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
   }
   .storage {
     align-self: stretch;

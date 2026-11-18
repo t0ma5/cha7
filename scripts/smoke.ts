@@ -660,6 +660,32 @@ async function main() {
     await h.arrayBuffer();
     check('server responses say nosniff + sandbox', h.headers.get('x-content-type-options') === 'nosniff' && (h.headers.get('content-security-policy') ?? '').includes('sandbox'));
   }
+  // ---------- Server settings (admin) ----------
+  {
+    const cfgReq = (u: User, set = '') => {
+      const ts = Date.now();
+      const nonce = toB64url(randomBytes(16));
+      return api('config', { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes('config', [set], ts, nonce)), set });
+    };
+    const got = await cfgReq(admin);
+    check('admin reads server settings', got.status === 200 && got.json?.config?.strangerMessages === 10, JSON.stringify(got.json));
+    check('a member cannot read server settings', (await cfgReq(a)).status === 403);
+    const set = await cfgReq(admin, JSON.stringify({ strangerMessages: 2, sendsPerMinute: 99999 }));
+    check('admin changes settings (clamped to range)', set.status === 200 && set.json?.config?.strangerMessages === 2 && set.json?.config?.sendsPerMinute === 600);
+    // A fresh inbox learns the settings with its first membership check.
+    const x = user();
+    x.cert = (await api('join', joinBody(x, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    const stranger = user();
+    stranger.cert = (await api('join', joinBody(stranger, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    for (let i = 0; i < 4; i++) await post(x.pub, JSON.stringify(envelope(stranger, x.pub, `hi ${i}`)), stranger.cert);
+    const xs = await open(wsUrl(x));
+    await xs.waitFor(4, 1500);
+    check('stranger limit from the settings applies (2 of 4 kept)', xs.received.length === 2, String(xs.received.length));
+    await close(xs);
+    const reset = await cfgReq(admin, JSON.stringify(got.json?.defaults ?? {}));
+    check('settings reset to defaults', reset.status === 200 && reset.json?.config?.strangerMessages === 10);
+  }
+
   // ---------- Away devices (app in the background) ----------
   {
     const x = user();

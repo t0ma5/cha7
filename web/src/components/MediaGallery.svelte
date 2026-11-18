@@ -81,9 +81,9 @@
     <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}><Icon name="back" /></button>
     <div class="title">Shared in this chat</div>
   </header>
-  <div class="tabs" role="tablist">
+  <div class="seg" role="tablist">
     {#each tabs as t (t.id)}
-      <button type="button" role="tab" aria-selected={tab === t.id} class:on={tab === t.id} onclick={() => (tab = t.id)}>
+      <button type="button" role="tab" aria-selected={tab === t.id} onclick={() => (tab = t.id)}>
         <Icon name={t.icon} />
         <span>{t.label}</span>
         <span class="n">{t.n}</span>
@@ -169,39 +169,6 @@
     font-weight: 700;
     font-size: 1.05rem;
     letter-spacing: -0.01em;
-  }
-  /* Segmented tabs: icon, label, count. */
-  .tabs {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 4px;
-    padding: 4px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-  }
-  .tabs button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    background: none;
-    color: var(--muted);
-    padding: 8px 6px;
-    border-radius: var(--radius-ctl);
-    font-weight: 600;
-    font-size: 0.85rem;
-    min-width: 0;
-  }
-  .tabs button:hover {
-    color: var(--text);
-  }
-  .tabs button.on {
-    background: var(--panel-2);
-    color: var(--text);
-  }
-  .tabs button.on :global(svg) {
-    color: var(--green);
   }
   .n {
     font-size: 0.72rem;

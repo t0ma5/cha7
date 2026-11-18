@@ -6,10 +6,12 @@
 // Senders must present a membership certificate. The owner's accept/block
 // list (mirrored from the client) decides what happens to a message:
 // accepted -> delivered; blocked -> dropped; stranger -> delivered as a
-// request, at most MAX_STRANGER_MESSAGES until the owner accepts them.
+// request, at most `strangerMessages` (server setting) until the owner accepts them.
 
 import { DurableObject } from 'cloudflare:workers';
 import {
+  parseConfig,
+  type ServerConfig,
   AUTH_SKEW_MS,
   BLOB_RATE_PER_MINUTE,
   DEVICE_RE,
@@ -33,8 +35,6 @@ import {
   MAX_STORED_PER_SENDER,
   MAX_STORED_TOTAL,
   MAX_STRANGERS,
-  MAX_STRANGER_MESSAGES,
-  RATE_PER_MINUTE,
   MEMBER_HEADER,
   NONCE16_RE,
   PUBKEY_RE,
@@ -107,7 +107,11 @@ const DEVICE_SEEN_GRANULARITY_MS = 60 * 60 * 1000;
 
 export class InboxDO extends DurableObject<Env> {
   private sql: SqlStorage;
-  private meter: (label: string) => void;
+  private meter: (label: string) => { read: number; written: number };
+  /** Server settings from the registry (admin-editable); defaults until known. */
+  private cfgCache: ServerConfig | undefined;
+  /** Rows read today (UTC), for the daily cap. Saved to KV every 10,000. */
+  private reads: { day: number; n: number; saved: number } | undefined;
   /** Tables exist only after activation, so random ids leave no stored DO behind. */
   private hasSchema: boolean;
 
@@ -236,14 +240,15 @@ export class InboxDO extends DurableObject<Env> {
     const hit = this.members.get(pub);
     if (hit && hit.exp > now) return hit.ok;
     const reg = this.env.REGISTRY.get(this.env.REGISTRY.idFromName('registry'));
-    const ok = await reg.memberStatus(pub);
+    const { ok, cfg } = await reg.memberCheck(pub);
+    this.setCfg(cfg);
     if (this.members.size > 1000) this.members.clear();
     this.members.set(pub, { ok, exp: now + MEMBER_CACHE_MS });
     return ok;
   }
 
   /** Counts one event under `key`; false if over `limit` per minute. */
-  private rateOk(key: string, limit = RATE_PER_MINUTE): boolean {
+  private rateOk(key: string, limit = this.cfg().sendsPerMinute): boolean {
     // Counted in memory per one-minute window. An inbox that slept (about 10 s
     // idle) would forget the count, so the count is also saved at a few
     // checkpoints (half, three quarters, full): at most 3 writes per busy
@@ -362,10 +367,51 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   async fetch(req: Request): Promise<Response> {
+    // Daily read cap: a runaway inbox stops itself, never the whole app.
+    if (this.overReadCap()) return text(503, 'This inbox reached its daily limit. It works again after 00:00 UTC.');
     try {
       return await this.route(req);
     } finally {
-      this.meter(`inbox:${new URL(req.url).pathname.split('/')[3] ?? '?'}`);
+      this.countReads(this.meter(`inbox:${new URL(req.url).pathname.split('/')[3] ?? '?'}`).read);
+    }
+  }
+
+  // ---------- Settings and the daily read cap ----------
+
+  private cfg(): ServerConfig {
+    this.cfgCache ??= parseConfig(this.ctx.storage.kv.get('cfg') ?? {});
+    return this.cfgCache;
+  }
+
+  /** New settings came with a membership check: keep them (KV only when they changed). */
+  private setCfg(cfg: ServerConfig): void {
+    const next = parseConfig(cfg);
+    if (JSON.stringify(next) === JSON.stringify(this.cfg())) return;
+    this.cfgCache = next;
+    this.ctx.storage.kv.put('cfg', next);
+  }
+
+  private today(): { day: number; n: number; saved: number } {
+    const day = Math.floor(Date.now() / 86_400_000);
+    if (!this.reads || this.reads.day !== day) {
+      const saved = this.ctx.storage.kv.get<{ day: number; n: number }>('reads');
+      const n = saved && saved.day === day ? saved.n : 0;
+      this.reads = { day, n, saved: n };
+    }
+    return this.reads;
+  }
+
+  private overReadCap(): boolean {
+    return this.today().n >= this.cfg().inboxDailyReads;
+  }
+
+  private countReads(n: number): void {
+    if (!n) return;
+    const r = this.today();
+    r.n += n;
+    if (r.n - r.saved >= 10_000 || r.n >= this.cfg().inboxDailyReads) {
+      r.saved = r.n;
+      this.ctx.storage.kv.put('reads', { day: r.day, n: r.n });
     }
   }
 
@@ -636,10 +682,18 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (this.overReadCap()) {
+      try {
+        ws.close(1013, 'daily limit'); // "try again later": the app backs off
+      } catch {
+        // closing
+      }
+      return;
+    }
     try {
       await this.onFrame(ws, message);
     } finally {
-      this.meter(`inbox:frame`);
+      this.countReads(this.meter(`inbox:frame`).read);
     }
   }
 
@@ -790,7 +844,7 @@ export class InboxDO extends DurableObject<Env> {
       this.sql.exec('INSERT INTO strangers (sender, n) VALUES (?, 1)', from);
       return true;
     }
-    if (n >= MAX_STRANGER_MESSAGES) return false;
+    if (n >= this.cfg().strangerMessages) return false;
     this.sql.exec('UPDATE strangers SET n = n + 1 WHERE sender = ?', from);
     return true;
   }
@@ -969,6 +1023,11 @@ export class InboxDO extends DurableObject<Env> {
   async alarm(): Promise<void> {
     if (!this.hasSchema) return;
     const now = Date.now();
+    if (this.overReadCap()) {
+      // Cleanup waits for the new day.
+      await this.ctx.storage.setAlarm((Math.floor(now / 86_400_000) + 1) * 86_400_000 + 60_000);
+      return;
+    }
     // "seen" is only written on connect: a socket open for weeks is not stale.
     const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
     for (const d of this.sql.exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', now - DEVICE_STALE_MS).toArray())

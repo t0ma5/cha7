@@ -248,29 +248,42 @@ button.link {
   vertical-align: middle;
 }
 
-/* Underline tabs (Me section and similar). */
+/* Segmented tabs (Me section, the chat gallery): icon + label, the chosen one
+   on a raised grey with a green icon. Wraps to more rows on narrow screens. */
 .seg {
-  display: flex;
-  gap: 0;
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-  scrollbar-width: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 4px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
 }
 .seg button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
   background: none;
   color: var(--muted);
-  border-radius: 0;
-  padding: 10px 10px;
-  font-weight: 550;
+  padding: 8px 6px;
+  border-radius: var(--radius-ctl);
+  font-weight: 600;
+  font-size: 0.85rem;
   white-space: nowrap;
-  box-shadow: inset 0 -2px 0 transparent;
 }
 .seg button:hover {
   color: var(--text);
 }
-.seg button[aria-pressed='true'] {
+.seg button[aria-pressed='true'],
+.seg button[aria-selected='true'] {
+  background: var(--panel-2);
   color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.seg button[aria-pressed='true'] svg,
+.seg button[aria-selected='true'] svg {
+  color: var(--green);
 }
 
 .panel p {

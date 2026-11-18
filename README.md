@@ -44,6 +44,12 @@ signed envelopes along and deletes them once they're delivered.
 **Admin**
 - Member list with who invited whom; remove members. Members can delete
   their own account.
+- Server settings, changed from Me › Admin without a deploy: daily read limit
+  per inbox, messages per minute per sender, stranger messages before
+  acceptance, whether members can invite, open invites and new invites per
+  member per day. Stored by the registry and clamped to safe ranges; inboxes
+  receive them with the membership check they already make (no extra
+  requests) and apply them within a few minutes.
 
 ## How it works
 
@@ -204,9 +210,9 @@ signed envelopes along and deletes them once they're delivered.
   one screen at a time with a bottom tab bar (Chats / Add / Me) on phones.
 - **Chat header:** tap the contact's name for name on this device, mute /
   pin, export, clear history · delete chat · block, and the safety number.
-  The image button opens photos, audio & links; the calendar button opens
-  the app's own month calendar (arrows, PageUp/PageDown, Enter, Esc; future
-  days disabled) to jump to a date.
+  The image button opens photos, audio & links; the calendar button opens a
+  small day / month / year selector (future dates greyed out; arrows, Enter,
+  Esc) to jump to a date.
 - **Keyboard:** text fields show a green focus ring; the gallery, photo viewer
   and calendar keep focus inside while open and give it back on close; the
   message menu moves with the arrow keys, Home and End.
@@ -276,6 +282,12 @@ What keeps usage low:
 - **Fewer connects:** keepalive every 50 s (answered without waking the
   Durable Object), no reconnect while offline or hidden (unless background
   pop-ups are on), at most 30 connects a minute per inbox.
+- **Daily read cap per inbox:** every inbox counts the SQL rows it reads
+  (the same meter as in development) and saves the day's total every 10,000.
+  Past the cap (default 300,000, admin-adjustable) it refuses work with 503
+  and closes sockets with "try again later" until 00:00 UTC, so one runaway
+  inbox or an unknown bug can never use up the 5,000,000 rows the whole app
+  shares.
 - **Junk never wakes a Durable Object:** the Pages Functions first check
   method, required auth fields and their shape, timestamps (within 2 min),
   origin and declared body size (`shared/src/prefilter.ts`), and refuse with

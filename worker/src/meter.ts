@@ -1,8 +1,12 @@
-// Dev-only SQL meter: counts rows read/written per DO event, like Cloudflare
-// bills them. Enabled with DEV_MODE=1; logs "[meter] <label> read=<n> written=<n>".
+// SQL meter: counts rows read/written per DO event, like Cloudflare bills
+// them. Always on (the inbox's daily read cap uses it); with DEV_MODE=1 it also
+// logs "[meter] <label> read=<n> written=<n>".
 
-export function meteredSql(sql: SqlStorage, env: Env): { sql: SqlStorage; flush: (label: string) => void } {
-  if (String(env.DEV_MODE) !== '1') return { sql, flush: () => {} };
+export function meteredSql(
+  sql: SqlStorage,
+  env: Env,
+): { sql: SqlStorage; flush: (label: string) => { read: number; written: number } } {
+  const log = String(env.DEV_MODE) === '1';
   let cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
   const wrapped = new Proxy(sql, {
     get(target, prop, recv) {
@@ -27,7 +31,8 @@ export function meteredSql(sql: SqlStorage, env: Env): { sql: SqlStorage; flush:
         w += c.rowsWritten;
       }
       cursors = [];
-      if (r || w) console.log(`[meter] ${label} read=${r} written=${w}`);
+      if (log && (r || w)) console.log(`[meter] ${label} read=${r} written=${w}`);
+      return { read: r, written: w };
     },
   };
 }

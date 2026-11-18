@@ -5,3 +5,4 @@ export * from './payload.ts';
 export * from './blob.ts';
 export * from './devices.ts';
 export * from './prefilter.ts';
+export * from './config.ts';
