@@ -5,6 +5,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import {
+  DAY_MS,
   DEFAULT_CONFIG,
   parseConfig,
   type ServerConfig,
@@ -98,10 +99,38 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   async fetch(req: Request): Promise<Response> {
+    const action = new URL(req.url).pathname.split('/')[2] ?? '?';
+    // Daily read cap. "config" stays open so the admin can always raise it;
+    // inboxes' membership checks (RPC) are not counted against it.
+    if (action !== 'config' && this.readsToday().n >= this.config().registryDailyReads)
+      return text(503, 'The server reached its daily limit. It works again after 00:00 UTC.');
     try {
       return await this.route(req);
     } finally {
-      this.meter(`registry:${new URL(req.url).pathname.split('/')[2] ?? '?'}`);
+      const { read } = this.meter(`registry:${action}`) as { read: number };
+      this.countReads(read);
+    }
+  }
+
+  private reads: { day: number; n: number; saved: number } | undefined;
+
+  private readsToday(): { day: number; n: number; saved: number } {
+    const day = Math.floor(Date.now() / DAY_MS);
+    if (!this.reads || this.reads.day !== day) {
+      const saved = this.ctx.storage.kv.get<{ day: number; n: number }>('reads');
+      const n = saved && saved.day === day ? saved.n : 0;
+      this.reads = { day, n, saved: n };
+    }
+    return this.reads;
+  }
+
+  private countReads(n: number): void {
+    if (!n) return;
+    const r = this.readsToday();
+    r.n += n;
+    if (r.n - r.saved >= 10_000) {
+      r.saved = r.n;
+      this.ctx.storage.kv.put('reads', { day: r.day, n: r.n });
     }
   }
 
@@ -390,6 +419,8 @@ export class RegistryDO extends DurableObject<Env> {
       return json(200, { cert: await issueCert(this.env, pub), admin: true } satisfies JoinResponse);
     }
 
+    // The admin can pause new members (the bootstrap is not affected).
+    if (this.config().joinsPaused) return text(409, 'Joining is paused by the admin. Try again later.');
     const hash = await sha256b64(secret);
     const reserved = this.sql.exec(
       // used_by = pub: resume after a crash between reserving and activating.
@@ -449,7 +480,7 @@ export class RegistryDO extends DurableObject<Env> {
         return text(429, `You have ${cfg.memberOpenInvites} open invites. Wait until one is used or expires.`);
       if (mine.day >= cfg.memberInvitesPerDay) return text(429, 'Daily invite limit reached. Try again tomorrow.');
     }
-    const exp = now + INVITE_TTL_MS;
+    const exp = now + Math.min(INVITE_TTL_MS * 5, cfg.inviteDays * DAY_MS);
     // A replay of the same signed request inserts the same hash: ignored.
     this.sql.exec(
       'INSERT OR IGNORE INTO invites (hash, created, exp, used_by, created_by) VALUES (?, ?, ?, NULL, ?)',

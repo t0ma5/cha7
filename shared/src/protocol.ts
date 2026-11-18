@@ -133,7 +133,8 @@ export function parseEnvelope(x: unknown): Envelope | null {
 export type ServerFrame =
   /** `ks`: the stored seq of each envelope (0 = pushed live, not stored); echo it in the ack. */
   | { t: 'msgs'; envs: Envelope[]; ks?: number[] }
-  | { t: 'hello'; device: string; devices: { id: string; added: number; seen: number; push: boolean }[]; vapid: string }
+  /** `maxFile`: largest photo/audio this inbox's server accepts, in bytes (admin setting). */
+  | { t: 'hello'; device: string; devices: { id: string; added: number; seen: number; push: boolean }[]; vapid: string; maxFile?: number }
   | { t: 'error'; code: string }
   /** Answer to a `self` frame: HTTP-like status (202 = safely held for my other devices). */
   | { t: 'sent'; id: string; s: number };

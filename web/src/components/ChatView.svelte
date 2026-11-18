@@ -900,6 +900,9 @@
       } else {
         throw new Error('Only photos and audio files can be sent.');
       }
+      // The admin may set a lower limit than 10 MB.
+      if (a.data.size > chats.maxFile)
+        throw new Error(`Files can be at most ${Math.round(chats.maxFile / 1048576)} MB here (this one is ${(a.data.size / 1048576).toFixed(1)} MB).`);
       cancelPending();
       pending = { a, url: URL.createObjectURL(a.data) };
       caption = editing ? '' : draft;
@@ -1722,13 +1725,17 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* Footer: time and ticks on the left, the options button pushed to the right. */
   .time {
     font-size: 0.7rem;
     color: var(--muted);
     display: flex;
     gap: 6px;
-    justify-content: flex-end;
+    justify-content: flex-start;
     align-items: center;
+  }
+  .time:not(.float) .more {
+    margin-left: auto;
   }
   /* Inside a run: no repeated clock. The menu button sits outside the bubble,
      beside it, so it never covers the text. */

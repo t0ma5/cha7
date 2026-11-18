@@ -103,18 +103,55 @@
   let cfgDefaults = $state<ServerConfig | null>(null);
   let cfgBusy = $state(false);
   let cfgMsg = $state('');
-  /** Number settings, in the order shown, with a label and a hint. */
-  const cfgFields: { key: keyof typeof CONFIG_RANGES; label: string; hint: string }[] = [
+  type NumKey = keyof typeof CONFIG_RANGES;
+  type Field = { key: NumKey; label: string; unit?: string; hint?: string } | { key: 'membersCanInvite' | 'joinsPaused'; label: string; bool: true; hint?: string };
+  /** The settings, grouped as shown. */
+  const cfgGroups: { title: string; fields: Field[] }[] = [
     {
-      key: 'inboxDailyReads',
-      label: 'Daily read limit per inbox (SQL rows)',
-      hint: 'Past it, that inbox pauses until 00:00 UTC, so one runaway inbox can never use up the Free plan for everyone (5,000,000 rows a day in total).',
+      title: 'Free-plan safety',
+      fields: [
+        {
+          key: 'inboxDailyReads',
+          label: 'Daily read limit per inbox',
+          unit: 'rows',
+          hint: 'Past it, that inbox pauses until 00:00 UTC, so one runaway inbox can never use up the Free plan for everyone (5,000,000 rows a day in total).',
+        },
+        { key: 'registryDailyReads', label: 'Daily read limit for the registry', unit: 'rows', hint: 'Joins, invites, admin and device links. Settings always stay reachable.' },
+        { key: 'connectsPerMinute', label: 'Connects per minute per inbox', hint: 'Each app open or reconnect counts.' },
+      ],
     },
-    { key: 'sendsPerMinute', label: 'Messages per minute from one sender', hint: 'Per inbox. Receipts and sync copies count too.' },
-    { key: 'strangerMessages', label: 'Messages a stranger can send before being accepted', hint: '0 = message requests are dropped.' },
-    { key: 'memberOpenInvites', label: 'Open invites per member', hint: 'Unused, not expired invites at once.' },
-    { key: 'memberInvitesPerDay', label: 'New invites per member per day', hint: '' },
+    {
+      title: 'Messages',
+      fields: [
+        { key: 'sendsPerMinute', label: 'Messages per minute from one sender', hint: 'Per inbox. Receipts and sync copies count too.' },
+        { key: 'strangerMessages', label: 'Messages a stranger can send before being accepted', hint: '0 = message requests are dropped.' },
+        { key: 'retentionDays', label: 'Keep undelivered messages and files', unit: 'days', hint: 'Then they are deleted from the server.' },
+      ],
+    },
+    {
+      title: 'Files',
+      fields: [
+        { key: 'maxFileMB', label: 'Largest photo or audio file', unit: 'MB' },
+        { key: 'strangerFileMB', label: 'File space for a stranger (message request)', unit: 'MB', hint: '0 = strangers can send no files.' },
+      ],
+    },
+    {
+      title: 'Members and invites',
+      fields: [
+        { key: 'joinsPaused', label: 'Pause new members (invite links stop working)', bool: true },
+        { key: 'membersCanInvite', label: 'Members can invite (off: only the admin)', bool: true },
+        { key: 'inviteDays', label: 'Invite links stay valid for', unit: 'days' },
+        { key: 'memberOpenInvites', label: 'Open invites per member', hint: 'Unused, not expired invites at once.' },
+        { key: 'memberInvitesPerDay', label: 'New invites per member per day' },
+      ],
+    },
+    {
+      title: 'Devices',
+      fields: [{ key: 'deviceForgetDays', label: 'Forget a device not seen for', unit: 'days', hint: 'Messages are kept for every known device until then.' }],
+    },
   ];
+  /** Input width class: as many characters as the largest allowed value has. */
+  const widthOf = (k: NumKey) => `w${String(CONFIG_RANGES[k][1]).length}`;
 
   async function loadCfg(set?: Partial<ServerConfig>) {
     cfgBusy = true;
@@ -532,26 +569,38 @@
                 e.preventDefault();
                 void loadCfg($state.snapshot(cfg) as ServerConfig);
               }}>
-              {#each cfgFields as f (f.key)}
-                <label class="field">
-                  <span class="fl">{f.label}</span>
-                  <input
-                    type="number"
-                    inputmode="numeric"
-                    min={CONFIG_RANGES[f.key][0]}
-                    max={CONFIG_RANGES[f.key][1]}
-                    bind:value={cfg[f.key]} />
-                  <span class="muted small">
-                    {f.hint}{f.hint ? ' ' : ''}Range {CONFIG_RANGES[f.key][0].toLocaleString()}–{CONFIG_RANGES[f.key][1].toLocaleString()}{cfgDefaults
-                      ? `, default ${cfgDefaults[f.key].toLocaleString()}`
-                      : ''}.
-                  </span>
-                </label>
+              {#each cfgGroups as g (g.title)}
+                <fieldset class="group">
+                  <legend>{g.title}</legend>
+                  {#each g.fields as f (f.key)}
+                    {#if 'bool' in f}
+                      <label class="check">
+                        <input type="checkbox" bind:checked={cfg[f.key]} />
+                        {f.label}
+                      </label>
+                    {:else}
+                      <label class="field">
+                        <span class="fl">{f.label}</span>
+                        <span class="inrow">
+                          <input
+                            class={widthOf(f.key)}
+                            type="number"
+                            inputmode="numeric"
+                            min={CONFIG_RANGES[f.key][0]}
+                            max={CONFIG_RANGES[f.key][1]}
+                            bind:value={cfg[f.key]} />
+                          {#if f.unit}<span class="unit">{f.unit}</span>{/if}
+                        </span>
+                        <span class="muted small">
+                          {f.hint ? `${f.hint} ` : ''}{CONFIG_RANGES[f.key][0].toLocaleString()}–{CONFIG_RANGES[f.key][1].toLocaleString()}{cfgDefaults
+                            ? `, default ${cfgDefaults[f.key].toLocaleString()}`
+                            : ''}.
+                        </span>
+                      </label>
+                    {/if}
+                  {/each}
+                </fieldset>
               {/each}
-              <label class="check">
-                <input type="checkbox" bind:checked={cfg.membersCanInvite} />
-                Members can invite (off: only the admin)
-              </label>
               <div class="row-actions">
                 <button type="submit" disabled={cfgBusy}>{cfgBusy ? 'Saving…' : 'Save settings'}</button>
                 {#if cfgDefaults}
@@ -773,21 +822,56 @@
   .cfg {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 18px;
+  }
+  .group {
+    margin: 0;
+    padding: 12px 14px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .group legend {
+    padding: 0 6px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
   }
   .field {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
   }
   .fl {
     color: var(--text);
     font-size: 0.9rem;
     font-weight: 500;
   }
-  .field input {
-    max-width: 200px;
+  .inrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
+  .field input {
+    padding-block: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .unit {
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+  /* Number fields as wide as their largest value (digits + padding + spinner). */
+  .field input.w1 { width: calc(1ch + 52px); }
+  .field input.w2 { width: calc(2ch + 52px); }
+  .field input.w3 { width: calc(3ch + 52px); }
+  .field input.w4 { width: calc(4ch + 52px); }
+  .field input.w5 { width: calc(5ch + 52px); }
+  .field input.w6 { width: calc(6ch + 52px); }
+  .field input.w7 { width: calc(7ch + 52px); }
   .row-actions {
     display: flex;
     align-items: center;

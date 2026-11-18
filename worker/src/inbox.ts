@@ -10,12 +10,14 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import {
+  DAY_MS,
+  MB,
+  CHUNK_BYTES,
   parseConfig,
   type ServerConfig,
   AUTH_SKEW_MS,
   BLOB_RATE_PER_MINUTE,
   DEVICE_RE,
-  DEVICE_STALE_MS,
   PUSH_HEADER,
   PUSH_MIN_GAP_MS,
   H_FROM,
@@ -84,9 +86,6 @@ const SMALL_TABLES: [string, string][] = [
  */
 const HEAVY = 100;
 /** File bytes a stranger (not accepted yet) may have waiting in this inbox: one photo. */
-const STRANGER_BLOB_BYTES = 2 * 1024 * 1024;
-/** WebSocket connects per inbox per minute (each costs requests and rows). */
-const CONNECTS_PER_MINUTE = 30;
 
 /**
  * Hold-and-forward: when every device of the inbox is connected, a message is
@@ -290,7 +289,9 @@ export class InboxDO extends DurableObject<Env> {
     if (!PUBKEY_RE.test(from) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig) || !/^\d{1,2}$/.test(totalRaw)) return text(400);
     const ts = Number(tsRaw);
     const total = Number(totalRaw);
-    if (total < 1 || total > MAX_CHUNKS || idx >= total) return text(400);
+    // The admin's file-size limit (at most the protocol's 10 MB = MAX_CHUNKS chunks).
+    const maxChunks = Math.min(MAX_CHUNKS, Math.ceil((this.cfg().maxFileMB * MB) / CHUNK_BYTES));
+    if (total < 1 || total > maxChunks || idx >= total) return text(total > maxChunks ? 413 : 400);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
     const body = await readBytesCapped(req, MAX_CHUNK_BODY);
@@ -308,7 +309,8 @@ export class InboxDO extends DurableObject<Env> {
     if (state === 'blocked') return text(202);
     // Strangers (message requests) get a small file budget, enough for a photo,
     // so nobody can fill this inbox's file quota with files nobody asked for.
-    const senderCap = state === 'accepted' ? MAX_BLOB_BYTES_PER_SENDER : STRANGER_BLOB_BYTES;
+    const senderCap = state === 'accepted' ? MAX_BLOB_BYTES_PER_SENDER : this.cfg().strangerFileMB * MB;
+    if (senderCap === 0) return text(202); // strangers may send no files at all
     const existing = this.sql
       .exec<{ sender: string; total: number }>('SELECT sender, total FROM blobs WHERE id = ? LIMIT 1', id)
       .toArray()[0];
@@ -326,7 +328,7 @@ export class InboxDO extends DurableObject<Env> {
       id, idx, from, total, body.length, now, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
     );
     if (put.rowsWritten) this.blobBytes += body.length;
-    await this.ensureAlarm(now + RETENTION_MS);
+    await this.ensureAlarm(now + this.retention());
     return text(202);
   }
 
@@ -377,6 +379,11 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   // ---------- Settings and the daily read cap ----------
+
+  /** How long undelivered messages and files wait (admin setting, at most 30 days). */
+  private retention(): number {
+    return Math.min(RETENTION_MS, this.cfg().retentionDays * DAY_MS);
+  }
 
   private cfg(): ServerConfig {
     this.cfgCache ??= parseConfig(this.ctx.storage.kv.get('cfg') ?? {});
@@ -439,7 +446,7 @@ export class InboxDO extends DurableObject<Env> {
     const allowed = this.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim());
     if (!allowed.includes(origin)) return text(403);
     // Each connect costs requests and rows: a reconnect loop can't burn the quota.
-    if (!this.rateOk('connect', CONNECTS_PER_MINUTE)) return text(429);
+    if (!this.rateOk('connect', this.cfg().connectsPerMinute)) return text(429);
 
     const tsRaw = url.searchParams.get('ts') ?? '';
     const nonce = url.searchParams.get('n') ?? '';
@@ -483,7 +490,7 @@ export class InboxDO extends DurableObject<Env> {
       )
       .toArray()
       .map((r) => ({ id: r.id, added: r.added, seen: r.seen, push: r.push === 1 }));
-    return { t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '' };
+    return { t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '', maxFile: this.cfg().maxFileMB * MB };
   }
 
   private deviceOf(ws: WebSocket): string {
@@ -939,7 +946,7 @@ export class InboxDO extends DurableObject<Env> {
       onStored?.(new Set([...live].filter((d) => !got.has(d))));
       if (except) got.add(except);
       this.storeMsg(env, now, got);
-      await this.ensureAlarm(now + RETENTION_MS);
+      await this.ensureAlarm(now + this.retention());
       return 202;
     }
     const seq = this.storeMsg(env, now, except ? new Set([except]) : undefined);
@@ -953,7 +960,7 @@ export class InboxDO extends DurableObject<Env> {
         // Socket is closing; the message stays stored until acked.
       }
     }
-    await this.ensureAlarm(now + RETENTION_MS);
+    await this.ensureAlarm(now + this.retention());
     return 202;
   }
 
@@ -1030,12 +1037,14 @@ export class InboxDO extends DurableObject<Env> {
     }
     // "seen" is only written on connect: a socket open for weeks is not stale.
     const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
-    for (const d of this.sql.exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', now - DEVICE_STALE_MS).toArray())
+    const stale = now - this.cfg().deviceForgetDays * DAY_MS;
+    for (const d of this.sql.exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', stale).toArray())
       if (!online.has(d.id)) this.dropDevice(d.id);
     this.sweep();
     // seq is the arrival time in microseconds: expiry is a range on the key.
-    this.sql.exec('DELETE FROM msgs WHERE seq < ?', (now - RETENTION_MS) * 1000);
-    this.sql.exec('DELETE FROM blobs WHERE created < ?', now - RETENTION_MS);
+    const keep = this.retention();
+    this.sql.exec('DELETE FROM msgs WHERE seq < ?', (now - keep) * 1000);
+    this.sql.exec('DELETE FROM blobs WHERE created < ?', now - keep);
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
     this.invalidate();
     const next = this.sql
@@ -1044,8 +1053,8 @@ export class InboxDO extends DurableObject<Env> {
            SELECT MIN(seq) / 1000 + ? AS t FROM msgs
            UNION ALL SELECT MIN(created) + ? FROM blobs
          )`,
-        RETENTION_MS,
-        RETENTION_MS,
+        keep,
+        keep,
       )
       .one().t;
     this.alarmSet = next !== null;

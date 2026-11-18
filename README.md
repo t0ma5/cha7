@@ -44,12 +44,19 @@ signed envelopes along and deletes them once they're delivered.
 **Admin**
 - Member list with who invited whom; remove members. Members can delete
   their own account.
-- Server settings, changed from Me › Admin without a deploy: daily read limit
-  per inbox, messages per minute per sender, stranger messages before
-  acceptance, whether members can invite, open invites and new invites per
-  member per day. Stored by the registry and clamped to safe ranges; inboxes
-  receive them with the membership check they already make (no extra
-  requests) and apply them within a few minutes.
+- Server settings, changed from Me › Admin without a deploy, in groups:
+  - *Free-plan safety:* daily read limit per inbox, daily read limit for the
+    registry, connects per minute per inbox;
+  - *Messages:* messages per minute per sender, stranger messages before
+    acceptance, days undelivered messages and files are kept (up to 30);
+  - *Files:* largest photo/audio (up to 10 MB), file space for strangers;
+  - *Members and invites:* pause new members, members can invite, invite
+    validity in days, open invites and new invites per member per day;
+  - *Devices:* days after which an unseen device is forgotten.
+
+  Stored by the registry and clamped to safe ranges; inboxes receive them
+  with the membership check they already make (no extra requests) and apply
+  them within a few minutes; apps learn the file limit from the inbox's hello.
 
 ## How it works
 
@@ -161,8 +168,8 @@ signed envelopes along and deletes them once they're delivered.
   didn't ack a live delivery (at most once every 15 s). The push has no
   payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
   secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
-- **Retention:** undelivered messages and files are deleted after 30 days;
-  devices not seen for 30 days are forgotten.
+- **Retention:** undelivered messages and files are deleted after 30 days,
+  devices not seen for 30 days are forgotten (both adjustable by the admin).
 - **Server responses** carry `X-Content-Type-Options: nosniff` and a
   sandboxing CSP, so nothing the server returns can run as a page.
 - **Rate limits** are counted in memory and saved at a few checkpoints
@@ -198,8 +205,8 @@ signed envelopes along and deletes them once they're delivered.
   200 MB in total, 120 chunks a minute per sender. Image and audio types are
   allow-listed (no HTML or SVG).
 - **In the chat:** photos blurred until opened (the full-screen viewer can
-  save them). Audio plays in the app's own small player (play/pause, seek
-  bar, time, 1× / 1.5× / 2×), with no download or menu. Neither stops a
+  save them). Audio plays in the app's own compact player (play/pause, grey
+  seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. Neither stops a
   screenshot or a screen recording.
 
 ## The app

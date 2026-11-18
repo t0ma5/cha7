@@ -122,9 +122,6 @@
         {#if media.error}<Icon name="warn" /> {media.error}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
       </span>
     {/if}
-    <span class="meta">
-      {#if media.fname}<Icon name="music" /> {media.fname}{:else}<Icon name="mic" /> Voice{/if}{media.dur ? ` · ${fmtDur(media.dur)}` : ''} · {sizeLabel}
-    </span>
   </div>
 {/if}
 
@@ -197,7 +194,8 @@
     padding: 0;
     border: 0;
     background: none;
-    accent-color: var(--green);
+    /* Grey: the green play button is enough colour. */
+    accent-color: var(--muted);
     height: 20px;
   }
   .t {
@@ -221,10 +219,5 @@
   .rate:focus-visible {
     border-color: var(--accent-text);
     color: var(--accent-text);
-  }
-  .meta {
-    font-size: 0.75rem;
-    color: var(--muted);
-    overflow-wrap: anywhere;
   }
 </style>

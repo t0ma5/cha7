@@ -8,6 +8,7 @@ import {
   MAX_FUTURE_MS,
   MAX_BATCH,
   MAX_CAPTION_BYTES,
+  MAX_MEDIA_BYTES,
   MAX_RECEIPT_IDS,
   MAX_TEXT_BYTES,
   utf8,
@@ -156,6 +157,7 @@ export class Chats {
       deviceId: () => this.deviceId,
       onHello: (h) => {
         this.devices = h.devices;
+        if (typeof h.maxFile === 'number' && h.maxFile > 0) this.maxFile = Math.min(MAX_MEDIA_BYTES, h.maxFile);
         this.vapid = h.vapid;
         this.otherDevices = h.devices.some((d) => d.id !== this.deviceId);
         void kvSet('otherDevices', this.otherDevices);
@@ -231,6 +233,9 @@ export class Chats {
     this.retryTimer = null;
     this.inbox.stop();
   }
+  /** Largest photo/audio the server accepts (admin setting, from the inbox's hello). */
+  maxFile = $state(MAX_MEDIA_BYTES);
+
   /** Background pop-ups are on: keep the socket while the page is hidden. */
   keepAliveHidden = false;
 
