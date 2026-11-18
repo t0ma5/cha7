@@ -13,6 +13,7 @@
   /** A message that was still on its way when the backup was made never left: show it as failed (retry). */
   const unsentFailed = (m: Message): Message => (m.out && m.status === 'sending' ? { ...m, status: 'failed' } : m);
   import Icon from './Icon.svelte';
+  import { trapFocus } from '../lib/focus.ts';
 
   let {
     invite,
@@ -128,6 +129,16 @@
   /** The plain home URL (no invite, no device link): show the full promo page. */
   // svelte-ignore state_referenced_locally
   const landing = !invite && !deviceLink;
+  /** Landing page: which small form is open over the page. */
+  let sheet = $state<'link' | 'restore' | null>(null);
+  function openSheet(s: 'link' | 'restore') {
+    error = '';
+    pasteError = '';
+    sheet = s;
+  }
+  function closeSheet() {
+    if (!busy) sheet = null;
+  }
   let name = $state('');
   let busy = $state(false);
   let error = $state('');
@@ -259,9 +270,40 @@
         </div>
       {/if}
     </form>
+  {:else if landing}
+    <div class="doors">
+      <button type="button" class="ghost" onclick={() => openSheet('link')}><Icon name="link" /> Have a link?</button>
+      <button type="button" class="ghost" onclick={() => openSheet('restore')}><Icon name="key" /> Restore from backup</button>
+    </div>
+    {#if sheet}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="scrim" onclick={(e) => e.target === e.currentTarget && closeSheet()}>
+        <div
+          class="sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sheet-h"
+          tabindex="-1"
+          use:trapFocus
+          onkeydown={(e) => e.key === 'Escape' && closeSheet()}
+        >
+          {#if sheet === 'restore'}
+            {@render restoreForm()}
+          {:else}
+            {@render pasteForm()}
+          {/if}
+          <!-- Last in order: focus starts on the form's first field. -->
+          <button type="button" class="icon-btn shut" aria-label="Close" onclick={closeSheet}><Icon name="close" /></button>
+        </div>
+      </div>
+    {/if}
   {:else}
+    {@render restoreForm()}
+  {/if}
+
+  {#snippet restoreForm()}
     <form class="panel" onsubmit={doRestore}>
-      <h2>Restore identity</h2>
+      <h2 id="sheet-h">Restore identity</h2>
       <label for="file">Backup file</label>
       <input
         id="file"
@@ -273,6 +315,7 @@
       <label for="pass">Passphrase</label>
       <input id="pass" type="password" bind:value={passphrase} autocomplete="current-password" required />
       <button type="submit" disabled={busy || !file || !passphrase}>{busy ? 'Decrypting…' : 'Restore'}</button>
+      {#if error && landing}<p class="error small" role="alert">{error}</p>{/if}
       {#if invite}
         <button type="button" class="link" onclick={() => (mode = 'join')}>Back to invite</button>
       {:else if deviceLink}
@@ -282,9 +325,11 @@
         <button type="button" class="link" onclick={otherLink}>Use a different link</button>
       {/if}
     </form>
-    {#if !invite && !deviceLink}
+  {/snippet}
+
+  {#snippet pasteForm()}
       <form class="panel" onsubmit={usePasted}>
-        <h2>Have a link?</h2>
+        <h2 id="sheet-h">Have a link?</h2>
         <label for="paste">Paste an invite link, or a device link from your other device</label>
         <input
           id="paste"
@@ -304,10 +349,9 @@
         <button type="submit" disabled={!pasted.trim()}>Open link</button>
         {#if pasteError}<p class="error small" role="alert">{pasteError}</p>{/if}
       </form>
-    {/if}
-  {/if}
+  {/snippet}
 
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error && !landing}<p class="error" role="alert">{error}</p>{/if}
 
   {#if landing}
     <section class="about" aria-labelledby="about-h">
@@ -431,6 +475,46 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-ctl);
     padding: 4px 10px;
+  }
+  /* Landing: the two forms wait behind small buttons, so the page stays about cha7. */
+  .doors {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+  .doors button {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: rgb(0 0 0 / 0.55);
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    overflow-y: auto;
+  }
+  .sheet {
+    position: relative;
+    width: 100%;
+    max-width: 440px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    outline: none;
+  }
+  .sheet .shut {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 1;
+  }
+  .sheet h2 {
+    padding-right: 36px;
   }
   .about {
     margin-top: 32px;

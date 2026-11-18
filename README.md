@@ -223,7 +223,7 @@ signed envelopes along and deletes them once they're delivered.
   still a member.
 - **Fragments** (`#invite=`, `#admin=`, `#c=`, `#link=`) are read once and
   wiped from the address bar; they never reach the server.
-- **Pasting a link:** the start screen has "Have a link?": paste an invite
+- **Pasting a link:** the start screen has a "Have a link?" button: paste an invite
   link or a device link (the whole URL, or just the part from `#`). A link
   for another host is refused, and a contact link says to join first. The
   join, link and restore screens that follow have "Use a different link",
@@ -406,8 +406,10 @@ signed envelopes along and deletes them once they're delivered.
 
 ## The app
 
-- **Landing page** (plain home URL): logo, short pitch, "Restore identity"
-  box, what cha7 is, eight key features, how to join, link to the source.
+- **Landing page** (plain home URL): logo, short pitch, two small buttons
+  ("Have a link?", "Restore from backup") that open their form in an overlay
+  (Esc, ✕ or a tap outside closes it), what cha7 is, eight key features, how
+  to join, link to the source.
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Chat header:** tap the contact's name for name on this device, mute /
