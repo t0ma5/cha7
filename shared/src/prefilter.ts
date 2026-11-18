@@ -1,0 +1,96 @@
+// Cheap checks the Pages Functions run before touching a Durable Object.
+//
+// Every request to /inbox/* or /api/* costs a Workers request (the Function);
+// most also cost a Durable Object request. These checks can't save the first
+// one, but they stop junk (wrong method, missing or malformed auth fields,
+// stale timestamps, oversized bodies) before it wakes a Durable Object. The
+// Durable Objects still do every real check (signatures, membership, origins
+// list, limits); this only refuses what they would refuse anyway, with the
+// same status codes. Returns null to pass the request on.
+
+import { H_FROM, H_NONCE, H_SIG, H_TS, MAX_CHUNK_BODY } from './blob.ts';
+import { LINK_ID_RE, LINK_PART_BYTES, MAX_LINK_PARTS, DEVICE_RE } from './devices.ts';
+import { MEMBER_HEADER } from './membership.ts';
+import { AUTH_SKEW_MS, MAX_BATCH_BODY_BYTES, NONCE16_RE, PUBKEY_RE, SIG_RE, type ApiAction, type InboxRoute } from './protocol.ts';
+
+/** Registry JSON bodies are small (signed actions, joins). */
+const MAX_API_JSON_BYTES = 4 * 1024;
+const CERT_RE = /^[A-Za-z0-9_-]{43}$/;
+
+/** A timestamp field: digits, and within the auth window of now. */
+function freshTs(raw: string | null, now: number): 'bad' | 'stale' | 'ok' {
+  if (!raw || !/^\d{1,16}$/.test(raw)) return 'bad';
+  return Math.abs(now - Number(raw)) > AUTH_SKEW_MS ? 'stale' : 'ok';
+}
+
+/** Declared body length, if any, is within `max` (a missing header is left to the DO). */
+function lengthOk(req: Request, max: number): boolean {
+  const n = Number(req.headers.get('Content-Length') ?? '0');
+  return Number.isFinite(n) && n <= max;
+}
+
+/** Same origin, or a local dev page (the inbox still checks its allow-list). */
+function originOk(req: Request): boolean {
+  const origin = req.headers.get('Origin') ?? '';
+  return origin === new URL(req.url).origin || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+}
+
+export function prefilterInbox(route: InboxRoute, req: Request, now = Date.now()): number | null {
+  const url = new URL(req.url);
+  if (route.action === 'ws') {
+    if (req.method !== 'GET') return 405;
+    if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return 426;
+    if (!originOk(req)) return 403;
+    const q = url.searchParams;
+    if (!NONCE16_RE.test(q.get('n') ?? '') || !SIG_RE.test(q.get('s') ?? '')) return 401;
+    if (freshTs(q.get('ts'), now) !== 'ok') return 401;
+    if (!DEVICE_RE.test(q.get('d') ?? '')) return 400;
+    return null;
+  }
+  if (route.action === 'send') {
+    if (req.method !== 'POST') return 405;
+    if (!lengthOk(req, MAX_BATCH_BODY_BYTES)) return 413;
+    if (!CERT_RE.test(req.headers.get(MEMBER_HEADER) ?? '')) return 403;
+    return null;
+  }
+  // blob
+  if (req.method === 'PUT') {
+    if (!lengthOk(req, MAX_CHUNK_BODY)) return 413;
+    if (!PUBKEY_RE.test(req.headers.get(H_FROM) ?? '') || !SIG_RE.test(req.headers.get(H_SIG) ?? '')) return 400;
+    if (!/^\d{1,2}$/.test(url.searchParams.get('n') ?? '')) return 400;
+    const ts = freshTs(req.headers.get(H_TS), now);
+    if (ts === 'bad') return 400;
+    if (ts === 'stale') return 401;
+    if (!CERT_RE.test(req.headers.get(MEMBER_HEADER) ?? '')) return 403;
+    return null;
+  }
+  if (req.method === 'GET') {
+    if (!NONCE16_RE.test(req.headers.get(H_NONCE) ?? '') || !SIG_RE.test(req.headers.get(H_SIG) ?? '')) return 401;
+    if (freshTs(req.headers.get(H_TS), now) !== 'ok') return 401;
+    return null;
+  }
+  return 405;
+}
+
+export function prefilterApi(action: ApiAction, req: Request, now = Date.now()): number | null {
+  const q = new URL(req.url).searchParams;
+  if (action === 'linkget') {
+    if (req.method !== 'GET') return 405;
+    const part = Number(q.get('part'));
+    if (!LINK_ID_RE.test(q.get('id') ?? '') || !Number.isInteger(part) || part < 0 || part >= MAX_LINK_PARTS) return 400;
+    return null;
+  }
+  if (req.method !== 'POST') return 405;
+  if (action === 'linkdone') return LINK_ID_RE.test(q.get('id') ?? '') ? null : 400;
+  if (action === 'linkput') {
+    if (!lengthOk(req, LINK_PART_BYTES + 64)) return 413;
+    if (!PUBKEY_RE.test(req.headers.get(H_FROM) ?? '') || !SIG_RE.test(req.headers.get(H_SIG) ?? '')) return 400;
+    if (!LINK_ID_RE.test(q.get('id') ?? '')) return 400;
+    const ts = freshTs(req.headers.get(H_TS), now);
+    if (ts === 'bad') return 400;
+    return ts === 'stale' ? 401 : null;
+  }
+  // Signed JSON actions (join, bootstrap, invite, members, remove, delete).
+  if (!lengthOk(req, MAX_API_JSON_BYTES)) return 413;
+  return null;
+}

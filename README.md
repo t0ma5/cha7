@@ -255,6 +255,11 @@ What keeps usage low:
 - **Fewer connects:** keepalive every 50 s (answered without waking the
   Durable Object), no reconnect while offline or hidden (unless background
   pop-ups are on), at most 30 connects a minute per inbox.
+- **Junk never wakes a Durable Object:** the Pages Functions first check
+  method, required auth fields and their shape, timestamps (within 2 min),
+  origin and declared body size (`shared/src/prefilter.ts`), and refuse with
+  the same status the Durable Object would. Only well-formed requests are
+  forwarded; the Durable Objects still do every real check.
 - `WITHOUT ROWID` tables for messages, acks and auth nonces (one write per
   connect), the push endpoint written only when it changes, a schema check with one KV
   read per wake, contact lists written only on change, inboxes created only
@@ -299,9 +304,12 @@ rows per request; measure before and after any server change.
 - **Metadata:** the server sees who talks to whom and when, ciphertext sizes,
   and each member's accept/block list. Response timing can reveal whether a
   recipient is online. Cloudflare's request logs contain member keys.
-- **Public endpoints:** anyone can send requests to `/inbox/*` and `/api/*`,
-  so a request flood could use up the daily Free-plan request quota. Only a
-  custom domain with a Cloudflare rate-limiting rule fixes that.
+- **Public endpoints:** anyone can send requests to `/inbox/*` and `/api/*`.
+  Junk is refused in the Pages Function before it reaches a Durable Object
+  (see below), so a flood can't use up the Durable Object quota, but every
+  request still counts as a Workers request: a sustained flood could use up
+  the daily 100,000. Only a custom domain with a Cloudflare rate-limiting rule
+  (or the paid plan) closes that.
 - **Edit and delete windows** are checked against the sender's timestamp, so
   a modified client could edit later than 15 minutes.
 - **A stolen invite link** lets one stranger in; the real invitee's link
@@ -346,7 +354,7 @@ BASE=http://127.0.0.1:8790 npm run smoke
   keeps the old values); the first requests after a restart can fail while
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
-  `test:backup`, `test:invite`, `test:inbox`, `test:outbox`, `test:text`,
+  `test:backup`, `test:invite`, `test:inbox`, `test:prefilter`, `test:outbox`, `test:text`,
   `test:group`, `test:swipe`, `test:export`.
 
 ## Deploy

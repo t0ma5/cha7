@@ -1,0 +1,59 @@
+// Unit test for shared/src/prefilter.ts: junk is refused before any Durable
+// Object, well-formed requests pass. Run: node scripts/prefilter-test.ts
+
+import { MEMBER_HEADER, H_FROM, H_SIG, H_TS, H_NONCE, prefilterApi, prefilterInbox, type InboxRoute } from '../shared/src/index.ts';
+
+let failures = 0;
+const check = (name: string, ok: boolean, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  (${detail})`}`);
+  if (!ok) failures++;
+};
+
+const O = 'https://cha7.pages.dev';
+const pub = 'iqfe_1cXrlbplbPKGt7Ib1mhE8ocdp9cNhCztgIm6TA';
+const sig = 'S'.repeat(86);
+const id22 = 'a'.repeat(22);
+const now = Date.now();
+const ws: InboxRoute = { inbox: pub, action: 'ws' };
+const send: InboxRoute = { inbox: pub, action: 'send' };
+const blob: InboxRoute = { inbox: pub, action: 'blob', blobId: id22, idx: 0 };
+const req = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) => new Request(O + path, init);
+const wsReq = (q: string, origin = O) =>
+  req(`/inbox/${pub}/ws?${q}`, { headers: { Upgrade: 'websocket', Origin: origin } });
+const goodQ = `ts=${now}&n=${id22}&s=${sig}&d=${id22}`;
+
+check('ws: well-formed passes', prefilterInbox(ws, wsReq(goodQ), now) === null);
+check('ws: no upgrade -> 426', prefilterInbox(ws, req(`/inbox/${pub}/ws?${goodQ}`), now) === 426);
+check('ws: foreign origin -> 403', prefilterInbox(ws, wsReq(goodQ, 'https://evil.example'), now) === 403);
+check('ws: local dev origin passes', prefilterInbox(ws, wsReq(goodQ, 'http://localhost:5173'), now) === null);
+check('ws: stale ts -> 401', prefilterInbox(ws, wsReq(`ts=${now - 10 * 60_000}&n=${id22}&s=${sig}&d=${id22}`), now) === 401);
+check('ws: missing signature -> 401', prefilterInbox(ws, wsReq(`ts=${now}&n=${id22}&d=${id22}`), now) === 401);
+check('ws: missing device -> 400', prefilterInbox(ws, wsReq(`ts=${now}&n=${id22}&s=${sig}`), now) === 400);
+
+const cert = { [MEMBER_HEADER]: 'c'.repeat(43), 'Content-Type': 'application/json' };
+check('send: well-formed passes', prefilterInbox(send, req(`/inbox/${pub}/send`, { method: 'POST', headers: cert, body: '{}' }), now) === null);
+check('send: GET -> 405', prefilterInbox(send, req(`/inbox/${pub}/send`), now) === 405);
+check('send: no certificate -> 403', prefilterInbox(send, req(`/inbox/${pub}/send`, { method: 'POST', body: '{}' }), now) === 403);
+check(
+  'send: declared body too big -> 413',
+  prefilterInbox(send, req(`/inbox/${pub}/send`, { method: 'POST', headers: { ...cert, 'Content-Length': String(10 * 1024 * 1024) } }), now) === 413,
+);
+
+const putH = { [H_FROM]: pub, [H_SIG]: sig, [H_TS]: String(now), [MEMBER_HEADER]: 'c'.repeat(43) };
+check('blob PUT: well-formed passes', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0?n=1`, { method: 'PUT', headers: putH, body: 'x' }), now) === null);
+check('blob PUT: no signature -> 400', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0?n=1`, { method: 'PUT', headers: { ...putH, [H_SIG]: '' }, body: 'x' }), now) === 400);
+check('blob GET: no nonce -> 401', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0`, { headers: { [H_TS]: String(now), [H_SIG]: sig } }), now) === 401);
+check('blob GET: well-formed passes', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0`, { headers: { [H_TS]: String(now), [H_SIG]: sig, [H_NONCE]: id22 } }), now) === null);
+check('blob DELETE -> 405', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0`, { method: 'DELETE' }), now) === 405);
+
+check('api: join POST passes', prefilterApi('join', req('/api/join', { method: 'POST', body: '{}' }), now) === null);
+check('api: join GET -> 405', prefilterApi('join', req('/api/join'), now) === 405);
+check('api: linkget well-formed passes', prefilterApi('linkget', req(`/api/linkget?id=${id22}&part=0`), now) === null);
+check('api: linkget bad id -> 400', prefilterApi('linkget', req('/api/linkget?id=x&part=0'), now) === 400);
+check('api: linkdone without id -> 400', prefilterApi('linkdone', req('/api/linkdone', { method: 'POST' }), now) === 400);
+
+if (failures) {
+  console.log(`${failures} prefilter check(s) failed.`);
+  process.exit(1);
+}
+console.log('All prefilter checks passed.');
