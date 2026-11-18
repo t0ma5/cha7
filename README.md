@@ -49,8 +49,9 @@ signed envelopes along and deletes them once they're delivered.
   accept/block list the app sends, and it doesn't count as "has contacts".
 - **Floating date:** one day label floats at the top of the chat and shows
   the day of the messages under it (never more than one: the day separators
-  themselves stay in the flow and scroll away). Clicking it, or a separator,
-  opens the jump-to-date picker.
+  themselves stay in the flow and scroll away). It shows only for older
+  days, for someone scrolling back through the past; over today's messages
+  it stays hidden. Clicking it, or a separator, opens the jump-to-date picker.
 - Message requests: strangers can send up to 10 messages until accepted;
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out

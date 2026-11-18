@@ -214,7 +214,7 @@
   // ---------- Floating day label ----------
   // The day separators stay in the flow of the chat. One label floats at the
   // top of the log and shows the day of the messages under it: the last
-  // separator that reached (or passed) the top. Never more than one, so labels
+  // separator that reached (or passed) the top. Hidden while that day is today. Never more than one, so labels
   // can't pile up. Cheap: a binary search over the separators, at most once
   // per frame while scrolling.
   let floatDay = $state<number | null>(null);
@@ -234,7 +234,9 @@
       else hi = mid;
     }
     const ts = lo > 0 ? Number(seps[lo - 1].dataset.ts) : NaN;
-    floatDay = Number.isFinite(ts) ? ts : null;
+    // Only for older days: it helps someone scrolling back through the past,
+    // and "Today" over today's messages would just be noise.
+    floatDay = Number.isFinite(ts) && new Date(ts).toDateString() !== new Date().toDateString() ? ts : null;
   }
 
   function queueFloatDay() {
