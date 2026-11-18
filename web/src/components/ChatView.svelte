@@ -1456,6 +1456,7 @@
             class:hit={searching && hitSet.has(m.id)}
             class:cur={searching && hitId === m.id}
             class:deleted={m.deleted}
+            class:pic={m.media?.kind === 'image' && !m.deleted}
             role="group"
             onpointerdown={(e) => swipeStart(e, m)}
             onpointermove={swipeMove}
@@ -2174,6 +2175,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* A photo's bubble is as wide as the photo: its caption wraps inside that
+     width (min-content = the photo, the widest thing that can't wrap). */
+  .bubble.pic {
+    width: min-content;
+  }
+  .bubble.pic .text {
+    overflow-wrap: anywhere;
   }
   /* Reactions: a small pill just under the bubble, overlapping its edge. */
   .reacts {
