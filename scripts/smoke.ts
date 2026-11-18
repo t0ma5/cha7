@@ -726,6 +726,21 @@ async function main() {
     check('both reach the device when it comes back', await x2.waitFor(2, 3000));
     await close(x2);
   }
+  {
+    // A device that registers during a live hold still gets that message.
+    const x = user();
+    x.cert = (await api('join', joinBody(x, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    const first = await open(wsUrl(x), ORIGIN, false); // here, never acks: the send is held 1.5 s
+    const env = envelope(a, x.pub, 'during hold');
+    const sending = post(x.pub, JSON.stringify(env), a.cert);
+    await new Promise((r) => setTimeout(r, 300));
+    const second = await open(wsUrl(x, ORIGIN, toB64url(randomBytes(16)))); // a new device
+    await sending;
+    const got = await second.waitFor(1, 2500);
+    check('device registered during a live hold still gets the message', got && second.received[0]?.id === env.id);
+    await close(first);
+    await close(second);
+  }
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);
 }

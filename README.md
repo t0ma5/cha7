@@ -23,7 +23,11 @@ signed envelopes along and deletes them once they're delivered.
   input method is composing a word); on phones Enter is a new line and the
   send button sends.
 - Arrow Up in an empty message box opens your last message for editing (while
-  it can still be edited); Escape cancels.
+  it can still be edited); Escape cancels. On computers, opening a chat puts
+  the cursor in the message box (not on touch screens: the keyboard would
+  cover the chat).
+- Message menu (⋮, inside every bubble at the bottom right): Edit comes first
+  on my messages, Reply first on theirs; then Copy text, Select, Delete.
 - Search the whole history (Ctrl/Cmd+F, from 2 letters), jump to a date, per-chat drafts and
   scroll position, pin and mute, chat-list filter, unread badge.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
@@ -153,7 +157,11 @@ signed envelopes along and deletes them once they're delivered.
   and in the foreground, the inbox pushes the envelope live and holds the
   sender's request up to 1.5 s for the acks. All acked → nothing is written.
   Otherwise it is stored, and only then does the sender get its 202, so
-  nothing can be lost.
+  nothing can be lost. A device that registers during the hold (it connected
+  after the live push and before anything was stored) gets the message stored
+  and sent to it. A retry of a held message waits for the first copy's
+  outcome instead of getting a quick 202: if the inbox is evicted mid-hold,
+  both requests fail and the sender retries.
 - **Away devices.** An app that goes to the background says `away` (a frozen
   phone keeps its socket but can't ack). Away devices count as offline:
   messages for them are stored and pushed instead of held. Apps with
@@ -279,7 +287,8 @@ signed envelopes along and deletes them once they're delivered.
   network, a server error, an inbox that said "slow down") it retries by
   itself after 5 s, doubling up to a minute.
 - Receipts wait up to 3 s to be batched, but go out at once when the app is
-  hidden or closed. Contact changes, "file done" and "forget device" made
+  hidden or closed. Waiting receipts are also saved on the device right away,
+  so an app killed within those 3 s sends them on its next start. Contact changes, "file done" and "forget device" made
   while offline are sent on the next connect.
 - Signed requests are only accepted within 2 minutes of the server's clock;
   the app compares its clock with the server's and says so if it is off.
@@ -392,10 +401,6 @@ rows per request; measure before and after any server change.
 - **A stolen invite link** lets one stranger in; the real invitee's link
   then fails, and the admin sees who invited the stranger.
 - **Losing the admin key** is permanent (no transfer, no second admin).
-- Open items from the 2026-11-18 review: a device registering during a 1.5 s
-  live hold can miss that message; a retry during a hold could be lost if the
-  server is evicted at that moment; a receipt can be lost if the app is
-  killed within 3 s.
 - If an inbox can't be reached when a member is removed, it keeps accepting
   that key until its daily membership check (at most a day); the registry
   logs it.

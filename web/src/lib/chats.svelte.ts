@@ -64,6 +64,7 @@ import { pushSupported, pushWanted, subscribePush } from './push.ts';
 const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
 const RECEIPT_DELAY_MS = 3000;
+const PENDING_RECEIPTS_KEY = 'pendingReceipts';
 /** Outbox retry after a failed flush (network, 5xx, 429), doubling up to the max. */
 const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
@@ -130,6 +131,8 @@ export class Chats {
   /** Receipts waiting to be sent, batched per peer. */
   private pending = new Map<string, { delivered: Set<string>; read: Set<string> }>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Saves of `pending`, one after another (the latest state wins). */
+  private pendingSave: Promise<void> = Promise.resolve();
   /** Outbox retry while something is still queued (5 s, doubling to 1 min). */
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryDelay = RETRY_MIN_MS;
@@ -214,6 +217,7 @@ export class Chats {
     if (ad === 'small' || ad === 'never') this.autoDownload = ad;
     this.contacts = await listContacts();
     this.queued = countQueued(await this.outbox());
+    await this.restorePending();
     void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
     void this.checkClock();
     this.inbox.start();
@@ -545,7 +549,30 @@ export class Chats {
     if (!p) this.pending.set(peer, (p = { delivered: new Set(), read: new Set() }));
     p[kind].add(id);
     if (kind === 'read') p.delivered.delete(id);
+    this.savePending();
     this.flushTimer ??= setTimeout(() => void this.flushReceipts().catch(() => {}), RECEIPT_DELAY_MS);
+  }
+
+  /**
+   * Waiting receipts are saved at once: the messages are already marked seen
+   * here, so a receipt lost with the app (killed within the 3 s wait) would
+   * never be sent. The next start puts them back in the queue.
+   */
+  private savePending(): void {
+    const rows = [...this.pending].map(([peer, p]) => [peer, [...p.delivered], [...p.read]] as const);
+    this.pendingSave = this.pendingSave
+      .then(() => (rows.length ? kvSet(PENDING_RECEIPTS_KEY, rows) : kvDel(PENDING_RECEIPTS_KEY)))
+      .catch(() => {});
+  }
+
+  private async restorePending(): Promise<void> {
+    const rows = await kvGet<[string, string[], string[]][]>(PENDING_RECEIPTS_KEY);
+    if (!Array.isArray(rows)) return;
+    for (const r of rows) {
+      if (!Array.isArray(r) || typeof r[0] !== 'string' || !Array.isArray(r[1]) || !Array.isArray(r[2])) continue;
+      for (const id of r[1]) if (typeof id === 'string') this.queueReceipt(r[0], 'delivered', id);
+      for (const id of r[2]) if (typeof id === 'string') this.queueReceipt(r[0], 'read', id);
+    }
   }
 
   private async flushReceipts(): Promise<void> {
@@ -564,6 +591,7 @@ export class Chats {
    */
   private async queueReceipts(only?: string): Promise<void> {
     const batch = [...this.pending].filter(([peer]) => !only || peer === only);
+    if (!batch.length) return;
     for (const [peer] of batch) this.pending.delete(peer);
     for (const [peer, p] of batch) {
       for (const kind of ['delivered', 'read'] as const) {
@@ -574,6 +602,7 @@ export class Chats {
         }
       }
     }
+    this.savePending(); // in the outbox now (a crash in between only sends one twice)
   }
 
   /** Marks messages in the open chat as read and tells the sender. */

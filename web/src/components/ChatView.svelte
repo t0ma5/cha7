@@ -440,6 +440,18 @@
   /** Phones and tablets: Enter makes a new line; the send button sends. */
   const touchKeyboard = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
+  // Opening a chat puts the cursor in the message box, ready to type. Not on
+  // touch screens: there it would pop the keyboard up over the chat.
+  let focusedFor: string | null = null;
+  $effect(() => {
+    const active = chats.active;
+    if (!active || active === focusedFor || touchKeyboard) return;
+    focusedFor = active;
+    void tick().then(() => {
+      if (chats.active === active && !box?.disabled) box?.focus({ preventScroll: true });
+    });
+  });
+
   function onKey(e: KeyboardEvent) {
     // isComposing: Enter confirms a word in Chinese/Japanese/Korean input, it doesn't send.
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touchKeyboard) {
@@ -1213,6 +1225,7 @@
             class:hit={searching && hitSet.has(m.id)}
             class:cur={searching && hitId === m.id}
             class:deleted={m.deleted}
+            class:compact={!showMeta && !selecting}
             role="group"
             onpointerdown={(e) => swipeStart(e, m)}
             onpointermove={swipeMove}
@@ -1283,16 +1296,17 @@
             </div>
             {#if menuFor === m.id}
               <div class="menu" role="menu" use:menuKeys>
-                <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
+                <!-- Mine: Edit first. Theirs: Reply first. -->
+                {#if chats.canEdit(m) && c.status !== 'blocked'}
+                  <button type="button" role="menuitem" onclick={() => startEdit(m)}><Icon name="edit" /> Edit</button>
+                {/if}
                 {#if !m.deleted && c.status !== 'blocked'}
                   <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
                 {/if}
                 {#if !m.deleted && m.text}
                   <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy text</button>
                 {/if}
-                {#if chats.canEdit(m) && c.status !== 'blocked'}
-                  <button type="button" role="menuitem" onclick={() => startEdit(m)}><Icon name="edit" /> Edit</button>
-                {/if}
+                <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
                 <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
                 {#if chats.canDeleteForAll(m)}
                   {#if confirmAll === m.id}
@@ -1750,21 +1764,19 @@
   .time:not(.float) .more {
     margin-left: auto;
   }
-  /* Inside a run: no repeated clock. The menu button sits outside the bubble,
-     beside it, so it never covers the text. */
+  /* Inside a run: no repeated clock. The menu button sits in the bubble's
+     bottom-right corner, like on bubbles with a time; the bubble keeps room
+     for it so it never covers the text. */
+  .bubble.compact {
+    padding-right: 30px;
+  }
   .time.float {
     position: absolute;
-    left: 100%;
-    bottom: 0;
-    padding-left: 2px;
+    right: 6px;
+    bottom: 4px;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.15s ease;
-  }
-  .out .time.float {
-    left: auto;
-    right: 100%;
-    padding: 0 2px 0 0;
   }
   .log li:hover .time.float,
   .bubble:focus-within .time.float,

@@ -134,6 +134,8 @@ export class InboxDO extends DurableObject<Env> {
   private alarmSet = false;
   /** Live deliveries waiting for acks, by "<sender> <id>". */
   private inflight = new Map<string, { need: Set<string>; got: Set<string>; done: () => void }>();
+  /** Live deliveries still being decided (held, then maybe stored), by "<sender> <id>". */
+  private accepting = new Map<string, Promise<number>>();
   private members = new Map<string, { ok: boolean; exp: number }>();
   private rates = new Map<string, { win: number; n: number }>();
 
@@ -960,9 +962,14 @@ export class InboxDO extends DurableObject<Env> {
     if (stored >= MAX_STORED_TOTAL) return 429;
     // A sender can't hold more than their share (only possible in the heavy regime).
     if (stored >= MAX_STORED_PER_SENDER && this.senderCount(env.from) >= MAX_STORED_PER_SENDER) return 429;
-    // A retry while the first copy is in flight, or one stored during this wake.
+    // One stored during this wake: already safe.
     const key = `${env.from} ${env.id}`;
-    if (this.inflight.has(key) || this.seqOf.has(key)) return 202;
+    if (this.seqOf.has(key)) return 202;
+    // A retry while the first copy is still held: answer only once that one is
+    // delivered or stored. If the inbox is evicted meanwhile, both requests
+    // fail and the sender retries, instead of a 202 for a copy that is gone.
+    const running = this.accepting.get(key);
+    if (running) return running;
     // A retry of a message written before this wake (its answer got lost and
     // the inbox slept since): look for the stored copy. Only those messages
     // pay for the lookup, and it reads only rows stored since the message was
@@ -973,15 +980,13 @@ export class InboxDO extends DurableObject<Env> {
     const frame = JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame);
     const live = this.allDevicesOnline(except);
     if (live) {
-      // Every device that needs it is connected: deliver first, store only if acks don't come.
-      const got = await this.deliverLive(key, live, frame, except);
-      if (got === null) return 202; // all acked: zero writes
-      // Some "here" device didn't ack (frozen, or a dead socket): store it and push those.
-      onStored?.(new Set([...live].filter((d) => !got.has(d))));
-      if (except) got.add(except);
-      this.storeMsg(env, now, got);
-      await this.ensureAlarm(now + this.retention());
-      return 202;
+      const p = this.acceptLive(env, now, key, live, frame, except, onStored);
+      this.accepting.set(key, p);
+      try {
+        return await p;
+      } finally {
+        this.accepting.delete(key);
+      }
     }
     const seq = this.storeMsg(env, now, except ? new Set([except]) : undefined);
     onStored?.(); // some device is offline: worth a push
@@ -1007,6 +1012,41 @@ export class InboxDO extends DurableObject<Env> {
         .exec('SELECT 1 FROM msgs WHERE seq >= ? AND sender = ? AND id = ? LIMIT 1', from, env.from, env.id)
         .toArray().length > 0
     );
+  }
+
+  /** Every device that needs it is connected: deliver first, store only if acks don't come. */
+  private async acceptLive(
+    env: Envelope,
+    now: number,
+    key: string,
+    live: Set<string>,
+    frame: string,
+    except: string | undefined,
+    onStored?: (missed?: Set<string>) => void,
+  ): Promise<number> {
+    const got = await this.deliverLive(key, live, frame, except);
+    // A device that registered during the hold got neither the live frame nor
+    // (its connect came first) the stored copy: it still needs this one.
+    const late = [...this.deviceIds()].filter((d) => d !== except && !live.has(d));
+    if (got === null && !late.length) return 202; // all acked: zero writes
+    const acked = got ?? new Set(live);
+    // Some "here" device didn't ack (frozen, or a dead socket): store it and push those.
+    if (got) onStored?.(new Set([...live].filter((d) => !got.has(d))));
+    if (except) acked.add(except);
+    const seq = this.storeMsg(env, now, acked);
+    if (late.length) {
+      const stored = JSON.stringify({ t: 'msgs', envs: [env], ks: [seq] } satisfies ServerFrame);
+      for (const ws of this.ctx.getWebSockets()) {
+        if (!late.includes(this.deviceOf(ws))) continue;
+        try {
+          ws.send(stored);
+        } catch {
+          // closing: it stays stored for that device's next connect
+        }
+      }
+    }
+    await this.ensureAlarm(now + this.retention());
+    return 202;
   }
 
   /** Stores an envelope; `acked`: devices that already have it (only matters with several). Returns its seq. */

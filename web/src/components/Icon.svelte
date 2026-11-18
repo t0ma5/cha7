@@ -25,5 +25,7 @@
     display: inline-block;
     vertical-align: -0.125em;
     flex-shrink: 0;
+    /* Like Font Awesome's own CSS: some glyphs (the paperclip) reach past the viewBox. */
+    overflow: visible;
   }
 </style>
