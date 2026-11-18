@@ -20,19 +20,37 @@ signed envelopes along and deletes them once they're delivered.
   reaction per person per message; the same one again takes it back. Shown as
   a small pill under the bubble. Sent as an encrypted `react` message (`id`,
   `e`; `e: ""` removes) only to accepted contacts, and synced to my devices
-  (`sync` op `react`). Any other emoji is refused by the receiving app.
+  (`sync` op `react`). Any other emoji is refused by the receiving app, and
+  dropped from a message when a backup or device link is read. A message
+  deleted for everyone loses its reactions (no pill on the placeholder). A
+  reaction on my own message that hasn't gone out yet (sending, or failed)
+  stays on this device and is sent right behind the message once it leaves,
+  also after a retry. Reactions still waiting in the outbox are merged: the
+  newest one for a message replaces the unsent older one (also the copy for
+  my devices), so tapping through the row offline sends one message, not six.
+  In the menu, Left / Right move along the reaction row and Up / Down leave it.
 - **Formatting:** `*bold*`, `_italic_`, `~strike~` and `` `code` `` like
   WhatsApp / Telegram. Only the app draws it (`formatText` in
   `web/src/lib/text.ts`); the text sent is what was typed. Markers must touch
   the words (`* no *` stays plain), `snake_case` and `2*3*4` stay plain, and
-  links are never formatted inside.
+  links are never formatted inside. A marker next to the same marker never
+  opens or closes, so `__init__`, `**kwargs` and `~~x~~` stay as typed.
+  Formatting can't span a link (`*see https://… now*` stays plain), and a
+  line longer than 2,048 characters is shown as typed. Where a message is
+  shown as one plain line (chat list, reply quote, notification) the markers
+  are taken out with the same parser (`plainText`).
 - **Notes to self:** a chat with my own key, pinned at the top of the list
   the first time. Notes are never sent to anyone: they're stored here and
   copied to my other devices as `sync` messages (photos and audio too). No
   ticks, no block, no safety number; "Clear history" empties it, it can't be
-  deleted.
-- **Sticky dates:** the day label stays at the top of the chat while its
-  messages scroll by.
+  deleted. Renaming it ("name on this device") is copied to my other devices
+  (a `sync` op `contact` for my own key, of which only the name I chose is
+  taken). My own key is never a contact for the server: it isn't in the
+  accept/block list the app sends, and it doesn't count as "has contacts".
+- **Floating date:** one day label floats at the top of the chat and shows
+  the day of the messages under it (never more than one: the day separators
+  themselves stay in the flow and scroll away). Clicking it, or a separator,
+  opens the jump-to-date picker.
 - Message requests: strangers can send up to 10 messages until accepted;
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out
@@ -58,7 +76,8 @@ signed envelopes along and deletes them once they're delivered.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
   photos, audio and links. Received files download by themselves, only up to
   1 MB, or on a tap (Settings › General › Photos and audio).
-- Export a chat as .txt or .json; clear history.
+- Export a chat as .txt or .json (with reactions: a `(reactions: …)` line in
+  the text, a `reactions: { me, them }` field in the JSON); clear history.
 
 **Privacy**
 - End-to-end encryption for text, photos, audio, receipts and sync.
@@ -236,10 +255,26 @@ signed envelopes along and deletes them once they're delivered.
   needs a typed 8-character code. A drop can be downloaded **once**: a
   second start deletes it, so a copied link is useless after the real device
   has it, and a thief who is first makes the real device see "already used".
-  The other parts of that one download stay for 2 more minutes; a mistyped
-  code is retried against the copy already in memory (no second download).
+  Only the start (part 0) is one-shot. The other parts of that download stay
+  for 2 minutes plus 1 minute per part (3 minutes for a 1 MB drop, 10 for
+  8 MB; never past the drop's own 10 minutes) and can be asked for again, so
+  a slow or broken download **goes on from the part it stopped at**. The new
+  device keeps every part it got, still encrypted, in IndexedDB (kv `linkdl`,
+  `linkdl:<i>`) and nothing in memory between tries: a mistyped code is
+  tried against that copy (no second download), and after a network drop, a
+  reload or a tab the phone threw away, opening the same link again carries
+  on. The copy is deleted when linking worked, on "Use a different link",
+  when the link turns out damaged or expired, when an account is made another
+  way, and after an hour. The app tells the cases apart: "No connection" and
+  a server error say to try again (the link still works), only a real 404
+  says to make a new link. If part 0 was handed out but never arrived (the
+  connection died in that very answer), the link is used up and a new one is
+  needed.
   Pasting a device link clears the clipboard (other apps, keyboards and
-  Universal Clipboard can read it), and the code is never copied with it. A
+  Universal Clipboard can read it), but only if the field was filled by a
+  paste of exactly that link: anything else on the clipboard is left alone.
+  The app can't purge the system's clipboard history or what a keyboard
+  remembers. The code is never copied with the link. A
   member can
   have at most 2 waiting at once. The bundle is gzipped before it is
   encrypted (chat text shrinks about 4–6×) and unpacks to at most 256 MB. A
@@ -256,7 +291,8 @@ signed envelopes along and deletes them once they're delivered.
   messages from a link are checked and their keys and names cleaned exactly
   like a backup's.
 - **Contacts on the server:** the inbox knows each sender's state (accepted,
-  blocked, stranger) to drop blocked senders and cap strangers. The full list
+  blocked, stranger) to drop blocked senders and cap strangers (my own key,
+  the notes chat, is never in that list). The full list
   each app sends on connect only fills in unknown entries; changes travel as
   single `contact` frames, so a stale device can't undo a newer block or
   unblock.
@@ -345,7 +381,8 @@ signed envelopes along and deletes them once they're delivered.
   instead of leaving cha7.
 - **Keyboard:** text fields show a green focus ring; the gallery, photo viewer
   and calendar keep focus inside while open and give it back on close; the
-  message menu moves with the arrow keys, Home and End.
+  message menu moves with the arrow keys, Home and End (Left / Right inside
+  the reaction row, which Up / Down treat as one line).
 - **Shared in this chat** (the image button): segmented tabs Photos / Audio /
   Links with counts, items grouped by month. Photos are square blurred tiles,
   audio and links are cards (a link shows its site in bold and the address in
@@ -378,6 +415,8 @@ signed envelopes along and deletes them once they're delivered.
   itself after 5 s, doubling up to a minute. A server error from one inbox
   (429, 503 daily limit, any 5xx) only pauses that peer for this flush;
   sending to everyone else goes on. Only "no network" stops the whole flush.
+  A queued reaction is replaced by a newer one for the same message, so a
+  backlog never holds two (see Reactions).
 - **Reconnects** back off from 1 s to 30 s. After about 2 minutes of connects
   that never got through (server down, or the inbox paused at its daily read
   limit, which closes with code 1013), they slow to every 5–10 minutes, so a
@@ -500,6 +539,17 @@ rows per request; measure before and after any server change.
 - **A stolen invite link** lets one stranger in; the real invitee's link
   then fails, and the admin sees who invited the stranger.
 - **Losing the admin key** is permanent (no transfer, no second admin).
+- **Older app versions on my other devices:** a device still running a build
+  from before notes and reactions drops synced notes (and the synced name of
+  the notes chat), and shows "A message came from a newer cha7. Reload…" for
+  a reaction from a contact, which waits on the server (at most 20 per
+  contact, 7 days) until that device is updated. Nothing is lost on updated
+  devices.
+- **A device link on the clipboard:** the app empties the clipboard after a
+  pasted device link, but not the system's clipboard history (Windows,
+  Android keyboards) or a synced clipboard that already took a copy. The link
+  alone opens nothing without the typed code, and it dies with its first
+  download or after 10 minutes.
 - If an inbox can't be reached 10 times in a row (about 10 minutes) when a
   member is removed, it keeps accepting that key until its daily membership
   check (at most a day); the registry logs it.
@@ -513,7 +563,7 @@ rows per request; measure before and after any server change.
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (106 checks). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
-| `scripts/*-test.ts` | Unit tests: crypto, backup, invites, client inbox, outbox, text, grouping, swipe, export, device-link trim. |
+| `scripts/*-test.ts` | Unit tests: crypto, backup, invites, client inbox, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 

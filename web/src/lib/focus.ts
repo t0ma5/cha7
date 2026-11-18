@@ -37,19 +37,48 @@ export function trapFocus(node: HTMLElement) {
   };
 }
 
-/** For role="menu": the first item gets focus; arrows, Home and End move between items. */
+/**
+ * Where an arrow key, Home or End moves the focus in a menu. `groups[i]` is
+ * the row item i sits in (items side by side, like the reactions), or null
+ * for an ordinary item on its own line. Left / Right move inside a row and
+ * wrap; Up / Down leave it as one line, and enter a row at its first item.
+ * Returns the new index, or -1 when the key does nothing here. Pure.
+ */
+export function menuMove(key: string, i: number, groups: readonly unknown[]): number {
+  const n = groups.length;
+  if (!n) return -1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return n - 1;
+  const g = i >= 0 ? groups[i] : null;
+  if (key === 'ArrowLeft' || key === 'ArrowRight') {
+    if (g == null) return -1;
+    const row: number[] = [];
+    groups.forEach((x, k) => {
+      if (x === g) row.push(k);
+    });
+    const at = row.indexOf(i);
+    return row[(at + (key === 'ArrowRight' ? 1 : -1) + row.length) % row.length];
+  }
+  if (key !== 'ArrowDown' && key !== 'ArrowUp') return -1;
+  const step = key === 'ArrowDown' ? 1 : -1;
+  let next = i < 0 ? (step > 0 ? 0 : n - 1) : (i + step + n) % n;
+  // Step over the rest of my own row: a row counts as one line.
+  for (let guard = 0; g != null && groups[next] === g && next !== i && guard < n; guard++) next = (next + step + n) % n;
+  // Enter a row at its first item.
+  const into = groups[next];
+  if (into != null && into !== g) next = groups.indexOf(into);
+  return next;
+}
+
+/** For role="menu": the first item gets focus; arrows, Home and End move between items (Left / Right inside a role="group" row). */
 export function menuKeys(node: HTMLElement) {
   const items = () => [...node.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled])')];
   queueMicrotask(() => items()[0]?.focus());
   const onKey = (e: KeyboardEvent) => {
     const list = items();
     const i = list.indexOf(document.activeElement as HTMLElement);
-    let next = -1;
-    if (e.key === 'ArrowDown') next = (i + 1) % list.length;
-    else if (e.key === 'ArrowUp') next = (i - 1 + list.length) % list.length;
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = list.length - 1;
-    if (next < 0 || !list.length) return;
+    const next = menuMove(e.key, i, list.map((el) => el.closest('[role="group"]')));
+    if (next < 0) return;
     e.preventDefault();
     list[next].focus();
   };

@@ -59,7 +59,8 @@ import { MY_INVITES_KEY, type MyInvites } from './api.ts';
 import type { Identity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status } from './inbox.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
-import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey } from './outbox.ts';
+import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
+import { plainText } from './text.ts';
 import { pushSupported, pushWanted, subscribePush } from './push.ts';
 
 const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
@@ -83,12 +84,12 @@ const WINDOW_SLACK_MS = 60_000;
 export const displayName = (c: Pick<Contact, 'alias' | 'name' | 'pub'>) =>
   c.alias || c.name || `${c.pub.slice(0, 6)}…${c.pub.slice(-4)}`;
 
-/** One-line summary for the chat list, notifications and quotes. */
+/** One-line summary for the chat list, notifications and quotes (formatting markers taken out). */
 export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted'>): string {
   if (m.deleted) return 'Message deleted';
-  if (m.kind === 'image') return m.text ? `Photo: ${m.text}` : 'Photo';
+  if (m.kind === 'image') return m.text ? `Photo: ${plainText(m.text)}` : 'Photo';
   if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
-  return m.text;
+  return plainText(m.text);
 }
 
 /** What the composer hands over for a photo or audio. */
@@ -307,14 +308,15 @@ export class Chats {
 
   private async contactsFrame(): Promise<ClientFrame | null> {
     const all = await listContacts();
-    const listed = all.filter((c) => c.status !== 'request');
+    // My own "Notes to self" entry is no contact: the server never hears of it.
+    const listed = all.filter((c) => c.status !== 'request' && c.pub !== this.me.pub);
     // A device that never had contacts (e.g. right after a restore without
     // them) must not wipe the server's accept/block list.
     if (listed.length === 0 && !(await kvGet<boolean>('contactsEverSet'))) return null;
     return {
       t: 'contacts',
       accepted: all.filter((c) => c.status === 'accepted' && c.pub !== this.me.pub).map((c) => c.pub),
-      blocked: all.filter((c) => c.status === 'blocked').map((c) => c.pub),
+      blocked: all.filter((c) => c.status === 'blocked' && c.pub !== this.me.pub).map((c) => c.pub),
     };
   }
 
@@ -325,7 +327,7 @@ export class Chats {
 
   /** Mirrors a stored contact into the UI list. */
   private remember(c: Contact): void {
-    if (c.status !== 'request') void kvSet('contactsEverSet', true);
+    if (c.status !== 'request' && c.pub !== this.me.pub) void kvSet('contactsEverSet', true);
     const i = this.contacts.findIndex((x) => x.pub === c.pub);
     if (i >= 0) this.contacts[i] = c;
     else this.contacts.push(c);
@@ -472,8 +474,17 @@ export class Chats {
 
   private async applySync(p: SyncPayload): Promise<void> {
     const peer = p.peer;
-    // My notes chat: only its messages and their changes sync (no contact, read or remove ops).
-    if (peer === this.me.pub && p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react') return;
+    if (peer === this.me.pub) {
+      // My notes chat: its messages and their changes sync, and the name I gave
+      // it. From a `contact` op only the alias is taken: no status, no name,
+      // nothing for the server. Read and remove ops don't apply to it.
+      if (p.op === 'contact') {
+        const c = await getContact(peer);
+        if (c && c.alias !== p.alias) await this.save({ ...c, alias: p.alias });
+        return;
+      }
+      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react') return;
+    }
     if (p.op === 'react') {
       await this.setReaction(peer, p.id, 'reactMe', p.e);
       return;
@@ -564,7 +575,8 @@ export class Chats {
       if (!m.out && !m.media.have) this.inbox.sendFrame({ t: 'blobdone', id: m.media.id });
       this.dropUrl(m.media.id);
     }
-    const { media: _m, reply: _r, edited: _e, ...rest } = m;
+    // Reactions go with the message: a pill on a placeholder couldn't be taken back.
+    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, ...rest } = m;
     await this.store({ ...rest, text: '', deleted: true });
   }
 
@@ -952,10 +964,19 @@ export class Chats {
     const cur = (await getMessage(m.peer, m.id)) ?? m;
     const next: Reaction | '' = cur.reactMe === e ? '' : e;
     await this.setReaction(m.peer, m.id, 'reactMe', next);
-    await this.syncOut({ t: 'sync', op: 'react', peer: m.peer, id: m.id, e: next });
-    const c = await getContact(m.peer);
-    if (c?.status !== 'accepted' || this.isNotes(m.peer)) return; // a message request or my notes: only here
-    await this.queueControl(m.peer, { t: 'react', id: m.id, e: next });
+    // My own message that hasn't gone out yet (sending or failed): nobody has
+    // it, so a reaction now would point at nothing and be dropped. It is sent
+    // right after the message itself (see prepareOutbox), also after a retry.
+    if (cur.out && (cur.status === 'sending' || cur.status === 'failed')) return;
+    await this.sendReaction(m.peer, m.id, next);
+  }
+
+  /** Tells my other devices and (accepted contacts only) the other side about my reaction. */
+  private async sendReaction(peer: string, id: string, e: Reaction | ''): Promise<void> {
+    await this.syncOut({ t: 'sync', op: 'react', peer, id, e });
+    const c = await getContact(peer);
+    if (c?.status !== 'accepted' || this.isNotes(peer)) return; // a message request or my notes: only here
+    await this.queueControl(peer, { t: 'react', id, e });
   }
 
   /** Stores a reaction on a message (re-read, so it never undoes a newer edit). */
@@ -1056,9 +1077,24 @@ export class Chats {
 
   private async queueControl(peer: string, payload: Payload, flush = true): Promise<void> {
     const id = toB64url(randomBytes(16));
+    // A reaction replaces one for the same message that is still waiting here
+    // (tapping through the row offline, or on and off again): one message goes
+    // out, with the last choice. Same for the sync copy to my own inbox.
+    const stale: { key: string; id: string }[] = [];
+    if (payload.t === 'react' || (payload.t === 'sync' && payload.op === 'react')) {
+      for (const key of await this.outbox()) {
+        const e = parseOutboxKey(key);
+        if (e?.type !== 'ctrl' || e.peer !== peer) continue;
+        const old = await kvGet<{ payload: Payload }>(`ctrl:${e.id}`);
+        if (replacesQueued(payload, old?.payload)) stale.push({ key, id: e.id });
+      }
+    }
     // Plain copy: payload parts may come from Svelte state (proxies cannot be cloned into IndexedDB).
     await kvSet(`ctrl:${id}`, { payload: JSON.parse(JSON.stringify(payload)) as Payload, ts: Date.now() });
-    await this.mutateOutbox((k) => [...k, ctrlKey(peer, id)]);
+    const drop = new Set(stale.map((x) => x.key));
+    await this.mutateOutbox((k) => [...(drop.size ? k.filter((x) => !drop.has(x)) : k), ctrlKey(peer, id)]);
+    // (One already on its way in a running flush still arrives, before this one.)
+    for (const x of stale) await kvDel(`ctrl:${x.id}`);
     if (flush) await this.flushOutbox();
   }
 
@@ -1276,6 +1312,9 @@ export class Chats {
         const now = await getMessage(peer, id);
         if (now && RANK[now.status] < RANK.sent) await this.setStatus(now, 'sent');
         await drop();
+        // A reaction I put on it while it was waiting goes out now, behind it
+        // (queued at the end; this flush picks it up in its next round).
+        if (now?.reactMe && !now.deleted) await this.sendReaction(peer, id, now.reactMe as Reaction);
       },
       failed: async (err) => {
         const m = await getMessage(peer, id);

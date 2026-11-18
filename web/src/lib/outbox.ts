@@ -5,6 +5,8 @@
 //
 // Kept pure so the encoding can be unit-tested without IndexedDB.
 
+import type { Payload } from '@cha7/shared';
+
 export type OutboxEntry =
   | { type: 'message'; peer: string; id: string }
   | { type: 'ctrl'; peer: string; id: string }
@@ -31,3 +33,17 @@ export function parseOutboxKey(key: string): OutboxEntry | null {
 /** Entries that are messages waiting to send (receipts and controls don't count). */
 export const countQueued = (keys: string[]): number =>
   keys.reduce((n, k) => n + (parseOutboxKey(k)?.type === 'message' ? 1 : 0), 0);
+
+/**
+ * Does a newly queued control make an older one, still waiting for the same
+ * inbox, pointless? Only reactions: my newest reaction to a message replaces
+ * an unsent earlier one (`react` to the other side, or the `sync` copy of it
+ * for the same chat). Everything else is sent as queued.
+ */
+export function replacesQueued(newer: Payload, older: Payload | undefined | null): boolean {
+  if (!older) return false;
+  if (newer.t === 'react') return older.t === 'react' && older.id === newer.id;
+  if (newer.t === 'sync' && newer.op === 'react')
+    return older.t === 'sync' && older.op === 'react' && older.peer === newer.peer && older.id === newer.id;
+  return false;
+}

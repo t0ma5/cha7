@@ -17,7 +17,7 @@ import {
   HASH_RE,
   LINK_ID_RE,
   LINK_MAX_READS,
-  LINK_READ_GRACE_MS,
+  linkReadGraceMs,
   LINK_PART_BYTES,
   LINK_TTL_MS,
   MAX_LINK_PARTS,
@@ -234,15 +234,19 @@ export class RegistryDO extends DurableObject<Env> {
     if (!LINK_ID_RE.test(id) || !Number.isInteger(part) || part < 0 || part >= MAX_LINK_PARTS) return text(400);
     // Each download starts at part 0. One download only: a second start
     // deletes the drop (see LINK_MAX_READS). The first one shortens the life
-    // of every part to the rest of that download.
+    // of every part to the rest of that download: 2 min + 1 min per part
+    // (linkReadGraceMs), never past the drop's own expiry. The app keeps the
+    // parts it got, so a broken download goes on from part i > 0.
     if (part === 0) {
-      const r = this.sql.exec<{ reads: number }>('SELECT reads FROM linkdrop WHERE id = ? AND part = 0', id).toArray()[0];
+      const r = this.sql.exec<{ reads: number; total: number }>('SELECT reads, total FROM linkdrop WHERE id = ? AND part = 0', id).toArray()[0];
       if (r && r.reads >= LINK_MAX_READS) {
         this.sql.exec('DELETE FROM linkdrop WHERE id = ?', id);
         return text(404);
       }
-      this.sql.exec('UPDATE linkdrop SET reads = reads + 1 WHERE id = ? AND part = 0', id);
-      this.sql.exec('UPDATE linkdrop SET exp = MIN(exp, ?) WHERE id = ?', Date.now() + LINK_READ_GRACE_MS, id);
+      if (r) {
+        this.sql.exec('UPDATE linkdrop SET reads = reads + 1 WHERE id = ? AND part = 0', id);
+        this.sql.exec('UPDATE linkdrop SET exp = MIN(exp, ?) WHERE id = ?', Date.now() + linkReadGraceMs(r.total), id);
+      }
     }
     const row = this.sql
       .exec<{ data: ArrayBuffer; total: number }>('SELECT data, total FROM linkdrop WHERE id = ? AND part = ? AND exp > ?', id, part, Date.now())

@@ -1,6 +1,6 @@
 // Unit test for web/src/lib/backup.ts. Run: node scripts/backup-test.ts
 
-import { createBackup, restoreBackup } from '../web/src/lib/backup.ts';
+import { cleanMessages, createBackup, restoreBackup } from '../web/src/lib/backup.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 
 let failures = 0;
@@ -45,6 +45,27 @@ const withInv = await restoreBackup(
   pass,
 );
 check('open invites restored, expired and malformed dropped', Object.keys(withInv.invites).join() === open);
+
+// Reactions in a backup or device link: only the six, else the field is dropped (the message stays).
+{
+  const row = (over: object) => ({ peer: pub, id: 'E'.repeat(22), out: false, text: 'hi', ts: 5, status: 'seen', ...over }) as unknown as Message;
+  const [ok] = cleanMessages([row({ reactMe: '👍', reactThem: '❤️' })]);
+  check('known reactions are kept', ok.reactMe === '👍' && ok.reactThem === '❤️');
+  const [odd] = cleanMessages([row({ reactMe: '🔥', reactThem: '<b>x</b>' })]);
+  check('unknown reactions are dropped, the message stays', !!odd && odd.text === 'hi' && !('reactMe' in odd) && !('reactThem' in odd));
+  const [typed] = cleanMessages([row({ reactMe: 7, reactThem: { e: '👍' } })]);
+  check('reactions of the wrong type are dropped', !!typed && !('reactMe' in typed) && !('reactThem' in typed));
+  const [empty] = cleanMessages([row({ reactMe: '' })]);
+  check('an empty reaction is dropped', !!empty && !('reactMe' in empty));
+  const [one] = cleanMessages([row({ reactMe: '🙏', reactThem: 'nope' })]);
+  check('one good, one bad: only the good one stays', one.reactMe === '🙏' && !('reactThem' in one));
+  const [gone] = cleanMessages([row({ deleted: true, text: '', reactThem: '👍' })]);
+  check('a deleted message carries no reaction', gone.deleted === true && !('reactThem' in gone));
+  const [none] = cleanMessages([row({})]);
+  check('a message without reactions gets no reaction fields', !('reactMe' in none) && !('reactThem' in none));
+  const through = await restoreBackup(await (await createBackup(id, pass, { contacts, messages: [row({ reactMe: '👀', reactThem: 'x' })] })).text(), pass);
+  check('restore applies the same cleaning', through.messages[0]?.reactMe === '👀' && !('reactThem' in through.messages[0]));
+}
 
 console.log(failures === 0 ? '\nAll backup checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

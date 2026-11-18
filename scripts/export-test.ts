@@ -67,6 +67,24 @@ check('json edited time', parsed.messages[5].editedAt === new Date(t0 + 300_000)
 check('json reply details', (parsed.messages[6].replyTo as { snippet?: string })?.snippet === 'hello there');
 check('json has no blob key', !JSON.stringify(parsed).includes('"blob"'));
 
+// Reactions
+{
+  const rl: Message[] = [
+    msg({ id: 'r1', text: 'nice', reactMe: '👍' }),
+    msg({ id: 'r2', out: true, text: 'thanks', reactThem: '❤️', reactMe: '❤️', status: 'read' }),
+    msg({ id: 'r3', text: '', deleted: true, reactThem: '👀' }),
+    msg({ id: 'r4', text: 'plain' }),
+  ];
+  const rt = chatToText(rl, 'Alice', 'Me', exportedAt).split('\n');
+  check('text: my reaction on its own line under the message', rt[rt.indexOf('[2026-11-17 14:08] Alice: nice') + 1] === '  (reactions: Me 👍)');
+  check('text: both reactions, theirs first', rt.includes('  (reactions: Alice ❤️, Me ❤️)'));
+  check('text: no reaction line for deleted or unreacted rows', rt.filter((l) => l.startsWith('  (reactions:')).length === 2);
+  const rj = (JSON.parse(chatToJson(rl, 'Alice', 'Me', exportedAt)) as { messages: { reactions?: { me?: string; them?: string } }[] }).messages;
+  check('json: my reaction', JSON.stringify(rj[0].reactions) === '{"me":"👍"}');
+  check('json: both reactions', rj[1].reactions?.me === '❤️' && rj[1].reactions?.them === '❤️');
+  check('json: none on deleted or unreacted rows', rj[2].reactions === undefined && rj[3].reactions === undefined);
+}
+
 check('export name is safe', exportName('Alice', 'txt', new Date(2026, 10, 17)) === 'cha7-Alice-2026-11-17.txt');
 check('export name strips path characters', exportName('a/b:c*?', 'json', new Date(2026, 0, 2)) === 'cha7-a-b-c-2026-01-02.json');
 check('export name falls back to chat', exportName('///', 'txt', new Date(2026, 0, 2)) === 'cha7-chat-2026-01-02.txt');

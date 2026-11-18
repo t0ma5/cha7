@@ -1,7 +1,23 @@
-// Unit test for the device-link history trim (web/src/lib/link.ts). Run: node scripts/link-test.ts
+// Unit test for the device link (web/src/lib/link.ts): history trim, and the
+// download on the new device (resume, kept copy, error kinds) against a small
+// stand-in for the registry's link drop. Run: node scripts/link-test.ts
 
-import { gunzip, gzip, newestThatFit, packBundle, unpackBundle } from '../web/src/lib/link.ts';
-import { randomBytes, toB64url } from '../shared/src/index.ts';
+import {
+  LinkError,
+  createLink,
+  fetchLink,
+  forgetLink,
+  forgetStaleLink,
+  gunzip,
+  gzip,
+  newestThatFit,
+  packBundle,
+  unpackBundle,
+  type LinkStore,
+} from '../web/src/lib/link.ts';
+import { LINK_TTL_MS, MAX_LINK_PARTS, linkReadGraceMs, randomBytes, toB64url } from '../shared/src/index.ts';
+import type { Identity } from '../web/src/lib/identity.ts';
+import type { Message } from '../web/src/lib/db.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, info = '') => {
@@ -64,6 +80,182 @@ delete globalThis.CompressionStream;
 const old = await packBundle({ v: 1, contacts: [] }, many.slice(0, 50), 100_000).catch((e: Error) => e);
 globalThis.CompressionStream = realCS;
 check('no CompressionStream: packs plain instead of throwing', !(old instanceof Error) && old.kept === 50 && old.packed[0] === 0x7b);
+
+// ---------- Grace after part 0 was read ----------
+check('grace: 2 min + 1 min per part', linkReadGraceMs(1) === 3 * 60_000 && linkReadGraceMs(4) === 6 * 60_000 && linkReadGraceMs(8) === 10 * 60_000);
+check('grace: never more than the drop lives', linkReadGraceMs(MAX_LINK_PARTS) <= LINK_TTL_MS && linkReadGraceMs(999) === linkReadGraceMs(MAX_LINK_PARTS));
+check('grace: nonsense counts as one part', linkReadGraceMs(0) === 3 * 60_000 && linkReadGraceMs(NaN) === 3 * 60_000 && linkReadGraceMs(-5) === 3 * 60_000);
+
+// ---------- Download on the new device ----------
+// A stand-in for the registry: part 0 is handed out once (a second ask deletes
+// the drop), other parts as often as asked while the drop lives.
+{
+  const drops = new Map<string, { parts: Map<number, Uint8Array>; total: number; reads: number }>();
+  let calls: string[] = [];
+  /** Requests that fail as "no network": 'get2' = the next ask for part 2. */
+  const offline = new Set<string>();
+  /** Requests answered with this status once. */
+  const status = new Map<string, number>();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const u = new URL(String(input), 'https://cha7.test');
+    const id = u.searchParams.get('id') ?? '';
+    const part = Number(u.searchParams.get('part'));
+    if (u.pathname === '/api/linkput') {
+      const d = drops.get(id) ?? { parts: new Map<number, Uint8Array>(), total: 0, reads: 0 };
+      d.parts.set(part, new Uint8Array(init?.body as Uint8Array));
+      d.total = Number(u.searchParams.get('n'));
+      drops.set(id, d);
+      return new Response(null, { status: 204 });
+    }
+    if (u.pathname === '/api/linkdone') {
+      calls.push('done');
+      drops.delete(id);
+      return new Response(null, { status: 204 });
+    }
+    const name = `get${part}`;
+    calls.push(name);
+    if (offline.delete(name)) throw new TypeError('fetch failed');
+    const st = status.get(name);
+    if (st) {
+      status.delete(name);
+      return new Response('', { status: st });
+    }
+    const d = drops.get(id);
+    if (d && part === 0 && d.reads++ >= 1) drops.delete(id);
+    const body = drops.get(id)?.parts.get(part);
+    if (!body) return new Response('', { status: 404 });
+    return new Response(body as Uint8Array<ArrayBuffer>, { status: 200, headers: { 'Cha7-Total': String(d!.total) } });
+  }) as typeof fetch;
+  (globalThis as { location?: unknown }).location = { origin: 'https://cha7.test' };
+
+  const memStore = () => {
+    const m = new Map<string, unknown>();
+    const store: LinkStore = {
+      get: async <T>(k: string) => m.get(k) as T | undefined,
+      set: async (k, v) => void m.set(k, v),
+      del: async (k) => void m.delete(k),
+    };
+    return { m, store };
+  };
+  const me = { pub: 'P'.repeat(43), sign: () => 's'.repeat(86), xSecret: new Uint8Array(32), seed: randomBytes(32), v: 1, name: 'Tester', cert: 'c'.repeat(43), admin: false, created: 1, backedUpAt: null } as unknown as Identity;
+  const peer = 'A'.repeat(43);
+  // Random text barely compresses: about 2.5 MB, so the bundle needs 3 parts.
+  const history: Message[] = Array.from({ length: 3400 }, (_, i) => ({ peer, id: toB64url(randomBytes(16)), out: i % 2 === 0, text: toB64url(randomBytes(750)), ts: 1000 + i, status: 'seen' }));
+  const open = async () => {
+    const made = await createLink(me, [{ pub: peer, name: 'Bea', alias: '', status: 'accepted', added: 1, lastTs: 0, lastText: '', unread: 0 }], history);
+    const [id, key] = made.link.split('#link=')[1].split('.');
+    return { id, key, code: made.code, left: made.left };
+  };
+  const fails = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e as LinkError);
+  const wrong = (code: string) => (code[0] === '2' ? '3' : '2') + code.slice(1);
+
+  // A download that breaks off goes on where it stopped; a wrong code needs no server.
+  {
+    const l = await open();
+    const parts = drops.get(l.id)?.total ?? 0;
+    check('test bundle spans several parts', parts >= 3 && l.left === 0, `${parts} parts`);
+    const { m, store } = memStore();
+    calls = [];
+    offline.add('get2');
+    const e1 = await fails(fetchLink(l.id, l.key, l.code, store));
+    check('network drop mid-download: says "no connection", link still good', e1 instanceof LinkError && e1.retry && /^No connection\./.test(e1.message) && /goes on where it stopped/.test(e1.message), e1?.message);
+    check('the parts already fetched are kept on the device', (m.get('linkdl') as { got: number })?.got === 2 && m.get('linkdl:0') instanceof Uint8Array && m.get('linkdl:1') instanceof Uint8Array && !m.has('linkdl:2'));
+    calls = [];
+    const e2 = await fails(fetchLink(l.id, l.key, wrong(l.code), store));
+    check('retry goes on from the part it stopped at (part 0 is not asked for again)', calls.length === parts - 2 && calls[0] === 'get2' && !calls.includes('get0') && !calls.includes('get1'), calls.join());
+    check('wrong code: says so, the download stays', e2 instanceof LinkError && e2.retry && /^Wrong code/.test(e2.message) && (m.get('linkdl') as { got: number })?.got === parts);
+    calls = [];
+    const r = await fetchLink(l.id, l.key, l.code, store);
+    check('right code after a wrong one: no request but "done"', calls.join() === 'done', calls.join());
+    check('the bundle arrives whole', r.messages.length === history.length && r.messages.at(-1)?.text === history.at(-1)?.text && r.contacts.length === 1 && Buffer.from(r.identity.seed).equals(Buffer.from(me.seed)));
+    check('success clears the kept download', m.size === 0, [...m.keys()].join());
+    const e3 = await fails(fetchLink(l.id, l.key, l.code, store));
+    check('a used link says so (not "no connection")', e3 instanceof LinkError && !e3.retry && /already used or has expired/.test(e3.message));
+  }
+
+  // A reload or a tab the phone threw away: a fresh page with the same link carries on (the store is all that is left).
+  {
+    const l = await open();
+    const { m, store } = memStore();
+    offline.add('get1');
+    await fails(fetchLink(l.id, l.key, l.code, store));
+    calls = [];
+    const r = await fails(fetchLink(l.id, l.key, l.code, store).then(() => { throw new LinkError('ok'); }));
+    check('same link again after an interruption: carries on and links', r?.message === 'ok' && !calls.includes('get0') && calls.at(-1) === 'done' && m.size === 0, calls.join());
+  }
+
+  // The request for part 0 never reached the server: the link is not burnt.
+  {
+    const l = await open();
+    const { m, store } = memStore();
+    offline.add('get0');
+    const e = await fails(fetchLink(l.id, l.key, l.code, store));
+    check('no connection before anything was read: try again', e instanceof LinkError && e.retry && /^No connection\./.test(e.message) && m.size === 0, e?.message);
+    const ok = await fetchLink(l.id, l.key, l.code, store).then(() => true, () => false);
+    check('and the same link then works', ok);
+  }
+
+  // A server hiccup (503 daily limit, 429) keeps the parts and the link.
+  {
+    const l = await open();
+    const { m, store } = memStore();
+    status.set('get1', 503);
+    const e = await fails(fetchLink(l.id, l.key, l.code, store));
+    check('server error mid-download: try again, parts kept', e instanceof LinkError && e.retry && /Download failed \(503\)/.test(e.message) && (m.get('linkdl') as { got: number })?.got === 1, e?.message);
+    check('and it goes on afterwards', await fetchLink(l.id, l.key, l.code, store).then(() => true, () => false));
+  }
+
+  // The drop expired on the server before the rest was fetched: a real 404.
+  {
+    const l = await open();
+    const { m, store } = memStore();
+    offline.add('get1');
+    await fails(fetchLink(l.id, l.key, l.code, store));
+    drops.delete(l.id);
+    const e = await fails(fetchLink(l.id, l.key, l.code, store));
+    check('expired mid-download: says so, nothing kept', e instanceof LinkError && !e.retry && /expired before the download finished/.test(e.message) && m.size === 0, e?.message);
+  }
+
+  // Another link, "Use a different link", and the one-hour limit.
+  {
+    const a = await open();
+    const { m, store } = memStore();
+    offline.add('get1');
+    await fails(fetchLink(a.id, a.key, a.code, store));
+    const b = await open();
+    calls = [];
+    const ok = await fetchLink(b.id, b.key, b.code, store).then(() => true, () => false);
+    check('a different link starts from part 0 and drops the old copy', ok && calls[0] === 'get0' && m.size === 0, calls.join());
+
+    const c = await open();
+    offline.add('get2');
+    await fails(fetchLink(c.id, c.key, c.code, store));
+    await forgetStaleLink(store);
+    check('a fresh kept download is not stale', m.has('linkdl') && m.has('linkdl:0'));
+    m.set('linkdl', { ...(m.get('linkdl') as object), at: Date.now() - 61 * 60_000 });
+    await forgetStaleLink(store);
+    check('after an hour the kept download is deleted', m.size === 0);
+
+    const d = await open();
+    offline.add('get2');
+    await fails(fetchLink(d.id, d.key, d.code, store));
+    await forgetLink(store);
+    check('"Use a different link" deletes every kept part', m.size === 0);
+    await forgetLink(store);
+    check('forgetting when nothing is kept is fine', m.size === 0);
+  }
+
+  // Bad input never costs the link its one download.
+  {
+    const e = await fails(fetchLink(toB64url(randomBytes(16)), 'not base64!', 'ABCD-EFGH', memStore().store));
+    check('a broken key is refused before any request', e instanceof LinkError && /8-character code/.test(e.message));
+    const e2 = await fails(fetchLink(toB64url(randomBytes(16)), toB64url(randomBytes(32)), 'ABC', memStore().store));
+    check('a short code is refused before any request', e2 instanceof LinkError && e2.retry);
+  }
+
+  globalThis.fetch = realFetch;
+}
 
 console.log(failures === 0 ? '\nAll link checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

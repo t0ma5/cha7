@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { inviteFragment, parseFragment, type FragmentAction } from '@cha7/shared';
   import { loadIdentity, type Identity } from './lib/identity.ts';
+  import { forgetLink, forgetStaleLink } from './lib/link.ts';
   import Welcome from './components/Welcome.svelte';
   import Home from './components/Home.svelte';
 
@@ -40,6 +41,8 @@
     try {
       me = await loadIdentity();
       inviteIgnored = me !== null && (invite !== null || deviceLink !== null);
+      // A device-link download kept for a retry: gone once there is an account, or after an hour.
+      void (me ? forgetLink() : forgetStaleLink()).catch(() => {});
     } catch {
       loadError = 'This browser blocks local storage (private mode?). cha7 needs it to keep your account.';
     } finally {

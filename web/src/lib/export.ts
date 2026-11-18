@@ -31,6 +31,10 @@ export function chatToText(
     const edited = m.edited && !m.deleted ? ' (edited)' : '';
     lines.push(`[${stamp(m.ts)}] ${who}${edited}: ${body(m)}`);
     if (m.reply) lines.push(`  ↳ ${m.reply.snippet}`);
+    if (!m.deleted && (m.reactMe || m.reactThem)) {
+      const r = [m.reactThem ? `${peerName} ${m.reactThem}` : '', m.reactMe ? `${myName} ${m.reactMe}` : ''].filter(Boolean);
+      lines.push(`  (reactions: ${r.join(', ')})`);
+    }
   }
   lines.push('');
   return lines.join('\n');
@@ -57,6 +61,9 @@ export function chatToJson(
         ...(m.deleted ? { deleted: true } : {}),
         ...(m.media ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size } } : {}),
         ...(m.reply ? { replyTo: { id: m.reply.id, kind: m.reply.kind, snippet: m.reply.snippet } } : {}),
+        ...(!m.deleted && (m.reactMe || m.reactThem)
+          ? { reactions: { ...(m.reactMe ? { me: m.reactMe } : {}), ...(m.reactThem ? { them: m.reactThem } : {}) } }
+          : {}),
       })),
     },
     null,

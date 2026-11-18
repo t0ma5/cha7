@@ -660,6 +660,9 @@ async function main() {
       await linkPut(m, twoId, 1, 2, part);
       const p0 = (await fetch(`${BASE}/api/linkget?id=${twoId}&part=0`)).status;
       const p1 = (await fetch(`${BASE}/api/linkget?id=${twoId}&part=1`)).status;
+      // Only part 0 is one-shot: a later part can be asked for again (the app resumes a broken download there).
+      const p1b = (await fetch(`${BASE}/api/linkget?id=${twoId}&part=1`)).status;
+      check('a later part can be fetched again (resume)', p1b === 200, String(p1b));
       const again = (await fetch(`${BASE}/api/linkget?id=${twoId}&part=0`)).status;
       const after = (await fetch(`${BASE}/api/linkget?id=${twoId}&part=1`)).status;
       check('one download covers every part; a second start deletes the link', p0 === 200 && p1 === 200 && again === 404 && after === 404, `${p0},${p1},${again},${after}`);

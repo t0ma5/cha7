@@ -10,6 +10,7 @@ import {
   swipeClamp,
   type SwipeAllowed,
 } from '../web/src/lib/swipe.ts';
+import { menuMove } from '../web/src/lib/focus.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -62,6 +63,27 @@ check('nothing arms without an action', !swipeArmed(500, null));
 check('travel is capped past the threshold', swipeClamp(500, 'edit') === SWIPE_TRIGGER + 32);
 check('travel keeps its direction', swipeClamp(-500, 'delete') === -(SWIPE_DELETE_TRIGGER + 32));
 check('small travel is untouched', swipeClamp(12, 'reply') === 12);
+
+// Message menu keys (web/src/lib/focus.ts): six reactions in a row, then four items.
+{
+  const row = {};
+  const menu = [row, row, row, row, row, row, null, null, null, null];
+  check('menu: Right moves along the reaction row', menuMove('ArrowRight', 0, menu) === 1 && menuMove('ArrowRight', 4, menu) === 5);
+  check('menu: Right wraps at the end of the row', menuMove('ArrowRight', 5, menu) === 0);
+  check('menu: Left moves back and wraps', menuMove('ArrowLeft', 3, menu) === 2 && menuMove('ArrowLeft', 0, menu) === 5);
+  check('menu: Left / Right do nothing on a plain item', menuMove('ArrowLeft', 7, menu) === -1 && menuMove('ArrowRight', 7, menu) === -1);
+  check('menu: Down leaves the row from any reaction', menuMove('ArrowDown', 0, menu) === 6 && menuMove('ArrowDown', 3, menu) === 6);
+  check('menu: Up from the row wraps to the last item', menuMove('ArrowUp', 2, menu) === 9);
+  check('menu: Up into the row lands on its first reaction', menuMove('ArrowUp', 6, menu) === 0);
+  check('menu: Down from the last item wraps into the row', menuMove('ArrowDown', 9, menu) === 0);
+  check('menu: Up / Down between plain items', menuMove('ArrowDown', 6, menu) === 7 && menuMove('ArrowUp', 8, menu) === 7);
+  check('menu: Home and End', menuMove('Home', 4, menu) === 0 && menuMove('End', 4, menu) === 9);
+  check('menu: nothing focused yet', menuMove('ArrowDown', -1, menu) === 0 && menuMove('ArrowUp', -1, menu) === 9);
+  check('menu: other keys and an empty menu do nothing', menuMove('a', 0, menu) === -1 && menuMove('ArrowDown', 0, []) === -1);
+  const plain = [null, null, null];
+  check('menu: without a row the arrows walk and wrap', menuMove('ArrowDown', 2, plain) === 0 && menuMove('ArrowUp', 0, plain) === 2);
+  check('menu: a row alone stays put on Up / Down', menuMove('ArrowDown', 1, [row, row]) === 1);
+}
 
 console.log(failures === 0 ? '\nAll swipe checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

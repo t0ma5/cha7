@@ -25,7 +25,7 @@ import {
   utf8,
 } from '@cha7/shared';
 import type { Identity, StoredIdentity } from './identity.ts';
-import type { Contact, Message } from './db.ts';
+import { kvDel, kvGet, kvSet, type Contact, type Message } from './db.ts';
 
 interface Bundle {
   v: 1;
@@ -193,50 +193,183 @@ export async function createLink(
   return { link: `${location.origin}/#link=${id}.${qrSecret}`, code, exp: Date.now() + LINK_TTL_MS, left: all.length - kept };
 }
 
-/** Downloads and decrypts a link bundle on the new device. */
-/**
- * Downloaded bundles (still encrypted), by link id. The server allows one
- * download, so a mistyped code is retried against this copy, not the server.
- * Memory only: gone on reload, like the link page itself.
- */
-const downloaded = new Map<string, Uint8Array>();
+// ---------- Download (new device) ----------
 
-async function download(id: string): Promise<Uint8Array> {
+/**
+ * A linking error. `retry` = the same link may still work: try again without
+ * making a new one (no connection, a server hiccup, a mistyped code).
+ */
+export class LinkError extends Error {
+  retry: boolean;
+  constructor(message: string, retry = false) {
+    super(message);
+    this.retry = retry;
+  }
+}
+
+/**
+ * The download (still encrypted) is kept on the device until linking worked or
+ * was given up: kv "linkdl" says which link and how many parts are here, kv
+ * "linkdl:<i>" holds part i. The server hands out part 0 once, so
+ *  - a mistyped code is tried again against this copy, not the server;
+ *  - a download that broke off goes on from the part it stopped at;
+ *  - a tab the phone threw away (or a reload) loses nothing: open the same
+ *    link again and it carries on.
+ * Nothing stays in memory between tries. Without the QR secret and the typed
+ * code the copy is useless; it is deleted on success, on "Use a different
+ * link", when the link turns out damaged or expired, and after an hour.
+ */
+const DL_META = 'linkdl';
+const dlPart = (i: number) => `linkdl:${i}`;
+const DL_KEEP_MS = 60 * 60 * 1000;
+
+interface DlMeta {
+  id: string;
+  total: number;
+  /** Parts 0..got-1 are stored. */
+  got: number;
+  at: number;
+}
+
+/** Where the download is kept (IndexedDB kv; memory if the browser refuses, and in tests). */
+export interface LinkStore {
+  get<T>(key: string): Promise<T | undefined>;
+  set(key: string, value: unknown): Promise<void>;
+  del(key: string): Promise<void>;
+}
+
+const mem = new Map<string, unknown>();
+const kvStore: LinkStore = {
+  async get<T>(key: string): Promise<T | undefined> {
+    try {
+      const v = await kvGet<T>(key);
+      if (v !== undefined) return v;
+    } catch {
+      // storage refused: the memory copy below
+    }
+    return mem.get(key) as T | undefined;
+  },
+  async set(key, value) {
+    try {
+      await kvSet(key, value);
+      mem.delete(key);
+    } catch {
+      mem.set(key, value);
+    }
+  },
+  async del(key) {
+    mem.delete(key);
+    try {
+      await kvDel(key);
+    } catch {
+      // nothing stored there
+    }
+  },
+};
+
+const validMeta = (m: unknown): m is DlMeta => {
+  const x = m as DlMeta | undefined;
+  return (
+    typeof x === 'object' && x !== null && typeof x.id === 'string' && typeof x.at === 'number' &&
+    Number.isInteger(x.total) && x.total >= 1 && x.total <= MAX_LINK_PARTS &&
+    Number.isInteger(x.got) && x.got >= 0 && x.got <= x.total
+  );
+};
+
+/** Deletes the kept download (all parts). Cheap when there is none: one read. */
+export async function forgetLink(store: LinkStore = kvStore): Promise<void> {
+  if ((await store.get(DL_META)) === undefined) return;
+  for (let i = 0; i < MAX_LINK_PARTS; i++) await store.del(dlPart(i));
+  await store.del(DL_META);
+}
+
+/** Deletes a kept download nobody came back to within the hour. */
+export async function forgetStaleLink(store: LinkStore = kvStore): Promise<void> {
+  const m = await store.get<DlMeta>(DL_META);
+  if (m !== undefined && (!validMeta(m) || Date.now() - m.at > DL_KEEP_MS)) await forgetLink(store);
+}
+
+const USED = 'This link was already used or has expired. Make a new one on your other device. (Didn’t use it? Check your devices there.)';
+
+/**
+ * Fetches the parts that aren't on this device yet. Only part 0 is one-shot
+ * on the server; parts i > 0 can be asked for again until the drop expires
+ * (2 min + 1 min per part after part 0 was read).
+ */
+async function download(id: string, store: LinkStore): Promise<Uint8Array> {
+  let meta = await store.get<DlMeta>(DL_META);
+  if (meta !== undefined && (!validMeta(meta) || meta.id !== id || Date.now() - meta.at > DL_KEEP_MS)) {
+    await forgetLink(store); // another link, or one given up long ago
+    meta = undefined;
+  }
   const parts: Uint8Array[] = [];
-  let total = 1;
-  for (let i = 0; i < total; i++) {
+  let total = meta?.total ?? 1;
+  const at = meta?.at ?? Date.now();
+  for (let i = 0; i < (meta?.got ?? 0); i++) {
+    const p = await store.get<Uint8Array>(dlPart(i));
+    if (!(p instanceof Uint8Array)) break; // a part went missing: fetch from here again
+    parts.push(p);
+  }
+  for (let i = parts.length; i < total; i++) {
+    const again =
+      i === 0
+        ? 'Check it and try again. (If it then says the link was used, make a new one.)'
+        : 'Check it and try again: the download goes on where it stopped.';
     const res = await fetch(`/api/linkget?id=${id}&part=${i}`).catch(() => null);
-    if (!res) throw new Error('No connection. Make a new link on your other device and try again.');
-    if (res.status === 404)
-      throw new Error('This link was already used or has expired. Make a new one on your other device. (Didn’t use it? Check your devices there.)');
-    if (!res.ok) throw new Error(`Download failed (${res.status}). Make a new link and try again.`);
-    if (i === 0) total = Math.min(MAX_LINK_PARTS, Math.max(1, Number(res.headers.get('Cha7-Total')) || 1));
-    parts.push(new Uint8Array(await res.arrayBuffer()));
+    if (!res) throw new LinkError(`No connection. ${again}`, true);
+    if (res.status === 404) {
+      await forgetLink(store);
+      throw new LinkError(i === 0 ? USED : 'This link expired before the download finished. Make a new one on your other device.');
+    }
+    if (!res.ok) throw new LinkError(`Download failed (${res.status}). Try again in a moment; if it keeps failing, make a new link.`, true);
+    const n = i === 0 ? Math.min(MAX_LINK_PARTS, Math.max(1, Number(res.headers.get('Cha7-Total')) || 1)) : total;
+    let body: Uint8Array;
+    try {
+      body = new Uint8Array(await res.arrayBuffer());
+    } catch {
+      // Part 0 was handed out and can't be asked for again; later parts can.
+      if (i === 0) throw new LinkError('The connection dropped while the link was being read. Make a new link on your other device.');
+      throw new LinkError(`No connection. ${again}`, true);
+    }
+    total = n;
+    // The count first, then the part, then the new count: a part is never
+    // counted before it is stored, and "linkdl" exists whenever a part does.
+    if (i === 0) await store.set(DL_META, { id, total, got: 0, at } satisfies DlMeta);
+    await store.set(dlPart(i), body);
+    await store.set(DL_META, { id, total, got: i + 1, at } satisfies DlMeta);
+    parts.push(body);
   }
   return concat(parts);
 }
 
-export async function fetchLink(id: string, qrSecret: string, code: string): Promise<LinkResult> {
-  if (!fromB64url(qrSecret) || normalizeLinkCode(code).length !== 8) throw new Error('Type the 8-character code shown on your other device.');
+/** Downloads (or picks up the kept download) and decrypts a link bundle on the new device. */
+export async function fetchLink(id: string, qrSecret: string, code: string, store: LinkStore = kvStore): Promise<LinkResult> {
+  if (!fromB64url(qrSecret) || normalizeLinkCode(code).length !== 8)
+    throw new LinkError('Type the 8-character code shown on your other device.', true);
   const key = await bundleKey(id, qrSecret, code);
-  let data = downloaded.get(id);
-  if (!data) {
-    data = await download(id);
-    downloaded.set(id, data);
-  }
+  const data = await download(id, store);
   let plain: Uint8Array;
   try {
     plain = xchacha20poly1305(key, data.subarray(0, 24), linkAD(id)).decrypt(data.subarray(24));
   } catch {
-    // The download stays here: typing the code again doesn't need the server.
-    throw new Error('Wrong code (or the link was changed). Check the code on your other device and type it again.');
+    // The download stays on the device: typing the code again doesn't need the server.
+    throw new LinkError('Wrong code (or the link was changed). Check the code on your other device and type it again.', true);
   }
-  const b = (await unpackBundle(plain)) as Partial<Bundle> | null;
+  let b: Partial<Bundle> | null;
+  try {
+    b = (await unpackBundle(plain)) as Partial<Bundle> | null;
+  } catch (e) {
+    await forgetLink(store);
+    throw e;
+  }
   const seed = typeof b?.identity?.seed === 'string' ? fromB64url(b.identity.seed) : null;
-  if (!b || !b.identity || b.v !== 1 || !seed || seed.length !== 32) throw new Error('This link is damaged.');
-  // Linked: remove what is left on the server right away (its one download
-  // is used up anyway) and forget the copy here.
-  downloaded.delete(id);
+  if (!b || !b.identity || b.v !== 1 || !seed || seed.length !== 32) {
+    await forgetLink(store);
+    throw new LinkError('This link is damaged.');
+  }
+  // Linked: forget the copy here and remove what is left on the server right
+  // away (its one download is used up anyway).
+  await forgetLink(store);
   await fetch(`/api/linkdone?id=${id}`, { method: 'POST' }).catch(() => {});
   return {
     identity: { ...b.identity, seed, v: 1 },

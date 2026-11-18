@@ -6,7 +6,7 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { canonB64url, canonical, cleanName, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { REACTIONS, canonB64url, canonical, cleanName, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, Message } from './db.ts';
 
@@ -174,10 +174,22 @@ export function cleanContacts(list: unknown): Contact[] {
     .map((c) => ({ ...c, pub: canonB64url(c.pub, 32) ?? c.pub, name: cleanName(c.name), alias: cleanName(c.alias) }));
 }
 
-/** Messages from a backup or a device link: valid ones only, canonical peer keys. */
+const isReaction = (x: unknown): boolean => (REACTIONS as readonly unknown[]).includes(x);
+
+/** Messages from a backup or a device link: valid ones only, canonical peer
+ *  keys, and reactions only if they are one of the six (anything else is
+ *  dropped from the message, as is a reaction on a deleted one). */
 export function cleanMessages(list: unknown): Message[] {
   if (!Array.isArray(list)) return [];
-  return (list as Message[]).filter(validMessage).map((m) => ({ ...m, peer: canonB64url(m.peer, 32) ?? m.peer }));
+  return (list as Message[]).filter(validMessage).map((m) => {
+    const { reactMe, reactThem, ...rest } = m;
+    return {
+      ...rest,
+      peer: canonB64url(m.peer, 32) ?? m.peer,
+      ...(isReaction(reactMe) && !m.deleted ? { reactMe } : {}),
+      ...(isReaction(reactThem) && !m.deleted ? { reactThem } : {}),
+    };
+  });
 }
 
 export function validContact(c: Contact): boolean {

@@ -5,7 +5,7 @@
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
   import { restoreBackup } from '../lib/backup.ts';
   import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
-  import { fetchLink } from '../lib/link.ts';
+  import { fetchLink, forgetLink } from '../lib/link.ts';
   import { cleanContacts, cleanMessages } from '../lib/backup.ts';
   import { MY_INVITES_KEY } from '../lib/api.ts';
   import type { Message } from '../lib/db.ts';
@@ -40,6 +40,8 @@
   // bar. Pasting is how an invite or a device link gets into it.
   let pasted = $state('');
   let pasteError = $state('');
+  /** What the last paste into the field put there ('' if the field was typed or filled another way). */
+  let fromClipboard = '';
 
   function usePasted(e: SubmitEvent) {
     e.preventDefault();
@@ -68,12 +70,22 @@
     else {
       // A device link is half of the key to the account: don't leave it on the
       // clipboard (other apps, keyboards and Universal Clipboard can read it).
+      // Only when the clipboard really holds it: the field was filled by a
+      // paste of exactly this text. Anything else there is not ours to wipe.
+      // (Clipboard history and keyboard suggestions are out of the app's reach.)
       if (a.kind === 'link') {
         pasted = '';
-        void navigator.clipboard?.writeText('').catch(() => {});
+        if (fromClipboard && fromClipboard === text) void navigator.clipboard?.writeText('').catch(() => {});
       }
+      fromClipboard = '';
       onPasted?.(a);
     }
+  }
+
+  /** "Use a different link": drop this one, and the device-link download kept for it. */
+  function otherLink() {
+    void forgetLink().catch(() => {});
+    onPasted?.(null);
   }
 
   let copied = $state(false);
@@ -98,9 +110,11 @@
         await putMessage(unsentFailed(m));
         await markSeen(m.peer, m.id);
       }
-      if (r.contacts.some((c) => c.status !== 'request')) await kvSet('contactsEverSet', true);
       await kvSet('askForgetDevices', true);
-      onReady(await saveIdentity(r.identity));
+      const id = await saveIdentity(r.identity);
+      // My own "Notes to self" entry is not a contact the server knows.
+      if (r.contacts.some((c) => c.status !== 'request' && c.pub !== id.pub)) await kvSet('contactsEverSet', true);
+      onReady(id);
     } catch (err) {
       error = err instanceof Error ? err.message : 'Linking failed.';
     } finally {
@@ -140,6 +154,7 @@
         created: Date.now(),
         backedUpAt: null,
       });
+      void forgetLink().catch(() => {}); // a device-link download left unfinished
       onReady(id);
     } catch (err) {
       error = err instanceof Error ? err.message : 'Something went wrong.';
@@ -163,9 +178,12 @@
       }
       // Invites still open when the backup was made: their "hello" is recognised again.
       if (Object.keys(r.invites).length) await kvSet(MY_INVITES_KEY, r.invites);
-      if (r.contacts.some((c) => c.status !== 'request')) await kvSet('contactsEverSet', true);
       await kvSet('askForgetDevices', true);
-      onReady(await saveIdentity(r.identity));
+      const id = await saveIdentity(r.identity);
+      // My own "Notes to self" entry is not a contact the server knows.
+      if (r.contacts.some((c) => c.status !== 'request' && c.pub !== id.pub)) await kvSet('contactsEverSet', true);
+      void forgetLink().catch(() => {}); // a device-link download left unfinished
+      onReady(id);
     } catch (err) {
       error = err instanceof Error ? err.message : 'Restore failed.';
     } finally {
@@ -208,7 +226,7 @@
       </button>
       <button type="button" class="link" onclick={() => (mode = 'restore')}>Restore from a backup instead</button>
       {#if onPasted}
-        <button type="button" class="link" onclick={() => onPasted(null)}>Use a different link</button>
+        <button type="button" class="link" onclick={otherLink}>Use a different link</button>
       {/if}
     </div>
   {:else if mode === 'join' && invite}
@@ -229,7 +247,7 @@
       <button type="submit" disabled={busy || !cleaned}>{busy ? 'Creating…' : 'Create my account'}</button>
       <button type="button" class="link" onclick={() => (mode = 'restore')}>I already have a backup</button>
       {#if onPasted}
-        <button type="button" class="link" onclick={() => onPasted(null)}>Use a different link</button>
+        <button type="button" class="link" onclick={otherLink}>Use a different link</button>
       {/if}
       {#if iosSafari && invite.kind === 'invite' && inviteLink}
         <div class="note ios">
@@ -261,7 +279,7 @@
         <button type="button" class="link" onclick={() => (mode = 'link')}>Back to linking this device</button>
       {/if}
       {#if (invite || deviceLink) && onPasted}
-        <button type="button" class="link" onclick={() => onPasted(null)}>Use a different link</button>
+        <button type="button" class="link" onclick={otherLink}>Use a different link</button>
       {/if}
     </form>
     {#if !invite && !deviceLink}
@@ -271,6 +289,10 @@
         <input
           id="paste"
           bind:value={pasted}
+          onpaste={(e) => (fromClipboard = (e.clipboardData?.getData('text') ?? '').trim())}
+          oninput={(e) => {
+            if (e.currentTarget.value.trim() !== fromClipboard) fromClipboard = '';
+          }}
           placeholder="https://…/#invite=…"
           autocomplete="off"
           autocapitalize="off"

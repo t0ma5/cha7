@@ -1,6 +1,6 @@
 // Unit test for web/src/lib/text.ts. Run: node scripts/text-test.ts
 
-import { formatText, linkify, trimUrl, type Span } from '../web/src/lib/text.ts';
+import { MAX_FORMAT_LINE, formatText, linkify, plainText, trimUrl, type Span } from '../web/src/lib/text.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -56,6 +56,30 @@ check('markers around spaces stay plain', show(formatText('* not bold *')) === '
 check('links are never formatted inside', show(formatText('see https://a.example/_x_/ ok')) === ':see |[https://a.example/_x_/]|: ok');
 check('punctuation after a marker still closes it', show(formatText('*yes*, really')) === 'B:yes|:, really');
 check('no newline inside a mark', show(formatText('*a\nb*')) === ':*a\nb*');
+
+// A marker next to the same marker never opens or closes
+check('__init__ stays plain', show(formatText('__init__')) === ':__init__');
+check('__init__ inside a sentence stays plain', show(formatText('call __init__ first')) === ':call __init__ first');
+check('**double** stays plain', show(formatText('**double**')) === ':**double**');
+check('~~double~~ stays plain', show(formatText('~~double~~')) === ':~~double~~');
+check('a doubled opener stays plain', show(formatText('**a*')) === ':**a*');
+check('a different marker may still touch', show(formatText('_*both*_ and *a*_b_')) === 'BI:both|: and |B:a|I:b');
+check('a single-letter mark still works', show(formatText('*a* _b_ ~c~')) === 'B:a|: |I:b|: |S:c');
+check('text after a rejected double marker is still formatted', show(formatText('**a* then *b*')) === ':**a* then |B:b');
+
+// Very long lines are left as typed; other lines of the same message still format
+const long = '*x* '.repeat(MAX_FORMAT_LINE / 2);
+check('a line over the limit is not formatted', formatText(long).every((p) => !p.b) && formatText(long).map((p) => p.text).join('') === long);
+const mixed = `*short*\n${long}\n_tail_`;
+check('short lines around a long one still format', show(formatText(mixed)).startsWith('B:short|') && show(formatText(mixed)).endsWith('|I:tail'));
+check('spans rebuild the text minus the markers', formatText(mixed).map((p) => p.text).join('') === `short\n${long}\ntail`);
+
+// plainText: one plain line for the chat list, quotes and notifications
+check('plainText strips markers', plainText('a *big* _soft_ ~gone~ `code` deal') === 'a big soft gone code deal');
+check('plainText strips nested markers', plainText('*_both_*') === 'both');
+check('plainText keeps what is not formatting', plainText('my_var_name 2*3*4 __init__ * no *') === 'my_var_name 2*3*4 __init__ * no *');
+check('plainText keeps links whole', plainText('see https://a.example/_x_/ *now*') === 'see https://a.example/_x_/ now');
+check('plainText leaves plain text alone', plainText('hola mundo') === 'hola mundo' && plainText('') === '');
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

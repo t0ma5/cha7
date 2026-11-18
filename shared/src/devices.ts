@@ -52,12 +52,25 @@ export function linkPutSigningBytes(id: string, part: number, total: number, ts:
 /**
  * A link drop can be downloaded once. A second start (part 0 again) deletes
  * it: a link someone else copied is useless once the real device has it, and
- * if a thief is first, the real device sees "already used". The app keeps
- * the download in memory, so a mistyped code doesn't need a second one.
+ * if a thief is first, the real device sees "already used". Only part 0 is
+ * one-shot: the app keeps every part it got on the device (IndexedDB), so a
+ * mistyped code needs no second download and a broken download goes on from
+ * the part it stopped at.
  */
 export const LINK_MAX_READS = 1;
-/** After the first part is read, the other parts stay this long (the rest of that one download). */
+/** After the first part is read, the other parts stay this long, plus LINK_PART_GRACE_MS for each part. */
 export const LINK_READ_GRACE_MS = 2 * 60 * 1000;
+/** Extra time per part (1 MB each): a slow connection still gets an 8-part drop. */
+export const LINK_PART_GRACE_MS = 60 * 1000;
+/**
+ * How long the parts of a drop stay once part 0 was read: 2 min + 1 min per
+ * part (3 min for one part, 10 min for eight). The server never lets this
+ * extend the drop's original expiry (it takes the earlier of the two).
+ */
+export function linkReadGraceMs(total: number): number {
+  const n = Number.isFinite(total) ? Math.min(MAX_LINK_PARTS, Math.max(1, Math.floor(total))) : 1;
+  return LINK_READ_GRACE_MS + n * LINK_PART_GRACE_MS;
+}
 
 /**
  * The 8-character code shown next to the QR (never inside it). The bundle

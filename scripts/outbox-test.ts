@@ -1,6 +1,6 @@
 // Unit test for web/src/lib/outbox.ts. Run: node scripts/outbox-test.ts
 
-import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey } from '../web/src/lib/outbox.ts';
+import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from '../web/src/lib/outbox.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -40,6 +40,17 @@ check('only messages count as queued', countQueued([
   messageKey(peer, 'three'),
 ]) === 2);
 check('an empty outbox has no queued messages', countQueued([]) === 0);
+
+// A newer reaction replaces an unsent older one for the same message (the caller matches the inbox).
+check('react replaces react for the same message', replacesQueued({ t: 'react', id, e: '👍' }, { t: 'react', id, e: '❤️' }));
+check('taking a reaction back replaces it too', replacesQueued({ t: 'react', id, e: '' }, { t: 'react', id, e: '❤️' }));
+check('react for another message is kept', !replacesQueued({ t: 'react', id, e: '👍' }, { t: 'react', id: 'other', e: '👍' }));
+check('react never replaces an edit or delete', !replacesQueued({ t: 'react', id, e: '👍' }, { t: 'edit', id, text: 'x' }) && !replacesQueued({ t: 'react', id, e: '👍' }, { t: 'delete', id }));
+check('sync react replaces sync react for the same chat and message', replacesQueued({ t: 'sync', op: 'react', peer, id, e: '' }, { t: 'sync', op: 'react', peer, id, e: '👀' }));
+check('sync react for another chat is kept', !replacesQueued({ t: 'sync', op: 'react', peer, id, e: '👍' }, { t: 'sync', op: 'react', peer: 'someone-else', id, e: '👍' }));
+check('sync react and react do not replace each other', !replacesQueued({ t: 'sync', op: 'react', peer, id, e: '👍' }, { t: 'react', id, e: '👍' }) && !replacesQueued({ t: 'react', id, e: '👍' }, { t: 'sync', op: 'react', peer, id, e: '👍' }));
+check('only reactions replace: an edit never does', !replacesQueued({ t: 'edit', id, text: 'b' }, { t: 'edit', id, text: 'a' }));
+check('a missing older payload is not replaced', !replacesQueued({ t: 'react', id, e: '👍' }, undefined));
 
 console.log(failures === 0 ? '\nAll outbox checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

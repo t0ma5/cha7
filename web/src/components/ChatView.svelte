@@ -211,8 +211,46 @@
     tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
   });
 
+  // ---------- Floating day label ----------
+  // The day separators stay in the flow of the chat. One label floats at the
+  // top of the log and shows the day of the messages under it: the last
+  // separator that reached (or passed) the top. Never more than one, so labels
+  // can't pile up. Cheap: a binary search over the separators, at most once
+  // per frame while scrolling.
+  let floatDay = $state<number | null>(null);
+  let floatFrame = 0;
+
+  function updateFloatDay() {
+    floatFrame = 0;
+    if (!log) return;
+    const seps = log.querySelectorAll<HTMLElement>('li.day');
+    // Where the floating label sits (4px under the log's top edge).
+    const line = log.getBoundingClientRect().top + 4.5;
+    let lo = 0;
+    let hi = seps.length; // -> the first separator still below the line
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (seps[mid].getBoundingClientRect().top <= line) lo = mid + 1;
+      else hi = mid;
+    }
+    const ts = lo > 0 ? Number(seps[lo - 1].dataset.ts) : NaN;
+    floatDay = Number.isFinite(ts) ? ts : null;
+  }
+
+  function queueFloatDay() {
+    floatFrame ||= requestAnimationFrame(updateFloatDay);
+  }
+
+  // Messages added, removed or paged in, or another chat: the label may change without a scroll.
+  $effect(() => {
+    void chats.messages.length;
+    void chats.active;
+    tick().then(queueFloatDay);
+  });
+
   function onScroll() {
     if (!log) return;
+    queueFloatDay();
     stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     if (stick) {
       if (unseen) unseen = 0;
@@ -295,6 +333,7 @@
   });
 
   onDestroy(() => {
+    if (floatFrame) cancelAnimationFrame(floatFrame);
     // Leaving the chat stops a running recording: mic off, nothing sent anywhere.
     if (recTimer) clearInterval(recTimer);
     recTimer = null;
@@ -1087,7 +1126,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeyWindow} />
+<svelte:window onkeydown={onKeyWindow} onresize={queueFloatDay} />
 
 {#if c}
   <section class="chat" class:selecting ondragover={onDragOver} ondragleave={() => (dragging = false)} ondrop={onDrop} aria-label="Chat">
@@ -1126,7 +1165,7 @@
           onclick={() => (menu = !menu)}>
           <span class="name"><span class="nm">{displayName(c)}</span><Icon name="down" /></span>
           <span class="sub"><Icon name="lock" /> {notes ? 'only on your devices' : 'encrypted'}</span>
-          {#if c.alias && c.name && c.alias !== c.name}<span class="sub">calls themselves “{c.name}”</span>{/if}
+          {#if !notes && c.alias && c.name && c.alias !== c.name}<span class="sub">calls themselves “{c.name}”</span>{/if}
         </button>
         <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
         <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" aria-pressed={picker !== null} onclick={() => pickDate()}><Icon name="calendar" /></button>
@@ -1230,6 +1269,12 @@
     {/if}
 
     <ol class="log" bind:this={log} onscroll={onScroll}>
+      <!-- The one floating day label (the separators below repeat it for screen readers and the keyboard). -->
+      <li class="floatday" aria-hidden="true">
+        {#if floatDay !== null}
+          <button type="button" tabindex="-1" title="Jump to date" onclick={() => pickDate(floatDay ?? undefined)}>{day(floatDay)}</button>
+        {/if}
+      </li>
       {#if chats.hasOlder}
         <li class="older">
           <button type="button" class="ghost small" onclick={loadOlder} disabled={chats.loadingOlder}>
@@ -1241,7 +1286,7 @@
         {@const first = startsRun(i)}
         {@const last = endsRun(i)}
         {@const showMeta = last || needsMeta(m)}
-        {#if newDay(i)}<li class="day"><button type="button" title="Jump to date" onclick={() => pickDate(m.ts)}>{day(m.ts)}</button></li>{/if}
+        {#if newDay(i)}<li class="day" data-ts={m.ts}><button type="button" title="Jump to date" onclick={() => pickDate(m.ts)}>{day(m.ts)}</button></li>{/if}
         {#if m.id === chats.unreadFrom}<li class="unread"><span>Unread messages</span></li>{/if}
         <li
           class="msg"
@@ -1329,7 +1374,7 @@
                 onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
             {/if}
           </div>
-          {#if m.reactMe || m.reactThem}
+          {#if !m.deleted && (m.reactMe || m.reactThem)}
             <button
               type="button"
               class="reacts"
@@ -2002,20 +2047,32 @@
     justify-content: center;
     padding: 24px 0;
   }
-  /* The day label stays at the top while its messages scroll by; the next
-     day's label slides over it. The row lets clicks through, the pill doesn't. */
+  /* Day separators stay in the flow. */
   .log li.day {
     justify-content: center;
     margin: 6px 0;
+  }
+  /* The one floating label: a sticky row of no height at the top of the log
+     (it takes no room; the negative margin eats the list gap). It shows the
+     day of the messages under it (updateFloatDay). The row lets clicks
+     through, the pill doesn't. */
+  .log li.floatday {
     position: sticky;
     top: 4px;
     z-index: 3;
+    flex: none;
+    height: 0;
+    margin-bottom: -6px;
+    justify-content: center;
+    align-items: flex-start;
     pointer-events: none;
   }
-  .day button:hover {
+  .day button:hover,
+  .floatday button:hover {
     color: var(--text);
   }
-  .day button {
+  .day button,
+  .floatday button {
     pointer-events: auto;
     border: 1px solid var(--border);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
