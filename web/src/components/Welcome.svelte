@@ -466,15 +466,16 @@
     justify-content: center;
     gap: 8px;
   }
+  /* Plain text, no frames: only the buttons below look clickable. The icons part the items (dots would start a wrapped line). */
+  .chips {
+    gap: 4px 18px;
+  }
   .chips li {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 0.8rem;
+    font-size: 0.82rem;
     color: var(--muted);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-ctl);
-    padding: 4px 10px;
   }
   /* Landing: the two forms wait behind small buttons, so the page stays about cha7. */
   .doors {
