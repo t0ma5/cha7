@@ -65,6 +65,10 @@ const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
 const RECEIPT_DELAY_MS = 3000;
 const PENDING_RECEIPTS_KEY = 'pendingReceipts';
+/** A message from a newer cha7 waits this long for an app update, then is dropped. */
+const UNKNOWN_WAIT_MS = 7 * 24 * 3600_000;
+/** At most this many such messages wait per sender. */
+const MAX_UNKNOWN_PER_SENDER = 20;
 /** Outbox retry after a failed flush (network, 5xx, 429), doubling up to the max. */
 const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
@@ -153,10 +157,16 @@ export class Chats {
         }
       },
       onMessage: (m) => this.receive(m),
-      onUnknown: (from) => {
-        // Only people I trust can make a message wait for an app update.
+      onUnknown: (from, id, at) => {
+        // Only people I trust can make a message wait for an app update, and
+        // only a few, for a few days: a modified app can't park junk on my
+        // inbox for 30 days (it comes back on every connect and uses space).
         const trusted = from === this.me.pub || this.contacts.some((c) => c.pub === from && c.status === 'accepted');
-        if (!trusted) return false;
+        if (!trusted || Date.now() - at > UNKNOWN_WAIT_MS) return false;
+        let ids = this.unknownIds.get(from);
+        if (!ids) this.unknownIds.set(from, (ids = new Set()));
+        if (!ids.has(id) && ids.size >= MAX_UNKNOWN_PER_SENDER) return false;
+        ids.add(id);
         if (!this.unknownShown) {
           this.unknownShown = true;
           this.errorPeer = null;
@@ -201,6 +211,8 @@ export class Chats {
   /** Last known answer, kept across reloads: sends right after opening (before the server lists devices) still sync. */
   private otherDevices = false;
   private unknownShown = false;
+  /** Messages from a newer app left waiting on the server, per sender (this session). */
+  private unknownIds = new Map<string, Set<string>>();
 
   get multi(): boolean {
     return this.otherDevices || this.devices.some((d) => d.id !== this.deviceId);

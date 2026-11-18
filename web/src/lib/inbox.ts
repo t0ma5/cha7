@@ -61,7 +61,7 @@ export interface InboxOptions {
    * date. Return true to leave it on the server for a newer app (only for
    * people I trust: contacts and my own devices); false acks it as junk.
    */
-  onUnknown?(from: string): boolean;
+  onUnknown?(from: string, id: string, at: number): boolean;
   /** Called on every (re)connect; the frame that syncs the contact list, or null to skip. */
   contactsFrame(): Promise<ClientFrame | null>;
   /** This device's id (sent with every connect so the inbox tracks acks per device). */
@@ -274,7 +274,7 @@ export class Inbox {
       const k = typeof ks[n] === 'number' && (ks[n] as number) > 0 ? (ks[n] as number) : undefined;
       if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
         const { payload, unknown } = openDetailed(this.me.seed, this.me.pub, env);
-        if (unknown && this.opts.onUnknown?.(env.from)) {
+        if (unknown && this.opts.onUnknown?.(env.from, env.id, k ? Math.floor(k / 1000) : Date.now())) {
           // From a newer app: don't ack, so it waits on the server until this app updates.
           continue;
         }

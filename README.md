@@ -184,9 +184,14 @@ signed envelopes along and deletes them once they're delivered.
   chat text with a fresh key and leaves it in a 10-minute "link drop" at the
   registry; the QR code holds the drop id and key, and the new device also
   needs a typed 8-character code. A drop can be read 5 times; a member can
-  have at most 2 waiting at once. A drop holds up to 8 MB: a longer history
-  doesn't block linking, the newest messages that fit go along and the app
-  says how many older ones stay on the old device (a backup carries all).
+  have at most 2 waiting at once. The bundle is gzipped before it is
+  encrypted (chat text shrinks about 4–6×) and unpacks to at most 256 MB. A
+  drop holds up to 8 MB: a longer history doesn't block linking, the newest
+  messages that fit go along and the app says how many older ones stay on
+  the old device (a backup carries all). Re-sending a part (a retry or a
+  replayed request) never extends the drop's 10 minutes. Contacts and
+  messages from a link are checked and their keys and names cleaned exactly
+  like a backup's.
 - **Contacts on the server:** the inbox knows each sender's state (accepted,
   blocked, stranger) to drop blocked senders and cap strangers. The full list
   each app sends on connect only fills in unknown entries; changes travel as
@@ -319,8 +324,10 @@ signed envelopes along and deletes them once they're delivered.
 - Sizes are checked before anything is queued (10 KB text, 2 KB caption), so
   nothing is "sent" that the other app would refuse.
 - A message of an unknown type from a contact (sent by a newer app) is not
-  acked: it waits on the server and the app asks to be reloaded. From anyone
-  else, and garbage (bad signature, undecryptable), it is acked and dropped.
+  acked: it waits on the server and the app asks to be reloaded. At most 20
+  per contact wait, and none longer than 7 days, so a modified app can't park
+  junk in an inbox for 30 days. From anyone else, and garbage (bad
+  signature, undecryptable), it is acked and dropped.
 - Received messages are ordered by arrival time; contact names are frozen
   once accepted; a stranger's text never appears in a notification. A
   received message, its seen marker and its chat entry are saved in one

@@ -5,7 +5,7 @@
   import { restoreBackup } from '../lib/backup.ts';
   import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
   import { fetchLink } from '../lib/link.ts';
-  import { validContact, validMessage } from '../lib/backup.ts';
+  import { cleanContacts, cleanMessages } from '../lib/backup.ts';
   import { MY_INVITES_KEY } from '../lib/api.ts';
   import type { Message } from '../lib/db.ts';
 
@@ -31,8 +31,8 @@
     error = '';
     try {
       const r = await fetchLink(deviceLink.id, deviceLink.key, linkCode);
-      for (const c of r.contacts.filter(validContact)) await putContact(c);
-      for (const m of r.messages.filter(validMessage)) {
+      for (const c of cleanContacts(r.contacts)) await putContact(c);
+      for (const m of cleanMessages(r.messages)) {
         await putMessage(unsentFailed(m));
         await markSeen(m.peer, m.id);
       }

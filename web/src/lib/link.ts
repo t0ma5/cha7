@@ -57,8 +57,57 @@ export interface LinkResult {
   messages: Message[];
 }
 
-/** Room for the bundle's JSON: every part, minus nonce, tag and some slack. */
+/** Room for the (gzipped) bundle: every part, minus nonce, tag and some slack. */
 const LINK_BUDGET = MAX_LINK_PARTS * LINK_PART_BYTES - 24 - 16 - 4096;
+/** A bundle never unpacks to more than this (a damaged or hostile one can't fill memory). */
+const MAX_UNPACKED = 256 * 1024 * 1024;
+
+/** gzip, with the browser's own CompressionStream: chat text shrinks about 4–6×. */
+export async function gzip(b: Uint8Array): Promise<Uint8Array> {
+  const s = new Blob([b as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+
+export async function gunzip(b: Uint8Array, max = MAX_UNPACKED): Promise<Uint8Array> {
+  const reader = new Blob([b as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) {
+      await reader.cancel();
+      throw new Error('This link is damaged.');
+    }
+    parts.push(value);
+  }
+  return concat(parts);
+}
+
+/**
+ * Packs the bundle into at most `budget` gzipped bytes. If the whole history
+ * doesn't fit, keeps the newest messages that do: it estimates from the
+ * compression ratio and tries again (a few rounds at most).
+ */
+export async function packBundle<T extends { ts: number }>(
+  base: object,
+  all: T[],
+  budget: number,
+): Promise<{ packed: Uint8Array; kept: number }> {
+  const baseLen = utf8(JSON.stringify(base)).length;
+  let msgs = all;
+  for (let round = 0; round < 6; round++) {
+    const json = utf8(JSON.stringify({ ...base, messages: msgs }));
+    const packed = await gzip(json);
+    if (packed.length <= budget) return { packed, kept: msgs.length };
+    const ratio = json.length / packed.length;
+    const room = Math.floor(budget * ratio * (0.95 - round * 0.1)) - baseLen;
+    if (room <= 0) break;
+    msgs = newestThatFit(all, room, (m) => m.ts);
+  }
+  throw new Error('Your contact list is too big to copy with a link. Use a backup instead.');
+}
 
 /**
  * The newest messages whose JSON fits in `budget` bytes (UTF-8), oldest
@@ -89,17 +138,14 @@ export async function createLink(
   const all = messages.map((m) =>
     m.media ? { ...m, media: { ...m.media, have: false, uploaded: true, error: 'Not on this device' } } : m,
   );
-  const base: Bundle = { v: 1, identity: { ...rest, seed: toB64url(seed) }, contacts, messages: [] };
-  const room = LINK_BUDGET - utf8(JSON.stringify(base)).length;
-  if (room < 0) throw new Error('Your contact list is too big to copy with a link. Use a backup instead.');
-  const msgs = newestThatFit(all, room, (m) => m.ts);
-  const bundle: Bundle = { ...base, messages: msgs };
+  const base: Omit<Bundle, 'messages'> = { v: 1, identity: { ...rest, seed: toB64url(seed) }, contacts };
+  const { packed, kept } = await packBundle(base, all, LINK_BUDGET);
   const id = toB64url(randomBytes(16));
   const qrSecret = toB64url(randomBytes(32));
   const code = newCode();
   const key = await bundleKey(id, qrSecret, code);
   const nonce = randomBytes(24);
-  const data = concat([nonce, xchacha20poly1305(key, nonce, linkAD(id)).encrypt(utf8(JSON.stringify(bundle)))]);
+  const data = concat([nonce, xchacha20poly1305(key, nonce, linkAD(id)).encrypt(packed)]);
   const n = Math.ceil(data.length / LINK_PART_BYTES);
   if (n > MAX_LINK_PARTS) throw new Error('Your chat history is too big to copy. Use a backup instead.');
   for (let i = 0; i < n; i++) {
@@ -118,7 +164,7 @@ export async function createLink(
     }).catch(() => null);
     if (!res || !res.ok) throw new Error(res ? `Upload failed (${res.status}).` : 'No connection.');
   }
-  return { link: `${location.origin}/#link=${id}.${qrSecret}`, code, exp: Date.now() + LINK_TTL_MS, left: all.length - msgs.length };
+  return { link: `${location.origin}/#link=${id}.${qrSecret}`, code, exp: Date.now() + LINK_TTL_MS, left: all.length - kept };
 }
 
 /** Downloads and decrypts a link bundle on the new device. */
@@ -144,7 +190,12 @@ export async function fetchLink(id: string, qrSecret: string, code: string): Pro
   }
   // Linked: remove the bundle from the server right away.
   await fetch(`/api/linkdone?id=${id}`, { method: 'POST' }).catch(() => {});
-  const b = JSON.parse(fromUtf8(plain)) as Bundle;
+  let b: Bundle;
+  try {
+    b = JSON.parse(fromUtf8(await gunzip(plain))) as Bundle;
+  } catch {
+    throw new Error('This link is damaged.');
+  }
   const seed = fromB64url(b.identity.seed);
   if (b.v !== 1 || !seed || seed.length !== 32) throw new Error('This link is damaged.');
   return {

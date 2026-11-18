@@ -203,11 +203,14 @@ export class RegistryDO extends DurableObject<Env> {
       const mine = this.sql.exec<{ n: number }>('SELECT COUNT(DISTINCT id) AS n FROM linkdrop WHERE owner = ?', by).one().n;
       if (mine >= MAX_LINK_DROPS_PER_MEMBER) return text(429);
     }
-    // Re-uploading a part keeps its read counter (a replace would reset it).
+    // Re-uploading a part (a retry, or a replayed request within the 2-minute
+    // window) keeps its read counter and its expiry: the drop still dies 10
+    // minutes after it was first made, however often a part is sent again.
+    const first = this.sql.exec<{ exp: number }>('SELECT exp FROM linkdrop WHERE id = ? LIMIT 1', id).toArray()[0]?.exp;
     this.sql.exec(
       `INSERT INTO linkdrop (id, part, total, owner, exp, data) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id, part) DO UPDATE SET total = excluded.total, exp = excluded.exp, data = excluded.data`,
-      id, part, total, by, now + LINK_TTL_MS, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
+       ON CONFLICT(id, part) DO UPDATE SET total = excluded.total, data = excluded.data`,
+      id, part, total, by, first ?? now + LINK_TTL_MS, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
     );
     return noContent();
   }
