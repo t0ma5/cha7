@@ -18,9 +18,20 @@
   let length = $state(0);
 
   function toggle() {
-    if (!audioEl) return;
-    if (audioEl.paused) void audioEl.play().catch(() => {});
-    else audioEl.pause();
+    const el = audioEl;
+    if (!el) return;
+    if (!el.paused) {
+      el.pause();
+      return;
+    }
+    // Safari can refuse the first play() while the data isn't loaded yet (the
+    // second tap then works). Show "playing" at once, and if it's refused,
+    // load and try again within the same tap.
+    playing = true;
+    el.play().catch(() => {
+      if (el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) el.load();
+      el.play().catch(() => (playing = false));
+    });
   }
 
   function seek(t: number) {
@@ -89,7 +100,7 @@
            that phones ignore. No controls = no download item either. -->
       <audio
         bind:this={audioEl}
-        preload="metadata"
+        preload="auto"
         src={url}
         onloadedmetadata={() => (length = Number.isFinite(audioEl?.duration) ? audioEl!.duration : (media.dur ?? 0))}
         ontimeupdate={() => (pos = audioEl?.currentTime ?? 0)}
