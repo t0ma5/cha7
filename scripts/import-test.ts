@@ -2,7 +2,7 @@
 // Sample data is made up here; no real chat is part of the repo.
 
 import { gzip } from '../web/src/lib/link.ts';
-import { parseTelegram, parseWhatsApp, parseWhatsAppMd, parseWhatsAppTxt, readExport, readZip } from '../web/src/lib/importer.ts';
+import { audioMime, parseTelegram, parseWhatsApp, parseWhatsAppMd, parseWhatsAppTxt, readExport, readZip } from '../web/src/lib/importer.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, info = '') => {
@@ -38,6 +38,22 @@ check('Android media placeholder', a[2].media?.kind === 'file');
 check('ambiguous dates without AM/PM are read day-first', parseWhatsAppTxt('03/04/2026, 10:00 - X: y')[0].ts === at(2026, 4, 3, 10, 0));
 check('ambiguous dates with AM/PM are read month-first', parseWhatsAppTxt('[03/04/26, 10:00:00 AM] X: y')[0].ts === at(2026, 3, 4, 10, 0));
 
+// --- Exports "with media": attached files, with or without a caption
+const withMedia = [
+  '16/11/2026, 09:22 - Ana: IMG-20261116-WA0003.jpg (file attached)',
+  'look at this',
+  '16/11/2026, 09:23 - Ana: PTT-20261116-WA0004.opus (file attached)',
+  '16/11/2026, 09:24 - Bo: VID-20261116-WA0005.mp4 (file attached)',
+].join('\n');
+const wm = parseWhatsAppTxt(withMedia);
+check('Android attached photo, caption kept', wm[0].media?.kind === 'image' && wm[0].media?.file === 'IMG-20261116-WA0003.jpg' && wm[0].text === 'look at this');
+check('Android voice note is audio', wm[1].media?.kind === 'audio' && wm[1].media?.file === 'PTT-20261116-WA0004.opus' && wm[1].text === '');
+check('Android video attached', wm[2].media?.kind === 'video');
+const iosAtt = parseWhatsAppTxt('[11/16/26, 9:22:21 AM] Ana: ‎<attached: 00000012-AUDIO-2026-11-16-09-22-21.opus>');
+check('iPhone attached voice note', iosAtt[0].media?.kind === 'audio' && iosAtt[0].media?.file === '00000012-AUDIO-2026-11-16-09-22-21.opus');
+check('a sentence with "(file attached)" in it is not media', !parseWhatsAppTxt('16/11/2026, 09:22 - Ana: see the doc (file attached)')[0].media);
+check('audio types by name', audioMime('a.opus') === 'audio/ogg' && audioMime('b.m4a') === 'audio/x-m4a' && audioMime('c.mp3') === 'audio/mpeg' && audioMime('d.mp4') === null);
+
 // --- WhatsApp .md with a reply, merged into the .txt
 const md = [
   '# WhatsApp Chat Export: Ana',
@@ -70,16 +86,18 @@ const tg = {
     { id: 3, type: 'message', date_unixtime: '1794871700', from: 'Jo', from_id: 'user111', photo: 'photos/photo_1.jpg', width: 800, height: 600, text: '', text_entities: [], reactions: [{ type: 'emoji', count: 2, emoji: '❤', recent: [{ from_id: 'user222' }] }, { type: 'emoji', count: 1, emoji: '🔥', recent: [{ from_id: 'user111' }] }] },
     { id: 4, type: 'service', date_unixtime: '1794871800', action: 'phone_call' },
     { id: 5, type: 'message', date_unixtime: '1794871900', from: 'Jo', from_id: 'user111', photo: '(File not included. Change data exporting settings to download.)', text: '' },
+    { id: 6, type: 'message', date_unixtime: '1794872000', from: 'Jo', from_id: 'user111', file: 'voice_messages/audio_1@17-11-2026_01-33-20.ogg', media_type: 'voice_message', mime_type: 'audio/ogg', duration_seconds: 7, text: '' },
   ],
 };
 const g = parseTelegram(tg);
-check('Telegram: messages read, service skipped', g.msgs.length === 4, String(g.msgs.length));
+check('Telegram: messages read, service skipped', g.msgs.length === 5, String(g.msgs.length));
 check('Telegram: I am the id that is not the chat', g.me === 'user222');
 check('Telegram: formatting kept as cha7 markers', g.msgs[1].text === 'so *big*');
 check('Telegram: reply and edit kept', g.msgs[1].replyTo === 0 && g.msgs[1].edited === true);
 check('Telegram: photo path and size', g.msgs[2].media?.file === 'photos/photo_1.jpg' && g.msgs[2].media?.w === 800);
 check('Telegram: only the six reactions, heart without its variation mark', g.msgs[2].reactions?.length === 1 && g.msgs[2].reactions[0].e === '❤️' && g.msgs[2].reactions[0].sender === 'user222');
 check('Telegram: a photo not included is a placeholder', g.msgs[3].media?.kind === 'image' && !g.msgs[3].media?.file);
+check('Telegram: voice note with its length', g.msgs[4].media?.kind === 'audio' && g.msgs[4].media?.file?.endsWith('.ogg') === true && g.msgs[4].media?.dur === 7);
 let threw = false;
 try {
   parseTelegram({ ...tg, type: 'private_group' });
@@ -129,7 +147,7 @@ const picked = await readExport('whatsapp', 'chat.zip', z);
 check('WhatsApp zip: .txt with the .md replies', picked.chat.msgs.length === 5 && picked.chat.msgs[2].replyTo === 1);
 const tz = zip([{ name: 'export/result.json', data: enc.encode(JSON.stringify(tg)) }, { name: 'export/photos/photo_1.jpg', data: new Uint8Array([1, 2, 3]) }]);
 const tp = await readExport('telegram', 'export.zip', tz);
-check('Telegram zip: result.json and the photo file found', tp.chat.msgs.length === 4 && !!tp.files.get('photos/photo_1.jpg'));
+check('Telegram zip: result.json and the photo file found', tp.chat.msgs.length === 5 && !!tp.files.get('photos/photo_1.jpg'));
 
 console.log(failures === 0 ? '\nAll import checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

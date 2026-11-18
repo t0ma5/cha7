@@ -74,7 +74,10 @@ signed envelopes along and deletes them once they're delivered.
     which message each reply quotes. iPhone/Web (`[11/16/26, 9:22:21 AM] Name:
     text`) and Android (`16/11/2026, 09:22 - Name: text`) lines, day- or
     month-first dates (decided from the whole file), 12 or 24 h, messages over
-    several lines, "edited" tags. WhatsApp's own lines are skipped.
+    several lines, "edited" tags. WhatsApp's own lines are skipped. Media in
+    an export "with media": iPhone `<attached: 00000012-PHOTO-….jpg>` and
+    Android `IMG-20261116-WA0003.jpg (file attached)` lines, with a caption on
+    the lines after it.
   - *Telegram*: `result.json` of a 1:1 chat (groups are refused), or the
     export folder zipped so the photos come along. Exact times, replies,
     edits, formatting (bold, italic, strike, code) and the reactions that are
@@ -82,9 +85,13 @@ signed envelopes along and deletes them once they're delivered.
   - Files up to 500 MB (read whole into memory: on phones, big zips can be
     too much for the browser tab).
   - A preview shows the count, the dates and "Which one is you?" ("You" on
-    WhatsApp; on Telegram the id that isn't the chat's). Photos in a zip are
-    kept like received ones; anything the export left out becomes a note
-    ("Photo not in the export"). Ids come from the content, so importing the
+    WhatsApp; on Telegram the id that isn't the chat's). Photos (JPG, PNG,
+    WebP) and audio (voice notes `.opus` / `.ogg` as voice messages; `.m4a`,
+    `.mp3`, `.aac`, `.wav` as audio) in a zip, up to 10 MB each, are kept like
+    received ones. Video, documents, stickers, HEIC photos and anything the
+    export left out become a note ("Video not in the export"): video would
+    fill a phone's browser storage fast. Ogg voice notes may not play in
+    older Safari versions. Ids come from the content, so importing the
     same file again adds nothing twice.
   - Imported messages say "· WhatsApp" / "· Telegram" under the bubble and
     can't be edited, deleted for everyone or reacted to (the contact doesn't
@@ -135,6 +142,11 @@ signed envelopes along and deletes them once they're delivered.
 **Admin**
 - Member list with who invited whom; remove members. Members can delete
   their own account.
+- **Rename members** (admin): the server knows only keys, so a member who
+  isn't your contact shows as a short key. Rename gives them a name for you;
+  it stays on your device and in your encrypted backups (not device links),
+  never on the server. Your name wins over the contact name; an empty name
+  goes back to it. The short key stays under a renamed member.
 - Server settings, changed from Settings › Admin without a deploy, in groups:
   - *Free-plan safety:* daily read limit per inbox, daily read limit for the
     registry, connects per minute per inbox;

@@ -23,7 +23,7 @@ export interface RawMsg {
   sender: string;
   text: string;
   /** Media the export left out, or a file inside the zip. */
-  media?: { kind: 'image' | 'video' | 'audio' | 'file'; file?: string; w?: number; h?: number };
+  media?: { kind: 'image' | 'video' | 'audio' | 'file'; file?: string; w?: number; h?: number; dur?: number };
   edited?: boolean;
   /** Index (in `msgs`) of the message this one replies to. */
   replyTo?: number;
@@ -119,15 +119,23 @@ const WA_MEDIA: [RegExp, NonNullable<RawMsg['media']>['kind']][] = [
 
 const EDITED_TAG = /\s*<This message was edited>$/i;
 
-function waMedia(text: string): RawMsg['media'] | undefined {
+/** Kind of an attached file, by its name. */
+function fileKind(f: string): NonNullable<RawMsg['media']>['kind'] {
+  return /\.(jpe?g|png|webp|heic)$/i.test(f) ? 'image' : /\.(mp4|mov|3gp)$/i.test(f) ? 'video' : /\.(opus|ogg|m4a|mp3|aac|wav)$/i.test(f) ? 'audio' : 'file';
+}
+
+/**
+ * Media in a WhatsApp message: iPhone writes `<attached: 00000012-PHOTO-….jpg>`,
+ * Android `IMG-20261116-WA0003.jpg (file attached)`. A caption may follow on
+ * the next lines; it stays the message text.
+ */
+function waMedia(text: string): { media: NonNullable<RawMsg['media']>; text: string } | undefined {
   const t = text.trim();
-  const att = /^<attached:\s*(.+?)>$/i.exec(t);
-  if (att) {
-    const f = att[1];
-    const kind = /\.(jpe?g|png|webp|heic)$/i.test(f) ? 'image' : /\.(mp4|mov|3gp)$/i.test(f) ? 'video' : /\.(opus|ogg|m4a|mp3|aac|wav)$/i.test(f) ? 'audio' : 'file';
-    return { kind, file: f };
-  }
-  for (const [re, kind] of WA_MEDIA) if (re.test(t)) return { kind };
+  const [first, ...rest] = t.split('\n');
+  const head = first.trim();
+  const att = /^<attached:\s*(.+?)>$/i.exec(head) ?? /^(\S.*?\.[a-z0-9]{2,5}) \(file attached\)$/i.exec(head);
+  if (att) return { media: { kind: fileKind(att[1]), file: att[1] }, text: rest.join('\n').trim() };
+  for (const [re, kind] of WA_MEDIA) if (re.test(t)) return { media: { kind }, text: '' };
   return undefined;
 }
 
@@ -182,8 +190,8 @@ export function parseWhatsAppTxt(input: string): RawMsg[] {
     if (!text || WA_SYSTEM.test(text)) continue;
     const edited = EDITED_TAG.test(text);
     if (edited) text = text.replace(EDITED_TAG, '');
-    const media = waMedia(text);
-    out.push({ ts: waTime(r, order), sender: r.sender, text: media ? '' : text, ...(media ? { media } : {}), ...(edited ? { edited } : {}) });
+    const att = waMedia(text);
+    out.push({ ts: waTime(r, order), sender: r.sender, text: att ? att.text : text, ...(att ? { media: att.media } : {}), ...(edited ? { edited } : {}) });
   }
   return out;
 }
@@ -210,10 +218,10 @@ export function parseWhatsAppMd(input: string): MdMsg[] {
   const flush = () => {
     if (!cur) return;
     cur.text = cur.text.trim();
-    const media = waMedia(cur.text);
-    if (media) {
-      cur.media = media;
-      cur.text = '';
+    const att = waMedia(cur.text);
+    if (att) {
+      cur.media = att.media;
+      cur.text = att.text;
     }
     if (cur.text || cur.media) out.push(cur);
     cur = null;
@@ -349,7 +357,8 @@ export function parseTelegram(json: unknown): ParsedChat {
       const mt = String(m.media_type ?? m.mime_type ?? '');
       const kind = /video|animation/.test(mt) ? 'video' : /audio|voice/.test(mt) ? 'audio' : /^image\//.test(mt) ? 'image' : 'file';
       const file = typeof m.file === 'string' && !m.file.startsWith('(') ? m.file : undefined;
-      media = { kind, ...(file ? { file } : {}) };
+      const dur = typeof m.duration_seconds === 'number' ? m.duration_seconds : undefined;
+      media = { kind, ...(file ? { file } : {}), ...(dur ? { dur } : {}) };
     }
     if (!text.trim() && !media) continue;
     const reactions: RawMsg['reactions'] = [];
@@ -435,5 +444,15 @@ export function imageMime(file: string): string | null {
   if (/\.jpe?g$/i.test(file)) return 'image/jpeg';
   if (/\.png$/i.test(file)) return 'image/png';
   if (/\.webp$/i.test(file)) return 'image/webp';
+  return null;
+}
+
+/** Audio types cha7 can play, by file name (WhatsApp voice notes are .opus in Ogg; Telegram's are .ogg). */
+export function audioMime(file: string): string | null {
+  if (/\.(opus|ogg|oga)$/i.test(file)) return 'audio/ogg';
+  if (/\.m4a$/i.test(file)) return 'audio/x-m4a';
+  if (/\.mp3$/i.test(file)) return 'audio/mpeg';
+  if (/\.aac$/i.test(file)) return 'audio/aac';
+  if (/\.wav$/i.test(file)) return 'audio/wav';
   return null;
 }

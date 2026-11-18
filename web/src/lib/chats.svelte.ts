@@ -59,7 +59,7 @@ import { MY_INVITES_KEY, type MyInvites } from './api.ts';
 import type { Identity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status } from './inbox.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
-import { imageMime, missingLabel, type PickedChat } from './importer.ts';
+import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
 import { plainText } from './text.ts';
 import { pushSupported, pushWanted, subscribePush } from './push.ts';
@@ -994,13 +994,21 @@ export class Chats {
       let media: MediaMeta | undefined;
       if (r.media) {
         const read = r.media.file ? files.get(r.media.file) : undefined;
-        const mime = r.media.file ? imageMime(r.media.file) : null;
-        const bytes = r.media.kind === 'image' && read && mime ? await read().catch(() => null) : null;
-        if (bytes && bytes.length > 0 && bytes.length <= MAX_MEDIA_BYTES) {
+        // Photos and audio (voice notes too) found in the zip are kept; video and other files stay notes.
+        const k = r.media.kind === 'image' || r.media.kind === 'audio' ? r.media.kind : null;
+        const mime = r.media.file && k ? (k === 'image' ? imageMime(r.media.file) : audioMime(r.media.file)) : null;
+        const bytes = k && read && mime ? await read().catch(() => null) : null;
+        if (k && bytes && bytes.length > 0 && bytes.length <= MAX_MEDIA_BYTES) {
           const ref = newBlobRef(bytes.length);
           await putMedia(ref.id, new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime! }));
-          media = { ...ref, kind: 'image', mime: mime!, have: true, uploaded: true, ...(r.media.w ? { w: r.media.w, h: r.media.h } : {}) };
-          kind = 'image';
+          media = {
+            ...ref, kind: k, mime: mime!, have: true, uploaded: true,
+            ...(k === 'image' && r.media.w ? { w: r.media.w, h: r.media.h } : {}),
+            ...(k === 'audio' && r.media.dur ? { dur: r.media.dur } : {}),
+            // Voice notes (.opus / .ogg) show as voice messages; other audio files as "Audio".
+            ...(k === 'audio' && mime !== 'audio/ogg' ? { fname: 'Audio' } : {}),
+          };
+          kind = k;
         } else {
           text = text ? `${text}
 ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);

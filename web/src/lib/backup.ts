@@ -37,6 +37,8 @@ interface Payload {
   messages?: Message[];
   /** Proofs of invites I made that weren't answered yet (so their "hello" is still recognised). */
   invites?: Record<string, number>;
+  /** Admin only: names I gave members (key -> name), on my devices only. */
+  labels?: Record<string, string>;
 }
 
 export interface Restored {
@@ -44,6 +46,21 @@ export interface Restored {
   contacts: Contact[];
   messages: Message[];
   invites: Record<string, number>;
+  labels: Record<string, string>;
+}
+
+/** Where the admin's names for members are kept (this device, and backups). */
+export const MEMBER_LABELS_KEY = 'memberLabels';
+
+/** Only well-formed member names (43-char key -> cleaned name). */
+export function validLabels(x: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof x !== 'object' || x === null) return out;
+  for (const [k, v] of Object.entries(x as Record<string, unknown>).slice(0, 5000)) {
+    const name = typeof v === 'string' ? cleanName(v) : '';
+    if (/^[A-Za-z0-9_-]{43}$/.test(k) && name) out[k] = name;
+  }
+  return out;
 }
 
 /** Only well-formed invite proofs (43-char base64url -> expiry) that haven't expired. */
@@ -87,7 +104,7 @@ function deriveKey(passphrase: string, salt: Uint8Array, N: number, r: number, p
 export async function createBackup(
   id: StoredIdentity,
   passphrase: string,
-  extra: { contacts: Contact[]; messages?: Message[]; invites?: Record<string, number> },
+  extra: { contacts: Contact[]; messages?: Message[]; invites?: Record<string, number>; labels?: Record<string, string> },
 ): Promise<Blob> {
   const salt = randomBytes(16);
   const nonce = randomBytes(24);
@@ -102,6 +119,7 @@ export async function createBackup(
     contacts: extra.contacts,
     messages: extra.messages,
     invites: extra.invites,
+    labels: extra.labels,
   };
   const ct = xchacha20poly1305(key, nonce, headerBytes(head)).encrypt(utf8(JSON.stringify(payload)));
   const file: BackupFile = { format: FORMAT, ...head, nonce: toB64url(nonce), ct: toB64url(ct) };
@@ -159,6 +177,7 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
     contacts: cleanContacts(p.contacts),
     messages: cleanMessages(p.messages),
     invites: validInvites(p.invites),
+    labels: validLabels(p.labels),
   };
 }
 

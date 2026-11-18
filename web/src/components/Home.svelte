@@ -4,7 +4,8 @@
   import { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
   import { createInvite, deleteAccount, listMembers, removeMember, serverConfig } from '../lib/api.ts';
-  import { CONFIG_RANGES, type ServerConfig } from '@cha7/shared';
+  import { CONFIG_RANGES, cleanName, type ServerConfig } from '@cha7/shared';
+  import { MEMBER_LABELS_KEY } from '../lib/backup.ts';
   import { displayName, type AutoDownload } from '../lib/chats.svelte.ts';
   import { canPromptInstall, isIOS, isInstalled, onInstallChange, persistStorage, promptInstall } from '../lib/pwa.ts';
   import Backup from './Backup.svelte';
@@ -175,9 +176,30 @@
     }
   }
 
+  /** Names I gave members (admin, this device and my backups only: the server never sees them). */
+  let labels = $state<Record<string, string>>({});
+  let renaming = $state<string | null>(null);
+  let renameText = $state('');
+  function startRename(pub: string) {
+    renaming = pub;
+    renameText = labels[pub] ?? '';
+  }
+  async function saveLabel(e: SubmitEvent, pub: string) {
+    e.preventDefault();
+    const n = cleanName(renameText);
+    const next = { ...labels };
+    if (n) next[pub] = n;
+    else delete next[pub]; // empty: back to the contact name or the key
+    labels = next;
+    renaming = null;
+    await kvSet(MEMBER_LABELS_KEY, next);
+  }
+  const shortKey = (pub: string) => `${pub.slice(0, 8)}…${pub.slice(-4)}`;
+
   async function loadMembers() {
     membersError = '';
     try {
+      labels = (await kvGet<Record<string, string>>(MEMBER_LABELS_KEY)) ?? {};
       members = await listMembers(me);
     } catch (err) {
       membersError = err instanceof Error ? err.message : 'Could not load members.';
@@ -211,8 +233,9 @@
 
   const memberName = (pub: string) => {
     if (pub === me.pub) return `${me.name} (you)`;
+    if (labels[pub]) return labels[pub];
     const c = chats.contacts.find((x) => x.pub === pub);
-    return c ? displayName(c) : `${pub.slice(0, 8)}…${pub.slice(-4)}`;
+    return c ? displayName(c) : shortKey(pub);
   };
 
   $effect(() => {
@@ -700,15 +723,40 @@
         </section>
         <section class="panel">
           <h2>Members {members ? `(${members.length})` : ''}</h2>
-          <p class="muted small">The server only knows keys, not names. Names come from your contacts.</p>
+          <p class="muted small">
+            The server only knows keys, not names. Names come from your contacts, or from Rename: those stay on this
+            device and in your backups.
+          </p>
           {#if members}
             <ul class="members">
               {#each members as m (m.pub)}
                 <li>
-                  <span class="mname">{memberName(m.pub)}{#if m.admin}&nbsp;<span class="tag">admin</span>{/if}</span>
-                  <span class="muted small">
-                    joined {new Date(m.joined).toLocaleDateString()}{#if m.invitedBy} · invited by {memberName(m.invitedBy)}{/if}
+                  <div class="minfo">
+                  {#if renaming === m.pub}
+                    <form class="rename" onsubmit={(e) => saveLabel(e, m.pub)}>
+                      <!-- svelte-ignore a11y_autofocus -->
+                      <input
+                        bind:value={renameText}
+                        maxlength="64"
+                        placeholder={shortKey(m.pub)}
+                        aria-label="Name for this member"
+                        autofocus
+                        onkeydown={(e) => e.key === 'Escape' && (renaming = null)}
+                      />
+                      <button type="submit" class="ghost">Save</button>
+                      <button type="button" class="ghost" onclick={() => (renaming = null)}>Cancel</button>
+                    </form>
+                  {:else}
+                    <span class="mname">{memberName(m.pub)}{#if m.admin}&nbsp;<span class="tag">admin</span>{/if}</span>
+                  {/if}
+                  <span class="muted small mmeta">
+                    {#if memberName(m.pub) !== shortKey(m.pub)}<code>{shortKey(m.pub)}</code>{' · '}{/if}joined {new Date(m.joined).toLocaleDateString()}{#if m.invitedBy}{' · '}invited by {memberName(m.invitedBy)}{/if}
                   </span>
+                  </div>
+                  <div class="mbtns">
+                  {#if m.pub !== me.pub && renaming !== m.pub}
+                    <button type="button" class="ghost" onclick={() => startRename(m.pub)}>Rename</button>
+                  {/if}
                   {#if !m.admin}
                     {#if confirmRemove === m.pub}
                       <button type="button" class="ghost danger" onclick={() => doRemove(m.pub)}>Yes, remove</button>
@@ -717,6 +765,7 @@
                       <button type="button" class="ghost danger" onclick={() => (confirmRemove = m.pub)}>Remove</button>
                     {/if}
                   {/if}
+                  </div>
                 </li>
               {/each}
             </ul>
@@ -1030,17 +1079,44 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 0;
   }
   .members li {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+    padding: 8px 0;
   }
-  .mname {
+  .members li + li {
+    border-top: 1px solid var(--border);
+  }
+  .mbtns {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .minfo {
+    flex: 1 1 200px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .rename {
+    display: flex;
+    gap: 8px;
+  }
+  .rename input {
     flex: 1;
     min-width: 0;
+  }
+  .mmeta code {
+    font-size: 0.95em;
+  }
+  .mname {
+    min-width: 0;
+    white-space: nowrap;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;

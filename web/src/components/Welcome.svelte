@@ -3,7 +3,7 @@
   import { isInstalled, isIOS } from '../lib/pwa.ts';
   import { join } from '../lib/api.ts';
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
-  import { restoreBackup } from '../lib/backup.ts';
+  import { MEMBER_LABELS_KEY, restoreBackup } from '../lib/backup.ts';
   import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
   import { fetchLink, forgetLink } from '../lib/link.ts';
   import { cleanContacts, cleanMessages } from '../lib/backup.ts';
@@ -189,6 +189,7 @@
       }
       // Invites still open when the backup was made: their "hello" is recognised again.
       if (Object.keys(r.invites).length) await kvSet(MY_INVITES_KEY, r.invites);
+      if (Object.keys(r.labels).length) await kvSet(MEMBER_LABELS_KEY, r.labels);
       await kvSet('askForgetDevices', true);
       const id = await saveIdentity(r.identity);
       // My own "Notes to self" entry is not a contact the server knows.
