@@ -1270,6 +1270,16 @@
               {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => (viewer = { url, mime })} />{/if}
               {#if m.text}<div class="text">{#each linkify(m.text) as part}{#if part.kind === 'link'}<a href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a>{:else}{part.text}{/if}{/each}</div>{/if}
             {/if}
+            <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
+            {#if !selecting}
+              <button
+                type="button"
+                class="more"
+                class:open={menuFor === m.id}
+                aria-label="Message options"
+                aria-expanded={menuFor === m.id}
+                onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
+            {/if}
           </div>
           {#if showMeta}
             <div class="time">
@@ -1313,16 +1323,6 @@
               </div>
             {/if}
           </div>
-          <!-- Options: outside the bubble, at the chat window's edge (left for mine, right for theirs). -->
-          {#if !selecting}
-            <button
-              type="button"
-              class="more"
-              class:open={menuFor === m.id}
-              aria-label="Message options"
-              aria-expanded={menuFor === m.id}
-              onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
-          {/if}
         </li>
       {:else}
         <li class="empty">Say hi to {displayName(c)}.</li>
@@ -1606,11 +1606,8 @@
   .log li.out {
     justify-content: flex-end;
   }
-  /* Bubble, then time and ticks under it, then the menu when open. Room on
-     both sides for the options button at the window's edge. */
-  .log li.msg {
-    padding: 0 26px;
-  }
+  /* Bubble, then time and ticks under it, then the menu when open. The
+     options button sits on the bubble's inner side, inside the 15% left free. */
   .wrap {
     display: flex;
     flex-direction: column;
@@ -1778,28 +1775,29 @@
     align-items: center;
     padding: 0 4px;
   }
-  /* Options button: vertically centred at the window's edge, shown on hover
-     or focus (always, faintly, on touch screens). */
-  .log li.msg > .more {
+  /* Options button: right beside the bubble, vertically centred on it (left
+     of mine, right of theirs); shown on hover or focus (always, faintly, on
+     touch screens). It moves with the bubble when swiped. */
+  .bubble > .more {
     position: absolute;
     top: 50%;
     transform: translateY(-50%);
-    right: 2px;
-    padding: 8px 6px;
+    left: 100%;
+    padding: 8px 4px;
     opacity: 0;
     transition: opacity 0.15s ease;
   }
-  .log li.msg.out > .more {
-    right: auto;
-    left: 2px;
+  .out .bubble > .more {
+    left: auto;
+    right: 100%;
   }
-  .log li.msg:hover > .more,
-  .log li.msg:focus-within > .more,
-  .log li.msg > .more.open {
+  .log li.msg:hover .bubble > .more,
+  .log li.msg:focus-within .bubble > .more,
+  .bubble > .more.open {
     opacity: 1;
   }
   @media (hover: none) {
-    .log li.msg > .more {
+    .bubble > .more {
       opacity: 0.55;
     }
   }

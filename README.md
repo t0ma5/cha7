@@ -29,8 +29,8 @@ signed envelopes along and deletes them once they're delivered.
 - Minimal bubbles: the time (24-hour, no AM/PM), "edited" and the ticks sit
   just below the bubble, not inside it. My bubbles are a darker grey
   (`--out: #232832`).
-- Message menu (⋮): outside the bubbles, vertically centred at the chat
-  window's edge: on the left for my messages, on the right for theirs (shown
+- Message menu (⋮): just outside each bubble, vertically centred on it: on
+  the left of my messages, on the right of theirs (shown
   on hover or focus; always, faintly, on touch screens). Edit comes first on
   my messages, Reply first on theirs; then Copy text, Select, Delete.
 - Search the whole history (Ctrl/Cmd+F, from 2 letters), jump to a date, per-chat drafts and
