@@ -27,7 +27,8 @@ signed envelopes along and deletes them once they're delivered.
 - Search the whole history (Ctrl/Cmd+F, from 2 letters), jump to a date, per-chat drafts and
   scroll position, pin and mute, chat-list filter, unread badge.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
-  photos, audio and links.
+  photos, audio and links. Received files download by themselves, only up to
+  1 MB, or on a tap (Me › Settings › Photos and audio).
 - Export a chat as .txt or .json; clear history.
 
 **Privacy**
@@ -56,9 +57,10 @@ signed envelopes along and deletes them once they're delivered.
     validity in days, open invites and new invites per member per day;
   - *Devices:* days after which an unseen device is forgotten.
 
-  Stored by the registry and clamped to safe ranges; inboxes receive them
-  with the membership check they already make (no extra requests) and apply
-  them within a few minutes; apps learn the file limit from the inbox's hello.
+  Stored by the registry and clamped to safe ranges. Saving sends them to
+  every member's inbox at once (one request each); inboxes also get them with
+  their daily membership checks. Apps learn the file limit from the inbox's
+  hello.
 
 ## How it works
 
@@ -92,7 +94,11 @@ signed envelopes along and deletes them once they're delivered.
   `/#admin=<secret>` creates the admin account.
 - **Membership certificate:** `HMAC-SHA256(CERT_KEY, cha7-cert-v1|pub)`,
   sent with every send. Inboxes only exist after the registry activates
-  them, and they re-check with the registry that a sender is still a member.
+  them, and they check with the registry that a sender is still a member.
+  The answer is kept in the inbox's storage for a day, so a sleeping inbox
+  doesn't ask again on every wake (one registry request per sender, inbox and
+  day). Removing a member (or a self-delete) tells every inbox at once, so a
+  removed key is refused right away.
 - **Invites (any member):** the inviting app makes a random token and sends
   the server only `SHA-256(redeem)`, where
   `redeem = SHA-256("cha7-invite-redeem-v1:" + token)`. The link is
@@ -164,7 +170,9 @@ signed envelopes along and deletes them once they're delivered.
   chat text with a fresh key and leaves it in a 10-minute "link drop" at the
   registry; the QR code holds the drop id and key, and the new device also
   needs a typed 8-character code. A drop can be read 5 times; a member can
-  have at most 2 waiting at once.
+  have at most 2 waiting at once. A drop holds up to 8 MB: a longer history
+  doesn't block linking, the newest messages that fit go along and the app
+  says how many older ones stay on the old device (a backup carries all).
 - **Contacts on the server:** the inbox knows each sender's state (accepted,
   blocked, stranger) to drop blocked senders and cap strangers. The full list
   each app sends on connect only fills in unknown entries; changes travel as
@@ -179,6 +187,11 @@ signed envelopes along and deletes them once they're delivered.
   devices not seen for 30 days are forgotten (both adjustable by the admin).
 - **Server responses** carry `X-Content-Type-Options: nosniff` and a
   sandboxing CSP, so nothing the server returns can run as a page.
+- **Duplicates:** a retry while the first copy is in flight, or stored during
+  the same wake, is answered 202 and dropped. A retry of a message written
+  before the inbox last woke (its answer got lost, then the inbox slept) is
+  looked up among the stored messages since its timestamp, so it is stored
+  only once; new messages skip that lookup.
 - **Rate limits** are counted in memory and saved at a few checkpoints
   (half, three quarters, full), so an inbox that sleeps between messages
   doesn't forget a busy sender.
@@ -211,6 +224,14 @@ signed envelopes along and deletes them once they're delivered.
 - **Quotas per inbox:** 50 MB per contact, 2 MB per stranger (one photo),
   200 MB in total, 120 chunks a minute per sender. Image and audio types are
   allow-listed (no HTML or SVG).
+- **Auto-download** (Me › Settings › Photos and audio): *Always* (default),
+  *Only photos and voice notes up to 1 MB* (a shrunk photo and a few minutes
+  of voice are well under that; long audio files wait), or *Never*. A file
+  that waits shows its size and loads on a tap. Browsers on iPhone can't tell
+  Wi-Fi from mobile data, so this is a choice, not automatic. A waiting file
+  stays on the server (counting toward the quotas below) until it's loaded or
+  30 days pass. Applies to
+  copies from my other devices too.
 - **In the chat:** photos blurred until opened (the full-screen viewer can
   save them). Audio plays in the app's own compact player (play/pause, grey
   seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. Neither stops a
@@ -325,15 +346,16 @@ warm Durable Object:
 | SQL rows written | 0 | ~4.0 |
 | SQL rows read | ~2.1 | ~4.6 |
 
-In real chats with pauses the Durable Object goes to sleep between messages,
-and each wake adds a membership check with the registry (+1 DO request) and
-a few reads, so expect roughly **1 Workers + 2 DO requests per message**.
+In real chats with pauses the Durable Object goes to sleep between messages;
+a wake costs a few reads but no extra request, since membership answers are
+kept for a day (one registry request per sender, inbox and day). Expect
+roughly **1 Workers + 1.2 DO requests per message**.
 Ceilings, roughly:
 
 | Free plan daily limit | ≈ chat messages per day |
 |---|---|
 | 100,000 Workers requests | ~50,000–98,000 |
-| 100,000 Durable Object requests | ~45,000–85,000 |
+| 100,000 Durable Object requests | ~80,000 |
 | 100,000 rows written | no limit while receivers are online; ~25,000 if every receiver keeps a device offline |
 | 5,000,000 rows read | ~1,000,000 |
 
@@ -370,10 +392,13 @@ rows per request; measure before and after any server change.
 - **A stolen invite link** lets one stranger in; the real invitee's link
   then fails, and the admin sees who invited the stranger.
 - **Losing the admin key** is permanent (no transfer, no second admin).
-- Open items from the 2026-11-18 review: each cold wake of an inbox checks
-  membership with the registry (+1 request); a duplicate retry after an
-  inbox slept is stored twice (the app drops it); a device registering during
-  a 1.5 s live hold can miss that message.
+- Open items from the 2026-11-18 review: a device registering during a 1.5 s
+  live hold can miss that message; a retry during a hold could be lost if the
+  server is evicted at that moment; a receipt can be lost if the app is
+  killed within 3 s.
+- If an inbox can't be reached when a member is removed, it keeps accepting
+  that key until its daily membership check (at most a day); the registry
+  logs it.
 
 ## Repository
 
@@ -384,7 +409,7 @@ rows per request; measure before and after any server change.
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (106 checks). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
-| `scripts/*-test.ts` | Unit tests: crypto, backup, invites, client inbox, outbox, text, grouping, swipe, export. |
+| `scripts/*-test.ts` | Unit tests: crypto, backup, invites, client inbox, outbox, text, grouping, swipe, export, device-link trim. |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 
@@ -406,7 +431,7 @@ BASE=http://127.0.0.1:8790 npm run smoke
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:backup`, `test:invite`, `test:inbox`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
-  `test:group`, `test:swipe`, `test:export`.
+  `test:group`, `test:swipe`, `test:export`, `test:link`.
 
 ## Deploy
 

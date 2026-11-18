@@ -99,8 +99,12 @@ const MAX_WS_FRAME_CHARS = 64 * 1024;
 const MAX_DELIVERY_BATCH = 200;
 /** Keep each delivery frame well under the WebSocket message limit. */
 const MAX_DELIVERY_BYTES = 512 * 1024;
-/** How long an inbox trusts the registry's "is a member" answer. */
-const MEMBER_CACHE_MS = 2 * 60 * 1000;
+/**
+ * How long an inbox trusts the registry's "is a member" answer. Kept in the
+ * inbox's own storage, so a sleeping inbox doesn't ask again on every wake;
+ * the registry tells every inbox at once when a member is removed.
+ */
+const MEMBER_CACHE_MS = 24 * 60 * 60 * 1000;
 /** Device "last seen" is rewritten at most this often. */
 const DEVICE_SEEN_GRANULARITY_MS = 60 * 60 * 1000;
 
@@ -124,6 +128,8 @@ export class InboxDO extends DurableObject<Env> {
   private lastSeq = 0;
   /** seq of messages stored during this wake, by "<sender> <id>" (late acks, duplicates). */
   private seqOf = new Map<string, number>();
+  /** When this instance woke: anything stored before is not in `seqOf`. */
+  private readonly wokeAt = Date.now();
   private blobBytes: number | undefined;
   private alarmSet = false;
   /** Live deliveries waiting for acks, by "<sender> <id>". */
@@ -233,17 +239,39 @@ export class InboxDO extends DurableObject<Env> {
     this.invalidate();
   }
 
-  /** Is `pub` a current member? Asks the registry, caches the answer briefly. */
+  /**
+   * Is `pub` a current member? Memory first, then this inbox's storage (it
+   * survives sleep), then the registry. One registry call per sender and day
+   * at most; removals reach us right away through `forgetMember`.
+   */
   private async memberOk(pub: string): Promise<boolean> {
     const now = Date.now();
     const hit = this.members.get(pub);
     if (hit && hit.exp > now) return hit.ok;
+    if (this.members.size > 1000) this.members.clear();
+    const saved = this.hasSchema ? this.ctx.storage.kv.get<{ ok: boolean; exp: number }>(`mem:${pub}`) : undefined;
+    if (saved && saved.exp > now && saved.exp <= now + MEMBER_CACHE_MS) {
+      this.members.set(pub, saved);
+      return saved.ok;
+    }
     const reg = this.env.REGISTRY.get(this.env.REGISTRY.idFromName('registry'));
     const { ok, cfg } = await reg.memberCheck(pub);
     this.setCfg(cfg);
-    if (this.members.size > 1000) this.members.clear();
-    this.members.set(pub, { ok, exp: now + MEMBER_CACHE_MS });
+    const entry = { ok, exp: now + MEMBER_CACHE_MS };
+    this.members.set(pub, entry);
+    if (this.hasSchema) this.ctx.storage.kv.put(`mem:${pub}`, entry);
     return ok;
+  }
+
+  /** RPC from the registry: `pub` was removed (or deleted their account). */
+  async forgetMember(pub: string): Promise<void> {
+    this.members.set(pub, { ok: false, exp: Date.now() + MEMBER_CACHE_MS });
+    if (this.hasSchema) this.ctx.storage.kv.delete(`mem:${pub}`);
+  }
+
+  /** RPC from the registry: the admin changed the server settings. */
+  async configChanged(cfg: ServerConfig): Promise<void> {
+    if (this.hasSchema) this.setCfg(cfg);
   }
 
   /** Counts one event under `key`; false if over `limit` per minute. */
@@ -933,10 +961,13 @@ export class InboxDO extends DurableObject<Env> {
     // A sender can't hold more than their share (only possible in the heavy regime).
     if (stored >= MAX_STORED_PER_SENDER && this.senderCount(env.from) >= MAX_STORED_PER_SENDER) return 429;
     // A retry while the first copy is in flight, or one stored during this wake.
-    // Older duplicates (a retry after a lost answer) are dropped by the app,
-    // which remembers every id it has seen.
     const key = `${env.from} ${env.id}`;
     if (this.inflight.has(key) || this.seqOf.has(key)) return 202;
+    // A retry of a message written before this wake (its answer got lost and
+    // the inbox slept since): look for the stored copy. Only those messages
+    // pay for the lookup, and it reads only rows stored since the message was
+    // written (the sender's clock is within AUTH_SKEW_MS of ours).
+    if (env.ts < this.wokeAt + AUTH_SKEW_MS && this.storedCopy(env)) return 202;
     if (!this.admit(env.from)) return 202;
     if (except && this.deviceIds().size <= 1) return 202; // no other device to sync to
     const frame = JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame);
@@ -965,6 +996,17 @@ export class InboxDO extends DurableObject<Env> {
     }
     await this.ensureAlarm(now + this.retention());
     return 202;
+  }
+
+  /** Is this envelope already stored (from an earlier wake)? */
+  private storedCopy(env: Envelope): boolean {
+    if (this.storedCount() === 0) return false;
+    const from = (env.ts - AUTH_SKEW_MS) * 1000;
+    return (
+      this.sql
+        .exec('SELECT 1 FROM msgs WHERE seq >= ? AND sender = ? AND id = ? LIMIT 1', from, env.from, env.id)
+        .toArray().length > 0
+    );
   }
 
   /** Stores an envelope; `acked`: devices that already have it (only matters with several). Returns its seq. */

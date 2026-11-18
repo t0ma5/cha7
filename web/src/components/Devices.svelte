@@ -10,7 +10,7 @@
 
   let { chats, me }: { chats: Chats; me: Identity } = $props();
 
-  let link = $state<{ link: string; code: string; exp: number } | null>(null);
+  let link = $state<{ link: string; code: string; exp: number; left: number } | null>(null);
   let busy = $state(false);
   let error = $state('');
   let left = $state(0);
@@ -79,6 +79,12 @@
   <h2>Link a new device</h2>
   {#if link}
     <LinkCard link={link.link} label="Device link" />
+    {#if link.left}
+      <p class="note">
+        <span><Icon name="warn" /> Your history is too big for one link: the newest messages go along,
+        {link.left.toLocaleString()} older ones stay on this device only. A backup carries all of them.</span>
+      </p>
+    {/if}
     <p class="small">Then type this code on the new device:</p>
     <p class="code" aria-label="Link code">{formatCode(link.code)}</p>
     <p class="note warn">

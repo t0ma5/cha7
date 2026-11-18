@@ -57,18 +57,43 @@ export interface LinkResult {
   messages: Message[];
 }
 
-/** Uploads the encrypted bundle. Returns the link to show as a QR code and its expiry. */
+/** Room for the bundle's JSON: every part, minus nonce, tag and some slack. */
+const LINK_BUDGET = MAX_LINK_PARTS * LINK_PART_BYTES - 24 - 16 - 4096;
+
+/**
+ * The newest messages whose JSON fits in `budget` bytes (UTF-8), oldest
+ * first. A history too big for a link no longer blocks linking: the oldest
+ * messages stay on the old device (a backup carries everything).
+ */
+export function newestThatFit<T>(messages: T[], budget: number, ts: (m: T) => number): T[] {
+  const byAge = [...messages].sort((a, b) => ts(b) - ts(a));
+  const out: T[] = [];
+  let used = 0;
+  for (const m of byAge) {
+    used += utf8(JSON.stringify(m)).length + 1; // + comma
+    if (used > budget) break;
+    out.push(m);
+  }
+  return out.reverse();
+}
+
+/** Uploads the encrypted bundle. Returns the link to show as a QR code, its
+ *  expiry, and how many old messages didn't fit (they stay on this device). */
 export async function createLink(
   me: Identity,
   contacts: Contact[],
   messages: Message[],
-): Promise<{ link: string; code: string; exp: number }> {
+): Promise<{ link: string; code: string; exp: number; left: number }> {
   const { pub: _p, sign: _s, xSecret: _x, seed, ...rest } = me;
   // Media files stay on this device; the new one shows them as unavailable.
-  const msgs = messages.map((m) =>
+  const all = messages.map((m) =>
     m.media ? { ...m, media: { ...m.media, have: false, uploaded: true, error: 'Not on this device' } } : m,
   );
-  const bundle: Bundle = { v: 1, identity: { ...rest, seed: toB64url(seed) }, contacts, messages: msgs };
+  const base: Bundle = { v: 1, identity: { ...rest, seed: toB64url(seed) }, contacts, messages: [] };
+  const room = LINK_BUDGET - utf8(JSON.stringify(base)).length;
+  if (room < 0) throw new Error('Your contact list is too big to copy with a link. Use a backup instead.');
+  const msgs = newestThatFit(all, room, (m) => m.ts);
+  const bundle: Bundle = { ...base, messages: msgs };
   const id = toB64url(randomBytes(16));
   const qrSecret = toB64url(randomBytes(32));
   const code = newCode();
@@ -76,7 +101,7 @@ export async function createLink(
   const nonce = randomBytes(24);
   const data = concat([nonce, xchacha20poly1305(key, nonce, linkAD(id)).encrypt(utf8(JSON.stringify(bundle)))]);
   const n = Math.ceil(data.length / LINK_PART_BYTES);
-  if (n > MAX_LINK_PARTS) throw new Error('Your chat history is too big to copy (over 8 MB of text).');
+  if (n > MAX_LINK_PARTS) throw new Error('Your chat history is too big to copy. Use a backup instead.');
   for (let i = 0; i < n; i++) {
     const body = data.subarray(i * LINK_PART_BYTES, (i + 1) * LINK_PART_BYTES);
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
@@ -93,7 +118,7 @@ export async function createLink(
     }).catch(() => null);
     if (!res || !res.ok) throw new Error(res ? `Upload failed (${res.status}).` : 'No connection.');
   }
-  return { link: `${location.origin}/#link=${id}.${qrSecret}`, code, exp: Date.now() + LINK_TTL_MS };
+  return { link: `${location.origin}/#link=${id}.${qrSecret}`, code, exp: Date.now() + LINK_TTL_MS, left: all.length - msgs.length };
 }
 
 /** Downloads and decrypts a link bundle on the new device. */

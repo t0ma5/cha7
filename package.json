@@ -23,6 +23,7 @@
     "test:outbox": "node scripts/outbox-test.ts",
     "test:inbox": "node --experimental-transform-types --no-warnings scripts/inbox-test.ts",
     "test:prefilter": "node scripts/prefilter-test.ts",
+    "test:link": "node scripts/link-test.ts",
     "test:media": "node --experimental-transform-types --no-warnings scripts/media-test.ts"
   },
   "devDependencies": {

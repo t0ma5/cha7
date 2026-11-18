@@ -354,6 +354,9 @@ async function main() {
 
   const invByC = await makeInvite(c);
   check('member C creates an invite', invByC.status === 201);
+  // A's inbox now remembers C as a member (kept for a day)...
+  const beforeRm = envelope(c, a.pub, 'before removal');
+  await post(a.pub, JSON.stringify(beforeRm), c.cert);
   const cConn = await open(wsUrl(c));
   const cClosed = new Promise<number>((r) => cConn.ws.once('close', (code) => r(code)));
   const rm = await api('remove', { ...signedReq(admin, 'remove', [c.pub]), target: c.pub });
@@ -371,6 +374,16 @@ async function main() {
     const got = await fc.waitFor(1, 800);
     check('removed member: usual answer, nothing delivered', st === 202 && !got, `${st}/${got}`);
     await close(fc);
+  }
+  {
+    // ...and forgets it the moment C is removed (the registry tells every inbox).
+    const afterRm = envelope(c, a.pub, 'after removal');
+    const st = await post(a.pub, JSON.stringify(afterRm), c.cert);
+    const as = await open(wsUrl(a));
+    await as.waitFor(50, 800);
+    const ids = as.received.map((e) => e.id);
+    check('inbox that knew C drops C at once after removal', st === 202 && ids.includes(beforeRm.id) && !ids.includes(afterRm.id), `${st}/${ids.includes(beforeRm.id)}/${ids.includes(afterRm.id)}`);
+    await close(as);
   }
   const invC2 = await makeInvite(admin);
   check('removed key cannot rejoin', (await api('join', joinBody(c, 'invite', invC2.token))).status === 403);

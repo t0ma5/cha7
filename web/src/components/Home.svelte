@@ -5,7 +5,7 @@
   import type { Identity } from '../lib/identity.ts';
   import { createInvite, deleteAccount, listMembers, removeMember, serverConfig } from '../lib/api.ts';
   import { CONFIG_RANGES, type ServerConfig } from '@cha7/shared';
-  import { displayName } from '../lib/chats.svelte.ts';
+  import { displayName, type AutoDownload } from '../lib/chats.svelte.ts';
   import { canPromptInstall, isIOS, isInstalled, onInstallChange, persistStorage, promptInstall } from '../lib/pwa.ts';
   import Backup from './Backup.svelte';
   import LinkCard from './LinkCard.svelte';
@@ -75,6 +75,11 @@
       pushBusy = false;
     }
   }
+  const AUTO_DL: { v: AutoDownload; label: string }[] = [
+    { v: 'always', label: 'Always' },
+    { v: 'small', label: 'Only photos and voice notes up to 1 MB' },
+    { v: 'never', label: 'Never: tap each one' },
+  ];
   let notify = $state<NotifySettings>({ enabled: false, preview: false });
   let notifyMsg = $state('');
   let installDismissed = $state(true);
@@ -521,6 +526,24 @@
           {:else}
             <p class="muted small">This browser doesn't support notifications.</p>
           {/if}
+        </section>
+        <section class="panel">
+          <h2>Photos and audio</h2>
+          <p class="small">Download received files by themselves:</p>
+          {#each AUTO_DL as o (o.v)}
+            <label class="check">
+              <input
+                type="radio"
+                name="autodl"
+                checked={chats.autoDownload === o.v}
+                onchange={() => void chats.setAutoDownload(o.v)} />
+              {o.label}
+            </label>
+          {/each}
+          <p class="muted small">
+            Files that wait show their size; tap to load them. Useful on mobile data: browsers on iPhone can't tell
+            Wi-Fi from mobile data, so this is a choice, not automatic.
+          </p>
         </section>
         <section class="panel">
           <h2>Delete my account</h2>

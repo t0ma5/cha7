@@ -35,6 +35,7 @@ import {
   type MembersResponse,
   type SignedAction,
 } from '@cha7/shared';
+import type { InboxDO } from './inbox.ts';
 import { meteredSql } from './meter.ts';
 import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
 
@@ -269,6 +270,7 @@ export class RegistryDO extends DurableObject<Env> {
       const cfg = parseConfig({ ...this.config(), ...(raw as object) });
       this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('config', ?)", JSON.stringify(cfg));
       this.cfg = cfg;
+      await this.toAllInboxes((inbox) => inbox.configChanged(cfg));
     }
     return json(200, { config: this.config(), defaults: DEFAULT_CONFIG });
   }
@@ -310,6 +312,17 @@ export class RegistryDO extends DurableObject<Env> {
     this.sql.exec('INSERT OR REPLACE INTO deleted (pub, at) VALUES (?, ?)', pub, Date.now());
     // Their open invites die with them: a removed member can't come back through one.
     this.sql.exec('DELETE FROM invites WHERE created_by = ? AND used_by IS NULL', pub);
+    // Inboxes remember "is a member" for a day: tell each one now.
+    await this.toAllInboxes((inbox) => inbox.forgetMember(pub));
+  }
+
+  /** Calls every member's inbox (removals and new settings). A failed call is
+   *  logged: that inbox then learns it with its next daily membership check. */
+  private async toAllInboxes(call: (inbox: DurableObjectStub<InboxDO>) => Promise<unknown>): Promise<void> {
+    const pubs = this.sql.exec<{ pub: string }>('SELECT pub FROM members').toArray();
+    const res = await Promise.allSettled(pubs.map((r) => call(this.env.INBOX.get(this.env.INBOX.idFromName(r.pub)))));
+    const failed = res.filter((r) => r.status === 'rejected').length;
+    if (failed) console.warn(`registry: ${failed} of ${pubs.length} inboxes not reached`);
   }
 
   // ---------- Admin: list and remove members ----------

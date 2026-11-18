@@ -64,6 +64,22 @@
   }
 
   const ratio = $derived(media.w && media.h ? `${media.w} / ${media.h}` : '4 / 3');
+  /** Tapped "load" (the download runs; an error brings the button back). */
+  let asked = $state(false);
+  /** Not downloaded because of the auto-download setting: waits for a tap. */
+  const waiting = $derived(
+    !media.have &&
+      !media.error &&
+      !asked &&
+      !chats.autoOk(media) &&
+      (m.out ? media.uploaded === true : chats.activeContact?.status === 'accepted'),
+  );
+
+  function load() {
+    asked = true;
+    void chats.fetchMedia({ ...m, media: { ...media, error: undefined } });
+  }
+
   const sizeLabel = $derived(media.size > 1024 * 1024 ? `${(media.size / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(media.size / 1024)} KB`);
 </script>
 
@@ -72,9 +88,9 @@
     type="button"
     class="img"
     use:aspect={ratio}
-    onclick={() => url && onOpenImage(url, media.mime)}
-    aria-label="Open photo"
-    disabled={!url}
+    onclick={() => (url ? onOpenImage(url, media.mime) : waiting && load())}
+    aria-label={waiting ? `Load photo (${sizeLabel})` : 'Open photo'}
+    disabled={!url && !waiting}
   >
     {#if url}
       <img src={url} alt="" class="blur" />
@@ -84,6 +100,8 @@
       <span class="state">
         {#if media.error}
           <Icon name="warn" /> {media.error}
+        {:else if waiting}
+          Tap to load · {sizeLabel}
         {:else if m.out}
           …
         {:else}
@@ -130,14 +148,14 @@
       </div>
     {:else}
       <span class="muted small">
-        {#if media.error}<Icon name="warn" /> {media.error}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
+        {#if media.error}<Icon name="warn" /> {media.error}{:else if waiting}{media.fname ? 'Audio' : 'Voice message'} · {sizeLabel}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
       </span>
     {/if}
   </div>
 {/if}
 
-{#if !m.out && !media.have && (media.error || chats.activeContact?.status !== 'accepted')}
-  <button type="button" class="link small" onclick={() => chats.fetchMedia({ ...m, media: { ...media, error: undefined } })}>
+{#if (!m.out && !media.have && (media.error || (chats.activeContact?.status !== 'accepted' && !asked))) || (waiting && media.kind === 'audio')}
+  <button type="button" class="link small" onclick={load}>
     {media.error ? 'Try again' : `Load ${media.kind === 'image' ? 'photo' : 'audio'} (${sizeLabel})`}
   </button>
 {/if}

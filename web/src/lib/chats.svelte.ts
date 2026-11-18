@@ -95,6 +95,11 @@ export interface Attachment {
   fname?: string;
 }
 
+export type AutoDownload = 'always' | 'small' | 'never';
+const AUTO_DOWNLOAD_KEY = 'autoDownload';
+/** "Only small files": up to 1 MB (most voice notes and photos). */
+export const SMALL_MEDIA_BYTES = 1024 * 1024;
+
 export class Chats {
   status = $state<Status>('connecting');
   contacts = $state<Contact[]>([]);
@@ -205,6 +210,8 @@ export class Chats {
       await kvSet('deviceId', this.deviceId);
     }
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
+    const ad = await kvGet<AutoDownload>(AUTO_DOWNLOAD_KEY);
+    if (ad === 'small' || ad === 'never') this.autoDownload = ad;
     this.contacts = await listContacts();
     this.queued = countQueued(await this.outbox());
     void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
@@ -242,6 +249,8 @@ export class Chats {
 
   /** Background pop-ups are on: keep the socket while the page is hidden. */
   keepAliveHidden = false;
+  /** Received photos and audio: download by themselves always, only small ones, or wait for a tap. */
+  autoDownload = $state<AutoDownload>('always');
 
   /**
    * Page shown or hidden. Hidden with pop-ups off: tell the inbox this device
@@ -371,7 +380,7 @@ export class Chats {
     this.remember({ ...c });
     if (accepted) this.queueReceipt(m.from, viewing ? 'read' : 'delivered', m.id);
     // Photos and audio from contacts download by themselves; requests wait for a tap.
-    if (msg.media && accepted) void this.fetchMedia(msg);
+    if (msg.media && accepted && this.autoOk(msg.media)) void this.fetchMedia(msg);
     if (document.hidden && !c.muted) {
       // Strangers don't get to choose what pops up on your screen.
       if (accepted) this.onNotify?.(displayName(c), preview(msg), m.from);
@@ -466,7 +475,7 @@ export class Chats {
       };
       await this.store(msg);
       await this.save({ ...c, lastTs: Math.max(c.lastTs, msg.ts), lastText: preview(msg).slice(0, 120), lastOut: true });
-      if (msg.media) void this.fetchMedia(msg);
+      if (msg.media && this.autoOk(msg.media)) void this.fetchMedia(msg);
       return;
     }
     const orig = await getMessage(peer, p.id);
@@ -588,6 +597,16 @@ export class Chats {
 
   // ---------- Media ----------
 
+  /** May this photo/audio download without a tap (Me › Settings › Photos and audio)? */
+  autoOk(media: MediaMeta): boolean {
+    return this.autoDownload === 'always' || (this.autoDownload === 'small' && media.size <= SMALL_MEDIA_BYTES);
+  }
+
+  async setAutoDownload(v: AutoDownload): Promise<void> {
+    this.autoDownload = v;
+    await kvSet(AUTO_DOWNLOAD_KEY, v);
+  }
+
   /** Downloads, decrypts and stores a received photo/audio, then frees the server copy. */
   async fetchMedia(msg: Message): Promise<void> {
     const ref = msg.media;
@@ -620,7 +639,7 @@ export class Chats {
     const c = this.activeContact;
     if (!c || c.status !== 'accepted') return;
     for (const m of this.messages) {
-      if (m.media && !m.media.have && !m.deleted && !m.media.error) void this.fetchMedia(m);
+      if (m.media && !m.media.have && !m.deleted && !m.media.error && this.autoOk(m.media)) void this.fetchMedia(m);
     }
   }
 
