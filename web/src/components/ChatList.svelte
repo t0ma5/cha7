@@ -165,7 +165,8 @@
     background: var(--panel);
   }
   .row.active {
-    background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+    background: var(--panel-2);
+    box-shadow: inset 3px 0 0 var(--blue);
   }
   .avatar {
     width: 44px;
@@ -180,7 +181,7 @@
     flex-shrink: 0;
   }
   .avatar.t0 {
-    background: color-mix(in srgb, var(--logo-blue) 70%, var(--bg));
+    background: var(--blue);
   }
   .avatar.t1 {
     background: color-mix(in srgb, var(--logo-red) 55%, var(--bg));

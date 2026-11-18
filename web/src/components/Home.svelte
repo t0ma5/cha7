@@ -572,8 +572,8 @@
     transition: background-color 0.15s ease;
   }
   .tabbar button[aria-pressed='true'] .ti {
-    background: color-mix(in srgb, var(--accent) 28%, transparent);
-    color: var(--accent-text);
+    background: var(--panel-2);
+    color: var(--blue);
   }
   .ti .count {
     position: absolute;

@@ -12,7 +12,7 @@ const FG = [0x4f, 0xb3, 0x8a];
 const RED = [0xd8, 0x1e, 0x05];
 const GREEN = [0x00, 0x7a, 0x3d];
 const YELLOW = [0xfc, 0xd1, 0x16];
-const BLUE = [0x00, 0x38, 0xa8];
+const BLUE = [0x5b, 0x82, 0xe6]; // the app's one blue (--blue)
 
 type Pt = [number, number];
 const seven: Pt[] = [[200, 182], [316, 182], [258, 322], [218, 322], [270, 218], [200, 218]];

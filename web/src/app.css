@@ -5,16 +5,18 @@
   --logo-red: #d81e05;
   --logo-green: #007a3d;
   --logo-yellow: #fcd116;
-  --logo-blue: #0038a8;
+  /* ONE blue for the whole app: logo, buttons, links, icons, highlights. */
+  --blue: #5b82e6;
+  --logo-blue: var(--blue);
   --bg: #0b0d12;
   --panel: #12151c;
   --panel-2: #191d26;
   --border: #242936;
   --text: #e9ebf1;
   --muted: #8b92a4;
-  --brand: #184fc8; /* buttons and tab underlines everywhere */
-  --accent: var(--brand); /* between deep blue and a lifted blue: buttons, active states */
-  --accent-text: #3f65bd; /* links / active labels */
+  --brand: var(--blue);
+  --accent: var(--blue);
+  --accent-text: var(--blue);
   --accent-ink: #ffffff;
   --out: #272c38; /* own bubbles: a lighter shade of theirs, no blue */
   --in: #171a23; /* their bubbles */
@@ -226,8 +228,8 @@ button.link {
   border: 0;
 }
 .icon-btn[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent-text);
+  background: var(--panel-2);
+  color: var(--blue);
 }
 
 /* Tag chip (beta, admin). */
@@ -316,7 +318,8 @@ button.link {
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--blue);
+  color: #fff;
 }
 
 * {

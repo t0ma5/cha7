@@ -1416,7 +1416,6 @@
 <style>
   /* One blue in the whole chat window: the tab-underline blue. */
   .chat {
-    --accent-text: var(--brand);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -1552,8 +1551,6 @@
      squeezing the log and composer off a phone screen. */
   /* Chat options panel: buttons in the same blue as the tab underlines. */
   .panel {
-    --accent: var(--brand);
-    --accent-text: var(--brand);
     flex: 0 1 auto;
     max-height: min(60vh, 480px);
     overflow-y: auto;
@@ -1661,17 +1658,17 @@
     box-shadow: 0 0 0 2px var(--accent);
   }
   .bubble.hit {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+    box-shadow: 0 0 0 1px var(--blue);
   }
   .bubble.hit.cur {
     box-shadow: 0 0 0 2px var(--accent);
   }
   .log li.picked .bubble {
     box-shadow: 0 0 0 2px var(--accent);
-    background: color-mix(in srgb, var(--in) 82%, var(--accent) 18%);
+    background: var(--panel-2);
   }
   .log li.out.picked .bubble {
-    background: color-mix(in srgb, var(--out) 82%, var(--accent) 18%);
+    background: var(--panel-2);
   }
   .selecting .bubble {
     cursor: pointer;

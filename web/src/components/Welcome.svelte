@@ -366,20 +366,17 @@
     display: grid;
     place-items: center;
     border-radius: var(--radius-ctl);
-    background: color-mix(in srgb, var(--brand) 22%, transparent);
-    color: var(--accent-text);
+    background: var(--panel-2);
+    color: var(--blue);
   }
   /* The logo's four colours, one per row of features. */
   .features li:nth-child(4n + 2) .fi {
-    background: color-mix(in srgb, var(--logo-green) 30%, transparent);
     color: #4fd08a;
   }
   .features li:nth-child(4n + 3) .fi {
-    background: color-mix(in srgb, var(--logo-yellow) 18%, transparent);
     color: var(--logo-yellow);
   }
   .features li:nth-child(4n + 4) .fi {
-    background: color-mix(in srgb, var(--logo-red) 25%, transparent);
     color: #ff7a63;
   }
   .join {
