@@ -21,6 +21,8 @@ export interface TextPayload {
   /** Sender's display name, so a first message can introduce them. Untrusted. */
   name: string;
   reply?: Quote;
+  /** Forwarded from another chat (shown as "Forwarded"; who wrote it is not sent). */
+  fwd?: true;
 }
 
 /** Encrypted file stored in the recipient's inbox, in chunks. The key travels only here (E2EE). */
@@ -53,6 +55,7 @@ export interface MediaPayload {
   fname?: string;
   caption?: string;
   reply?: Quote;
+  fwd?: true;
 }
 
 /** Change the text of one of my earlier messages (or its caption). */
@@ -88,7 +91,7 @@ export interface DeletePayload {
 export type SyncPayload =
   | {
       t: 'sync'; op: 'msg'; peer: string;
-      msg: { id: string; ts: number; kind: 'text' | 'image' | 'audio'; text: string; reply?: Quote; media?: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply'> };
+      msg: { id: string; ts: number; kind: 'text' | 'image' | 'audio'; text: string; reply?: Quote; fwd?: true; media?: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd'> };
     }
   | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string }
   | { t: 'sync'; op: 'delete'; peer: string; id: string }
@@ -176,7 +179,7 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (o.name.length > MAX_NAME_CHARS * 4) return null;
     const reply = parseQuote(o.reply);
     if (reply === null) return null;
-    return { t: 'text', text: o.text, name: cleanName(o.name), ...(reply ? { reply } : {}) };
+    return { t: 'text', text: o.text, name: cleanName(o.name), ...(reply ? { reply } : {}), ...(o.fwd === true ? { fwd: true as const } : {}) };
   }
   if (o.t === 'media') {
     if (o.kind !== 'image' && o.kind !== 'audio') return null;
@@ -202,6 +205,7 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
       ...(o.fname !== undefined ? { fname: (o.fname as string).replace(/[\p{Cc}\p{Cf}]/gu, '') } : {}),
       ...(o.caption ? { caption: o.caption as string } : {}),
       ...(reply ? { reply } : {}),
+      ...(o.fwd === true ? { fwd: true as const } : {}),
     };
   }
   if (o.t === 'edit') {
@@ -245,17 +249,17 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (typeof m.text !== 'string' || utf8(m.text).length > MAX_TEXT_BYTES) return null;
       const reply = parseQuote(m.reply);
       if (reply === null) return null;
-      let media: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply'> | undefined;
+      let media: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd'> | undefined;
       if (m.kind !== 'text') {
         // Reuse the media validator with dummy name fields.
         const mp = decodePayload(utf8(JSON.stringify({ ...(m.media as object), t: 'media', kind: m.kind, name: '' })));
         if (!mp || mp.t !== 'media') return null;
-        const { t: _t, name: _n, caption: _c, reply: _r, ...rest } = mp;
+        const { t: _t, name: _n, caption: _c, reply: _r, fwd: _f, ...rest } = mp;
         media = rest;
       }
       return {
         t: 'sync', op: 'msg', peer,
-        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(media ? { media } : {}) },
+        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...(media ? { media } : {}) },
       };
     }
     case 'edit':

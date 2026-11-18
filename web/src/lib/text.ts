@@ -1,13 +1,30 @@
 // Message text helpers. Pure, so they can be tested in node.
 //
-// Only absolute http(s) URLs become links: anything else (javascript:, data:,
-// relative paths) stays text. The server never sees or rewrites message text,
+// Only http(s) links are made: an absolute http(s) URL, or a bare address
+// like `cha7.pages.dev/x` (opened as https://). Anything else (javascript:,
+// data:, relative paths, emails) stays text. The server never sees or rewrites message text,
 // so this is the only place links are made.
 
 export type TextPart = { kind: 'text'; text: string } | { kind: 'link'; text: string; href: string };
 
-/** Runs of non-space text starting with http(s)://. `\b` keeps `xhttps://…` as text. */
-const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+/**
+ * Top-level domains a bare address may end in. A short list on purpose: a
+ * bare word.word becomes a link only when it really looks like an address,
+ * so `file.js`, `readme.md`, `e.g.` or `v1.2` stay text.
+ */
+const TLDS =
+  'com|net|org|dev|app|io|ai|co|me|fi|es|de|uk|eu|us|ca|fr|it|nl|se|no|dk|ch|at|be|pl|pt|ie|ee|lv|lt|cz|gr|ru|ua|tr|jp|cn|kr|in|br|mx|ar|cl|au|nz|za|info|biz|edu|gov|tv|xyz|page|site|online|store|shop|tech|blog|news|cloud|link|ly|gg|to|so|sh|is|im|fm|work|art|design|studio|wiki';
+
+/**
+ * An http(s) URL, or a bare address: labels joined by dots, ending in one of
+ * TLDS, then an optional path. `\b` keeps `xhttps://…` as text.
+ */
+const URL_RE = new RegExp(
+  String.raw`\bhttps?:\/\/[^\s<>"'` + '`' + String.raw`]+|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:` +
+    TLDS +
+    String.raw`)(?![a-z0-9-])(?:[/?#][^\s<>"'` + '`' + String.raw`]*)?`,
+  'gi',
+);
 
 /** Punctuation that ends a sentence far more often than it ends a URL. */
 const TRAILING = /[.,;:!?'"»”’\]}]+$/u;
@@ -29,12 +46,19 @@ export function linkify(text: string): TextPart[] {
   const parts: TextPart[] = [];
   let at = 0;
   for (const m of text.matchAll(URL_RE)) {
-    const href = trimUrl(m[0]);
-    if (!href || href.length <= 'https://'.length) continue;
+    const shown = trimUrl(m[0]);
     const start = m.index ?? 0;
+    const bare = !/^https?:\/\//i.test(shown);
+    if (bare) {
+      // Part of an email, a path or a longer word (no lookbehind: old iOS can't parse it).
+      const before = start > 0 ? text[start - 1] : '';
+      if (/[@./\\\w-]/.test(before)) continue;
+      // Still an address after trimming punctuation ("ok." is not one).
+      if (!/\.[a-z]{2,}(?:[/?#]|$)/i.test(shown)) continue;
+    } else if (shown.length <= 'https://'.length) continue;
     if (start > at) parts.push({ kind: 'text', text: text.slice(at, start) });
-    parts.push({ kind: 'link', text: href, href });
-    at = start + href.length;
+    parts.push({ kind: 'link', text: shown, href: bare ? `https://${shown}` : shown });
+    at = start + shown.length;
   }
   if (at < text.length) parts.push({ kind: 'text', text: text.slice(at) });
   return parts;

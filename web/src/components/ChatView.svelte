@@ -21,7 +21,7 @@
   import ImageViewer from './ImageViewer.svelte';
   import MediaGallery from './MediaGallery.svelte';
   import DatePicker from './DatePicker.svelte';
-  import { menuKeys } from '../lib/focus.ts';
+  import { menuKeys, trapFocus } from '../lib/focus.ts';
   import type { Quote } from '@cha7/shared';
 
   let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
@@ -31,6 +31,36 @@
   const notes = $derived(chats.isNotes(c?.pub));
   let draft = $state('');
   let error = $state('');
+  /** A short "done" line (e.g. after forwarding), cleared after a few seconds. */
+  let notice = $state('');
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  function say(text: string) {
+    notice = text;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = ''), 3500);
+  }
+
+  // ---------- Forward ----------
+  /** The message being forwarded: the chat picker is open. */
+  let forwarding = $state<Message | null>(null);
+  const forwardTargets = $derived(
+    chats.contacts
+      .filter((x) => x.status === 'accepted')
+      .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastTs - a.lastTs),
+  );
+
+  async function forwardTo(pub: string) {
+    const m = forwarding;
+    forwarding = null;
+    if (!m) return;
+    const to = chats.contacts.find((x) => x.pub === pub);
+    try {
+      await chats.forward(m, pub);
+      say(`Forwarded to ${to ? displayName(to) : 'the chat'}.`);
+    } catch (err) {
+      fail(err, 'Forward failed.');
+    }
+  }
   /** App-wide errors, and send errors of this chat only (not another chat's). */
   const chatError = $derived(!chats.errorPeer || chats.errorPeer === chats.active ? chats.error : '');
   /** Chat options (tap the name): gallery, rename, mute/pin, export, clear, delete, block. */
@@ -382,6 +412,7 @@
     if (e.key !== 'Escape') return;
     if (searching) closeSearch();
     else if (selecting) endSelect();
+    else if (forwarding) forwarding = null;
     else if (viewer) viewer = null;
     else if (picker !== null) picker = null;
     else if (gallery) gallery = false;
@@ -1362,6 +1393,7 @@
                   </span>
                 </button>
               {/if}
+              {#if m.fwd}<span class="fwd"><Icon name="forward" /> Forwarded</span>{/if}
               {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => (viewer = { url, mime })} />{/if}
               {#if m.text}<div class="text">{#each formatText(m.text) as p}{#if p.href}<a href={p.href} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.code}<code class="fc">{p.text}</code>{:else if p.b || p.i || p.s}<span class:fb={p.b} class:fi={p.i} class:fs={p.s}>{p.text}</span>{:else}{p.text}{/if}{/each}</div>{/if}
             {/if}
@@ -1396,8 +1428,10 @@
                 {:else if m.status === 'sending'}
                   <span class="tick" title={label(m.status)}><Icon name="clock" label={label(m.status)} /></span>
                 {:else}
-                  <span class="tick" class:read={m.status === 'read'} title={label(m.status)}>
-                    <Icon name={m.status === 'sent' ? 'check' : 'check-double'} label={label(m.status)} />
+                  <!-- My read receipts off: theirs aren't shown either (read shows as delivered). -->
+                  {@const st = m.status === 'read' && !chats.readReceipts ? 'delivered' : m.status}
+                  <span class="tick" class:read={st === 'read'} title={label(st)}>
+                    <Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} />
                   </span>
                 {/if}
               {/if}
@@ -1427,6 +1461,9 @@
                 {/if}
                 {#if !m.deleted && m.text}
                   <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy text</button>
+                {/if}
+                {#if !m.deleted && (m.text || m.media)}
+                  <button type="button" role="menuitem" onclick={() => ((menuFor = null), (forwarding = m))}><Icon name="forward" /> Forward</button>
                 {/if}
                 <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
                 <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
@@ -1463,6 +1500,26 @@
     {/if}
 
     {#if error || chatError}<p class="error" role="alert">{error || chatError}</p>{/if}
+    {#if notice}<p class="note" role="status"><span>{notice}</span></p>{/if}
+
+    {#if forwarding}
+      <div class="panel fwdpick" role="dialog" aria-label="Forward to" use:trapFocus>
+        <div class="fwdhead">
+          <h2>Forward to</h2>
+          <button type="button" class="icon-btn" aria-label="Cancel" onclick={() => (forwarding = null)}><Icon name="close" /></button>
+        </div>
+        <ul class="fwdlist">
+          {#each forwardTargets as t (t.pub)}
+            <li>
+              <button type="button" onclick={() => forwardTo(t.pub)}>
+                <span class="fwdname">{displayName(t)}</span>
+                {#if t.pub === c.pub}<span class="muted small">this chat</span>{/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
     {#if chats.status !== 'online' && chats.queued}
       <p class="note" role="status"><span>Offline · {chats.queued} waiting to send</span></p>
     {/if}
@@ -1548,9 +1605,13 @@
         {#if !editing && !draft.trim() && recordingSupported()}
           <button type="button" class="icon-btn solid" aria-label="Record voice message" disabled={c.status === 'blocked'} onclick={startRecording}><Icon name="mic" /></button>
         {:else}
+          <!-- Tapping Send must not take the focus from the message box: on a
+               phone that would close the keyboard after every message. -->
           <button
             type="submit"
             class="icon-btn solid"
+            onmousedown={(e) => e.preventDefault()}
+            onpointerdown={(e) => e.preventDefault()}
             aria-label={editing ? 'Save edit' : 'Send'}
             disabled={c.status === 'blocked' || (!editing && draft.trim() === '')}><Icon name={editing ? 'check' : 'send'} /></button>
         {/if}
@@ -1925,6 +1986,61 @@
   .bubble > .more:not(:focus-visible):not(.open) {
     opacity: 0;
     pointer-events: none;
+  }
+  /* "Forwarded" label at the top of a forwarded message. */
+  .fwd {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.72rem;
+    font-style: italic;
+    color: var(--muted);
+  }
+  /* Chat picker for Forward. */
+  .fwdpick {
+    max-height: min(60vh, 460px);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .fwdhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .fwdhead h2 {
+    margin: 0;
+    font-size: 1rem;
+  }
+  .fwdlist {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .fwdlist button {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: none;
+    color: var(--text);
+    text-align: left;
+    padding: 10px 8px;
+    border-radius: var(--radius-ctl);
+    font-weight: 500;
+  }
+  .fwdlist button:hover {
+    background: var(--panel-2);
+  }
+  .fwdname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* Reactions: a small pill just under the bubble, overlapping its edge. */
   .reacts {

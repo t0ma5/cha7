@@ -78,6 +78,9 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('each of the six reactions accepted, and taking one back', ['👍', '❤️', '😅', '🙏', '👀', '🥲', ''].every((e) => decodePayload(enc({ t: 'react', id: reply.id, e }))?.t === 'react'));
   check('any other reaction refused', decodePayload(enc({ t: 'react', id: reply.id, e: '💩' })) === null && decodePayload(enc({ t: 'react', id: reply.id, e: '<b>' })) === null);
   check('reaction to a malformed id refused', decodePayload(enc({ t: 'react', id: 'x', e: '👍' })) === null);
+  check('forwarded text keeps its mark', (decodePayload(enc({ t: 'text', text: 'x', name: 'A', fwd: true })) as { fwd?: boolean })?.fwd === true);
+  check('only fwd: true counts as forwarded', !('fwd' in (decodePayload(enc({ t: 'text', text: 'x', name: 'A', fwd: 'yes' })) as object)));
+  check('forwarded sync copy keeps its mark', (decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: reply.id, ts: 1, kind: 'text', text: 'x', fwd: true } })) as { msg?: { fwd?: boolean } })?.msg?.fwd === true);
   check('reaction sync accepted', (decodePayload(enc({ t: 'sync', op: 'react', peer: b.pub, id: reply.id, e: '🙏' })) as { op?: string })?.op === 'react');
 }
 

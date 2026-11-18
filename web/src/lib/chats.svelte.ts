@@ -106,6 +106,7 @@ export interface Attachment {
 
 export type AutoDownload = 'always' | 'small' | 'never';
 const AUTO_DOWNLOAD_KEY = 'autoDownload';
+const READ_RECEIPTS_KEY = 'readReceipts';
 /** "Only small files": up to 1 MB (most voice notes and photos). */
 export const SMALL_MEDIA_BYTES = 1024 * 1024;
 
@@ -241,6 +242,7 @@ export class Chats {
       await kvSet('deviceId', this.deviceId);
     }
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
+    this.readReceipts = (await kvGet<boolean>(READ_RECEIPTS_KEY)) !== false;
     const ad = await kvGet<AutoDownload>(AUTO_DOWNLOAD_KEY);
     if (ad === 'small' || ad === 'never') this.autoDownload = ad;
     await this.ensureNotes();
@@ -286,6 +288,12 @@ export class Chats {
   keepAliveHidden = false;
   /** Received photos and audio: download by themselves always, only small ones, or wait for a tap. */
   autoDownload = $state<AutoDownload>('always');
+  /**
+   * Send read receipts (blue... green ticks) to my contacts. Off, like
+   * WhatsApp: they only see "delivered", and I don't see their "read" either.
+   * Kept on this device.
+   */
+  readReceipts = $state(true);
 
   /**
    * Page shown or hidden. Hidden with pop-ups off: tell the inbox this device
@@ -401,10 +409,15 @@ export class Chats {
     if (p.name && c.status === 'request') c.name = p.name;
     const viewing = this.active === m.from && !document.hidden;
     const accepted = c.status === 'accepted';
-    // Ordered by arrival time: a sender can't backdate a message into the past.
+    // Ordered by arrival time at the SERVER (its queue key; "now" for a live
+    // delivery): a sender can't backdate a message into the past, and a device
+    // catching up after a while places the waiting messages where they belong
+    // among my own (synced) ones, not all at the bottom.
     // No receipts to people you haven't accepted: they don't learn you're active.
+    const arrived = Math.min(m.at, now);
     const msg: Message = {
-      peer: m.from, id: m.id, out: false, ts: now, sts: m.ts,
+      peer: m.from, id: m.id, out: false, ts: arrived, sts: m.ts,
+      ...(p.fwd ? { fwd: true } : {}),
       status: viewing && accepted ? 'seen' : 'received',
       ...(p.t === 'text'
         ? { kind: 'text' as const, text: p.text }
@@ -412,7 +425,7 @@ export class Chats {
       ...(p.reply ? { reply: p.reply } : {}),
     };
     // Message and its seen marker in one transaction: both or neither.
-    c.lastTs = Math.max(c.lastTs, now);
+    c.lastTs = Math.max(c.lastTs, arrived);
     c.lastText = preview(msg).slice(0, 120);
     c.lastOut = false;
     if (!viewing) c.unread++;
@@ -524,6 +537,7 @@ export class Chats {
       const msg: Message = {
         // Its clock may run ahead of mine: never place it in my future.
         peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: Math.min(p.msg.ts, Date.now()), status: 'sent',
+        ...(p.msg.fwd ? { fwd: true } : {}),
         ...(p.msg.reply ? { reply: p.msg.reply } : {}),
         ...(p.msg.media
           ? { media: { ...this.metaFrom({ ...p.msg.media, t: 'media', name: '' } as MediaPayload), uploaded: true } }
@@ -597,7 +611,14 @@ export class Chats {
     }
   }
 
+  async setReadReceipts(on: boolean): Promise<void> {
+    this.readReceipts = on;
+    await kvSet(READ_RECEIPTS_KEY, on);
+  }
+
   private queueReceipt(peer: string, kind: 'delivered' | 'read', id: string): void {
+    // Read receipts off: a message seen as it arrives still says "delivered".
+    if (kind === 'read' && !this.readReceipts) kind = 'delivered';
     let p = this.pending.get(peer);
     if (!p) this.pending.set(peer, (p = { delivered: new Set(), read: new Set() }));
     p[kind].add(id);
@@ -674,6 +695,8 @@ export class Chats {
     for (let i = 0; i < this.messages.length; i++) {
       if (set.has(this.messages[i].id)) this.messages[i] = { ...this.messages[i], status: 'seen' };
     }
+    // Read receipts off: they already got "delivered" when it arrived.
+    if (!this.readReceipts) return;
     for (const id of ids) this.queueReceipt(pub, 'read', id);
   }
 
@@ -1138,6 +1161,7 @@ export class Chats {
           t: 'sync', op: 'msg', peer: msg.peer,
           msg: {
             id: msg.id, ts: msg.ts, kind: msg.kind ?? 'text', text: msg.text,
+            ...(msg.fwd ? { fwd: true as const } : {}),
             ...(msg.reply ? { reply: msg.reply } : {}),
             ...(md
               ? {
@@ -1189,16 +1213,17 @@ export class Chats {
     if (document.hidden && !c.muted) this.onNotify?.(displayName(c), 'Joined with your invite', from);
   }
 
-  async send(pub: string, text: string, reply?: Quote): Promise<void> {
+  async send(pub: string, text: string, reply?: Quote, fwd = false): Promise<void> {
     if (utf8(text).length > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
     const c = await this.ready(pub);
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text, ts: Date.now(), status: 'sending',
       ...(reply ? { reply } : {}),
+      ...(fwd ? { fwd: true } : {}),
     });
   }
 
-  async sendMedia(pub: string, a: Attachment, caption: string, reply?: Quote): Promise<void> {
+  async sendMedia(pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false): Promise<void> {
     // Checked here: an over-long caption would be refused by the other app after "sent".
     if (utf8(caption).length > MAX_CAPTION_BYTES) throw new Error('Caption is over 2 KB.');
     const c = await this.ready(pub);
@@ -1211,8 +1236,35 @@ export class Chats {
     };
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: a.kind, text: caption.trim(), media,
-      ts: Date.now(), status: 'sending', ...(reply ? { reply } : {}),
+      ts: Date.now(), status: 'sending', ...(reply ? { reply } : {}), ...(fwd ? { fwd: true } : {}),
     });
+  }
+
+  /**
+   * Forwards a message to another chat (or my notes): the same text, or the
+   * same photo / audio from this device, marked "Forwarded". Who wrote it is
+   * not sent along. Media must be on this device (loaded) to be forwarded.
+   */
+  async forward(m: Message, pub: string): Promise<void> {
+    if (m.deleted) throw new Error('That message was deleted.');
+    if (m.media) {
+      const data = m.media.have ? await getMedia(m.media.id) : null;
+      if (!data) throw new Error('Load the photo or audio first, then forward it.');
+      const md = m.media;
+      await this.sendMedia(
+        pub,
+        {
+          kind: md.kind, data, mime: md.mime,
+          ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}),
+          ...(md.thumb ? { thumb: md.thumb } : {}), ...(md.fname ? { fname: md.fname } : {}),
+        },
+        m.text,
+        undefined,
+        true,
+      );
+      return;
+    }
+    await this.send(pub, m.text, undefined, true);
   }
 
   async retry(msg: Message): Promise<void> {
@@ -1225,7 +1277,8 @@ export class Chats {
   /** Builds the wire payload for a queued message (uploading media first). */
   private async payloadFor(msg: Message): Promise<Payload> {
     const reply = msg.reply ? { reply: msg.reply } : {};
-    if (!msg.media) return { t: 'text', text: msg.text, name: this.me.name, ...reply };
+    const fwd = msg.fwd ? { fwd: true as const } : {};
+    if (!msg.media) return { t: 'text', text: msg.text, name: this.me.name, ...reply, ...fwd };
     const m = msg.media;
     const ref = { id: m.id, key: m.key, nb: m.nb, n: m.n, size: m.size };
     if (!m.uploaded) {
@@ -1239,7 +1292,7 @@ export class Chats {
       t: 'media', kind: m.kind, name: this.me.name, blob: ref, mime: m.mime,
       ...(m.w ? { w: m.w } : {}), ...(m.h ? { h: m.h } : {}), ...(m.dur ? { dur: m.dur } : {}),
       ...(m.thumb ? { thumb: m.thumb } : {}), ...(m.fname ? { fname: m.fname } : {}),
-      ...(msg.text ? { caption: msg.text } : {}), ...reply,
+      ...(msg.text ? { caption: msg.text } : {}), ...reply, ...fwd,
     };
   }
 

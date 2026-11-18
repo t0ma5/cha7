@@ -37,6 +37,7 @@ ICONS = {
     'add-user': ('solid', 'user-plus'),
     'gear': ('solid', 'gear'),
     'sliders': ('solid', 'sliders'),
+    'forward': ('solid', 'share'),
     'user': ('solid', 'circle-user'),
     'chats': ('solid', 'comments'),
     'retry': ('solid', 'rotate-right'),

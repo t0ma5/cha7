@@ -43,6 +43,18 @@ check('trimUrl keeps a clean url', trimUrl('https://a.example/x') === 'https://a
 check('trimUrl strips a sentence period', trimUrl('https://a.example/x.') === 'https://a.example/x');
 check('trimUrl strips an unbalanced close paren', trimUrl('https://a.example/x)') === 'https://a.example/x');
 
+// Bare addresses (no https://) open as https://
+check('bare address becomes a link', links('see cha7.pages.dev now').join() === 'https://cha7.pages.dev');
+check('bare address with a path', links('go to example.com/a/b?x=1.').join() === 'https://example.com/a/b?x=1');
+check('www address', links('www.example.org').join() === 'https://www.example.org');
+check('shown text stays as typed', linkify('cha7.pages.dev').find((p) => p.kind === 'link')?.text === 'cha7.pages.dev');
+check('email stays text', plain('mail me at ana@example.com'));
+check('file names stay text', plain('open file.js and readme.md'));
+check('abbreviations and versions stay text', plain('e.g. this, v1.2 and 3.14'));
+check('sentence end is not an address', plain('ok. fine.'));
+check('a path segment is not a new link', links('https://a.example/x.com/y').join() === 'https://a.example/x.com/y');
+check('bare and full links together', links('cha7.pages.dev and https://b.example').join() === 'https://cha7.pages.dev,https://b.example');
+
 // Formatting
 const show = (spans: Span[]) =>
   spans.map((p) => (p.href ? `[${p.text}]` : p.code ? `{${p.text}}` : `${p.b ? 'B' : ''}${p.i ? 'I' : ''}${p.s ? 'S' : ''}:${p.text}`)).join('|');

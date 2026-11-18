@@ -58,7 +58,20 @@ signed envelopes along and deletes them once they're delivered.
   when the connection is back.
 - Enter sends on computers (Shift+Enter for a new line, and never while an
   input method is composing a word); on phones Enter is a new line and the
-  send button sends.
+  send button sends. Tapping Send keeps the keyboard open (the button never
+  takes the focus from the message box).
+- **Forward:** "Forward" in the message menu sends the same text, or the same
+  photo / audio from this device, to another chat or to Notes to self. It's
+  marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
+  not sent along. A photo or audio must be loaded on this device first.
+- **Links:** full `https://…` addresses and bare ones like `cha7.pages.dev/x`
+  (opened as https://) become links. A bare address must end in a common
+  top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.
+- **Read receipts** (Settings › General › Privacy): on by default. Off, like
+  WhatsApp: contacts see "delivered", never "read", and you don't see their
+  "read" either. Kept on this device. It saves little Cloudflare usage (a
+  "delivered" receipt still goes out, and receipts are batched and ride along
+  with replies); it's a privacy setting.
 - Arrow Up in an empty message box opens your last message for editing (while
   it can still be edited); Escape cancels. On computers, opening a chat puts
   the cursor in the message box (not on touch screens: the keyboard would
@@ -436,7 +449,10 @@ signed envelopes along and deletes them once they're delivered.
   per contact wait, and none longer than 7 days, so a modified app can't park
   junk in an inbox for 30 days. From anyone else, and garbage (bad
   signature, undecryptable), it is acked and dropped.
-- Received messages are ordered by arrival time; contact names are frozen
+- Received messages are ordered by when the server got them (the queue key;
+  "now" for a live delivery), so a device that catches up after a while puts
+  them among my own synced messages in the right order, not all at the
+  bottom; contact names are frozen
   once accepted; a stranger's text never appears in a notification. A
   received message, its seen marker and its chat entry are saved in one
   transaction.

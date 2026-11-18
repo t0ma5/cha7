@@ -577,6 +577,17 @@
           {/if}
         </section>
         <section class="panel">
+          <h2>Privacy</h2>
+          <label class="check">
+            <input type="checkbox" checked={chats.readReceipts} onchange={(e) => void chats.setReadReceipts(e.currentTarget.checked)} />
+            Send read receipts
+          </label>
+          <p class="muted small">
+            Off: contacts see your messages as delivered, never as read, and you don't see when they read yours
+            either. Kept on this device.
+          </p>
+        </section>
+        <section class="panel">
           <h2>Photos and audio</h2>
           <p class="small">Download received files by themselves:</p>
           {#each AUTO_DL as o (o.v)}

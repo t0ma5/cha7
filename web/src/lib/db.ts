@@ -63,6 +63,8 @@ export interface Message {
   deleted?: boolean;
   /** Kept in the chat's starred list on this device only (never synced). */
   starred?: boolean;
+  /** Forwarded from another chat. */
+  fwd?: boolean;
   /** My reaction (one of REACTIONS), synced to my devices and sent to the other side. */
   reactMe?: string;
   /** Their reaction. */
