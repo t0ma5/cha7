@@ -102,7 +102,8 @@
   const hitId = $derived(matches[Math.min(hitIndex, matches.length - 1)] ?? null);
   const hitNo = $derived(matches.length ? Math.min(hitIndex, matches.length - 1) + 1 : 0);
 
-  const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  /** 24-hour clock, no AM/PM. */
+  const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const day = (ts: number) => {
     const d = new Date(ts);
     const now = new Date();
@@ -1218,6 +1219,7 @@
               class:del={swipe?.action === 'delete'}
               aria-hidden="true"><Icon name={swipe?.action === 'delete' ? 'trash' : swipe?.action === 'edit' ? 'edit' : 'reply'} /></span>
           {/if}
+          <div class="wrap">
           <div
             class="bubble"
             use:swipeOffset={swipe?.id === m.id ? swipe.dx : 0}
@@ -1225,7 +1227,6 @@
             class:hit={searching && hitSet.has(m.id)}
             class:cur={searching && hitId === m.id}
             class:deleted={m.deleted}
-            class:compact={!showMeta && !selecting}
             role="group"
             onpointerdown={(e) => swipeStart(e, m)}
             onpointermove={swipeMove}
@@ -1269,31 +1270,24 @@
               {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => (viewer = { url, mime })} />{/if}
               {#if m.text}<div class="text">{#each linkify(m.text) as part}{#if part.kind === 'link'}<a href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a>{:else}{part.text}{/if}{/each}</div>{/if}
             {/if}
-            <div class="time" class:float={!showMeta} class:open={menuFor === m.id}>
-              {#if showMeta}
-                {time(m.ts)}
-                {#if m.edited && !m.deleted}<span class="edited">edited {time(m.edited)}</span>{/if}
-                {#if m.out && !m.deleted}
-                  {#if m.status === 'failed'}
-                    <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
-                  {:else if m.status === 'sending'}
-                    <span class="tick" title={label(m.status)}><Icon name="clock" label={label(m.status)} /></span>
-                  {:else}
-                    <span class="tick" class:read={m.status === 'read'} title={label(m.status)}>
-                      <Icon name={m.status === 'sent' ? 'check' : 'check-double'} label={label(m.status)} />
-                    </span>
-                  {/if}
+          </div>
+          {#if showMeta}
+            <div class="time">
+              {time(m.ts)}
+              {#if m.edited && !m.deleted}<span class="edited">edited {time(m.edited)}</span>{/if}
+              {#if m.out && !m.deleted}
+                {#if m.status === 'failed'}
+                  <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
+                {:else if m.status === 'sending'}
+                  <span class="tick" title={label(m.status)}><Icon name="clock" label={label(m.status)} /></span>
+                {:else}
+                  <span class="tick" class:read={m.status === 'read'} title={label(m.status)}>
+                    <Icon name={m.status === 'sent' ? 'check' : 'check-double'} label={label(m.status)} />
+                  </span>
                 {/if}
               {/if}
-              {#if !selecting}
-                <button
-                  type="button"
-                  class="more"
-                  aria-label="Message options"
-                  aria-expanded={menuFor === m.id}
-                  onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
-              {/if}
             </div>
+          {/if}
             {#if menuFor === m.id}
               <div class="menu" role="menu" use:menuKeys>
                 <!-- Mine: Edit first. Theirs: Reply first. -->
@@ -1319,6 +1313,16 @@
               </div>
             {/if}
           </div>
+          <!-- Options: outside the bubble, at the chat window's edge (left for mine, right for theirs). -->
+          {#if !selecting}
+            <button
+              type="button"
+              class="more"
+              class:open={menuFor === m.id}
+              aria-label="Message options"
+              aria-expanded={menuFor === m.id}
+              onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
+          {/if}
         </li>
       {:else}
         <li class="empty">Say hi to {displayName(c)}.</li>
@@ -1602,6 +1606,19 @@
   .log li.out {
     justify-content: flex-end;
   }
+  /* Bubble, then time and ticks under it, then the menu when open. Room on
+     both sides for the options button at the window's edge. */
+  .log li.msg {
+    padding: 0 26px;
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    max-width: min(85%, 620px);
+    min-width: 0;
+  }
   /* Runs of messages from one side: tighter spacing, joined corners. */
   .log li.msg.g-cont {
     margin-top: -4px;
@@ -1633,7 +1650,6 @@
   .bubble {
     position: relative;
     z-index: 1;
-    max-width: min(85%, 620px);
     background: var(--in);
     border-radius: var(--radius);
     padding: 6px 10px;
@@ -1752,7 +1768,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* Footer: time and ticks on the left, the options button pushed to the right. */
+  /* Under the bubble: time, "edited", ticks (left-aligned with the bubble). */
   .time {
     font-size: 0.7rem;
     color: var(--muted);
@@ -1760,34 +1776,31 @@
     gap: 6px;
     justify-content: flex-start;
     align-items: center;
+    padding: 0 4px;
   }
-  .time:not(.float) .more {
-    margin-left: auto;
-  }
-  /* Inside a run: no repeated clock. The menu button sits in the bubble's
-     bottom-right corner, like on bubbles with a time; the bubble keeps room
-     for it so it never covers the text. */
-  .bubble.compact {
-    padding-right: 30px;
-  }
-  .time.float {
+  /* Options button: vertically centred at the window's edge, shown on hover
+     or focus (always, faintly, on touch screens). */
+  .log li.msg > .more {
     position: absolute;
-    right: 6px;
-    bottom: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    right: 2px;
+    padding: 8px 6px;
     opacity: 0;
-    pointer-events: none;
     transition: opacity 0.15s ease;
   }
-  .log li:hover .time.float,
-  .bubble:focus-within .time.float,
-  .time.float.open {
+  .log li.msg.out > .more {
+    right: auto;
+    left: 2px;
+  }
+  .log li.msg:hover > .more,
+  .log li.msg:focus-within > .more,
+  .log li.msg > .more.open {
     opacity: 1;
-    pointer-events: auto;
   }
   @media (hover: none) {
-    .time.float {
+    .log li.msg > .more {
       opacity: 0.55;
-      pointer-events: auto;
     }
   }
   .edited {
@@ -1808,9 +1821,6 @@
     font-size: 0.7rem;
     color: var(--danger);
     padding: 0;
-  }
-  .time.float .more {
-    padding: 6px 4px;
   }
   .more {
     background: none;

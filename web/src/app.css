@@ -20,7 +20,7 @@
   --accent: var(--green);
   --accent-text: var(--green);
   --accent-ink: #0b0d12; /* dark text on green buttons (white would be too faint) */
-  --out: #272c38; /* own bubbles: a lighter shade of theirs, no blue */
+  --out: #232832; /* own bubbles: a lighter shade of theirs, no blue (10% darker than #272c38) */
   --in: #171a23; /* their bubbles */
   --ok: var(--green);
   --attn: #fcd116;
