@@ -1,7 +1,8 @@
 <script lang="ts">
   import { backupFileName, createBackup, passphraseProblem } from '../lib/backup.ts';
   import { saveIdentity, type Identity } from '../lib/identity.ts';
-  import { listAllMessages, listContacts } from '../lib/db.ts';
+  import { kvGet, listAllMessages, listContacts } from '../lib/db.ts';
+  import { MY_INVITES_KEY, type MyInvites } from '../lib/api.ts';
 
   let { me, onDone, onCancel }: { me: Identity; onDone: (id: Identity) => void; onCancel?: () => void } = $props();
 
@@ -32,6 +33,7 @@
       const blob = await createBackup(me, p1, {
         contacts,
         messages: withHistory ? await listAllMessages() : undefined,
+        invites: (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? undefined,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

@@ -364,7 +364,14 @@ async function main() {
   const fresh = user();
   const invF = await makeInvite(admin);
   fresh.cert = (await api('join', joinBody(fresh, 'invite', invF.token))).json?.cert ?? '';
-  check('removed member cannot send (certificate revoked)', (await post(fresh.pub, JSON.stringify(envelope(c, fresh.pub, 'x')), c.cert)) === 403);
+  {
+    // Same answer as for anyone (202), but nothing arrives.
+    const st = await post(fresh.pub, JSON.stringify(envelope(c, fresh.pub, 'x')), c.cert);
+    const fc = await open(wsUrl(fresh));
+    const got = await fc.waitFor(1, 800);
+    check('removed member: usual answer, nothing delivered', st === 202 && !got, `${st}/${got}`);
+    await close(fc);
+  }
   const invC2 = await makeInvite(admin);
   check('removed key cannot rejoin', (await api('join', joinBody(c, 'invite', invC2.token))).status === 403);
   check('remove non-member -> 404', (await api('remove', { ...signedReq(admin, 'remove', [c.pub]), target: c.pub })).status === 404);

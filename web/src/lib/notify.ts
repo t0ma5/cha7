@@ -1,7 +1,8 @@
 // New-message notifications while the app is open in a hidden tab or
 // minimized. Opt-in only. By default the notification shows the sender's
 // name but not the text (it would sit on the lock screen in plain sight).
-// No push server: when the app is fully closed there are no notifications.
+// When the app is fully closed, Web Push takes over (see push.ts): the
+// server sends only a contentless wake-up, never names or text.
 
 import { kvGet, kvSet } from './db.ts';
 

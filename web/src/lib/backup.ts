@@ -35,12 +35,26 @@ interface Payload {
   /** Since Phase 5. Without them a restore would forget who is blocked. */
   contacts?: Contact[];
   messages?: Message[];
+  /** Proofs of invites I made that weren't answered yet (so their "hello" is still recognised). */
+  invites?: Record<string, number>;
 }
 
 export interface Restored {
   identity: StoredIdentity;
   contacts: Contact[];
   messages: Message[];
+  invites: Record<string, number>;
+}
+
+/** Only well-formed invite proofs (43-char base64url -> expiry) that haven't expired. */
+function validInvites(x: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (typeof x !== 'object' || x === null) return out;
+  const now = Date.now();
+  for (const [k, v] of Object.entries(x as Record<string, unknown>).slice(0, 500)) {
+    if (/^[A-Za-z0-9_-]{43}$/.test(k) && typeof v === 'number' && v > now) out[k] = v;
+  }
+  return out;
 }
 
 const COMMON = new Set([
@@ -73,7 +87,7 @@ function deriveKey(passphrase: string, salt: Uint8Array, N: number, r: number, p
 export async function createBackup(
   id: StoredIdentity,
   passphrase: string,
-  extra: { contacts: Contact[]; messages?: Message[] },
+  extra: { contacts: Contact[]; messages?: Message[]; invites?: Record<string, number> },
 ): Promise<Blob> {
   const salt = randomBytes(16);
   const nonce = randomBytes(24);
@@ -87,6 +101,7 @@ export async function createBackup(
     created: id.created,
     contacts: extra.contacts,
     messages: extra.messages,
+    invites: extra.invites,
   };
   const ct = xchacha20poly1305(key, nonce, headerBytes(head)).encrypt(utf8(JSON.stringify(payload)));
   const file: BackupFile = { format: FORMAT, ...head, nonce: toB64url(nonce), ct: toB64url(ct) };
@@ -147,6 +162,7 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
     messages: Array.isArray(p.messages)
       ? p.messages.filter(validMessage).map((m) => ({ ...m, peer: canonB64url(m.peer, 32) ?? m.peer }))
       : [],
+    invites: validInvites(p.invites),
   };
 }
 

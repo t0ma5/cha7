@@ -22,6 +22,8 @@ signed envelopes along and deletes them once they're delivered.
 - Enter sends on computers (Shift+Enter for a new line, and never while an
   input method is composing a word); on phones Enter is a new line and the
   send button sends.
+- Arrow Up in an empty message box opens your last message for editing (while
+  it can still be edited); Escape cancels.
 - Search the whole history (Ctrl/Cmd+F, from 2 letters), jump to a date, per-chat drafts and
   scroll position, pin and mute, chat-list filter, unread badge.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
@@ -108,6 +110,9 @@ signed envelopes along and deletes them once they're delivered.
   their open invites.
 - **Removal / self-delete:** wipes the server inbox, closes its sockets
   (code 4001) and tombstones the key (no rejoin). The admin can't be deleted.
+  A removed member's sends and uploads get the same answer as any other
+  (202, nothing stored), so a removed key can't tell from the replies who is
+  still a member.
 - **Fragments** (`#invite=`, `#admin=`, `#c=`, `#link=`) are read once and
   wiped from the address bar; they never reach the server.
 
@@ -129,7 +134,9 @@ signed envelopes along and deletes them once they're delivered.
   of a key is accepted when joining or signing registry actions.
 - **Safety number:** SHA-512 of both keys → 60 digits, the same on both sides.
 - **Backup:** scrypt (N=2^17) + XChaCha20-Poly1305 with the file header as
-  associated data; contains the key, contacts and blocks, history optional.
+  associated data; contains the key, contacts and blocks, your open invites
+  (so the invitee's "hello" is still recognised after a restore), history
+  optional.
 - **Not provided:** forward secrecy (static keys: a stolen identity key
   decrypts captured traffic) and deniability (envelopes are signed). The
   envelope has a version field for a future ratchet.
@@ -269,6 +276,9 @@ signed envelopes along and deletes them once they're delivered.
   device link, a note offers to forget the old device (messages are kept for
   every known device). Messages that were still on their way when the backup
   was made come back as failed, with a retry button.
+- Send errors show only in the chat they belong to (app-wide ones, such as a
+  wrong device clock, show everywhere) and say what to do: too big, clock
+  off, sending too fast, or the server's daily limit.
 
 ## Staying within the Cloudflare Free plan
 
@@ -353,14 +363,15 @@ rows per request; measure before and after any server change.
   request still counts as a Workers request: a sustained flood could use up
   the daily 100,000. Only a custom domain with a Cloudflare rate-limiting rule
   (or the paid plan) closes that.
-- **Edit and delete windows** are checked against the sender's timestamp, so
-  a modified client could edit later than 15 minutes.
+- **Edit and delete windows** are checked against the original message's
+  timestamp *and* the time the change really arrived (the server's queue
+  key, or the receiving device's clock for a live delivery), neither of which
+  the sender sets, so a modified client can't edit or delete late.
 - **A stolen invite link** lets one stranger in; the real invitee's link
   then fails, and the admin sees who invited the stranger.
 - **Losing the admin key** is permanent (no transfer, no second admin).
 - Open items from the 2026-11-18 review: each cold wake of an inbox checks
-  membership with the registry (+1 request); open invites aren't in backups
-  (a pending invitee's "hello" is then dropped); a duplicate retry after an
+  membership with the registry (+1 request); a duplicate retry after an
   inbox slept is stored twice (the app drops it); a device registering during
   a 1.5 s live hold can miss that message.
 

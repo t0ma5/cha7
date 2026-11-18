@@ -25,6 +25,8 @@
   const c = $derived(chats.activeContact);
   let draft = $state('');
   let error = $state('');
+  /** App-wide errors, and send errors of this chat only (not another chat's). */
+  const chatError = $derived(!chats.errorPeer || chats.errorPeer === chats.active ? chats.error : '');
   /** Chat options (tap the name): gallery, rename, mute/pin, export, clear, delete, block. */
   let menu = $state(false);
   let gallery = $state(false);
@@ -443,6 +445,17 @@
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touchKeyboard) {
       e.preventDefault();
       (e.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+      return;
+    }
+    // Arrow Up in an empty box edits your last message (if it can still be edited).
+    if (e.key === 'ArrowUp' && !draft && !editing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing) {
+      let last: Message | undefined;
+      for (let i = chats.messages.length - 1; i >= 0 && !last; i--) if (chats.messages[i].out && !chats.messages[i].deleted) last = chats.messages[i];
+      if (!last || !chats.canEdit(last) || c?.status === 'blocked') return;
+      e.preventDefault();
+      startEdit(last);
+      // Cursor at the end, ready to fix the typo.
+      void tick().then(() => box?.setSelectionRange(draft.length, draft.length));
     }
   }
 
@@ -1313,7 +1326,7 @@
       </div>
     {/if}
 
-    {#if error || chats.error}<p class="error" role="alert">{error || chats.error}</p>{/if}
+    {#if error || chatError}<p class="error" role="alert">{error || chatError}</p>{/if}
     {#if chats.status !== 'online' && chats.queued}
       <p class="note" role="status"><span>Offline · {chats.queued} waiting to send</span></p>
     {/if}

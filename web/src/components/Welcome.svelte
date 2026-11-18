@@ -6,6 +6,7 @@
   import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
   import { fetchLink } from '../lib/link.ts';
   import { validContact, validMessage } from '../lib/backup.ts';
+  import { MY_INVITES_KEY } from '../lib/api.ts';
   import type { Message } from '../lib/db.ts';
 
   /** A message that was still on its way when the backup was made never left: show it as failed (retry). */
@@ -98,6 +99,8 @@
         await putMessage(unsentFailed(m));
         if (!m.out) await markSeen(m.peer, m.id);
       }
+      // Invites still open when the backup was made: their "hello" is recognised again.
+      if (Object.keys(r.invites).length) await kvSet(MY_INVITES_KEY, r.invites);
       if (r.contacts.some((c) => c.status !== 'request')) await kvSet('contactsEverSet', true);
       await kvSet('askForgetDevices', true);
       onReady(await saveIdentity(r.identity));

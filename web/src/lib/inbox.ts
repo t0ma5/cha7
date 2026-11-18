@@ -45,7 +45,10 @@ export class SendError extends Error {
 export interface Incoming {
   id: string;
   from: string;
+  /** The sender's clock (claimed). */
   ts: number;
+  /** When the server got it: its stamp for stored messages, else now (live). The sender can't set this. */
+  at: number;
   payload: Payload;
 }
 
@@ -266,7 +269,7 @@ export class Inbox {
         }
         if (payload) {
           try {
-            await this.opts.onMessage({ id: env.id, from: env.from, ts: env.ts, payload });
+            await this.opts.onMessage({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
           } catch {
             continue; // couldn't store it (e.g. storage full): no ack, it comes again later
           }
@@ -403,5 +406,10 @@ export function outcome(status: number): SendError | null {
 function statusError(status: number): SendError {
   if (status === 403)
     return new SendError('Your membership was not accepted. Restore your backup or ask for a new invite.', false, 403);
-  return new SendError(`Send failed (${status}).`, status >= 500 || status === 429, status);
+  if (status === 413) return new SendError('Too big for the server. Send a smaller photo or a shorter recording.', false, 413);
+  if (status === 400)
+    return new SendError("The server refused this message. Check that this device's date and time are right, then send it again.", false, 400);
+  if (status === 429) return new SendError('Sending too fast. It goes out by itself in a moment.', true, 429);
+  if (status === 503) return new SendError('The server is busy or reached its daily limit. It goes out by itself later.', true, 503);
+  return new SendError(`Send failed (${status}).`, status >= 500, status);
 }

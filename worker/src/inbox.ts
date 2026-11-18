@@ -301,7 +301,9 @@ export class InboxDO extends DurableObject<Env> {
     if (!(await verifyEd25519(from, sig, blobPutSigningBytes(inbox, id, idx, total, ts, hash)))) return text(401);
     if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
     if (this.owner() !== inbox) return text(202); // inactive inbox: write nothing
-    if (!(await this.memberOk(from))) return text(403);
+    // Removed or deleted: dropped with the usual answer, so an ex-member can't
+    // tell active accounts from inactive ones (audit L7).
+    if (!(await this.memberOk(from))) return text(202);
     if (!this.rateOk(`blob:${from}`, BLOB_RATE_PER_MINUTE)) return text(429);
     // Same answer as a stored chunk: blocked senders learn nothing.
     // Same answer as a stored chunk: blocked senders learn nothing.
@@ -886,7 +888,8 @@ export class InboxDO extends DurableObject<Env> {
     if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
     // Inactive inbox: answer like any other send, write nothing.
     if (this.owner() !== inbox) return batch ? json(200, { s: envs.map(() => 202) }) : text(202);
-    if (!(await this.memberOk(from))) return text(403); // removed or deleted
+    // Removed or deleted: dropped with the usual answer (see the blob PUT).
+    if (!(await this.memberOk(from))) return batch ? json(200, { s: envs.map(() => 202) }) : text(202);
     const push = req.headers.get(PUSH_HEADER) === '1' && from !== inbox;
     const now = Date.now();
     const checks = await Promise.all(

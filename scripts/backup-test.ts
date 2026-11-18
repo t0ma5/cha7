@@ -39,5 +39,12 @@ check('huge N*r refused before deriving', await fails(restoreBackup(JSON.stringi
 const noHist = await restoreBackup(await (await createBackup(id, pass, { contacts })).text(), pass);
 check('backup without history still has contacts', noHist.contacts.length === 1 && noHist.messages.length === 0);
 
+const open = 'C'.repeat(43);
+const withInv = await restoreBackup(
+  await (await createBackup(id, pass, { contacts, invites: { [open]: Date.now() + 3_600_000, ['D'.repeat(43)]: Date.now() - 1, bad: Date.now() + 1 } })).text(),
+  pass,
+);
+check('open invites restored, expired and malformed dropped', Object.keys(withInv.invites).join() === open);
+
 console.log(failures === 0 ? '\nAll backup checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

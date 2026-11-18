@@ -103,6 +103,8 @@ export class Chats {
   messages = $state<Message[]>([]);
   /** Last send error that needs the user's attention (not network trouble). */
   error = $state('');
+  /** The chat that error belongs to (null: it concerns the whole app). */
+  errorPeer = $state<string | null>(null);
   /** Messages written but not yet taken by the server. */
   queued = $state(0);
   /** Older messages exist on this device beyond the loaded window. */
@@ -149,6 +151,7 @@ export class Chats {
         if (!trusted) return false;
         if (!this.unknownShown) {
           this.unknownShown = true;
+          this.errorPeer = null;
           this.error = 'A message came from a newer cha7. Reload the app to read it (it waits on the server).';
         }
         return true;
@@ -221,6 +224,7 @@ export class Chats {
       const skew = (t0 + Date.now()) / 2 - server; // Date has 1 s resolution
       if (Math.abs(skew) > 90_000) {
         const min = Math.round(Math.abs(skew) / 60_000);
+        this.errorPeer = null;
         this.error = `This device's clock is about ${min} min ${skew > 0 ? 'fast' : 'slow'}. Set the right time, or cha7 can't connect.`;
       }
     } catch {
@@ -334,7 +338,7 @@ export class Chats {
       return markSeen(m.from, m.id);
     }
     if (p.t === 'edit' || p.t === 'delete') {
-      await this.applyChange(m.from, m.ts, p);
+      await this.applyChange(m.from, m.ts, p, m.at);
       return markSeen(m.from, m.id);
     }
 
@@ -387,18 +391,24 @@ export class Chats {
   }
 
   /** The other side edited or deleted one of their own messages. */
-  private async applyChange(peer: string, ts: number, p: Extract<Payload, { t: 'edit' | 'delete' }>): Promise<void> {
+  private async applyChange(peer: string, ts: number, p: Extract<Payload, { t: 'edit' | 'delete' }>, at: number): Promise<void> {
     const c = await getContact(peer);
     if (!c || c.status === 'blocked') return;
     const orig = await getMessage(peer, p.id);
     // Only their own messages, only inside the window (by their clock: both stamps are theirs).
     if (!orig || orig.out || orig.deleted) return;
     const age = ts - (orig.sts ?? orig.ts);
+    // Also by times the sender can't set: when the server got the change, after
+    // the original arrived here. (A late delivery of both is never refused: the
+    // original then arrived late too.) Stops a modified app backdating its stamps.
+    const realAge = at - orig.ts;
     if (p.t === 'edit') {
-      if (age > EDIT_WINDOW_MS + WINDOW_SLACK_MS || (!p.text && orig.kind !== 'image' && orig.kind !== 'audio')) return;
+      const max = EDIT_WINDOW_MS + WINDOW_SLACK_MS;
+      if (age > max || realAge > max || (!p.text && orig.kind !== 'image' && orig.kind !== 'audio')) return;
       await this.store({ ...orig, text: p.text, edited: Date.now() });
     } else {
-      if (age > DELETE_WINDOW_MS + WINDOW_SLACK_MS) return;
+      const max = DELETE_WINDOW_MS + WINDOW_SLACK_MS;
+      if (age > max || realAge > max) return;
       await this.wipeMessage(orig);
     }
     await this.refreshLast(peer);
@@ -1096,7 +1106,10 @@ export class Chats {
     }
     const peer = entry.peer;
     const drop = () => this.dropFromOutbox(key);
-    const report = (err: SendError) => (this.error = err.message || 'Send failed.');
+    const report = (err: SendError) => {
+      this.errorPeer = peer;
+      this.error = err.message || 'Send failed.';
+    };
     if (entry.type === 'receipt') {
       return {
         peer,
@@ -1222,6 +1235,7 @@ export class Chats {
                 if (msg) await this.setStatus(msg, 'failed');
               }
               await this.dropFromOutbox(key);
+              this.errorPeer = m?.peer ?? null;
               this.error = e.message;
               continue;
             }
