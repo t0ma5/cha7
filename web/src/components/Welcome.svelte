@@ -65,7 +65,15 @@
     const a = parseFragment(text.slice(hash));
     if (!a) pasteError = 'That link is damaged or incomplete. Copy it again.';
     else if (a.kind === 'contact') pasteError = 'That is a contact link. Join first with an invite link, then add contacts.';
-    else onPasted?.(a);
+    else {
+      // A device link is half of the key to the account: don't leave it on the
+      // clipboard (other apps, keyboards and Universal Clipboard can read it).
+      if (a.kind === 'link') {
+        pasted = '';
+        void navigator.clipboard?.writeText('').catch(() => {});
+      }
+      onPasted?.(a);
+    }
   }
 
   let copied = $state(false);

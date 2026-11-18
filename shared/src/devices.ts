@@ -49,8 +49,15 @@ export function linkPutSigningBytes(id: string, part: number, total: number, ts:
   return canonical(CTX_LINK_PUT, [id, String(part), String(total), String(ts), bodyHash]);
 }
 
-/** A link drop can be downloaded this many times, then it is deleted. */
-export const LINK_MAX_READS = 5;
+/**
+ * A link drop can be downloaded once. A second start (part 0 again) deletes
+ * it: a link someone else copied is useless once the real device has it, and
+ * if a thief is first, the real device sees "already used". The app keeps
+ * the download in memory, so a mistyped code doesn't need a second one.
+ */
+export const LINK_MAX_READS = 1;
+/** After the first part is read, the other parts stay this long (the rest of that one download). */
+export const LINK_READ_GRACE_MS = 2 * 60 * 1000;
 
 /**
  * The 8-character code shown next to the QR (never inside it). The bundle

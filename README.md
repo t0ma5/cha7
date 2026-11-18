@@ -233,7 +233,14 @@ signed envelopes along and deletes them once they're delivered.
 - **Linking a device:** the old device encrypts the account, contacts and
   chat text with a fresh key and leaves it in a 10-minute "link drop" at the
   registry; the QR code holds the drop id and key, and the new device also
-  needs a typed 8-character code. A drop can be read 5 times; a member can
+  needs a typed 8-character code. A drop can be downloaded **once**: a
+  second start deletes it, so a copied link is useless after the real device
+  has it, and a thief who is first makes the real device see "already used".
+  The other parts of that one download stay for 2 more minutes; a mistyped
+  code is retried against the copy already in memory (no second download).
+  Pasting a device link clears the clipboard (other apps, keyboards and
+  Universal Clipboard can read it), and the code is never copied with it. A
+  member can
   have at most 2 waiting at once. The bundle is gzipped before it is
   encrypted (chat text shrinks about 4–6×) and unpacks to at most 256 MB. A
   browser without `CompressionStream` (iOS before 16.4) sends it as plain

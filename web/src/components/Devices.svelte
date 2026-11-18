@@ -79,6 +79,7 @@
   <h2>Link a new device</h2>
   {#if link}
     <LinkCard link={link.link} label="Device link" />
+    <p class="muted small">The link works for one download. If you copy it, paste it right away: the app clears the clipboard after pasting.</p>
     {#if link.left}
       <p class="note">
         <span><Icon name="warn" /> Your history is too big for one link: the newest messages go along,

@@ -652,8 +652,17 @@ async function main() {
       const capId = toB64url(randomBytes(16));
       await linkPut(m, capId, 0, 1, part);
       const codes: number[] = [];
-      for (let i = 0; i < 6; i++) codes.push((await fetch(`${BASE}/api/linkget?id=${capId}&part=0`).then(async (r) => (await r.arrayBuffer(), r.status))));
-      check('link readable 5 times, then gone', codes.slice(0, 5).every((c) => c === 200) && codes[5] === 404, codes.join(','));
+      for (let i = 0; i < 2; i++) codes.push((await fetch(`${BASE}/api/linkget?id=${capId}&part=0`).then(async (r) => (await r.arrayBuffer(), r.status))));
+      check('link downloads once, then gone', codes[0] === 200 && codes[1] === 404, codes.join(','));
+      // A two-part link: after part 0, the rest of that one download still works.
+      const twoId = toB64url(randomBytes(16));
+      await linkPut(m, twoId, 0, 2, part);
+      await linkPut(m, twoId, 1, 2, part);
+      const p0 = (await fetch(`${BASE}/api/linkget?id=${twoId}&part=0`)).status;
+      const p1 = (await fetch(`${BASE}/api/linkget?id=${twoId}&part=1`)).status;
+      const again = (await fetch(`${BASE}/api/linkget?id=${twoId}&part=0`)).status;
+      const after = (await fetch(`${BASE}/api/linkget?id=${twoId}&part=1`)).status;
+      check('one download covers every part; a second start deletes the link', p0 === 200 && p1 === 200 && again === 404 && after === 404, `${p0},${p1},${again},${after}`);
       const doneId = toB64url(randomBytes(16));
       await linkPut(m, doneId, 0, 1, part);
       await fetch(`${BASE}/api/linkdone?id=${doneId}`, { method: 'POST' });

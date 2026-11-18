@@ -17,6 +17,7 @@ import {
   HASH_RE,
   LINK_ID_RE,
   LINK_MAX_READS,
+  LINK_READ_GRACE_MS,
   LINK_PART_BYTES,
   LINK_TTL_MS,
   MAX_LINK_PARTS,
@@ -231,7 +232,9 @@ export class RegistryDO extends DurableObject<Env> {
     const id = url.searchParams.get('id') ?? '';
     const part = Number(url.searchParams.get('part'));
     if (!LINK_ID_RE.test(id) || !Number.isInteger(part) || part < 0 || part >= MAX_LINK_PARTS) return text(400);
-    // Each full download starts at part 0: count those and delete after a few.
+    // Each download starts at part 0. One download only: a second start
+    // deletes the drop (see LINK_MAX_READS). The first one shortens the life
+    // of every part to the rest of that download.
     if (part === 0) {
       const r = this.sql.exec<{ reads: number }>('SELECT reads FROM linkdrop WHERE id = ? AND part = 0', id).toArray()[0];
       if (r && r.reads >= LINK_MAX_READS) {
@@ -239,6 +242,7 @@ export class RegistryDO extends DurableObject<Env> {
         return text(404);
       }
       this.sql.exec('UPDATE linkdrop SET reads = reads + 1 WHERE id = ? AND part = 0', id);
+      this.sql.exec('UPDATE linkdrop SET exp = MIN(exp, ?) WHERE id = ?', Date.now() + LINK_READ_GRACE_MS, id);
     }
     const row = this.sql
       .exec<{ data: ArrayBuffer; total: number }>('SELECT data, total FROM linkdrop WHERE id = ? AND part = ? AND exp > ?', id, part, Date.now())

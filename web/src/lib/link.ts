@@ -194,31 +194,49 @@ export async function createLink(
 }
 
 /** Downloads and decrypts a link bundle on the new device. */
-export async function fetchLink(id: string, qrSecret: string, code: string): Promise<LinkResult> {
-  if (!fromB64url(qrSecret) || normalizeLinkCode(code).length !== 8) throw new Error('Type the 8-character code shown on your other device.');
-  const key = await bundleKey(id, qrSecret, code);
+/**
+ * Downloaded bundles (still encrypted), by link id. The server allows one
+ * download, so a mistyped code is retried against this copy, not the server.
+ * Memory only: gone on reload, like the link page itself.
+ */
+const downloaded = new Map<string, Uint8Array>();
+
+async function download(id: string): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let total = 1;
   for (let i = 0; i < total; i++) {
     const res = await fetch(`/api/linkget?id=${id}&part=${i}`).catch(() => null);
-    if (!res) throw new Error('No connection.');
-    if (res.status === 404) throw new Error('This link expired or was already cleaned up. Make a new one.');
-    if (!res.ok) throw new Error(`Download failed (${res.status}).`);
+    if (!res) throw new Error('No connection. Make a new link on your other device and try again.');
+    if (res.status === 404)
+      throw new Error('This link was already used or has expired. Make a new one on your other device. (Didn’t use it? Check your devices there.)');
+    if (!res.ok) throw new Error(`Download failed (${res.status}). Make a new link and try again.`);
     if (i === 0) total = Math.min(MAX_LINK_PARTS, Math.max(1, Number(res.headers.get('Cha7-Total')) || 1));
     parts.push(new Uint8Array(await res.arrayBuffer()));
   }
-  const data = concat(parts);
+  return concat(parts);
+}
+
+export async function fetchLink(id: string, qrSecret: string, code: string): Promise<LinkResult> {
+  if (!fromB64url(qrSecret) || normalizeLinkCode(code).length !== 8) throw new Error('Type the 8-character code shown on your other device.');
+  const key = await bundleKey(id, qrSecret, code);
+  let data = downloaded.get(id);
+  if (!data) {
+    data = await download(id);
+    downloaded.set(id, data);
+  }
   let plain: Uint8Array;
   try {
     plain = xchacha20poly1305(key, data.subarray(0, 24), linkAD(id)).decrypt(data.subarray(24));
   } catch {
-    throw new Error('Wrong code (or the link was changed). Check the code on your other device.');
+    // The download stays here: typing the code again doesn't need the server.
+    throw new Error('Wrong code (or the link was changed). Check the code on your other device and type it again.');
   }
   const b = (await unpackBundle(plain)) as Partial<Bundle> | null;
   const seed = typeof b?.identity?.seed === 'string' ? fromB64url(b.identity.seed) : null;
   if (!b || !b.identity || b.v !== 1 || !seed || seed.length !== 32) throw new Error('This link is damaged.');
-  // Linked: remove the bundle from the server right away. Only now that it
-  // was read: a bundle this app can't read stays for a retry (an updated app).
+  // Linked: remove what is left on the server right away (its one download
+  // is used up anyway) and forget the copy here.
+  downloaded.delete(id);
   await fetch(`/api/linkdone?id=${id}`, { method: 'POST' }).catch(() => {});
   return {
     identity: { ...b.identity, seed, v: 1 },
