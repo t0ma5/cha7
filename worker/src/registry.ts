@@ -35,7 +35,6 @@ import {
   type MembersResponse,
   type SignedAction,
 } from '@cha7/shared';
-import type { InboxDO } from './inbox.ts';
 import { meteredSql } from './meter.ts';
 import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
 
@@ -43,7 +42,11 @@ const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
 /** Members (not the admin): open invites at once, and new invites per day. */
 /** Bump when migrate() changes. */
-const REGISTRY_SCHEMA = 3;
+const REGISTRY_SCHEMA = 4;
+/** Inbox calls per request or alarm (Workers Free allows 50 subrequests). */
+const FANOUT_BATCH = 40;
+/** A call that keeps failing is dropped after this many tries (the inbox's daily check catches up). */
+const FANOUT_TRIES = 10;
 /** Link drops held at once (each up to MAX_LINK_PARTS rows). */
 const MAX_LINK_ROWS = 64;
 /** Device-link bundles one member can have waiting at once. */
@@ -95,6 +98,14 @@ export class RegistryDO extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS nonces_exp ON nonces (exp);
       CREATE INDEX IF NOT EXISTS invites_open ON invites (used_by, exp);
       CREATE INDEX IF NOT EXISTS linkdrop_exp ON linkdrop (exp);
+    `);
+    // v4: calls to every inbox (removals, new settings) still to make. Kept in
+    // storage so a crash or a long member list can't drop them halfway.
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS fanout (
+        pub TEXT NOT NULL, kind TEXT NOT NULL, arg TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (pub, kind, arg)
+      ) WITHOUT ROWID;
     `);
     this.ctx.storage.kv.put('schema', REGISTRY_SCHEMA);
   }
@@ -270,7 +281,7 @@ export class RegistryDO extends DurableObject<Env> {
       const cfg = parseConfig({ ...this.config(), ...(raw as object) });
       this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('config', ?)", JSON.stringify(cfg));
       this.cfg = cfg;
-      await this.toAllInboxes((inbox) => inbox.configChanged(cfg));
+      await this.toAllInboxes('config', '');
     }
     return json(200, { config: this.config(), defaults: DEFAULT_CONFIG });
   }
@@ -313,16 +324,57 @@ export class RegistryDO extends DurableObject<Env> {
     // Their open invites die with them: a removed member can't come back through one.
     this.sql.exec('DELETE FROM invites WHERE created_by = ? AND used_by IS NULL', pub);
     // Inboxes remember "is a member" for a day: tell each one now.
-    await this.toAllInboxes((inbox) => inbox.forgetMember(pub));
+    await this.toAllInboxes('forget', pub);
   }
 
-  /** Calls every member's inbox (removals and new settings). A failed call is
-   *  logged: that inbox then learns it with its next daily membership check. */
-  private async toAllInboxes(call: (inbox: DurableObjectStub<InboxDO>) => Promise<unknown>): Promise<void> {
-    const pubs = this.sql.exec<{ pub: string }>('SELECT pub FROM members').toArray();
-    const res = await Promise.allSettled(pubs.map((r) => call(this.env.INBOX.get(this.env.INBOX.idFromName(r.pub)))));
-    const failed = res.filter((r) => r.status === 'rejected').length;
-    if (failed) console.warn(`registry: ${failed} of ${pubs.length} inboxes not reached`);
+  private isDeleted(pub: string): boolean {
+    return this.sql.exec('SELECT 1 FROM deleted WHERE pub = ?', pub).toArray().length > 0;
+  }
+
+  /**
+   * Tells every member's inbox (a removal, or new settings). The calls are
+   * written down first and crossed off as they succeed: the first 40 go now,
+   * the rest (and retries of failed ones) from the alarm, so a crash halfway
+   * or a member list longer than one request's subrequest limit can't leave
+   * inboxes trusting a removed key.
+   */
+  private async toAllInboxes(kind: 'forget' | 'config', arg: string): Promise<void> {
+    this.sql.exec('INSERT OR IGNORE INTO fanout (pub, kind, arg) SELECT pub, ?, ? FROM members', kind, arg);
+    await this.runFanout();
+  }
+
+  private async runFanout(): Promise<void> {
+    const rows = this.sql
+      .exec<{ pub: string; kind: string; arg: string; tries: number }>('SELECT pub, kind, arg, tries FROM fanout LIMIT ?', FANOUT_BATCH)
+      .toArray();
+    if (!rows.length) return;
+    const cfg = this.config();
+    const res = await Promise.allSettled(
+      rows.map((r) => {
+        const inbox = this.env.INBOX.get(this.env.INBOX.idFromName(r.pub));
+        return r.kind === 'forget' ? inbox.forgetMember(r.arg) : inbox.configChanged(cfg);
+      }),
+    );
+    let failed = 0;
+    rows.forEach((r, i) => {
+      if (res[i].status === 'fulfilled' || r.tries + 1 >= FANOUT_TRIES) {
+        this.sql.exec('DELETE FROM fanout WHERE pub = ? AND kind = ? AND arg = ?', r.pub, r.kind, r.arg);
+        if (res[i].status === 'rejected') console.warn(`registry: gave up telling an inbox (${r.kind})`);
+      } else {
+        failed++;
+        this.sql.exec('UPDATE fanout SET tries = tries + 1 WHERE pub = ? AND kind = ? AND arg = ?', r.pub, r.kind, r.arg);
+      }
+    });
+    const left = this.sql.exec('SELECT 1 FROM fanout LIMIT 1').toArray().length > 0;
+    if (left) await this.ctx.storage.setAlarm(Date.now() + (failed ? 60_000 : 1_000));
+  }
+
+  async alarm(): Promise<void> {
+    try {
+      await this.runFanout();
+    } finally {
+      this.meter('registry:alarm');
+    }
   }
 
   // ---------- Admin: list and remove members ----------
@@ -351,7 +403,11 @@ export class RegistryDO extends DurableObject<Env> {
     const by = await this.checkSigned(b, 'remove', [target], this.adminGate);
     if (by instanceof Response) return by;
     if (target === by) return text(409, "The admin can't remove themselves.");
-    if (!this.isMember(target)) return text(404, 'Not a member.');
+    if (!this.isMember(target)) {
+      // Already removed: tell the inboxes again (the first round may have been cut short).
+      if (this.isDeleted(target)) await this.toAllInboxes('forget', target);
+      return text(404, 'Not a member.');
+    }
     await this.tombstone(target);
     return noContent();
   }
@@ -368,7 +424,11 @@ export class RegistryDO extends DurableObject<Env> {
       if (m.admin) return text(409, "The admin account can't be deleted.");
       return null;
     });
-    if (by instanceof Response) return by;
+    if (by instanceof Response) {
+      // Already gone (a repeat after a cut-short first try): tell the inboxes again.
+      if (by.status === 204 && this.isDeleted(pub)) await this.toAllInboxes('forget', pub);
+      return by;
+    }
     await this.tombstone(by);
     return noContent();
   }

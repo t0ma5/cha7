@@ -339,6 +339,8 @@
   // above the chat list in the browser history, so "back" returns to the list
   // instead of leaving cha7.
   let inHistory = false;
+  /** Our own history.back() is on its way (browsers run it a moment later). */
+  let ownBack = false;
   $effect(() => {
     const inner = view !== 'list';
     if (inner && !inHistory) {
@@ -346,11 +348,22 @@
       inHistory = true;
     } else if (!inner && inHistory) {
       inHistory = false;
+      ownBack = true;
       history.back(); // left by the app's own back button: drop our entry
     }
   });
   const onPop = () => {
-    if (!inHistory) return; // our own history.back() above
+    if (ownBack) {
+      ownBack = false;
+      // A chat opened before that back landed: it took our new entry with it,
+      // so put one back (the chat stays open, the next back returns to the list).
+      if (view !== 'list') {
+        history.pushState({ cha7: 'inner' }, '');
+        inHistory = true;
+      }
+      return;
+    }
+    if (!inHistory) return;
     inHistory = false;
     if (view !== 'list') back();
   };
@@ -412,6 +425,15 @@
       <p class="note warn" role="alert">
         <span>This account was removed from cha7. You can't send or receive any more.</span>
       </p>
+    {/if}
+
+    <!-- App-wide problems (wrong device clock, a message from a newer cha7):
+         here too, not only inside an open chat. An open chat shows them itself. -->
+    {#if chats.error && !chats.errorPeer && !chats.active}
+      <div class="note warn" role="alert">
+        <span><Icon name="warn" /> {chats.error}</span>
+        <button type="button" class="x" aria-label="Dismiss" onclick={() => (chats.error = '')}><Icon name="close" /></button>
+      </div>
     {/if}
 
     {#if chats.status === 'offline'}
@@ -564,7 +586,9 @@
           {/each}
           <p class="muted small">
             Files that wait show their size; tap to load them. Useful on mobile data: browsers on iPhone can't tell
-            Wi-Fi from mobile data, so this is a choice, not automatic.
+            Wi-Fi from mobile data, so this is a choice, not automatic. A waiting file stays on the server for up
+            to 30 days and uses your inbox's space (200 MB in all, 50 MB per contact; when it's full, contacts
+            can't send you files). After that it's gone.
           </p>
         </section>
         <section class="panel">

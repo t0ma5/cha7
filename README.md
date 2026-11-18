@@ -62,8 +62,8 @@ signed envelopes along and deletes them once they're delivered.
   - *Devices:* days after which an unseen device is forgotten.
 
   Stored by the registry and clamped to safe ranges. Saving sends them to
-  every member's inbox at once (one request each); inboxes also get them with
-  their daily membership checks. Apps learn the file limit from the inbox's
+  every member's inbox (one request each, see "Telling every inbox" below);
+  inboxes also get them with their daily membership checks. Apps learn the file limit from the inbox's
   hello.
 
 ## How it works
@@ -103,6 +103,12 @@ signed envelopes along and deletes them once they're delivered.
   doesn't ask again on every wake (one registry request per sender, inbox and
   day). Removing a member (or a self-delete) tells every inbox at once, so a
   removed key is refused right away.
+- **Telling every inbox** (removals, new settings): the registry first writes
+  one row per inbox to a `fanout` table, then makes the calls, 40 per request
+  or alarm (Workers Free allows 50 subrequests), and crosses each off when it
+  succeeds. A failed call is retried every minute, up to 10 times; after that
+  the inbox's daily membership check catches up. Removing an already removed
+  member, or repeating a self-delete, sends the removal again.
 - **Invites (any member):** the inviting app makes a random token and sends
   the server only `SHA-256(redeem)`, where
   `redeem = SHA-256("cha7-invite-redeem-v1:" + token)`. The link is
@@ -241,9 +247,10 @@ signed envelopes along and deletes them once they're delivered.
   of voice are well under that; long audio files wait), or *Never*. A file
   that waits shows its size and loads on a tap. Browsers on iPhone can't tell
   Wi-Fi from mobile data, so this is a choice, not automatic. A waiting file
-  stays on the server (counting toward the quotas below) until it's loaded or
-  30 days pass. Applies to
-  copies from my other devices too.
+  stays on the server (counting toward the quotas below: when the inbox's
+  file space is full, contacts can't send files) until it's loaded or 30 days
+  pass; after that the chat shows "No longer on the server". The setting
+  says so. Applies to copies from my other devices too.
 - **In the chat:** photos blurred until opened (the full-screen viewer can
   save them). Audio plays in the app's own compact player (play/pause, grey
   seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. Neither stops a
@@ -298,6 +305,11 @@ signed envelopes along and deletes them once they're delivered.
   itself after 5 s, doubling up to a minute. A server error from one inbox
   (429, 503 daily limit, any 5xx) only pauses that peer for this flush;
   sending to everyone else goes on. Only "no network" stops the whole flush.
+- **Reconnects** back off from 1 s to 30 s. After about 2 minutes of connects
+  that never got through (server down, or the inbox paused at its daily read
+  limit, which closes with code 1013), they slow to every 5–10 minutes, so a
+  paused inbox doesn't cost thousands of requests a day. Opening the app,
+  bringing it to the front or coming back online tries again at once.
 - Receipts wait up to 3 s to be batched, but go out at once when the app is
   hidden or closed. Waiting receipts are also saved on the device right away,
   so an app killed within those 3 s sends them on its next start. Contact changes, "file done" and "forget device" made
@@ -319,7 +331,7 @@ signed envelopes along and deletes them once they're delivered.
   every known device). Messages that were still on their way when the backup
   was made come back as failed, with a retry button.
 - Send errors show only in the chat they belong to (app-wide ones, such as a
-  wrong device clock, show everywhere) and say what to do: too big, clock
+  wrong device clock, show in any open chat and above the chat list) and say what to do: too big, clock
   off, sending too fast, or the server's daily limit.
 
 ## Staying within the Cloudflare Free plan
@@ -413,9 +425,9 @@ rows per request; measure before and after any server change.
 - **A stolen invite link** lets one stranger in; the real invitee's link
   then fails, and the admin sees who invited the stranger.
 - **Losing the admin key** is permanent (no transfer, no second admin).
-- If an inbox can't be reached when a member is removed, it keeps accepting
-  that key until its daily membership check (at most a day); the registry
-  logs it.
+- If an inbox can't be reached 10 times in a row (about 10 minutes) when a
+  member is removed, it keeps accepting that key until its daily membership
+  check (at most a day); the registry logs it.
 
 ## Repository
 

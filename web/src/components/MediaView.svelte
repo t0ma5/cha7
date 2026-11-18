@@ -5,6 +5,7 @@
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
   import { fmtDur, thumbUrl } from '../lib/media.ts';
+  import { RETENTION_MS } from '@cha7/shared';
   import Icon from './Icon.svelte';
 
   let { chats, m, onOpenImage }: { chats: Chats; m: Message; onOpenImage: (url: string, mime: string) => void } = $props();
@@ -67,10 +68,13 @@
   /** Tapped "load" (the download runs; an error brings the button back). */
   let asked = $state(false);
   /** Not downloaded because of the auto-download setting: waits for a tap. */
+  /** Waited longer than the server keeps files: there is nothing left to load. */
+  const expired = $derived(!media.have && !m.out && Date.now() - m.ts > RETENTION_MS);
   const waiting = $derived(
     !media.have &&
       !media.error &&
       !asked &&
+      !expired &&
       !chats.autoOk(media) &&
       (m.out ? media.uploaded === true : chats.activeContact?.status === 'accepted'),
   );
@@ -100,6 +104,8 @@
       <span class="state">
         {#if media.error}
           <Icon name="warn" /> {media.error}
+        {:else if expired}
+          No longer on the server
         {:else if waiting}
           Tap to load · {sizeLabel}
         {:else if m.out}
@@ -148,13 +154,13 @@
       </div>
     {:else}
       <span class="muted small">
-        {#if media.error}<Icon name="warn" /> {media.error}{:else if waiting}{media.fname ? 'Audio' : 'Voice message'} · {sizeLabel}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
+        {#if media.error}<Icon name="warn" /> {media.error}{:else if expired}No longer on the server{:else if waiting}{media.fname ? 'Audio' : 'Voice message'} · {sizeLabel}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
       </span>
     {/if}
   </div>
 {/if}
 
-{#if (!m.out && !media.have && (media.error || (chats.activeContact?.status !== 'accepted' && !asked))) || (waiting && media.kind === 'audio')}
+{#if !expired && ((!m.out && !media.have && (media.error || (chats.activeContact?.status !== 'accepted' && !asked))) || (waiting && media.kind === 'audio'))}
   <button type="button" class="link small" onclick={load}>
     {media.error ? 'Try again' : `Load ${media.kind === 'image' ? 'photo' : 'audio'} (${sizeLabel})`}
   </button>

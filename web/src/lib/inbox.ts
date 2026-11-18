@@ -87,6 +87,14 @@ const SELF_WAIT_MS = 5_000;
 /** Bytes per batched POST (the server allows MAX_BATCH bodies of MAX_BODY_BYTES). */
 const BATCH_BYTES = MAX_BATCH * MAX_BODY_BYTES;
 const MAX_BACKOFF_MS = 30_000;
+/**
+ * After this many connects in a row that never got a "hello" (about 2 min of
+ * failures: the server is down, or this inbox reached its daily read limit),
+ * retries slow to every 5–10 min, so a paused inbox doesn't cost thousands of
+ * requests a day. Opening or refocusing the app still tries at once.
+ */
+const SLOW_AFTER_ATTEMPTS = 8;
+const SLOW_BACKOFF_MS = 10 * 60_000;
 
 export class Inbox {
   private ws: WebSocket | null = null;
@@ -204,6 +212,8 @@ export class Inbox {
         return;
       }
       this.opts.onStatus('offline');
+      // 1013 "try again later": the inbox is over its daily limit. Go slow at once.
+      if (ev.code === 1013) this.attempt = Math.max(this.attempt, SLOW_AFTER_ATTEMPTS);
       if (!this.closed) this.scheduleReconnect();
     };
   }
@@ -216,7 +226,8 @@ export class Inbox {
       this.parked = true;
       return;
     }
-    const base = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.attempt);
+    const cap = this.attempt >= SLOW_AFTER_ATTEMPTS ? SLOW_BACKOFF_MS : MAX_BACKOFF_MS;
+    const base = Math.min(cap, 1000 * 2 ** this.attempt);
     this.attempt++;
     const delay = base / 2 + Math.random() * (base / 2);
     this.timer = setTimeout(() => {
