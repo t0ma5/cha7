@@ -311,6 +311,16 @@ signed envelopes along and deletes them once they're delivered.
   acked it. Everything I do (send, read, edit, delete, contact change) is
   copied to my own inbox as an encrypted `sync` envelope, sent as a `self`
   frame over the open socket and delivered to my other devices only.
+- **Photos and audio for a device that missed them:** the server deletes a
+  file once every device it knew about at the time has it, and device links
+  and backups carry message text only. A device that lacks a file the server
+  no longer has (a newly linked one, or one that came back later) shows
+  "Get it from my other devices": it sends a `want` sync item; each of my
+  devices that has the file uploads it again to my own inbox (same key and
+  nonce, so the same encrypted chunks), counts itself done, and answers
+  `ready`; the asking device then downloads it. If no device with the file is
+  online, the ask waits on the server like any sync item and the photo loads
+  once one of them opens cha7. Requests are spent only on files someone taps.
 - **Linking a device:** the old device encrypts the account, contacts and
   chat text with a fresh key and leaves it in a 10-minute "link drop" at the
   registry; the QR code holds the drop id and key, and the new device also

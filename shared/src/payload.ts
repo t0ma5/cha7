@@ -98,7 +98,11 @@ export type SyncPayload =
   | { t: 'sync'; op: 'react'; peer: string; id: string; e: Reaction | '' }
   | { t: 'sync'; op: 'read'; peer: string }
   | { t: 'sync'; op: 'contact'; peer: string; status: 'accepted' | 'blocked'; name: string; alias: string }
-  | { t: 'sync'; op: 'remove'; peer: string };
+  | { t: 'sync'; op: 'remove'; peer: string }
+  /** A device without this message's file asks my other devices to put it on the server again. */
+  | { t: 'sync'; op: 'want'; peer: string; id: string }
+  /** The file of this message is on the server again: download it now. */
+  | { t: 'sync'; op: 'ready'; peer: string; id: string };
 
 /** Ticks: the recipient tells the sender which message ids arrived / were read. */
 export interface ReceiptPayload {
@@ -280,6 +284,10 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       return { t: 'sync', op: 'contact', peer, status: o.status, name: cleanName(o.name), alias: cleanName(o.alias) };
     case 'remove':
       return { t: 'sync', op: 'remove', peer };
+    case 'want':
+    case 'ready':
+      if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
+      return { t: 'sync', op: o.op, peer, id: o.id };
   }
   return null;
 }

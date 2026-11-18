@@ -47,6 +47,8 @@ export interface MediaMeta extends BlobRef {
   uploaded?: boolean;
   /** Theirs: download failed with this reason. */
   error?: string;
+  /** Not here and gone from the server: when I asked my other devices to send it again. */
+  asked?: number;
 }
 
 export interface Message {

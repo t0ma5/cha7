@@ -527,7 +527,16 @@ export class Chats {
         if (c && c.alias !== p.alias) await this.save({ ...c, alias: p.alias });
         return;
       }
-      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react') return;
+      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready') return;
+    }
+    if (p.op === 'want') {
+      await this.shareFile(peer, p.id);
+      return;
+    }
+    if (p.op === 'ready') {
+      const m = await getMessage(peer, p.id);
+      if (m?.media && !m.media.have && !m.deleted) void this.fetchMedia({ ...m, media: { ...m.media, error: undefined } });
+      return;
     }
     if (p.op === 'react') {
       await this.setReaction(peer, p.id, 'reactMe', p.e);
@@ -758,7 +767,7 @@ export class Chats {
         this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
         return;
       }
-      await this.store({ ...now, media: { ...now.media, have: true, error: undefined } });
+      await this.store({ ...now, media: { ...now.media, have: true, error: undefined, asked: undefined } });
       this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
     } catch (err) {
       const now = await getMessage(msg.peer, msg.id);
@@ -768,6 +777,37 @@ export class Chats {
     } finally {
       this.downloading.delete(ref.id);
     }
+  }
+
+  /**
+   * The file isn't on this device and no longer on the server (a device linked
+   * later, or one that came back after the server let it go): ask my other
+   * devices to put it there again. One that has it answers with `ready`, even
+   * if it only opens cha7 later; then this device downloads it.
+   */
+  async askDevices(msg: Message): Promise<void> {
+    const now = await getMessage(msg.peer, msg.id);
+    if (!now?.media || now.media.have || now.deleted || !this.multi || this.inbox.ended) return;
+    await this.store({ ...now, media: { ...now.media, error: undefined, asked: Date.now() } });
+    await this.syncOut({ t: 'sync', op: 'want', peer: msg.peer, id: msg.id });
+  }
+
+  /** Another device of mine wants this message's file: upload my copy to my inbox again (same key, same chunks). */
+  private async shareFile(peer: string, id: string): Promise<void> {
+    const m = await getMessage(peer, id);
+    if (!m?.media?.have || m.deleted || this.inbox.ended) return;
+    const data = await getMedia(m.media.id);
+    if (!data) return;
+    const bytes = new Uint8Array(await data.arrayBuffer());
+    if (bytes.length !== m.media.size) return; // not the file the message names
+    try {
+      await uploadChunks(this.me, this.me.pub, m.media, encryptChunks(m.media, bytes));
+    } catch {
+      return; // server full or busy: the asking device can ask again
+    }
+    // This device has it: only the devices without it hold the server copy.
+    this.inbox.sendFrame({ t: 'blobdone', id: m.media.id });
+    await this.syncOut({ t: 'sync', op: 'ready', peer, id });
   }
 
   /** After reconnecting: retry downloads in the open chat that never finished. */

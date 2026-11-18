@@ -81,6 +81,8 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('forwarded text keeps its mark', (decodePayload(enc({ t: 'text', text: 'x', name: 'A', fwd: true })) as { fwd?: boolean })?.fwd === true);
   check('only fwd: true counts as forwarded', !('fwd' in (decodePayload(enc({ t: 'text', text: 'x', name: 'A', fwd: 'yes' })) as object)));
   check('forwarded sync copy keeps its mark', (decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: reply.id, ts: 1, kind: 'text', text: 'x', fwd: true } })) as { msg?: { fwd?: boolean } })?.msg?.fwd === true);
+  check('file asked of my other devices, and its answer', ['want', 'ready'].every((op) => (decodePayload(enc({ t: 'sync', op, peer: b.pub, id: reply.id })) as { op?: string })?.op === op));
+  check('file ask with a malformed id refused', decodePayload(enc({ t: 'sync', op: 'want', peer: b.pub, id: 'x' })) === null);
   check('reaction sync accepted', (decodePayload(enc({ t: 'sync', op: 'react', peer: b.pub, id: reply.id, e: '🙏' })) as { op?: string })?.op === 'react');
 }
 

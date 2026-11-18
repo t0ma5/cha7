@@ -83,6 +83,12 @@
     void chats.fetchMedia({ ...m, media: { ...media, error: undefined } });
   }
 
+  /** Not here, and the server no longer has it: my other devices may. */
+  const missing = $derived(!media.have && !m.deleted && (!!media.error || expired));
+  const canAsk = $derived(missing && chats.multi);
+  /** Asked my other devices; waiting for one that has it to send it again. */
+  const askedDevices = $derived(!media.have && !!media.asked && !media.error);
+
   const sizeLabel = $derived(media.size > 1024 * 1024 ? `${(media.size / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(media.size / 1024)} KB`);
 </script>
 
@@ -103,6 +109,8 @@
       <span class="state">
         {#if media.error}
           <Icon name="warn" /> {media.error}
+        {:else if askedDevices}
+          Asked your other devices…
         {:else if expired}
           No longer on the server
         {:else if waiting}
@@ -153,13 +161,17 @@
       </div>
     {:else}
       <span class="muted small">
-        {#if media.error}<Icon name="warn" /> {media.error}{:else if expired}No longer on the server{:else if waiting}{media.fname ? 'Audio' : 'Voice message'} · {sizeLabel}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
+        {#if media.error}<Icon name="warn" /> {media.error}{:else if askedDevices}Asked your other devices…{:else if expired}No longer on the server{:else if waiting}{media.fname ? 'Audio' : 'Voice message'} · {sizeLabel}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
       </span>
     {/if}
   </div>
 {/if}
 
-{#if !expired && ((!m.out && !media.have && (media.error || (chats.activeContact?.status !== 'accepted' && !asked))) || (waiting && media.kind === 'audio'))}
+{#if canAsk}
+  <button type="button" class="link small" onclick={() => chats.askDevices(m)}>Get it from my other devices</button>
+{:else if askedDevices}
+  <p class="muted small hint">It loads by itself once one of your devices that has it opens cha7.</p>
+{:else if !expired && ((!m.out && !media.have && (media.error || (chats.activeContact?.status !== 'accepted' && !asked))) || (waiting && media.kind === 'audio'))}
   <button type="button" class="link small" onclick={load}>
     {media.error ? 'Try again' : `Load ${media.kind === 'image' ? 'photo' : 'audio'} (${sizeLabel})`}
   </button>
@@ -198,6 +210,10 @@
     font-size: 0.75rem;
     color: var(--text);
     text-shadow: 0 1px 2px #000;
+  }
+  .hint {
+    margin: 4px 0 0;
+    max-width: min(260px, 60vw);
   }
   .audio {
     display: flex;
