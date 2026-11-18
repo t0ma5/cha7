@@ -40,7 +40,7 @@ export const CTX_LINK_PUT = 'cha7-linkput-v1';
 export const CTX_LINK_AEAD = 'cha7-link-v1';
 export const LINK_PART_BYTES = 1024 * 1024;
 export const MAX_LINK_PARTS = 8;
-export const LINK_TTL_MS = 10 * 60 * 1000;
+export const LINK_TTL_MS = 5 * 60 * 1000;
 /** Link id: 16 random bytes; key: 32 bytes. Both base64url. */
 export const LINK_ID_RE = /^[A-Za-z0-9_-]{22}$/;
 export const LINK_KEY_RE = /^[A-Za-z0-9_-]{43}$/;

@@ -226,7 +226,7 @@ export class RegistryDO extends DurableObject<Env> {
   /**
    * The new device fetches a part. No login (it has no account yet): the
    * 128-bit id is the secret, the content is encrypted with a key that only
-   * travels in the QR code, and everything expires after 10 minutes.
+   * travels in the QR code, and everything expires after 5 minutes (LINK_TTL_MS).
    */
   private linkGet(url: URL): Response {
     const id = url.searchParams.get('id') ?? '';

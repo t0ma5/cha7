@@ -90,7 +90,7 @@
     <p class="small">Then type this code on the new device:</p>
     <p class="code" aria-label="Link code">{formatCode(link.code)}</p>
     <p class="note warn">
-      <span><Icon name="warn" /> Scan with the phone's <strong>camera app</strong> (not a search bar). Never send the
+      <span><Icon name="warn" /> Never send the
       code together with the link. Expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.</span>
     </p>
     <button type="button" class="ghost" onclick={() => (link = null)}>Hide</button>

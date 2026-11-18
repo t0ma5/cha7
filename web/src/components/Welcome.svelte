@@ -114,7 +114,7 @@
       }
       await kvSet('askForgetDevices', true);
       const id = await saveIdentity(r.identity);
-      // My own "Notes to self" entry is not a contact the server knows.
+      // My own "Saved Messages" entry is not a contact the server knows.
       if (r.contacts.some((c) => c.status !== 'request' && c.pub !== id.pub)) await kvSet('contactsEverSet', true);
       onReady(id);
     } catch (err) {
@@ -203,7 +203,7 @@
       if (Object.keys(r.labels).length) await kvSet(MEMBER_LABELS_KEY, r.labels);
       await kvSet('askForgetDevices', true);
       const id = await saveIdentity(r.identity);
-      // My own "Notes to self" entry is not a contact the server knows.
+      // My own "Saved Messages" entry is not a contact the server knows.
       if (r.contacts.some((c) => c.status !== 'request' && c.pub !== id.pub)) await kvSet('contactsEverSet', true);
       void forgetLink().catch(() => {}); // a device-link download left unfinished
       onReady(id);

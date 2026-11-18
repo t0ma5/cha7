@@ -39,7 +39,7 @@ signed envelopes along and deletes them once they're delivered.
   line longer than 2,048 characters is shown as typed. Where a message is
   shown as one plain line (chat list, reply quote, notification) the markers
   are taken out with the same parser (`plainText`).
-- **Notes to self:** a chat with my own key, pinned at the top of the list
+- **Saved Messages** (was "Notes to self"): a chat with my own key, pinned at the top of the list
   the first time. Notes are never sent to anyone: they're stored here and
   copied to my other devices as `sync` messages (photos and audio too). No
   ticks, no block, no safety number; "Clear history" empties it, it can't be
@@ -61,7 +61,7 @@ signed envelopes along and deletes them once they're delivered.
   send button sends. Tapping Send keeps the keyboard open (the button never
   takes the focus from the message box).
 - **Forward:** "Forward" in the message menu sends the same text, or the same
-  photo / audio from this device, to another chat or to Notes to self. It's
+  photo / audio from this device, to another chat or to Saved Messages. It's
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
   not sent along. A photo or audio must be loaded on this device first.
 - **Import WhatsApp / Telegram history** (chat menu, under Export): the
@@ -322,14 +322,14 @@ signed envelopes along and deletes them once they're delivered.
   online, the ask waits on the server like any sync item and the photo loads
   once one of them opens cha7. Requests are spent only on files someone taps.
 - **Linking a device:** the old device encrypts the account, contacts and
-  chat text with a fresh key and leaves it in a 10-minute "link drop" at the
+  chat text with a fresh key and leaves it in a 5-minute "link drop" at the
   registry; the QR code holds the drop id and key, and the new device also
   needs a typed 8-character code. A drop can be downloaded **once**: a
   second start deletes it, so a copied link is useless after the real device
   has it, and a thief who is first makes the real device see "already used".
   Only the start (part 0) is one-shot. The other parts of that download stay
   for 2 minutes plus 1 minute per part (3 minutes for a 1 MB drop, 10 for
-  8 MB; never past the drop's own 10 minutes) and can be asked for again, so
+  8 MB; never past the drop's own 5 minutes) and can be asked for again, so
   a slow or broken download **goes on from the part it stopped at**. The new
   device keeps every part it got, still encrypted, in IndexedDB (kv `linkdl`,
   `linkdl:<i>`) and nothing in memory between tries: a mistyped code is
@@ -359,7 +359,7 @@ signed envelopes along and deletes them once they're delivered.
   account and contact list that don't fit on their own stop it. The new
   device deletes the drop only after it could read the bundle, so one it
   can't read (an outdated cached app) is still there for a retry. Re-sending a part (a retry or a
-  replayed request) never extends the drop's 10 minutes. Contacts and
+  replayed request) never extends the drop's 5 minutes. Contacts and
   messages from a link are checked and their keys and names cleaned exactly
   like a backup's.
 - **Contacts on the server:** the inbox knows each sender's state (accepted,
@@ -631,7 +631,7 @@ rows per request; measure before and after any server change.
   pasted device link, but not the system's clipboard history (Windows,
   Android keyboards) or a synced clipboard that already took a copy. The link
   alone opens nothing without the typed code, and it dies with its first
-  download or after 10 minutes.
+  download or after 5 minutes.
 - If an inbox can't be reached 10 times in a row (about 10 minutes) when a
   member is removed, it keeps accepting that key until its daily membership
   check (at most a day); the registry logs it.

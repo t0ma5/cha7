@@ -70,7 +70,7 @@ const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered
 const RECEIPT_DELAY_MS = 3000;
 const PENDING_RECEIPTS_KEY = 'pendingReceipts';
 /** Name of the chat with myself. */
-export const NOTES_NAME = 'Notes to self';
+export const NOTES_NAME = 'Saved Messages';
 /** A message from a newer cha7 waits this long for an app update, then is dropped. */
 const UNKNOWN_WAIT_MS = 7 * 24 * 3600_000;
 /** At most this many such messages wait per sender. */
@@ -229,14 +229,19 @@ export class Chats {
   /** Messages from a newer app left waiting on the server, per sender (this session). */
   private unknownIds = new Map<string, Set<string>>();
 
-  /** "Notes to self": a chat with my own key. Never sent anywhere; only synced to my devices. */
+  /** "Saved Messages": a chat with my own key. Never sent anywhere; only synced to my devices. */
   isNotes(pub: string | null | undefined): boolean {
     return pub === this.me.pub;
   }
 
   /** The notes chat is always in the list (pinned the first time). */
   private async ensureNotes(): Promise<void> {
-    if (await getContact(this.me.pub)) return;
+    const have = await getContact(this.me.pub);
+    if (have) {
+      // Renamed from "Saved Messages" (only the default name: a name I chose stays).
+      if (have.name === 'Notes to self') await this.save({ ...have, name: NOTES_NAME });
+      return;
+    }
     await this.save({ ...this.blank(this.me.pub, NOTES_NAME, 'accepted'), pinned: true, lastText: 'Messages to yourself, on all your devices' });
   }
 
@@ -347,7 +352,7 @@ export class Chats {
 
   private async contactsFrame(): Promise<ClientFrame | null> {
     const all = await listContacts();
-    // My own "Notes to self" entry is no contact: the server never hears of it.
+    // My own "Saved Messages" entry is no contact: the server never hears of it.
     const listed = all.filter((c) => c.status !== 'request' && c.pub !== this.me.pub);
     // A device that never had contacts (e.g. right after a restore without
     // them) must not wipe the server's accept/block list.

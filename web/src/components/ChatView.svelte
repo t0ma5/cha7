@@ -28,7 +28,7 @@
   let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
 
   const c = $derived(chats.activeContact);
-  /** My "Notes to self" chat: nothing is sent, no ticks, no block or safety number. */
+  /** My "Saved Messages" chat: nothing is sent, no ticks, no block or safety number. */
   const notes = $derived(chats.isNotes(c?.pub));
   let draft = $state('');
   let error = $state('');
