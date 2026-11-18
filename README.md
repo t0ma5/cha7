@@ -409,7 +409,8 @@ signed envelopes along and deletes them once they're delivered.
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Chat header:** tap the contact's name for name on this device, mute /
-  pin, export, clear history · delete chat · block (button groups in the same
+  pin, import (WhatsApp, Telegram), export (.txt, .json), clear history ·
+  block · delete chat (button groups in the same
   segmented style as the gallery tabs), and the safety number.
   The image button opens photos, audio & links; the calendar button opens a
   small day / month / year selector, four rows per column (future dates

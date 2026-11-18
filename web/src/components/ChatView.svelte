@@ -1295,20 +1295,12 @@
         </div>
         <div class="sect">
           <div class="seg">
-            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
-            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
-          </div>
-          <div class="seg">
             <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
             <button type="button" disabled={importBusy} onclick={() => tgInput?.click()}>Import Telegram</button>
           </div>
           <input bind:this={waInput} type="file" accept=".zip,.txt,.md,application/zip,text/plain,text/markdown" hidden onchange={(e) => pickImport('whatsapp', e.currentTarget)} />
           <input bind:this={tgInput} type="file" accept=".json,.zip,application/json,application/zip" hidden onchange={(e) => pickImport('telegram', e.currentTarget)} />
-          <p class="muted small">
-            Exports the whole stored chat as text or JSON: names, times, captions and sizes. Photos and audio files are not included.
-            Import adds the history of a WhatsApp chat (its export .zip, .txt or .md) or a Telegram chat (result.json, or the
-            export folder zipped for the photos) to this chat, on this device only.
-          </p>
+          <p class="muted small">Import your history from WhatsApp &amp; Telegram chats. Stored on this device only.</p>
           {#if importing}
             <div class="importbox" role="group" aria-label="Import">
               <p class="small">
@@ -1332,6 +1324,13 @@
             </div>
           {/if}
         </div>
+        <div class="sect">
+          <div class="seg">
+            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
+            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
+          </div>
+          <p class="muted small">Export your chat history as text or JSON. Photos and audio not included.</p>
+        </div>
         <div class="seg dangerrow">
           {#if confirmClear}
             <button type="button" class="danger" onclick={clearHistory}>Yes, clear history</button>
@@ -1341,13 +1340,15 @@
             <button type="button" onclick={() => (confirmDelete = false)}>Keep</button>
           {:else}
             <button type="button" class="danger" onclick={() => (confirmClear = true)}>Clear history</button>
-            {#if !notes}<button type="button" class="danger" onclick={() => (confirmDelete = true)}>Delete chat</button>{/if}
             {#if notes}
-              <!-- Nobody to block in my own notes. -->
-            {:else if c.status === 'blocked'}
-              <button type="button" onclick={() => chats.unblock(c.pub)}>Unblock</button>
+              <!-- Nobody to block or remove in my own notes. -->
             {:else}
-              <button type="button" class="danger" onclick={() => chats.block(c.pub)}>Block</button>
+              {#if c.status === 'blocked'}
+                <button type="button" onclick={() => chats.unblock(c.pub)}>Unblock</button>
+              {:else}
+                <button type="button" class="danger" onclick={() => chats.block(c.pub)}>Block</button>
+              {/if}
+              <button type="button" class="danger" onclick={() => (confirmDelete = true)}>Delete chat</button>
             {/if}
           {/if}
         </div>
