@@ -1289,8 +1289,8 @@
             </button>
           </div>
           <p class="muted small">
-            Pinned and muted are kept on this device. Muted chats don't notify while the app is open and don't count in
-            the badge; push while it is closed is anonymous, so it can't be filtered per chat.
+            Muted chats send no pop-ups or badge count. If cha7 is closed, a general “New message” alert can still
+            arrive: for privacy, it doesn't say which chat it's from. Mute and pin apply to this device only.
           </p>
         </div>
         <div class="sect">
