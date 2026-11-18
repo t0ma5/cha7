@@ -1,6 +1,7 @@
 // IndexedDB: key-value store (identity), contacts, messages, seen ids, media.
 
 import type { BlobRef, Quote } from '@cha7/shared';
+import { linkify } from './text.ts';
 
 const DB_NAME = 'cha7';
 const VERSION = 4;
@@ -272,7 +273,8 @@ export async function listWithLinks(peer: string, limit = 1000): Promise<Message
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
     const m = v as Message;
-    if (!m.deleted && m.text && /https?:\/\//i.test(m.text)) out.push(m);
+    // The same rule as the chat: full https:// links and bare addresses (cha7.pages.dev).
+    if (!m.deleted && m.text && linkify(m.text).some((p) => p.kind === 'link')) out.push(m);
     return out.length < limit;
   });
   return out;

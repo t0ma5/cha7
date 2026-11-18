@@ -65,7 +65,7 @@ signed envelopes along and deletes them once they're delivered.
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
   not sent along. A photo or audio must be loaded on this device first.
 - **Links:** full `https://…` addresses and bare ones like `cha7.pages.dev/x`
-  (opened as https://) become links. A bare address must end in a common
+  (opened as https://) become links, in the chat and in the gallery's Links tab. A bare address must end in a common
   top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.
 - **Read receipts** (Settings › General › Privacy): on by default. Off, like
   WhatsApp: contacts see "delivered", never "read", and you don't see their
