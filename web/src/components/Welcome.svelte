@@ -13,6 +13,7 @@
   /** A message that was still on its way when the backup was made never left: show it as failed (retry). */
   const unsentFailed = (m: Message): Message => (m.out && m.status === 'sending' ? { ...m, status: 'failed' } : m);
   import Icon from './Icon.svelte';
+  import { FORGOTTEN_FLAG } from '../lib/chats.svelte.ts';
   import { trapFocus } from '../lib/focus.ts';
 
   let {
@@ -129,6 +130,16 @@
   /** The plain home URL (no invite, no device link): show the full promo page. */
   // svelte-ignore state_referenced_locally
   const landing = !invite && !deviceLink;
+  /** This device was just wiped because another device of the account forgot it. */
+  const forgotten = (() => {
+    try {
+      const v = sessionStorage.getItem(FORGOTTEN_FLAG) === '1';
+      sessionStorage.removeItem(FORGOTTEN_FLAG);
+      return v;
+    } catch {
+      return false;
+    }
+  })();
   /** Landing page: which small form is open over the page. */
   let sheet = $state<'link' | 'restore' | null>(null);
   function openSheet(s: 'link' | 'restore') {
@@ -272,6 +283,11 @@
       {/if}
     </form>
   {:else if landing}
+    {#if forgotten}
+      <p class="note warn gone" role="status">
+        <span>Another device of your account forgot this one, so cha7 was wiped here. To use it here again, link this device anew or restore a backup.</span>
+      </p>
+    {/if}
     <div class="doors">
       <button type="button" class="ghost" onclick={() => openSheet('link')}><Icon name="link" /> Have a link?</button>
       <button type="button" class="ghost" onclick={() => openSheet('restore')}><Icon name="key" /> Restore from backup</button>
@@ -479,6 +495,11 @@
     color: var(--muted);
   }
   /* Landing: the two forms wait behind small buttons, so the page stays about cha7. */
+  .gone {
+    width: 100%;
+    max-width: 440px;
+    margin: 0 auto;
+  }
   .doors {
     display: flex;
     flex-wrap: wrap;

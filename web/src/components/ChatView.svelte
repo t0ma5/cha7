@@ -1688,7 +1688,10 @@
     {#if shrinking !== null}
       <p class="note" role="status"><span>Compressing audio… {Math.round(shrinking * 100)}%</span></p>
     {/if}
-    {#if recording}
+    {#if chats.status === 'removed'}
+      <!-- Removed: nothing can be sent (each try would only cost requests). -->
+      <p class="note danger ended" role="status"><span>Account removed, sorry.</span></p>
+    {:else if recording}
       <div class="composer rec" role="status">
         <span class="dot-rec" aria-hidden="true"></span>
         <span class="rectime">Recording {fmtDur(recSeconds)}</span>

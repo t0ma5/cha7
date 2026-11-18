@@ -68,7 +68,7 @@ interface Attachment {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 /** Small tables that are rewritten without a rowid (v8). Same columns as in ensureSchema. */
 const SMALL_TABLES: [string, string][] = [
   ['meta', 'k TEXT PRIMARY KEY, v TEXT NOT NULL'],
@@ -94,6 +94,8 @@ const HEAVY = 100;
  * and only then does the sender get its 202, so nothing can be lost.
  */
 const LIVE_ACK_WAIT_MS = 1500;
+/** How long a forgotten device stays turned away (it wipes itself on its next connect). */
+const GONE_KEEP_DAYS = 365;
 
 const MAX_WS_FRAME_CHARS = 64 * 1024;
 const MAX_DELIVERY_BATCH = 200;
@@ -210,6 +212,9 @@ export class InboxDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS blob_done (id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (id, device)) WITHOUT ROWID;
       -- One Web Push endpoint per device.
       CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
+      -- v9: devices forgotten by another device of the owner. They are turned away
+      -- on connect (close 4003) and the app wipes itself. Kept GONE_KEEP_DAYS.
+      CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
       -- No rowid and no index: one write per connect; the few live rows are scanned to expire.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
@@ -501,6 +506,13 @@ export class InboxDO extends DurableObject<Env> {
 
     const device = url.searchParams.get('d') ?? '';
     if (!DEVICE_RE.test(device)) return text(400); // every app sends its device id
+    if (this.sql.exec('SELECT 1 FROM gone WHERE id = ?', device).toArray().length) {
+      // Forgotten by another device: tell it (a refused upgrade carries no reason), write nothing.
+      const pair = new WebSocketPair();
+      pair[1].accept();
+      pair[1].close(4003, 'device forgotten');
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
     const up = this.sql.exec(
       `INSERT INTO devices (id, added, seen) VALUES (?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET seen = excluded.seen WHERE devices.seen < excluded.seen - ?`,
@@ -793,12 +805,15 @@ export class InboxDO extends DurableObject<Env> {
         for (const s of this.ctx.getWebSockets()) {
           if (this.deviceOf(s) !== frame.id) continue;
           try {
-            s.close(4002, 'device forgotten');
+            s.close(4003, 'device forgotten');
           } catch {
             // already closing
           }
         }
         this.dropDevice(frame.id);
+        // Remembered, so it can't just reconnect as a new device of this inbox.
+        if (DEVICE_RE.test(frame.id))
+          this.sql.exec('INSERT OR REPLACE INTO gone (id, at) VALUES (?, ?)', frame.id, Date.now());
         this.sweep();
         for (const s of this.ctx.getWebSockets()) {
           try {
@@ -1152,6 +1167,7 @@ export class InboxDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM msgs WHERE seq < ?', (now - keep) * 1000);
     this.sql.exec('DELETE FROM blobs WHERE created < ?', now - keep);
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
+    this.sql.exec('DELETE FROM gone WHERE at < ?', now - GONE_KEEP_DAYS * DAY_MS);
     this.invalidate();
     const next = this.sql
       .exec<{ t: number | null }>(

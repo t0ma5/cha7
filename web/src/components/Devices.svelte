@@ -70,8 +70,9 @@
     {/each}
   </ul>
   <p class="muted small">
-    “Forget” stops the server keeping messages for that device. It does not lock it out: every device has the
-    account key. If a device is lost or stolen, make a new account.
+    “Forget” removes that device: the next time it opens cha7, everything on it is wiped and it can't
+    connect again. Only cha7 itself obeys that: every device holds the account key, so if a device is stolen,
+    make a new account.
   </p>
 </section>
 

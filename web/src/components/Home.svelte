@@ -417,7 +417,7 @@
       </div>
     </header>
 
-    {#if !me.backedUpAt && view !== 'me'}
+    {#if !me.backedUpAt && view !== 'me' && chats.status !== 'removed'}
       <p class="note warn">
         <span>No backup yet. Lose this browser, lose the account.</span>
         <button type="button" onclick={() => (show('me'), (mePanel = 'backup'))}>Back up</button>
@@ -447,8 +447,8 @@
     {/if}
 
     {#if chats.status === 'removed'}
-      <p class="note warn" role="alert">
-        <span>This account was removed from cha7. You can't send or receive any more.</span>
+      <p class="note danger" role="alert">
+        <span>Account removed, sorry.</span>
       </p>
     {/if}
 

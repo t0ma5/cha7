@@ -233,6 +233,16 @@ signed envelopes along and deletes them once they're delivered.
   A removed member's sends and uploads get the same answer as any other
   (202, nothing stored), so a removed key can't tell from the replies who is
   still a member.
+  Each such send still costs a request (Pages Function + Durable Object), so
+  the app stops itself: once it gets 4001 it remembers that (even across
+  reloads), shows a red "Account removed, sorry." in place of the message box, and never connects or sends again.
+- **Forget device** (Settings › Devices): the server drops that device's
+  queue and remembers its id for a year (`gone` table in the inbox). Its open
+  socket is closed with 4003, and any later connect from it is turned away
+  with 4003 before anything is written; the app then wipes itself and the
+  start page says why. This is a soft lock: every device holds the account
+  key, so a modified app could still connect as a new device. For a stolen
+  device, make a new account.
 - **Fragments** (`#invite=`, `#admin=`, `#c=`, `#link=`) are read once and
   wiped from the address bar; they never reach the server.
 - **Pasting a link:** the start screen has a "Have a link?" button: paste an invite

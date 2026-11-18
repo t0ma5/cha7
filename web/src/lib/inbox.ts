@@ -29,7 +29,7 @@ import {
 import { verify, type Identity } from './identity.ts';
 import { openDetailed, seal } from './e2e.ts';
 
-export type Status = 'connecting' | 'online' | 'offline' | 'removed';
+export type Status = 'connecting' | 'online' | 'offline' | 'removed' | 'forgotten';
 
 /** `retryable`: no network or server trouble, try again later. Otherwise give up. */
 export class SendError extends Error {
@@ -114,7 +114,11 @@ export class Inbox {
     private opts: InboxOptions,
   ) {}
 
+  /** The account was removed, or this device forgotten: no more connects or sends (each would cost requests for nothing). */
+  ended = false;
+
   start(): void {
+    if (this.ended) return;
     this.closed = false;
     this.connect();
   }
@@ -168,6 +172,7 @@ export class Inbox {
   }
 
   private connect(): void {
+    if (this.ended) return;
     this.opts.onStatus('connecting');
     const ts = Date.now();
     const nonce = toB64url(randomBytes(16));
@@ -205,10 +210,12 @@ export class Inbox {
       if (this.ws === ws) this.ws = null;
       for (const done of this.selfWait.values()) done(0); // fall back to HTTP
       this.selfWait.clear();
-      if (ev.code === 4001) {
-        // The server ended this account; reconnecting would only fail.
+      if (ev.code === 4001 || ev.code === 4003) {
+        // 4001: the server ended this account. 4003: another device of mine
+        // forgot this one. Reconnecting would only fail.
         this.closed = true;
-        this.opts.onStatus('removed');
+        this.ended = true;
+        this.opts.onStatus(ev.code === 4001 ? 'removed' : 'forgotten');
         return;
       }
       this.opts.onStatus('offline');
@@ -390,6 +397,7 @@ export class Inbox {
   /** One POST: a single envelope as before, several as a JSON array. */
   private async post(to: string, envs: Envelope[], push: boolean): Promise<(SendError | null)[]> {
     const all = (e: SendError | null) => envs.map(() => e);
+    if (this.ended) return all(new SendError('Account removed, sorry.', false, 403));
     let res: Response;
     try {
       res = await fetch(`/inbox/${to}/send`, {

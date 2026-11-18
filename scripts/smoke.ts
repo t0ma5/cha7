@@ -625,8 +625,19 @@ async function main() {
     await close(A2.c);
     const A3 = await openDev(devA);
     check('unlinked device removed from the list', A3.hello?.devices?.length === 1);
-    check("forgotten device's open socket is closed (4002)", (await b3Closed) === 4002);
+    check("forgotten device's open socket is closed (4003)", (await b3Closed) === 4003);
+    // It can't come back as a new device of this inbox: turned away with 4003, nothing written.
+    const backCode = await new Promise<number>((r) => {
+      const ws = new WebSocket(wsUrl(m, ORIGIN, devB), { origin: ORIGIN });
+      const t = setTimeout(() => r(0), 3000);
+      ws.on('close', (code) => { clearTimeout(t); r(code); });
+      ws.on('error', () => {});
+    });
+    check('forgotten device reconnecting is turned away (4003)', backCode === 4003, String(backCode));
     await close(A3.c);
+    const A4 = await openDev(devA);
+    check('turned-away device was not registered again', A4.hello?.devices?.length === 1);
+    await close(A4.c);
 
     // Link drop
     const linkId = toB64url(randomBytes(16));

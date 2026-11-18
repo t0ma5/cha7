@@ -38,6 +38,7 @@ import {
   kvDel,
   kvGet,
   kvSet,
+  wipeLocal,
   listContacts,
   listMessages,
   listMessagesBefore,
@@ -108,6 +109,10 @@ export interface Attachment {
 export type AutoDownload = 'always' | 'small' | 'never';
 const AUTO_DOWNLOAD_KEY = 'autoDownload';
 const READ_RECEIPTS_KEY = 'readReceipts';
+/** Set once the server said this account was removed: no more connects or sends. */
+const REMOVED_KEY = 'accountRemoved';
+/** sessionStorage: this device was just wiped because another device forgot it (the start page says so). */
+export const FORGOTTEN_FLAG = 'cha7-forgotten';
 /** "Only small files": up to 1 MB (most voice notes and photos). */
 export const SMALL_MEDIA_BYTES = 1024 * 1024;
 
@@ -157,6 +162,9 @@ export class Chats {
       keepAliveHidden: () => this.keepAliveHidden,
       onStatus: (s) => {
         this.status = s;
+        // Remembered: after a reload the app doesn't connect or send again (each try costs requests).
+        if (s === 'removed') void kvSet(REMOVED_KEY, true);
+        if (s === 'forgotten') void this.wipeForgotten();
         if (s === 'online') {
           void this.flushOutbox();
           void this.retryDownloads();
@@ -251,8 +259,30 @@ export class Chats {
     this.queued = countQueued(await this.outbox());
     await this.restorePending();
     void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
+    if ((await kvGet<boolean>(REMOVED_KEY)) === true) {
+      // Removed earlier: show it, never connect again.
+      this.inbox.ended = true;
+      this.status = 'removed';
+      return;
+    }
     void this.checkClock();
     this.inbox.start();
+  }
+
+  /**
+   * Another device of mine forgot this one: wipe everything here (that is what
+   * "Forget" means to the person who chose it) and go back to the start page,
+   * which says why.
+   */
+  private async wipeForgotten(): Promise<void> {
+    this.stop();
+    try {
+      sessionStorage.setItem(FORGOTTEN_FLAG, '1');
+    } catch {
+      // storage off: the start page just won't say why
+    }
+    await wipeLocal().catch(() => {});
+    location.replace('/');
   }
   /**
    * Signed requests are only accepted within 2 minutes of the server's time.
@@ -1219,7 +1249,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (p.t !== 'sync' || p.op !== 'msg' || !p.msg.media) return;
     const ref = p.msg.media.blob;
     const data = await getMedia(ref.id);
-    if (!data) return;
+    if (!data || this.inbox.ended) return;
     await uploadChunks(this.me, this.me.pub, ref, encryptChunks(ref, new Uint8Array(await data.arrayBuffer())));
     // This device already has the file: count it as done, or the copy would wait
     // 30 days for an ack this device never sends (it doesn't receive its own sync).
@@ -1375,6 +1405,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const m = msg.media;
     const ref = { id: m.id, key: m.key, nb: m.nb, n: m.n, size: m.size };
     if (!m.uploaded) {
+      if (this.inbox.ended) throw new SendError('Account removed, sorry.', false, 403);
       const data = await getMedia(m.id);
       if (!data) throw new SendError('The file is no longer on this device.', false);
       await uploadChunks(this.me, msg.peer, ref, encryptChunks(ref, new Uint8Array(await data.arrayBuffer())));
@@ -1477,6 +1508,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * being offline, receipts with a reply, a photo's caption).
    */
   async flushOutbox(): Promise<void> {
+    if (this.inbox.ended) return;
     if (this.flushing) {
       this.flushAgain = true;
       return;
