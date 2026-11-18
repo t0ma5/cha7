@@ -1230,7 +1230,9 @@ export class Chats {
     try {
       do {
         this.flushAgain = false;
-        // Peers whose inbox said "slow down": skip them, keep sending to others.
+        // Peers whose inbox answered with a retryable server error (429 slow
+        // down, 503 daily limit, any 5xx): skip them, keep sending to others.
+        // Only "no network" (status 0) stops the whole flush.
         const busy = new Set<string>();
         type Prepared = NonNullable<Awaited<ReturnType<Chats['prepareOutbox']>>>;
         let run: Prepared[] = [];
@@ -1253,7 +1255,7 @@ export class Chats {
               continue;
             }
             if (err.retryable) {
-              if (err.status === 429) {
+              if (err.status > 0) {
                 busy.add(peer);
                 continue;
               }
@@ -1287,7 +1289,7 @@ export class Chats {
               this.error = e.message;
               continue;
             }
-            if (e instanceof SendError && e.status === 429 && peer) {
+            if (e instanceof SendError && e.retryable && e.status > 0 && peer) {
               busy.add(peer);
               continue;
             }

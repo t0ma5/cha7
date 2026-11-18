@@ -157,9 +157,9 @@ signed envelopes along and deletes them once they're delivered.
   and in the foreground, the inbox pushes the envelope live and holds the
   sender's request up to 1.5 s for the acks. All acked → nothing is written.
   Otherwise it is stored, and only then does the sender get its 202, so
-  nothing can be lost. A device that registers during the hold (it connected
-  after the live push and before anything was stored) gets the message stored
-  and sent to it. A retry of a held message waits for the first copy's
+  nothing can be lost. A device that connects during the hold (a new device,
+  or a page reload: the live push went to the old socket and the new one
+  connected before anything was stored) gets the stored copy sent to it. A retry of a held message waits for the first copy's
   outcome instead of getting a quick 202: if the inbox is evicted mid-hold,
   both requests fail and the sender retries.
 - **Away devices.** An app that goes to the background says `away` (a frozen
@@ -198,14 +198,18 @@ signed envelopes along and deletes them once they're delivered.
 - **Duplicates:** a retry while the first copy is in flight, or stored during
   the same wake, is answered 202 and dropped. A retry of a message written
   before the inbox last woke (its answer got lost, then the inbox slept) is
-  looked up among the stored messages since its timestamp, so it is stored
-  only once; new messages skip that lookup.
+  looked up among the stored messages from its timestamp on (minus the
+  10-minute clock allowance), so it is stored only once. The lookup reads at
+  most 50 rows and runs only for my own devices and accepted contacts, so
+  nobody can make it scan the backlog and use up the inbox's daily reads;
+  new messages skip it. A missed duplicate is harmless (the app drops it).
 - **Rate limits** are counted in memory and saved at a few checkpoints
   (half, three quarters, full), so an inbox that sleeps between messages
   doesn't forget a busy sender.
 - **Limits per inbox:** 60 messages a minute per sender, 1,000 stored per
   sender, 10,000 stored in total (429: the outbox retries later and keeps
-  sending to others); 30 WebSocket connects a minute.
+  sending to others); 30 WebSocket connects a minute, counted only after the
+  signature check, so connects without the key can't lock the owner out.
 
 ## Media
 
@@ -291,7 +295,9 @@ signed envelopes along and deletes them once they're delivered.
   each other's items) and flushed oldest first; neighbouring items for the
   same inbox go in one request. If anything is left after a flush (no
   network, a server error, an inbox that said "slow down") it retries by
-  itself after 5 s, doubling up to a minute.
+  itself after 5 s, doubling up to a minute. A server error from one inbox
+  (429, 503 daily limit, any 5xx) only pauses that peer for this flush;
+  sending to everyone else goes on. Only "no network" stops the whole flush.
 - Receipts wait up to 3 s to be batched, but go out at once when the app is
   hidden or closed. Waiting receipts are also saved on the device right away,
   so an app killed within those 3 s sends them on its next start. Contact changes, "file done" and "forget device" made

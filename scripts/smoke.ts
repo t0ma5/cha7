@@ -741,6 +741,35 @@ async function main() {
     await close(first);
     await close(second);
   }
+  {
+    // A reload during a live hold (same device, new socket) still gets the message.
+    const x = user();
+    x.cert = (await api('join', joinBody(x, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    const old = await open(wsUrl(x), ORIGIN, false); // here, never acks
+    const env = envelope(a, x.pub, 'reload during hold');
+    const sending = post(x.pub, JSON.stringify(env), a.cert);
+    await new Promise((r) => setTimeout(r, 300));
+    const fresh = await open(wsUrl(x)); // same device id: a page reload
+    await sending;
+    const got = await fresh.waitFor(1, 2500);
+    check('reload during a live hold still gets the message', got && fresh.received.some((e) => e.id === env.id));
+    await close(old);
+    await close(fresh);
+  }
+  {
+    // Connects without the key don't use up the owner's connect limit.
+    const x = user();
+    x.cert = (await api('join', joinBody(x, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    const forger = user();
+    const bad = await Promise.all(
+      Array.from({ length: 40 }, () => {
+        const u = wsUrl(forger).replace(`/inbox/${forger.pub}/`, `/inbox/${x.pub}/`);
+        return status(open(u));
+      }),
+    );
+    const own = await status(open(wsUrl(x)));
+    check('forged connects refused, owner still connects', bad.every((r) => r === '401') && own === 'open', `${own}`);
+  }
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);
 }

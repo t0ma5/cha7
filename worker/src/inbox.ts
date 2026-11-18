@@ -105,6 +105,8 @@ const MAX_DELIVERY_BYTES = 512 * 1024;
  * the registry tells every inbox at once when a member is removed.
  */
 const MEMBER_CACHE_MS = 24 * 60 * 60 * 1000;
+/** Rows a duplicate lookup may read (a few per retry, never the backlog). */
+const DUP_SCAN_ROWS = 50;
 /** Device "last seen" is rewritten at most this often. */
 const DEVICE_SEEN_GRANULARITY_MS = 60 * 60 * 1000;
 
@@ -477,9 +479,6 @@ export class InboxDO extends DurableObject<Env> {
     const origin = req.headers.get('Origin') ?? '';
     const allowed = this.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim());
     if (!allowed.includes(origin)) return text(403);
-    // Each connect costs requests and rows: a reconnect loop can't burn the quota.
-    if (!this.rateOk('connect', this.cfg().connectsPerMinute)) return text(429);
-
     const tsRaw = url.searchParams.get('ts') ?? '';
     const nonce = url.searchParams.get('n') ?? '';
     const sig = url.searchParams.get('s') ?? '';
@@ -491,6 +490,10 @@ export class InboxDO extends DurableObject<Env> {
     // Verify first, so unauthenticated callers cannot write anything.
     if (!(await verifyEd25519(inbox, sig, authSigningBytes(inbox, origin, ts, nonce)))) return text(401);
     if (this.owner() !== inbox) return text(401); // not a member (yet)
+    // Each connect costs requests and rows: a reconnect loop can't burn the
+    // quota. Counted only after the signature, so strangers without the key
+    // can't use up the owner's connects (or write anything here).
+    if (!this.rateOk('connect', this.cfg().connectsPerMinute)) return text(429);
 
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
     const ins = this.sql.exec('INSERT OR IGNORE INTO auth_nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS);
@@ -971,10 +974,11 @@ export class InboxDO extends DurableObject<Env> {
     const running = this.accepting.get(key);
     if (running) return running;
     // A retry of a message written before this wake (its answer got lost and
-    // the inbox slept since): look for the stored copy. Only those messages
-    // pay for the lookup, and it reads only rows stored since the message was
-    // written (the sender's clock is within AUTH_SKEW_MS of ours).
-    if (env.ts < this.wokeAt + AUTH_SKEW_MS && this.storedCopy(env)) return 202;
+    // the inbox slept since): look for the stored copy. Only those messages,
+    // and only from accepted contacts or my own devices, pay for the lookup,
+    // and it reads at most DUP_SCAN_ROWS rows. A missed duplicate is harmless
+    // (the app drops it); a lookup anyone could make costly is not.
+    if (env.ts < this.wokeAt + MAX_FUTURE_MS && this.trusted(env.from) && this.storedCopy(env)) return 202;
     if (!this.admit(env.from)) return 202;
     if (except && this.deviceIds().size <= 1) return 202; // no other device to sync to
     const frame = JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame);
@@ -1006,12 +1010,23 @@ export class InboxDO extends DurableObject<Env> {
   /** Is this envelope already stored (from an earlier wake)? */
   private storedCopy(env: Envelope): boolean {
     if (this.storedCount() === 0) return false;
-    const from = (env.ts - AUTH_SKEW_MS) * 1000;
+    // The first copy was stored soon after the sender wrote it (their clock
+    // may be up to MAX_FUTURE_MS ahead): the first rows from there hold it.
+    const from = (env.ts - MAX_FUTURE_MS) * 1000;
     return (
       this.sql
-        .exec('SELECT 1 FROM msgs WHERE seq >= ? AND sender = ? AND id = ? LIMIT 1', from, env.from, env.id)
+        .exec(
+          'SELECT 1 FROM (SELECT sender, id FROM msgs WHERE seq >= ? ORDER BY seq LIMIT ?) WHERE sender = ? AND id = ? LIMIT 1',
+          from, DUP_SCAN_ROWS, env.from, env.id,
+        )
         .toArray().length > 0
     );
+  }
+
+  /** My own devices or an accepted contact (no writes, unlike `admit`). */
+  private trusted(from: string): boolean {
+    if (from === this.owner()) return true;
+    return this.sql.exec<{ state: string }>('SELECT state FROM contacts WHERE pub = ?', from).toArray()[0]?.state === 'accepted';
   }
 
   /** Every device that needs it is connected: deliver first, store only if acks don't come. */
@@ -1034,10 +1049,16 @@ export class InboxDO extends DurableObject<Env> {
     if (got) onStored?.(new Set([...live].filter((d) => !got.has(d))));
     if (except) acked.add(except);
     const seq = this.storeMsg(env, now, acked);
-    if (late.length) {
+    // Everyone that hasn't acked gets the stored copy: devices new since the
+    // push, and devices whose socket was replaced during the hold (a reload:
+    // the live frame went to the old socket, the new one connected before the
+    // store). A socket that just missed its ack gets it twice; the app
+    // drops duplicates.
+    const missing = new Set([...late, ...[...live].filter((d) => !acked.has(d))]);
+    if (missing.size) {
       const stored = JSON.stringify({ t: 'msgs', envs: [env], ks: [seq] } satisfies ServerFrame);
       for (const ws of this.ctx.getWebSockets()) {
-        if (!late.includes(this.deviceOf(ws))) continue;
+        if (!missing.has(this.deviceOf(ws))) continue;
         try {
           ws.send(stored);
         } catch {
