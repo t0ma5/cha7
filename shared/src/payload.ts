@@ -62,6 +62,19 @@ export interface EditPayload {
   text: string;
 }
 
+/** The six reactions, in the order the menu shows them. */
+export const REACTIONS = ['👍', '❤️', '😅', '🙏', '👀', '🥲'] as const;
+export type Reaction = (typeof REACTIONS)[number];
+
+/** My reaction to a message in this chat (either side's); '' takes it back. */
+export interface ReactPayload {
+  t: 'react';
+  id: string;
+  e: Reaction | '';
+}
+
+const isReaction = (x: unknown): x is Reaction | '' => x === '' || (REACTIONS as readonly unknown[]).includes(x);
+
 /** Ask the other side to remove one of my earlier messages. */
 export interface DeletePayload {
   t: 'delete';
@@ -79,6 +92,7 @@ export type SyncPayload =
     }
   | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string }
   | { t: 'sync'; op: 'delete'; peer: string; id: string }
+  | { t: 'sync'; op: 'react'; peer: string; id: string; e: Reaction | '' }
   | { t: 'sync'; op: 'read'; peer: string }
   | { t: 'sync'; op: 'contact'; peer: string; status: 'accepted' | 'blocked'; name: string; alias: string }
   | { t: 'sync'; op: 'remove'; peer: string };
@@ -98,7 +112,7 @@ export interface HelloPayload {
   inv: string;
 }
 
-export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReceiptPayload | SyncPayload | HelloPayload;
+export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload;
 
 export const MAX_RECEIPT_IDS = 100;
 export const MAX_SNIPPET_CHARS = 200;
@@ -199,6 +213,10 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
     return { t: 'delete', id: o.id };
   }
+  if (o.t === 'react') {
+    if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || !isReaction(o.e)) return null;
+    return { t: 'react', id: o.id, e: o.e };
+  }
   if (o.t === 'sync') return parseSync(o);
   if (o.t === 'hello') {
     if (typeof o.name !== 'string' || o.name.length > MAX_NAME_CHARS * 4) return null;
@@ -247,6 +265,9 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
     case 'delete':
       if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
       return { t: 'sync', op: 'delete', peer, id: o.id };
+    case 'react':
+      if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || !isReaction(o.e)) return null;
+      return { t: 'sync', op: 'react', peer, id: o.id, e: o.e };
     case 'read':
       return { t: 'sync', op: 'read', peer };
     case 'contact':

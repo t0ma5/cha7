@@ -39,3 +39,58 @@ export function linkify(text: string): TextPart[] {
   if (at < text.length) parts.push({ kind: 'text', text: text.slice(at) });
   return parts;
 }
+
+// ---------- Formatting (*bold*, _italic_, ~strike~, `code`) ----------
+//
+// The same light markup as WhatsApp and Telegram. Only the app draws it: the
+// text sent is exactly what was typed, so an older app shows the markers.
+// Links are found first and never formatted inside, so `https://a/_b_/` stays
+// one link.
+
+export interface Span {
+  text: string;
+  href?: string;
+  b?: boolean;
+  i?: boolean;
+  s?: boolean;
+  code?: boolean;
+}
+
+type Style = Pick<Span, 'b' | 'i' | 's'>;
+
+const MARKS: Record<string, keyof Style> = { '*': 'b', _: 'i', '~': 's' };
+/** A marker opens after a start, space or punctuation and closes before an end, space or punctuation; never around spaces. */
+const EMPH_RE = /(^|[\s\p{P}\p{S}])([*_~])(?=\S)([^\n]*?\S)\2(?=$|[\s\p{P}\p{S}])/u;
+const CODE_RE = /`([^`\n]+)`/;
+
+function emphasis(text: string, style: Style, out: Span[]): void {
+  let rest = text;
+  for (;;) {
+    const m = EMPH_RE.exec(rest);
+    if (!m) break;
+    const lead = m[1];
+    const start = (m.index ?? 0) + lead.length;
+    if (start > 0) out.push({ text: rest.slice(0, start), ...style });
+    emphasis(m[3], { ...style, [MARKS[m[2]]]: true }, out);
+    rest = rest.slice(start + m[3].length + 2);
+  }
+  if (rest) out.push({ text: rest, ...style });
+}
+
+/** Splits message text into spans: links, code and *bold* / _italic_ / ~strike~ runs. */
+export function formatText(text: string): Span[] {
+  const out: Span[] = [];
+  let rest = text;
+  for (;;) {
+    const m = CODE_RE.exec(rest);
+    const before = m ? rest.slice(0, m.index) : rest;
+    for (const p of linkify(before)) {
+      if (p.kind === 'link') out.push({ text: p.text, href: p.href });
+      else emphasis(p.text, {}, out);
+    }
+    if (!m) break;
+    out.push({ text: m[1], code: true });
+    rest = rest.slice((m.index ?? 0) + m[0].length);
+  }
+  return out;
+}

@@ -23,6 +23,7 @@ import {
   type HelloPayload,
   type MediaPayload,
   type Payload,
+  type Reaction,
   type Quote,
   type SyncPayload,
 } from '@cha7/shared';
@@ -65,6 +66,8 @@ const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
 const RECEIPT_DELAY_MS = 3000;
 const PENDING_RECEIPTS_KEY = 'pendingReceipts';
+/** Name of the chat with myself. */
+export const NOTES_NAME = 'Notes to self';
 /** A message from a newer cha7 waits this long for an app update, then is dropped. */
 const UNKNOWN_WAIT_MS = 7 * 24 * 3600_000;
 /** At most this many such messages wait per sender. */
@@ -215,6 +218,17 @@ export class Chats {
   /** Messages from a newer app left waiting on the server, per sender (this session). */
   private unknownIds = new Map<string, Set<string>>();
 
+  /** "Notes to self": a chat with my own key. Never sent anywhere; only synced to my devices. */
+  isNotes(pub: string | null | undefined): boolean {
+    return pub === this.me.pub;
+  }
+
+  /** The notes chat is always in the list (pinned the first time). */
+  private async ensureNotes(): Promise<void> {
+    if (await getContact(this.me.pub)) return;
+    await this.save({ ...this.blank(this.me.pub, NOTES_NAME, 'accepted'), pinned: true, lastText: 'Messages to yourself, on all your devices' });
+  }
+
   get multi(): boolean {
     return this.otherDevices || this.devices.some((d) => d.id !== this.deviceId);
   }
@@ -228,6 +242,7 @@ export class Chats {
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
     const ad = await kvGet<AutoDownload>(AUTO_DOWNLOAD_KEY);
     if (ad === 'small' || ad === 'never') this.autoDownload = ad;
+    await this.ensureNotes();
     this.contacts = await listContacts();
     this.queued = countQueued(await this.outbox());
     await this.restorePending();
@@ -298,7 +313,7 @@ export class Chats {
     if (listed.length === 0 && !(await kvGet<boolean>('contactsEverSet'))) return null;
     return {
       t: 'contacts',
-      accepted: all.filter((c) => c.status === 'accepted').map((c) => c.pub),
+      accepted: all.filter((c) => c.status === 'accepted' && c.pub !== this.me.pub).map((c) => c.pub),
       blocked: all.filter((c) => c.status === 'blocked').map((c) => c.pub),
     };
   }
@@ -367,6 +382,12 @@ export class Chats {
     }
     if (p.t === 'edit' || p.t === 'delete') {
       await this.applyChange(m.from, m.ts, p, m.at);
+      return markSeen(m.from, m.id);
+    }
+    if (p.t === 'react') {
+      const c = await getContact(m.from);
+      // Only accepted contacts can react (a stranger's reaction is dropped).
+      if (c?.status === 'accepted') await this.setReaction(m.from, p.id, 'reactThem', p.e);
       return markSeen(m.from, m.id);
     }
 
@@ -451,7 +472,12 @@ export class Chats {
 
   private async applySync(p: SyncPayload): Promise<void> {
     const peer = p.peer;
-    if (peer === this.me.pub) return;
+    // My notes chat: only its messages and their changes sync (no contact, read or remove ops).
+    if (peer === this.me.pub && p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react') return;
+    if (p.op === 'react') {
+      await this.setReaction(peer, p.id, 'reactMe', p.e);
+      return;
+    }
     if (p.op === 'contact') {
       const c = (await getContact(peer)) ?? this.blank(peer, p.name, p.status);
       await this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias });
@@ -807,6 +833,7 @@ export class Chats {
 
   /** Deletes the chat history and the contact. A blocked contact stays blocked. */
   async remove(pub: string): Promise<void> {
+    if (this.isNotes(pub)) return this.clearHistory(pub); // the notes chat stays
     for (const m of await listMessages(pub, 100_000)) {
       if (m.media) {
         await deleteMedia(m.media.id);
@@ -912,8 +939,31 @@ export class Chats {
     await this.refreshLast(m.peer);
     // Not sent yet: the queued message simply goes out with the new text.
     await this.syncOut({ t: 'sync', op: 'edit', peer: m.peer, id: m.id, text: t });
-    if (m.status === 'sending' || m.status === 'failed') return;
+    if (m.status === 'sending' || m.status === 'failed' || this.isNotes(m.peer)) return;
     await this.queueControl(m.peer, { t: 'edit', id: m.id, text: t });
+  }
+
+  /**
+   * Reacts to a message (mine or theirs) with one of the six reactions;
+   * the same one again takes it back. Goes to the other side and my devices.
+   */
+  async react(m: Message, e: Reaction): Promise<void> {
+    if (m.deleted) return;
+    const cur = (await getMessage(m.peer, m.id)) ?? m;
+    const next: Reaction | '' = cur.reactMe === e ? '' : e;
+    await this.setReaction(m.peer, m.id, 'reactMe', next);
+    await this.syncOut({ t: 'sync', op: 'react', peer: m.peer, id: m.id, e: next });
+    const c = await getContact(m.peer);
+    if (c?.status !== 'accepted' || this.isNotes(m.peer)) return; // a message request or my notes: only here
+    await this.queueControl(m.peer, { t: 'react', id: m.id, e: next });
+  }
+
+  /** Stores a reaction on a message (re-read, so it never undoes a newer edit). */
+  private async setReaction(peer: string, id: string, who: 'reactMe' | 'reactThem', e: Reaction | ''): Promise<void> {
+    const cur = await getMessage(peer, id);
+    if (!cur || cur.deleted) return;
+    const { [who]: _old, ...rest } = cur;
+    await this.store(e ? { ...rest, [who]: e } : rest);
   }
 
   /** Puts a message deleted for me back, newest copy of the row winning. */
@@ -980,7 +1030,7 @@ export class Chats {
     await this.wipeMessage(m);
     await this.refreshLast(m.peer);
     if (unsent) await this.dropFromOutbox(messageKey(m.peer, m.id));
-    else await this.queueControl(m.peer, { t: 'delete', id: m.id });
+    else if (!this.isNotes(m.peer)) await this.queueControl(m.peer, { t: 'delete', id: m.id });
     await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id });
   }
 
@@ -1036,9 +1086,14 @@ export class Chats {
   }
 
   private async enqueue(c: Contact, msg: Message): Promise<void> {
+    const notes = this.isNotes(msg.peer);
+    // A note is done at once: nothing is sent, my other devices get the sync copy.
+    if (notes) msg = { ...msg, status: 'sent', ...(msg.media ? { media: { ...msg.media, uploaded: true } } : {}) };
     await this.store(msg);
-    await this.queueReceipts(msg.peer); // ride along with this message
-    await this.mutateOutbox((k) => [...k, messageKey(msg.peer, msg.id)]);
+    if (!notes) {
+      await this.queueReceipts(msg.peer); // ride along with this message
+      await this.mutateOutbox((k) => [...k, messageKey(msg.peer, msg.id)]);
+    }
     if (this.multi) {
       const md = msg.media;
       await this.queueControl(

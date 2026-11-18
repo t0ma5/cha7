@@ -1,11 +1,15 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { MAX_MEDIA_BYTES } from '@cha7/shared';
+  import {
+    MAX_MEDIA_BYTES,
+    REACTIONS,
+    type Reaction,
+  } from '@cha7/shared';
   import { displayName, preview, type Attachment, type Chats } from '../lib/chats.svelte.ts';
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
   import { kvDel, kvGet, kvSet, listMessages, searchMessages } from '../lib/db.ts';
-  import { linkify } from '../lib/text.ts';
+  import { linkify, formatText } from '../lib/text.ts';
   import { runEnd, runStart } from '../lib/group.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
   import { fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage, stripId3 } from '../lib/media.ts';
@@ -23,6 +27,8 @@
   let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
 
   const c = $derived(chats.activeContact);
+  /** My "Notes to self" chat: nothing is sent, no ticks, no block or safety number. */
+  const notes = $derived(chats.isNotes(c?.pub));
   let draft = $state('');
   let error = $state('');
   /** App-wide errors, and send errors of this chat only (not another chat's). */
@@ -638,6 +644,33 @@
 
   let holdFiredAt = 0;
 
+  // ---------- Reactions ----------
+
+  function reactTo(m: Message, e: Reaction) {
+    menuFor = null;
+    void chats.react(m, e).catch((err) => fail(err, 'Could not react.'));
+  }
+
+  /** Last tap on a bubble (touch): two quick taps react ❤️, like other messengers. */
+  let lastTap: { id: string; t: number } | null = null;
+  /** Kind of the last pointer that went down on a bubble (double-tap is for touch only:
+   *  with a mouse, double-click keeps selecting a word). */
+  let lastPointer = '';
+
+  function doubleTap(e: MouseEvent, m: Message) {
+    if (lastPointer !== 'touch' || m.deleted || c?.status === 'blocked') return;
+    if ((e.target as HTMLElement).closest('a, button, input, audio')) return;
+    const now = Date.now();
+    if (lastTap?.id === m.id && now - lastTap.t < 350) {
+      lastTap = null;
+      e.preventDefault();
+      reactTo(m, '❤️');
+      navigator.vibrate?.(8);
+      return;
+    }
+    lastTap = { id: m.id, t: now };
+  }
+
   /** Sets --sw via the CSSOM (allowed by the strict CSP), never a style attribute. */
   function swipeOffset(node: HTMLElement, dx: number) {
     node.style.setProperty('--sw', `${dx}px`);
@@ -674,6 +707,7 @@
   }
 
   function swipeStart(e: PointerEvent, m: Message) {
+    lastPointer = e.pointerType;
     // Swipes are a touch gesture. With a mouse, dragging selects text; it
     // must never delete or edit a message.
     if (e.pointerType === 'mouse') return;
@@ -1091,7 +1125,7 @@
           aria-controls="chat-menu"
           onclick={() => (menu = !menu)}>
           <span class="name"><span class="nm">{displayName(c)}</span><Icon name="down" /></span>
-          <span class="sub"><Icon name="lock" /> encrypted</span>
+          <span class="sub"><Icon name="lock" /> {notes ? 'only on your devices' : 'encrypted'}</span>
           {#if c.alias && c.name && c.alias !== c.name}<span class="sub">calls themselves “{c.name}”</span>{/if}
         </button>
         <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
@@ -1160,14 +1194,17 @@
             <button type="button" onclick={() => (confirmDelete = false)}>Keep</button>
           {:else}
             <button type="button" class="danger" onclick={() => (confirmClear = true)}>Clear history</button>
-            <button type="button" class="danger" onclick={() => (confirmDelete = true)}>Delete chat</button>
-            {#if c.status === 'blocked'}
+            {#if !notes}<button type="button" class="danger" onclick={() => (confirmDelete = true)}>Delete chat</button>{/if}
+            {#if notes}
+              <!-- Nobody to block in my own notes. -->
+            {:else if c.status === 'blocked'}
               <button type="button" onclick={() => chats.unblock(c.pub)}>Unblock</button>
             {:else}
               <button type="button" class="danger" onclick={() => chats.block(c.pub)}>Block</button>
             {/if}
           {/if}
         </div>
+        {#if !notes}
         <div class="sect">
           <span class="label"><Icon name="fingerprint" /> Safety number</span>
           <code class="safety">{safety}</code>
@@ -1175,6 +1212,7 @@
             Ask {displayName(c)} to open this screen. If both numbers match, nobody swapped your contact links.
           </p>
         </div>
+        {/if}
       </div>
     {/if}
 
@@ -1246,7 +1284,10 @@
                 e.stopPropagation();
                 return;
               }
-              if (!selecting) return;
+              if (!selecting) {
+                doubleTap(e, m);
+                return;
+              }
               e.preventDefault();
               e.stopPropagation();
               togglePick(m.id);
@@ -1275,7 +1316,7 @@
                 </button>
               {/if}
               {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => (viewer = { url, mime })} />{/if}
-              {#if m.text}<div class="text">{#each linkify(m.text) as part}{#if part.kind === 'link'}<a href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a>{:else}{part.text}{/if}{/each}</div>{/if}
+              {#if m.text}<div class="text">{#each formatText(m.text) as p}{#if p.href}<a href={p.href} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.code}<code class="fc">{p.text}</code>{:else if p.b || p.i || p.s}<span class:fb={p.b} class:fi={p.i} class:fs={p.s}>{p.text}</span>{:else}{p.text}{/if}{/each}</div>{/if}
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
             {#if !selecting}
@@ -1288,11 +1329,21 @@
                 onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
             {/if}
           </div>
+          {#if m.reactMe || m.reactThem}
+            <button
+              type="button"
+              class="reacts"
+              aria-label={`Reactions: ${[m.reactThem, m.reactMe].filter(Boolean).join(' ')}${m.reactMe ? '. Tap to remove yours' : ''}`}
+              disabled={!m.reactMe}
+              onclick={() => m.reactMe && reactTo(m, m.reactMe as Reaction)}>
+              {#if m.reactThem && m.reactThem === m.reactMe}{m.reactThem}<span class="rn">2</span>{:else}{m.reactThem ?? ''}{m.reactMe ?? ''}{/if}
+            </button>
+          {/if}
           {#if showMeta}
             <div class="time">
               {time(m.ts)}
               {#if m.edited && !m.deleted}<span class="edited">edited {time(m.edited)}</span>{/if}
-              {#if m.out && !m.deleted}
+              {#if m.out && !m.deleted && !notes}
                 {#if m.status === 'failed'}
                   <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
                 {:else if m.status === 'sending'}
@@ -1307,6 +1358,19 @@
           {/if}
             {#if menuFor === m.id}
               <div class="menu" role="menu" use:menuKeys>
+                {#if !m.deleted && c.status !== 'blocked'}
+                  <div class="reactrow" role="group" aria-label="React">
+                    {#each REACTIONS as e (e)}
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        class="emo"
+                        aria-checked={m.reactMe === e}
+                        aria-label={m.reactMe === e ? `Remove ${e}` : `React ${e}`}
+                        onclick={() => reactTo(m, e)}>{e}</button>
+                    {/each}
+                  </div>
+                {/if}
                 <!-- Mine: Edit first. Theirs: Reply first. -->
                 {#if chats.canEdit(m) && c.status !== 'blocked'}
                   <button type="button" role="menuitem" onclick={() => startEdit(m)}><Icon name="edit" /> Edit</button>
@@ -1604,8 +1668,10 @@
     overflow-y: auto;
     overflow-x: hidden;
     list-style: none;
-    margin: 0;
-    padding: 4px 0;
+    /* The scrollbar sits at the window's edge, and my bubbles keep the same
+       gap on the right as theirs have on the left. */
+    margin: 0 calc(-1 * var(--pane-x, 0px)) 0 0;
+    padding: 4px var(--pane-x, 0px) 4px 0;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -1813,6 +1879,72 @@
     opacity: 0;
     pointer-events: none;
   }
+  /* Reactions: a small pill just under the bubble, overlapping its edge. */
+  .reacts {
+    align-self: flex-start;
+    margin: -8px 0 0 8px;
+    position: relative;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 6px;
+    font-size: 0.85rem;
+    line-height: 1.3;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--text);
+  }
+  .out .reacts {
+    align-self: flex-end;
+    margin: -8px 8px 0 0;
+  }
+  .reacts:disabled {
+    opacity: 1;
+    cursor: default;
+  }
+  .reacts .rn {
+    font-size: 0.7rem;
+    color: var(--muted);
+    margin-left: 2px;
+  }
+  /* The six reactions, a row at the top of the message menu. */
+  .reactrow {
+    display: flex;
+    justify-content: space-between;
+    gap: 2px;
+    padding: 2px 2px 6px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid var(--border);
+  }
+  .menu .reactrow .emo {
+    font-size: 1.25rem;
+    line-height: 1;
+    padding: 6px;
+    border-radius: 999px;
+    justify-content: center;
+  }
+  .menu .reactrow .emo[aria-checked='true'] {
+    background: color-mix(in srgb, var(--green) 30%, var(--bg));
+  }
+  /* *bold*, _italic_, ~strike~, `code` in message text. */
+  .fb {
+    font-weight: 700;
+  }
+  .fi {
+    font-style: italic;
+  }
+  .fs {
+    text-decoration: line-through;
+  }
+  .fc {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.88em;
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 4px;
+    padding: 1px 4px;
+  }
   .edited {
     font-style: italic;
   }
@@ -1870,14 +2002,23 @@
     justify-content: center;
     padding: 24px 0;
   }
-  .day {
+  /* The day label stays at the top while its messages scroll by; the next
+     day's label slides over it. The row lets clicks through, the pill doesn't. */
+  .log li.day {
     justify-content: center;
     margin: 6px 0;
+    position: sticky;
+    top: 4px;
+    z-index: 3;
+    pointer-events: none;
   }
   .day button:hover {
     color: var(--text);
   }
   .day button {
+    pointer-events: auto;
+    border: 1px solid var(--border);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
     font-weight: 500;
     cursor: pointer;
     font-size: 0.75rem;

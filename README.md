@@ -15,6 +15,24 @@ signed envelopes along and deletes them once they're delivered.
 **Messaging**
 - 1:1 chats with delivered / read ticks, quote replies, edit (15 min), delete
   for me or for everyone (2 days), multi-select copy and delete, undo.
+- **Reactions:** 👍 ❤️ 😅 🙏 👀 🥲 (only these, in this order), from the top
+  row of the message menu; double-tap a bubble on a touch screen for ❤️. One
+  reaction per person per message; the same one again takes it back. Shown as
+  a small pill under the bubble. Sent as an encrypted `react` message (`id`,
+  `e`; `e: ""` removes) only to accepted contacts, and synced to my devices
+  (`sync` op `react`). Any other emoji is refused by the receiving app.
+- **Formatting:** `*bold*`, `_italic_`, `~strike~` and `` `code` `` like
+  WhatsApp / Telegram. Only the app draws it (`formatText` in
+  `web/src/lib/text.ts`); the text sent is what was typed. Markers must touch
+  the words (`* no *` stays plain), `snake_case` and `2*3*4` stay plain, and
+  links are never formatted inside.
+- **Notes to self:** a chat with my own key, pinned at the top of the list
+  the first time. Notes are never sent to anyone: they're stored here and
+  copied to my other devices as `sync` messages (photos and audio too). No
+  ticks, no block, no safety number; "Clear history" empties it, it can't be
+  deleted.
+- **Sticky dates:** the day label stays at the top of the chat while its
+  messages scroll by.
 - Message requests: strangers can send up to 10 messages until accepted;
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out
@@ -28,7 +46,8 @@ signed envelopes along and deletes them once they're delivered.
   cover the chat).
 - Minimal bubbles: the time (24-hour, no AM/PM), "edited" and the ticks sit
   just below the bubble, not inside it. My bubbles are a darker grey
-  (`--out: #232832`).
+  (`--out: #232832`). Both sides keep the same gap to the edge: the chat's
+  scrollbar sits at the window's edge, outside that gap.
 - Message menu: right-click a bubble with a mouse, long-press it on a touch
   screen; no ⋮ buttons on screen. "Select" in the menu starts picking several
   messages (then a long-press picks or unpicks one). Keyboard users Tab to a

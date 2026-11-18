@@ -39,7 +39,7 @@ export function trapFocus(node: HTMLElement) {
 
 /** For role="menu": the first item gets focus; arrows, Home and End move between items. */
 export function menuKeys(node: HTMLElement) {
-  const items = () => [...node.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')];
+  const items = () => [...node.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled])')];
   queueMicrotask(() => items()[0]?.focus());
   const onKey = (e: KeyboardEvent) => {
     const list = items();

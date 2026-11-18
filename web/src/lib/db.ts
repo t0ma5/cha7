@@ -63,6 +63,10 @@ export interface Message {
   deleted?: boolean;
   /** Kept in the chat's starred list on this device only (never synced). */
   starred?: boolean;
+  /** My reaction (one of REACTIONS), synced to my devices and sent to the other side. */
+  reactMe?: string;
+  /** Their reaction. */
+  reactThem?: string;
   /** Local time: send time for mine, arrival time for theirs (orders the chat). */
   ts: number;
   /** Sender's clock for received messages (shown only as a hint). */

@@ -75,6 +75,10 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('reply accepted', (decodePayload(enc({ t: 'text', text: 'x', name: 'A', reply })) as { reply?: unknown })?.reply !== undefined);
   check('bad reply refused', decodePayload(enc({ t: 'text', text: 'x', name: 'A', reply: { ...reply, author: 'x' } })) === null);
   check('edit + delete accepted', decodePayload(enc({ t: 'edit', id: reply.id, text: 'y' }))?.t === 'edit' && decodePayload(enc({ t: 'delete', id: reply.id }))?.t === 'delete');
+  check('each of the six reactions accepted, and taking one back', ['👍', '❤️', '😅', '🙏', '👀', '🥲', ''].every((e) => decodePayload(enc({ t: 'react', id: reply.id, e }))?.t === 'react'));
+  check('any other reaction refused', decodePayload(enc({ t: 'react', id: reply.id, e: '💩' })) === null && decodePayload(enc({ t: 'react', id: reply.id, e: '<b>' })) === null);
+  check('reaction to a malformed id refused', decodePayload(enc({ t: 'react', id: 'x', e: '👍' })) === null);
+  check('reaction sync accepted', (decodePayload(enc({ t: 'sync', op: 'react', peer: b.pub, id: reply.id, e: '🙏' })) as { op?: string })?.op === 'react');
 }
 
 // Canonical keys and unknown payload types (audit #4, #1).

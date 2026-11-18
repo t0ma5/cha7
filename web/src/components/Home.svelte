@@ -743,7 +743,9 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 10px 12px;
+    /* Side padding, also read by the chat log (its scrollbar goes to the edge). */
+    --pane-x: 12px;
+    padding: 10px var(--pane-x);
   }
   .side {
     flex: 1;
@@ -827,7 +829,8 @@
     .pane,
     .shell.pane-open .pane {
       display: flex;
-      padding: 14px 24px 16px;
+      --pane-x: 24px;
+      padding: 14px var(--pane-x) 16px;
     }
     .shell:not(.in-chat) .pane > :global(*) {
       width: 100%;

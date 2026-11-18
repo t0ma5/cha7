@@ -1,6 +1,6 @@
 // Unit test for web/src/lib/text.ts. Run: node scripts/text-test.ts
 
-import { linkify, trimUrl } from '../web/src/lib/text.ts';
+import { formatText, linkify, trimUrl, type Span } from '../web/src/lib/text.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -42,6 +42,20 @@ for (const s of ['a https://a.example/x b', 'https://a.example', 'no links here'
 check('trimUrl keeps a clean url', trimUrl('https://a.example/x') === 'https://a.example/x');
 check('trimUrl strips a sentence period', trimUrl('https://a.example/x.') === 'https://a.example/x');
 check('trimUrl strips an unbalanced close paren', trimUrl('https://a.example/x)') === 'https://a.example/x');
+
+// Formatting
+const show = (spans: Span[]) =>
+  spans.map((p) => (p.href ? `[${p.text}]` : p.code ? `{${p.text}}` : `${p.b ? 'B' : ''}${p.i ? 'I' : ''}${p.s ? 'S' : ''}:${p.text}`)).join('|');
+check('bold', show(formatText('a *big* deal')) === ':a |B:big|: deal');
+check('italic and strike', show(formatText('_soft_ ~gone~')) === 'I:soft|: |S:gone');
+check('nested bold italic', show(formatText('*_both_*')) === 'BI:both');
+check('code keeps markers as text', show(formatText('run `a *b* c` now')) === ':run |{a *b* c}|: now');
+check('snake_case stays plain', show(formatText('my_var_name')) === ':my_var_name');
+check('maths stays plain', show(formatText('2*3*4')) === ':2*3*4');
+check('markers around spaces stay plain', show(formatText('* not bold *')) === ':* not bold *');
+check('links are never formatted inside', show(formatText('see https://a.example/_x_/ ok')) === ':see |[https://a.example/_x_/]|: ok');
+check('punctuation after a marker still closes it', show(formatText('*yes*, really')) === 'B:yes|:, really');
+check('no newline inside a mark', show(formatText('*a\nb*')) === ':*a\nb*');
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);
