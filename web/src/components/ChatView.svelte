@@ -1122,11 +1122,11 @@
           </div>
         </div>
         <div class="sect">
-          <div class="row">
-            <button type="button" class="ghost" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
+          <div class="seg">
+            <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
               <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
             </button>
-            <button type="button" class="ghost" aria-pressed={!!c.pinned} onclick={() => chats.setPinned(c.pub, !c.pinned)}>
+            <button type="button" aria-pressed={!!c.pinned} onclick={() => chats.setPinned(c.pub, !c.pinned)}>
               <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
             </button>
           </div>
@@ -1136,28 +1136,28 @@
           </p>
         </div>
         <div class="sect">
-          <div class="row">
-            <button type="button" class="ghost" onclick={() => exportChat('txt')}>Export .txt</button>
-            <button type="button" class="ghost" onclick={() => exportChat('json')}>Export .json</button>
+          <div class="seg">
+            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
+            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
           </div>
           <p class="muted small">
             Exports the whole stored chat as text or JSON: names, times, captions and sizes. Photos and audio files are not included.
           </p>
         </div>
-        <div class="row dangerrow">
+        <div class="seg dangerrow">
           {#if confirmClear}
-            <button type="button" class="ghost danger" onclick={clearHistory}>Yes, clear history</button>
-            <button type="button" class="ghost" onclick={() => (confirmClear = false)}>Keep</button>
+            <button type="button" class="danger" onclick={clearHistory}>Yes, clear history</button>
+            <button type="button" onclick={() => (confirmClear = false)}>Keep</button>
           {:else if confirmDelete}
-            <button type="button" class="ghost danger" onclick={() => chats.remove(c.pub).then(onBack)}>Yes, delete chat</button>
-            <button type="button" class="ghost" onclick={() => (confirmDelete = false)}>Keep</button>
+            <button type="button" class="danger" onclick={() => chats.remove(c.pub).then(onBack)}>Yes, delete chat</button>
+            <button type="button" onclick={() => (confirmDelete = false)}>Keep</button>
           {:else}
-            <button type="button" class="ghost danger" onclick={() => (confirmClear = true)}>Clear history</button>
-            <button type="button" class="ghost danger" onclick={() => (confirmDelete = true)}>Delete chat</button>
+            <button type="button" class="danger" onclick={() => (confirmClear = true)}>Clear history</button>
+            <button type="button" class="danger" onclick={() => (confirmDelete = true)}>Delete chat</button>
             {#if c.status === 'blocked'}
-              <button type="button" class="ghost" onclick={() => chats.unblock(c.pub)}>Unblock</button>
+              <button type="button" onclick={() => chats.unblock(c.pub)}>Unblock</button>
             {:else}
-              <button type="button" class="ghost danger" onclick={() => chats.block(c.pub)}>Block</button>
+              <button type="button" class="danger" onclick={() => chats.block(c.pub)}>Block</button>
             {/if}
           {/if}
         </div>
@@ -1525,15 +1525,19 @@
   .chatmenu button {
     padding-block: 10px;
   }
-  /* Clear / delete / block: one line, smaller. */
-  .dangerrow {
-    flex-wrap: nowrap;
-    gap: 6px;
+  /* Button groups in the gallery's segmented style. Clear / delete / block:
+     red text, one line. */
+  .chatmenu .seg button {
+    padding-block: 9px;
   }
-  .chatmenu .dangerrow > button {
-    font-size: 0.8rem;
-    padding: 7px 6px;
-    min-width: 0;
+  .chatmenu .seg button.danger {
+    color: var(--danger);
+  }
+  .chatmenu .seg button.danger:hover {
+    background: color-mix(in srgb, var(--danger) 14%, transparent);
+  }
+  .dangerrow {
+    grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
   }
   .label {
     display: inline-flex;
@@ -1791,11 +1795,19 @@
     left: auto;
     right: 100%;
   }
-  .log li.msg:hover .bubble > .more,
   .log li.msg:focus-within .bubble > .more,
   .bubble > .more.open {
     opacity: 1;
   }
+  /* Mouse: right-click a bubble opens its menu, so no dots. They still show
+     for the keyboard (Tab onto them), the only way there without a mouse. */
+  @media (hover: hover) and (pointer: fine) {
+    .bubble > .more:not(:focus-visible):not(.open) {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+  /* Touch: always there, faintly (see the README: long-press selects). */
   @media (hover: none) {
     .bubble > .more {
       opacity: 0.55;
@@ -1944,11 +1956,14 @@
     min-width: 0;
     border: none;
     background: none;
+    /* Room after the magnifier, and between the text and the count / arrows. */
     padding: 4px 2px;
+    margin: 0 10px 0 6px;
     color: var(--text);
     font: inherit;
   }
   .search .count {
+    margin-right: 4px;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
