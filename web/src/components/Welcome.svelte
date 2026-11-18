@@ -518,7 +518,7 @@
     padding-right: 36px;
   }
   .about {
-    margin-top: 32px;
+    margin-top: 8px; /* + the 16px gap = 24px, same as the summary line above the buttons */
     padding-top: 32px;
     border-top: 1px solid var(--border);
     display: flex;
