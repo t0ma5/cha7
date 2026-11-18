@@ -64,6 +64,30 @@ signed envelopes along and deletes them once they're delivered.
   photo / audio from this device, to another chat or to Notes to self. It's
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
   not sent along. A photo or audio must be loaded on this device first.
+- **Import WhatsApp / Telegram history** (chat menu, under Export): the
+  history goes into the open chat, on this device only. Nothing is sent to
+  the server or the contact, so it costs no Cloudflare usage; it travels in
+  backups and device links like other messages (each device that wants it
+  without those imports it itself).
+  - *WhatsApp*: the export `.zip` (WhatsApp Web puts a `.txt` and a `.md` in
+    it), or either file. The `.txt` gives times to the second; the `.md` adds
+    which message each reply quotes. iPhone/Web (`[11/16/26, 9:22:21 AM] Name:
+    text`) and Android (`16/11/2026, 09:22 - Name: text`) lines, day- or
+    month-first dates (decided from the whole file), 12 or 24 h, messages over
+    several lines, "edited" tags. WhatsApp's own lines are skipped.
+  - *Telegram*: `result.json` of a 1:1 chat (groups are refused), or the
+    export folder zipped so the photos come along. Exact times, replies,
+    edits, formatting (bold, italic, strike, code) and the reactions that are
+    among cha7's six.
+  - A preview shows the count, the dates and "Which one is you?" ("You" on
+    WhatsApp; on Telegram the id that isn't the chat's). Photos in a zip are
+    kept like received ones; anything the export left out becomes a note
+    ("Photo not in the export"). Ids come from the content, so importing the
+    same file again adds nothing twice.
+  - Imported messages say "· WhatsApp" / "· Telegram" under the bubble and
+    can't be edited, deleted for everyone or reacted to (the contact doesn't
+    have them); reply, forward, copy and delete for me work. The zip reader
+    and parsers are `web/src/lib/importer.ts` (tests: `test:import`).
 - **Links:** full `https://…` addresses and bare ones like `cha7.pages.dev/x`
   (opened as https://) become links, in the chat and in the gallery's Links tab. A bare address must end in a common
   top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.
@@ -602,7 +626,7 @@ BASE=http://127.0.0.1:8790 npm run smoke
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:backup`, `test:invite`, `test:inbox`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
-  `test:group`, `test:swipe`, `test:export`, `test:link`.
+  `test:group`, `test:swipe`, `test:export`, `test:link`, `test:import`.
 
 ## Deploy
 

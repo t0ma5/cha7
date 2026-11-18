@@ -66,6 +66,8 @@ export interface Message {
   starred?: boolean;
   /** Forwarded from another chat. */
   fwd?: boolean;
+  /** Imported from a WhatsApp or Telegram export: only on my devices, never sent. */
+  imported?: 'whatsapp' | 'telegram';
   /** My reaction (one of REACTIONS), synced to my devices and sent to the other side. */
   reactMe?: string;
   /** Their reaction. */

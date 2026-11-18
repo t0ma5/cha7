@@ -22,6 +22,7 @@
   import MediaGallery from './MediaGallery.svelte';
   import DatePicker from './DatePicker.svelte';
   import { menuKeys, trapFocus } from '../lib/focus.ts';
+  import { readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
   import type { Quote } from '@cha7/shared';
 
   let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
@@ -38,6 +39,50 @@
     notice = text;
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => (notice = ''), 3500);
+  }
+
+  // ---------- Import (WhatsApp / Telegram) ----------
+  let waInput: HTMLInputElement | undefined = $state();
+  let tgInput: HTMLInputElement | undefined = $state();
+  /** A picked export, waiting for "Which one is you?" and Import. */
+  let importing = $state<{ picked: PickedChat } | null>(null);
+  let importMe = $state('');
+  let importBusy = $state(false);
+  let importDone = $state(0);
+
+  async function pickImport(source: ImportSource, input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    error = '';
+    importBusy = true;
+    try {
+      if (file.size > 300 * 1024 * 1024) throw new Error('That file is too big to import (over 300 MB).');
+      const picked = await readExport(source, file.name, new Uint8Array(await file.arrayBuffer()));
+      if (!picked.chat.msgs.length) throw new Error('No messages found in that file.');
+      importing = { picked };
+      importMe = picked.chat.me ?? picked.chat.senders[0]?.id ?? '';
+    } catch (err) {
+      fail(err, 'Could not read that file.');
+    } finally {
+      importBusy = false;
+    }
+  }
+
+  async function runImport() {
+    if (!importing || !c) return;
+    importBusy = true;
+    importDone = 0;
+    try {
+      const r = await chats.importHistory(c.pub, importing.picked, importMe, (d) => (importDone = d));
+      importing = null;
+      menu = false;
+      say(r.skipped ? `Imported ${r.added} messages (${r.skipped} were already here).` : `Imported ${r.added} messages.`);
+    } catch (err) {
+      fail(err, 'Import failed.');
+    } finally {
+      importBusy = false;
+    }
   }
 
   // ---------- Forward ----------
@@ -1253,9 +1298,39 @@
             <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
             <button type="button" onclick={() => exportChat('json')}>Export .json</button>
           </div>
+          <div class="seg">
+            <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
+            <button type="button" disabled={importBusy} onclick={() => tgInput?.click()}>Import Telegram</button>
+          </div>
+          <input bind:this={waInput} type="file" accept=".zip,.txt,.md,application/zip,text/plain,text/markdown" hidden onchange={(e) => pickImport('whatsapp', e.currentTarget)} />
+          <input bind:this={tgInput} type="file" accept=".json,.zip,application/json,application/zip" hidden onchange={(e) => pickImport('telegram', e.currentTarget)} />
           <p class="muted small">
             Exports the whole stored chat as text or JSON: names, times, captions and sizes. Photos and audio files are not included.
+            Import adds the history of a WhatsApp chat (its export .zip, .txt or .md) or a Telegram chat (result.json, or the
+            export folder zipped for the photos) to this chat, on this device only.
           </p>
+          {#if importing}
+            <div class="importbox" role="group" aria-label="Import">
+              <p class="small">
+                <strong>{importing.picked.chat.msgs.length.toLocaleString()}</strong> messages from
+                {importing.picked.chat.source === 'whatsapp' ? 'WhatsApp' : 'Telegram'},
+                {day(importing.picked.chat.msgs[0].ts)} – {day(importing.picked.chat.msgs.at(-1)!.ts)}.
+              </p>
+              <label for="impme">Which one is you?</label>
+              <select id="impme" bind:value={importMe}>
+                {#each importing.picked.chat.senders as s (s.id)}
+                  <option value={s.id}>{s.name} ({s.count})</option>
+                {/each}
+              </select>
+              <p class="muted small">The other side's messages go in as {displayName(c)}'s. Nothing is sent; importing the same file again adds nothing twice.</p>
+              <div class="seg">
+                <button type="button" disabled={importBusy || !importMe} onclick={runImport}>
+                  {importBusy ? `Importing… ${importDone}/${importing.picked.chat.msgs.length}` : 'Import'}
+                </button>
+                <button type="button" disabled={importBusy} onclick={() => (importing = null)}>Cancel</button>
+              </div>
+            </div>
+          {/if}
         </div>
         <div class="seg dangerrow">
           {#if confirmClear}
@@ -1421,8 +1496,9 @@
           {#if showMeta}
             <div class="time">
               {time(m.ts)}
-              {#if m.edited && !m.deleted}<span class="edited">edited {time(m.edited)}</span>{/if}
-              {#if m.out && !m.deleted && !notes}
+              {#if m.edited && !m.deleted}<span class="edited">edited{m.imported ? '' : ` ${time(m.edited)}`}</span>{/if}
+              {#if m.imported}<span class="edited">· {m.imported === 'whatsapp' ? 'WhatsApp' : 'Telegram'}</span>{/if}
+              {#if m.out && !m.deleted && !notes && !m.imported}
                 {#if m.status === 'failed'}
                   <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
                 {:else if m.status === 'sending'}
@@ -1439,7 +1515,7 @@
           {/if}
             {#if menuFor === m.id}
               <div class="menu" role="menu" use:menuKeys>
-                {#if !m.deleted && c.status !== 'blocked'}
+                {#if !m.deleted && !m.imported && c.status !== 'blocked'}
                   <div class="reactrow" role="group" aria-label="React">
                     {#each REACTIONS as e (e)}
                       <button
@@ -1986,6 +2062,15 @@
   .bubble > .more:not(:focus-visible):not(.open) {
     opacity: 0;
     pointer-events: none;
+  }
+  /* Import preview in the chat menu. */
+  .importbox {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
   }
   /* "Forwarded" label at the top of a forwarded message. */
   .fwd {

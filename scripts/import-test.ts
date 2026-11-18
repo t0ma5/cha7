@@ -1,0 +1,135 @@
+// Unit test for web/src/lib/importer.ts (WhatsApp / Telegram imports). Run: node scripts/import-test.ts
+// Sample data is made up here; no real chat is part of the repo.
+
+import { gzip } from '../web/src/lib/link.ts';
+import { parseTelegram, parseWhatsApp, parseWhatsAppMd, parseWhatsAppTxt, readExport, readZip } from '../web/src/lib/importer.ts';
+
+let failures = 0;
+const check = (name: string, ok: boolean, info = '') => {
+  if (!ok) failures++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? `  (${info})` : ''}`);
+};
+const at = (y: number, mo: number, d: number, h: number, mi: number, s = 0) => new Date(y, mo - 1, d, h, mi, s).getTime();
+
+// --- WhatsApp .txt, iPhone / Web style (US dates, 12 h, seconds, invisible marks)
+const ios = [
+  'Messages and calls are end-to-end encrypted. No one outside of this chat can read them.',
+  '[11/16/26, 9:22:21 AM] Ana: ‎<image omitted>',
+  '[11/16/26, 9:22:22 AM] Ana: hola :D',
+  '[11/16/26, 12:27:13 PM] You: Yeah for sure',
+  'and a second line',
+  '[11/17/26, 1:52:43 PM] You: me too <This message was edited>',
+  '[11/17/26, 1:53:00 PM] Ana: ‎This message was deleted',
+  '[11/18/26, 12:23:07 PM] Ana: <video omitted>',
+].join('\n');
+const t = parseWhatsAppTxt(ios);
+check('header and deleted lines skipped', t.length === 5, String(t.length));
+check('US date, 12 h and seconds read right', t[1].ts === at(2026, 11, 16, 9, 22, 22) && t[2].ts === at(2026, 11, 16, 12, 27, 13));
+check('photo placeholder becomes media', t[0].media?.kind === 'image' && t[0].text === '');
+check('a message over two lines is one message', t[2].text === 'Yeah for sure\nand a second line');
+check('edited tag removed and kept as a flag', t[3].text === 'me too' && t[3].edited === true);
+check('video placeholder', t[4].media?.kind === 'video');
+
+// --- WhatsApp .txt, Android style (day first, 24 h, no seconds)
+const android = ['16/11/2026, 09:22 - Ana: hei', '16/11/2026, 21:05 - Bo: moi', '03/12/2026, 08:00 - Ana: <Media omitted>'].join('\n');
+const a = parseWhatsAppTxt(android);
+check('Android day-first dates and 24 h', a[0].ts === at(2026, 11, 16, 9, 22) && a[1].ts === at(2026, 11, 16, 21, 5) && a[2].ts === at(2026, 12, 3, 8, 0));
+check('Android media placeholder', a[2].media?.kind === 'file');
+check('ambiguous dates without AM/PM are read day-first', parseWhatsAppTxt('03/04/2026, 10:00 - X: y')[0].ts === at(2026, 4, 3, 10, 0));
+check('ambiguous dates with AM/PM are read month-first', parseWhatsAppTxt('[03/04/26, 10:00:00 AM] X: y')[0].ts === at(2026, 3, 4, 10, 0));
+
+// --- WhatsApp .md with a reply, merged into the .txt
+const md = [
+  '# WhatsApp Chat Export: Ana',
+  '---',
+  '## November 16, 2026',
+  '[9:22 AM] **Ana:** [Image]',
+  '',
+  '[9:22 AM] **Ana:** hola :D',
+  '',
+  '[12:27 PM] **You:**',
+  '> _Ana: hola :D_',
+  'Yeah for sure',
+  'and a second line',
+  '',
+].join('\n');
+const mdm = parseWhatsAppMd(md);
+check('.md messages, day heading and quote read', mdm.length === 3 && mdm[2].quote?.sender === 'Ana' && mdm[2].text === 'Yeah for sure\nand a second line');
+const merged = parseWhatsApp(ios, md);
+check('.md reply attached to the .txt message', merged.msgs[2].replyTo === 1, String(merged.msgs[2].replyTo));
+check('"You" is me on WhatsApp', merged.me === 'You' && merged.senders.some((s) => s.id === 'Ana'));
+const mdOnly = parseWhatsApp(null, md);
+check('.md alone works, with the reply and in order', mdOnly.msgs.length === 3 && mdOnly.msgs[2].replyTo === 1 && mdOnly.msgs[0].ts < mdOnly.msgs[1].ts);
+
+// --- Telegram
+const tg = {
+  name: 'Jo', type: 'personal_chat', id: 111,
+  messages: [
+    { id: 1, type: 'message', date: '2026-11-17T01:26:20', date_unixtime: '1794871580', from: 'Jo', from_id: 'user111', text: 'hi', text_entities: [{ type: 'plain', text: 'hi' }] },
+    { id: 2, type: 'message', date_unixtime: '1794871600', from: 'Me', from_id: 'user222', text: ['so ', { type: 'bold', text: 'big' }], text_entities: [{ type: 'plain', text: 'so ' }, { type: 'bold', text: 'big' }], reply_to_message_id: 1, edited: '2026-11-17T01:30:00' },
+    { id: 3, type: 'message', date_unixtime: '1794871700', from: 'Jo', from_id: 'user111', photo: 'photos/photo_1.jpg', width: 800, height: 600, text: '', text_entities: [], reactions: [{ type: 'emoji', count: 2, emoji: '❤', recent: [{ from_id: 'user222' }] }, { type: 'emoji', count: 1, emoji: '🔥', recent: [{ from_id: 'user111' }] }] },
+    { id: 4, type: 'service', date_unixtime: '1794871800', action: 'phone_call' },
+    { id: 5, type: 'message', date_unixtime: '1794871900', from: 'Jo', from_id: 'user111', photo: '(File not included. Change data exporting settings to download.)', text: '' },
+  ],
+};
+const g = parseTelegram(tg);
+check('Telegram: messages read, service skipped', g.msgs.length === 4, String(g.msgs.length));
+check('Telegram: I am the id that is not the chat', g.me === 'user222');
+check('Telegram: formatting kept as cha7 markers', g.msgs[1].text === 'so *big*');
+check('Telegram: reply and edit kept', g.msgs[1].replyTo === 0 && g.msgs[1].edited === true);
+check('Telegram: photo path and size', g.msgs[2].media?.file === 'photos/photo_1.jpg' && g.msgs[2].media?.w === 800);
+check('Telegram: only the six reactions, heart without its variation mark', g.msgs[2].reactions?.length === 1 && g.msgs[2].reactions[0].e === '❤️' && g.msgs[2].reactions[0].sender === 'user222');
+check('Telegram: a photo not included is a placeholder', g.msgs[3].media?.kind === 'image' && !g.msgs[3].media?.file);
+let threw = false;
+try {
+  parseTelegram({ ...tg, type: 'private_group' });
+} catch {
+  threw = true;
+}
+check('Telegram: groups refused', threw);
+
+// --- Zip: a stored entry and a deflated one
+function zip(files: { name: string; data: Uint8Array; deflated?: Uint8Array }[]): Uint8Array {
+  const enc = new TextEncoder();
+  const locals: Uint8Array[] = [];
+  const centrals: Uint8Array[] = [];
+  let off = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name);
+    const body = f.deflated ?? f.data;
+    const method = f.deflated ? 8 : 0;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(8, method, true);
+    lh.setUint32(18, body.length, true); lh.setUint32(22, f.data.length, true); lh.setUint16(26, name.length, true);
+    locals.push(new Uint8Array(lh.buffer), name, body);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(10, method, true);
+    ch.setUint32(20, body.length, true); ch.setUint32(24, f.data.length, true); ch.setUint16(28, name.length, true); ch.setUint32(42, off, true);
+    centrals.push(new Uint8Array(ch.buffer), name);
+    off += 30 + name.length + body.length;
+  }
+  const cd = centrals.reduce((n, b) => n + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cd, true); end.setUint32(16, off, true);
+  const parts = [...locals, ...centrals, new Uint8Array(end.buffer)];
+  const out = new Uint8Array(parts.reduce((n, b) => n + b.length, 0));
+  let p = 0;
+  for (const b of parts) { out.set(b, p); p += b.length; }
+  return out;
+}
+const enc = new TextEncoder();
+const gz = await gzip(enc.encode(md));
+const raw = gz.subarray(10, gz.length - 8); // gzip = 10-byte header + raw deflate + 8-byte trailer
+const z = zip([{ name: 'chat.txt', data: enc.encode(ios) }, { name: 'chat.md', data: enc.encode(md), deflated: raw }]);
+const entries = readZip(z);
+check('zip lists both files', entries.map((e) => e.name).join() === 'chat.txt,chat.md');
+check('zip reads a deflated file', new TextDecoder().decode(await entries[1].read()) === md);
+const picked = await readExport('whatsapp', 'chat.zip', z);
+check('WhatsApp zip: .txt with the .md replies', picked.chat.msgs.length === 5 && picked.chat.msgs[2].replyTo === 1);
+const tz = zip([{ name: 'export/result.json', data: enc.encode(JSON.stringify(tg)) }, { name: 'export/photos/photo_1.jpg', data: new Uint8Array([1, 2, 3]) }]);
+const tp = await readExport('telegram', 'export.zip', tz);
+check('Telegram zip: result.json and the photo file found', tp.chat.msgs.length === 4 && !!tp.files.get('photos/photo_1.jpg'));
+
+console.log(failures === 0 ? '\nAll import checks passed.' : `\n${failures} failed.`);
+process.exit(failures ? 1 : 0);

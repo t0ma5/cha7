@@ -59,6 +59,7 @@ import { MY_INVITES_KEY, type MyInvites } from './api.ts';
 import type { Identity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status } from './inbox.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
+import { imageMime, missingLabel, type PickedChat } from './importer.ts';
 import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
 import { plainText } from './text.ts';
 import { pushSupported, pushWanted, subscribePush } from './push.ts';
@@ -955,12 +956,96 @@ export class Chats {
 
   isMine = (pub: string) => pub === this.me.pub;
 
+  /**
+   * Imports a WhatsApp or Telegram export into the chat with `peer`. Only on
+   * this device: nothing is sent to the server or the contact. `me` is the
+   * export's sender id that is me. Ids come from the content, so importing
+   * the same file again adds nothing twice. Photos inside a zip are kept like
+   * received ones; anything the export left out becomes a short note.
+   */
+  async importHistory(
+    peer: string,
+    picked: PickedChat,
+    me: string,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<{ added: number; skipped: number }> {
+    const { chat, files } = picked;
+    const ids: string[] = [];
+    const seenKey = new Map<string, number>();
+    for (const m of chat.msgs) {
+      const base = `${chat.source}|${peer}|${m.ts}|${m.sender}|${m.text}|${m.media?.kind ?? ''}|${m.media?.file ?? ''}`;
+      const n = seenKey.get(base) ?? 0; // two identical messages in the same second stay two
+      seenKey.set(base, n + 1);
+      const d = new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(`cha7-import-v1|${base}|${n}`)));
+      ids.push(toB64url(d.subarray(0, 16)));
+    }
+    let added = 0;
+    let skipped = 0;
+    for (let i = 0; i < chat.msgs.length; i++) {
+      const r = chat.msgs[i];
+      onProgress?.(i, chat.msgs.length);
+      if (await getMessage(peer, ids[i])) {
+        skipped++;
+        continue;
+      }
+      const out = r.sender === me;
+      let text = r.text;
+      let kind: Message['kind'] = 'text';
+      let media: MediaMeta | undefined;
+      if (r.media) {
+        const read = r.media.file ? files.get(r.media.file) : undefined;
+        const mime = r.media.file ? imageMime(r.media.file) : null;
+        const bytes = r.media.kind === 'image' && read && mime ? await read().catch(() => null) : null;
+        if (bytes && bytes.length > 0 && bytes.length <= MAX_MEDIA_BYTES) {
+          const ref = newBlobRef(bytes.length);
+          await putMedia(ref.id, new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime! }));
+          media = { ...ref, kind: 'image', mime: mime!, have: true, uploaded: true, ...(r.media.w ? { w: r.media.w, h: r.media.h } : {}) };
+          kind = 'image';
+        } else {
+          text = text ? `${text}
+${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
+        }
+      }
+      if (!text && !media) continue;
+      const q = r.replyTo !== undefined ? chat.msgs[r.replyTo] : undefined;
+      const reply: Quote | undefined = q
+        ? {
+            id: ids[r.replyTo!],
+            author: q.sender === me ? this.me.pub : peer,
+            kind: q.media?.kind === 'image' && q.media.file && files.has(q.media.file) ? 'image' : 'text',
+            snippet: plainText(q.text || missingLabel(q.media?.kind ?? 'file')).slice(0, MAX_SNIPPET_CHARS),
+          }
+        : undefined;
+      let reactMe: string | undefined;
+      let reactThem: string | undefined;
+      for (const x of r.reactions ?? []) {
+        if (x.sender === me) reactMe = x.e;
+        else reactThem = x.e;
+      }
+      await putMessage({
+        peer, id: ids[i], out, kind, text, ts: r.ts,
+        status: out ? 'sent' : 'seen',
+        imported: chat.source,
+        ...(media ? { media } : {}),
+        ...(reply ? { reply } : {}),
+        ...(r.edited ? { edited: r.ts } : {}),
+        ...(reactMe ? { reactMe } : {}),
+        ...(reactThem ? { reactThem } : {}),
+      });
+      added++;
+    }
+    onProgress?.(chat.msgs.length, chat.msgs.length);
+    await this.refreshLast(peer);
+    if (this.active === peer) await this.open(peer);
+    return { added, skipped };
+  }
+
   canEdit(m: Message): boolean {
-    return m.out && !m.deleted && Date.now() - m.ts <= EDIT_WINDOW_MS;
+    return m.out && !m.deleted && !m.imported && Date.now() - m.ts <= EDIT_WINDOW_MS;
   }
 
   canDeleteForAll(m: Message): boolean {
-    return m.out && !m.deleted && Date.now() - m.ts <= DELETE_WINDOW_MS;
+    return m.out && !m.deleted && !m.imported && Date.now() - m.ts <= DELETE_WINDOW_MS;
   }
 
   async edit(m: Message, text: string): Promise<void> {
@@ -983,7 +1068,7 @@ export class Chats {
    * the same one again takes it back. Goes to the other side and my devices.
    */
   async react(m: Message, e: Reaction): Promise<void> {
-    if (m.deleted) return;
+    if (m.deleted || m.imported) return; // an imported message exists only here
     const cur = (await getMessage(m.peer, m.id)) ?? m;
     const next: Reaction | '' = cur.reactMe === e ? '' : e;
     await this.setReaction(m.peer, m.id, 'reactMe', next);
