@@ -1,9 +1,18 @@
-import { certBytes, fromB64url, toB64url, utf8 } from '@cha7/shared';
+import { PUBKEY_RE, canonB64url, certBytes, fromB64url, toB64url, utf8 } from '@cha7/shared';
 
-export const text = (status: number, body = '') => new Response(body, { status });
-export const noContent = () => new Response(null, { status: 204 });
+/**
+ * On every server response: never sniffed as another type, and if a browser
+ * ever renders one as a page, it is sandboxed with nothing allowed.
+ */
+export const SAFE_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" };
+
+export const text = (status: number, body = '') => new Response(body, { status, headers: SAFE_HEADERS });
+export const noContent = () => new Response(null, { status: 204, headers: SAFE_HEADERS });
 export const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  new Response(JSON.stringify(body), { status, headers: { ...SAFE_HEADERS, 'Content-Type': 'application/json' } });
+
+/** A public key in its one canonical base64url spelling (a 32-byte key has 4 spellings). */
+export const isCanonicalPub = (s: unknown): s is string => typeof s === 'string' && PUBKEY_RE.test(s) && canonB64url(s, 32) === s;
 
 export async function verifyEd25519(pubB64: string, sigB64: string, data: Uint8Array): Promise<boolean> {
   const pub = fromB64url(pubB64);

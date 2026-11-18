@@ -168,6 +168,8 @@
     }
   };
   const onOnline = () => chats.poke();
+  /** Closing or leaving the page: waiting receipts go out now. */
+  const onHide = () => chats.setVisible(false);
 
   async function setNotify(next: NotifySettings) {
     notifyMsg = '';
@@ -193,6 +195,7 @@
     const offClick = onNotificationClick((pub) => void openChat(pub));
     persistStorage().then((p) => (persisted = p));
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pagehide', onHide);
     window.addEventListener('online', onOnline);
     const off = onInstallChange(() => {
       installed = isInstalled();
@@ -209,6 +212,7 @@
   onDestroy(() => {
     chats.stop();
     document.removeEventListener('visibilitychange', onVisible);
+    window.removeEventListener('pagehide', onHide);
     window.removeEventListener('online', onOnline);
   });
 

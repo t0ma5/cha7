@@ -19,6 +19,9 @@ signed envelopes along and deletes them once they're delivered.
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out
   when the connection is back.
+- Enter sends on computers (Shift+Enter for a new line, and never while an
+  input method is composing a word); on phones Enter is a new line and the
+  send button sends.
 - Search the whole history (Ctrl/Cmd+F), jump to a date, per-chat drafts and
   scroll position, pin and mute, chat-list filter, unread badge.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
@@ -109,7 +112,8 @@ signed envelopes along and deletes them once they're delivered.
   admin actions, joins, file upload and download, device links).
 - **WebSocket auth:** `GET /inbox/<pub>/ws?ts&n&s&d`; `s` signs
   `cha7-auth-v1 | inbox | Origin | ts | n`; `n` single-use, `ts` within 2 min,
-  allowed origins only, device id `d` required.
+  allowed origins only, device id `d` required. Only the canonical spelling
+  of a key is accepted when joining or signing registry actions.
 - **Safety number:** SHA-512 of both keys → 60 digits, the same on both sides.
 - **Backup:** scrypt (N=2^17) + XChaCha20-Poly1305 with the file header as
   associated data; contains the key, contacts and blocks, history optional.
@@ -148,6 +152,8 @@ signed envelopes along and deletes them once they're delivered.
   secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
 - **Retention:** undelivered messages and files are deleted after 30 days;
   devices not seen for 30 days are forgotten.
+- **Server responses** carry `X-Content-Type-Options: nosniff` and a
+  sandboxing CSP, so nothing the server returns can run as a page.
 - **Limits per inbox:** 60 messages a minute per sender, 1,000 stored per
   sender, 10,000 stored in total (429: the outbox retries later and keeps
   sending to others); 30 WebSocket connects a minute.
@@ -209,7 +215,16 @@ signed envelopes along and deletes them once they're delivered.
   and duplicates are dropped.
 - The outbox is updated in a single transaction (several tabs can't lose
   each other's items) and flushed oldest first; neighbouring items for the
-  same inbox go in one request.
+  same inbox go in one request. If anything is left after a flush (no
+  network, a server error, an inbox that said "slow down") it retries by
+  itself after 5 s, doubling up to a minute.
+- Receipts wait up to 3 s to be batched, but go out at once when the app is
+  hidden or closed. Contact changes, "file done" and "forget device" made
+  while offline are sent on the next connect.
+- Signed requests are only accepted within 2 minutes of the server's clock;
+  the app compares its clock with the server's and says so if it is off.
+- Sizes are checked before anything is queued (10 KB text, 2 KB caption), so
+  nothing is "sent" that the other app would refuse.
 - A message of an unknown type from a contact (sent by a newer app) is not
   acked: it waits on the server and the app asks to be reloaded. From anyone
   else, and garbage (bad signature, undecryptable), it is acked and dropped.
@@ -235,7 +250,8 @@ What keeps usage low:
 - **Fewer connects:** keepalive every 50 s (answered without waking the
   Durable Object), no reconnect while offline or hidden (unless background
   pop-ups are on), at most 30 connects a minute per inbox.
-- `WITHOUT ROWID` tables for messages and acks, a schema check with one KV
+- `WITHOUT ROWID` tables for messages, acks and auth nonces (one write per
+  connect), the push endpoint written only when it changes, a schema check with one KV
   read per wake, contact lists written only on change, inboxes created only
   on activation (random keys leave nothing behind).
 
@@ -286,10 +302,14 @@ rows per request; measure before and after any server change.
 - **A stolen invite link** lets one stranger in; the real invitee's link
   then fails, and the admin sees who invited the stranger.
 - **Losing the admin key** is permanent (no transfer, no second admin).
-- Open items from the 2026-11-18 review: a receipt can be lost if the app
-  closes within 3 s, frames are dropped while offline (a contact removal
-  isn't re-sent), and some accessibility gaps (link contrast, focus rings,
-  dialog focus).
+- Open items from the 2026-11-18 review: each cold wake of an inbox checks
+  membership with the registry (+1 request); rate limits reset when an inbox
+  sleeps; a restored account keeps its old device for 30 days; unsent
+  messages and open invites aren't in backups; small server tables still use
+  rowid tables; audio under 1 MB keeps its tags and file names are sent; a
+  duplicate retry after an inbox slept is stored twice (the app drops it);
+  keyboard focus is not visible on text fields, and the gallery and photo
+  viewer don't hold keyboard focus.
 
 ## Repository
 

@@ -641,6 +641,19 @@ async function main() {
     }
     check('unknown link -> 404', (await fetch(`${BASE}/api/linkget?id=${toB64url(randomBytes(16))}&part=0`)).status === 404);
   }
+  // ---------- Audit quick wins ----------
+  {
+    // A key has 4 base64url spellings (unused low bits of the last char): only the canonical one joins.
+    const u = user();
+    const ab = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const alt = u.pub.slice(0, -1) + ab[ab.indexOf(u.pub.slice(-1)) ^ 1];
+    const inv = await makeInvite(admin);
+    const r = await api('join', joinBody({ ...u, pub: alt }, 'invite', inv.token));
+    check('non-canonical key spelling cannot join', r.status === 400, String(r.status));
+    const h = await fetch(`${BASE}/api/members`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    await h.arrayBuffer();
+    check('server responses say nosniff + sandbox', h.headers.get('x-content-type-options') === 'nosniff' && (h.headers.get('content-security-policy') ?? '').includes('sandbox'));
+  }
   // ---------- Away devices (app in the background) ----------
   {
     const x = user();

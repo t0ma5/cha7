@@ -426,8 +426,12 @@
     }
   }
 
+  /** Phones and tablets: Enter makes a new line; the send button sends. */
+  const touchKeyboard = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+
   function onKey(e: KeyboardEvent) {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // isComposing: Enter confirms a word in Chinese/Japanese/Korean input, it doesn't send.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touchKeyboard) {
       e.preventDefault();
       (e.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
     }

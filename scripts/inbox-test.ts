@@ -119,6 +119,17 @@ g.fetch = async () => {
 const r6 = await inbox.sendMany(peer, [item('i'.repeat(22))]);
 check('network failure is retryable', r6[0]?.retryable === true);
 
+// ---------- frames made while offline wait for the next connect ----------
+inbox.stop();
+inbox.sendFrame({ t: 'contact', pub: peer, state: null });
+inbox.sendFrame({ t: 'blobdone', id: 'b'.repeat(22) });
+inbox.start();
+const ws2 = FakeWS.last!;
+ws2.open();
+await new Promise((r) => setTimeout(r, 20));
+const kinds = ws2.sent.map((f) => f.t);
+check('contact removal and blobdone made offline are sent on reconnect', kinds.includes('contact') && kinds.includes('blobdone'), kinds.join(','));
+
 inbox.stop();
 if (failures) {
   console.log(`${failures} inbox check(s) failed.`);

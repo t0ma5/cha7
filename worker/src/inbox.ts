@@ -48,7 +48,7 @@ import {
   type Envelope,
   type ServerFrame,
 } from '@cha7/shared';
-import { json, readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from './util.ts';
+import { SAFE_HEADERS, json, readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
 import { meteredSql } from './meter.ts';
 
@@ -66,7 +66,7 @@ interface Attachment {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 /**
  * Below this many stored messages the count is taken with a capped COUNT (at
  * most HEAVY rows read, once per wake) and kept in memory. At or above it the
@@ -140,6 +140,14 @@ export class InboxDO extends DurableObject<Env> {
 
   private ensureSchema(): void {
     this.hasSchema = true;
+    // v7: auth nonces without rowid/index (rows only live a few minutes: just recreate).
+    const nonceSql = this.sql
+      .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'auth_nonces'")
+      .toArray()[0]?.sql;
+    if (nonceSql && !/WITHOUT ROWID/i.test(nonceSql)) {
+      this.sql.exec('DROP INDEX IF EXISTS auth_nonces_exp');
+      this.sql.exec('DROP TABLE auth_nonces');
+    }
     // v6: messages keyed by a time-based seq (cursor delivery, range retention). Old rows are test data.
     const msgCols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('msgs')").toArray();
     if (msgCols.length && !msgCols.some((c) => c.name === 'seq')) {
@@ -170,8 +178,8 @@ export class InboxDO extends DurableObject<Env> {
       -- One Web Push endpoint per device.
       CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL);
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
-      CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS auth_nonces_exp ON auth_nonces (exp);
+      -- No rowid and no index: one write per connect; the few live rows are scanned to expire.
+      CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
     `);
     this.ctx.storage.kv.put('schema', SCHEMA_VERSION);
   }
@@ -304,7 +312,7 @@ export class InboxDO extends DurableObject<Env> {
     if (!row) return text(404);
     return new Response(row.data, {
       status: 200,
-      headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' },
+      headers: { ...SAFE_HEADERS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' },
     });
   }
 
@@ -648,7 +656,12 @@ export class InboxDO extends DurableObject<Env> {
     if (frame.t === 'push') {
       if (frame.endpoint === null) this.sql.exec('DELETE FROM push WHERE device = ?', device);
       else if (pushEndpointOk(this.env, frame.endpoint))
-        this.sql.exec('INSERT OR REPLACE INTO push (device, endpoint, last) VALUES (?, ?, 0)', device, frame.endpoint);
+        // The app re-sends it on every connect: write only when it changed.
+        this.sql.exec(
+          `INSERT INTO push (device, endpoint, last) VALUES (?, ?, 0)
+           ON CONFLICT(device) DO UPDATE SET endpoint = excluded.endpoint, last = 0 WHERE push.endpoint <> excluded.endpoint`,
+          device, frame.endpoint,
+        );
       else ws.send(JSON.stringify({ t: 'error', code: 'push-endpoint' } satisfies ServerFrame));
       return;
     }

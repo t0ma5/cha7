@@ -7,7 +7,10 @@ import {
   EDIT_WINDOW_MS,
   MAX_FUTURE_MS,
   MAX_BATCH,
+  MAX_CAPTION_BYTES,
   MAX_RECEIPT_IDS,
+  MAX_TEXT_BYTES,
+  utf8,
   MAX_SNIPPET_CHARS,
   RETENTION_MS,
   canonB64url,
@@ -60,6 +63,9 @@ import { pushSupported, pushWanted, subscribePush } from './push.ts';
 const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
 const RECEIPT_DELAY_MS = 3000;
+/** Outbox retry after a failed flush (network, 5xx, 429), doubling up to the max. */
+const RETRY_MIN_MS = 5_000;
+const RETRY_MAX_MS = 60_000;
 /** Messages loaded when a chat opens, and added by each "earlier messages" page. */
 const HISTORY_PAGE = 200;
 /** Slack for clock differences when checking edit/delete windows. */
@@ -116,6 +122,9 @@ export class Chats {
   /** Receipts waiting to be sent, batched per peer. */
   private pending = new Map<string, { delivered: Set<string>; read: Set<string> }>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Outbox retry while something is still queued (5 s, doubling to 1 min). */
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryDelay = RETRY_MIN_MS;
   private flushing = false;
   private flushAgain = false;
   /** blob id -> object URL, for the open chat. */
@@ -194,9 +203,32 @@ export class Chats {
     this.contacts = await listContacts();
     this.queued = countQueued(await this.outbox());
     void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
+    void this.checkClock();
     this.inbox.start();
   }
+  /**
+   * Signed requests are only accepted within 2 minutes of the server's time.
+   * A device clock that is off makes every connect fail with no other hint.
+   */
+  private async checkClock(): Promise<void> {
+    try {
+      const t0 = Date.now();
+      const res = await fetch('/version.json', { cache: 'no-store' });
+      const server = Date.parse(res.headers.get('Date') ?? '');
+      if (!Number.isFinite(server)) return;
+      const skew = (t0 + Date.now()) / 2 - server; // Date has 1 s resolution
+      if (Math.abs(skew) > 90_000) {
+        const min = Math.round(Math.abs(skew) / 60_000);
+        this.error = `This device's clock is about ${min} min ${skew > 0 ? 'fast' : 'slow'}. Set the right time, or cha7 can't connect.`;
+      }
+    } catch {
+      // offline: nothing to compare with
+    }
+  }
+
   stop(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     this.inbox.stop();
   }
   /** Background pop-ups are on: keep the socket while the page is hidden. */
@@ -209,6 +241,11 @@ export class Chats {
    */
   setVisible(visible: boolean): void {
     this.inbox.setAway(!visible && !this.keepAliveHidden);
+    // Going to the background (or closing): send waiting receipts now, not in 3 s.
+    if (!visible && this.pending.size) {
+      if (this.flushTimer) clearTimeout(this.flushTimer);
+      void this.flushReceipts().catch(() => {});
+    }
   }
 
   poke(): void {
@@ -783,6 +820,8 @@ export class Chats {
   async edit(m: Message, text: string): Promise<void> {
     if (!this.canEdit(m)) throw new Error('Messages can only be edited for 15 minutes.');
     const t = text.trim();
+    const limit = m.media ? MAX_CAPTION_BYTES : MAX_TEXT_BYTES;
+    if (utf8(t).length > limit) throw new Error(m.media ? 'Caption is over 2 KB.' : 'Message is over 10 KB.');
     if (!t && m.kind !== 'image' && m.kind !== 'audio') throw new Error('Message is empty.');
     const updated = { ...m, text: t, edited: Date.now() };
     await this.store(updated);
@@ -976,6 +1015,7 @@ export class Chats {
   }
 
   async send(pub: string, text: string, reply?: Quote): Promise<void> {
+    if (utf8(text).length > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
     const c = await this.ready(pub);
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text, ts: Date.now(), status: 'sending',
@@ -984,6 +1024,8 @@ export class Chats {
   }
 
   async sendMedia(pub: string, a: Attachment, caption: string, reply?: Quote): Promise<void> {
+    // Checked here: an over-long caption would be refused by the other app after "sent".
+    if (utf8(caption).length > MAX_CAPTION_BYTES) throw new Error('Caption is over 2 KB.');
     const c = await this.ready(pub);
     const ref = newBlobRef(a.data.size);
     await putMedia(ref.id, a.data);
@@ -1184,7 +1226,27 @@ export class Chats {
       } while (this.flushAgain);
     } finally {
       this.flushing = false;
+      void this.scheduleRetry().catch(() => {});
     }
+  }
+
+  /**
+   * Something is still queued after a flush (no network, a 5xx, an inbox that
+   * said "slow down"): try again by itself, without waiting for a reconnect or
+   * the next send. Nothing queued: back to the short delay.
+   */
+  private async scheduleRetry(): Promise<void> {
+    if (this.retryTimer) return;
+    if (!(await this.outbox()).length) {
+      this.retryDelay = RETRY_MIN_MS;
+      return;
+    }
+    const d = this.retryDelay;
+    this.retryDelay = Math.min(RETRY_MAX_MS, d * 2);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.flushOutbox();
+    }, d);
   }
 
   private async dropFromOutbox(key: string): Promise<void> {

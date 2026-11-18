@@ -32,7 +32,7 @@ import {
   type SignedAction,
 } from '@cha7/shared';
 import { meteredSql } from './meter.ts';
-import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, text, verifyEd25519 } from './util.ts';
+import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
 
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
@@ -135,7 +135,7 @@ export class RegistryDO extends DurableObject<Env> {
     const id = url.searchParams.get('id') ?? '';
     const part = Number(url.searchParams.get('part'));
     const total = Number(url.searchParams.get('n'));
-    if (!PUBKEY_RE.test(by) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig) || !LINK_ID_RE.test(id)) return text(400);
+    if (!isCanonicalPub(by) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig) || !LINK_ID_RE.test(id)) return text(400);
     if (!Number.isInteger(part) || !Number.isInteger(total) || total < 1 || total > MAX_LINK_PARTS || part < 0 || part >= total)
       return text(400);
     const ts = Number(tsRaw);
@@ -182,7 +182,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (!row) return text(404);
     return new Response(row.data, {
       status: 200,
-      headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Cha7-Total': String(row.total) },
+      headers: { ...SAFE_HEADERS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Cha7-Total': String(row.total) },
     });
   }
 
@@ -207,7 +207,7 @@ export class RegistryDO extends DurableObject<Env> {
     gate: (by: string) => Response | null,
   ): Promise<string | Response> {
     const { by, ts, nonce, sig } = b;
-    if (typeof by !== 'string' || !PUBKEY_RE.test(by)) return text(400);
+    if (!isCanonicalPub(by)) return text(400);
     if (typeof nonce !== 'string' || !NONCE16_RE.test(nonce)) return text(400);
     if (typeof sig !== 'string' || !SIG_RE.test(sig)) return text(400);
     if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
@@ -256,7 +256,7 @@ export class RegistryDO extends DurableObject<Env> {
 
   private async removeMember(b: Record<string, unknown>): Promise<Response> {
     const target = b.target;
-    if (typeof target !== 'string' || !PUBKEY_RE.test(target)) return text(400);
+    if (!isCanonicalPub(target)) return text(400);
     const by = await this.checkSigned(b, 'remove', [target], this.adminGate);
     if (by instanceof Response) return by;
     if (target === by) return text(409, "The admin can't remove themselves.");
@@ -269,7 +269,7 @@ export class RegistryDO extends DurableObject<Env> {
 
   private async deleteSelf(b: Record<string, unknown>): Promise<Response> {
     const pub = b.by;
-    if (typeof pub !== 'string' || !PUBKEY_RE.test(pub)) return text(400);
+    if (!isCanonicalPub(pub)) return text(400);
     const by = await this.checkSigned(b, 'delete', [pub], (k) => {
       const m = this.isMember(k);
       if (!m) return noContent(); // already gone: idempotent
@@ -301,7 +301,7 @@ export class RegistryDO extends DurableObject<Env> {
     const { kind, secret, pub, ts, sig } = b;
     const expectKind = action === 'bootstrap' ? 'bootstrap' : 'invite';
     if (kind !== expectKind) return text(400);
-    if (typeof pub !== 'string' || !PUBKEY_RE.test(pub)) return text(400);
+    if (!isCanonicalPub(pub)) return text(400);
     if (typeof sig !== 'string' || !SIG_RE.test(sig)) return text(400);
     if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
     if (typeof secret !== 'string') return text(400);
@@ -365,7 +365,7 @@ export class RegistryDO extends DurableObject<Env> {
 
   private async createInvite(b: Record<string, unknown>): Promise<Response> {
     const { by, hash, ts, nonce, sig } = b;
-    if (typeof by !== 'string' || !PUBKEY_RE.test(by)) return text(400);
+    if (!isCanonicalPub(by)) return text(400);
     if (typeof hash !== 'string' || !HASH_RE.test(hash)) return text(400);
     if (typeof nonce !== 'string' || !NONCE16_RE.test(nonce)) return text(400);
     if (typeof sig !== 'string' || !SIG_RE.test(sig)) return text(400);

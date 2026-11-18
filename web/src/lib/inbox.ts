@@ -129,9 +129,22 @@ export class Inbox {
     this.sendFrame({ t: away ? 'away' : 'here' });
   }
 
-  /** Sends a frame if connected; the next connect re-syncs contacts anyway. */
+  /** Changes that must reach the server even if the socket is down right now. */
+  private later: ClientFrame[] = [];
+
+  /**
+   * Sends a frame if connected. Contact changes, "file done" and "forget
+   * device" wait for the next connect instead of being lost (a removal isn't
+   * covered by the contact list sent on connect).
+   */
   sendFrame(frame: ClientFrame): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(frame));
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(frame));
+      return;
+    }
+    if (frame.t === 'contact' || frame.t === 'blobdone' || frame.t === 'unlink') {
+      if (this.later.length < 500) this.later.push(frame);
+    }
   }
 
   /** Reconnect immediately (e.g. the tab became visible or the network came back). */
@@ -154,14 +167,22 @@ export class Inbox {
     this.ws = ws;
 
     ws.onopen = () => {
-      this.attempt = 0;
+      // The backoff resets only once this socket has stayed up for a while
+      // (see onFrame 'hello'): a socket closed right after opening keeps backing off.
       // A new socket starts as "here" on the server.
       if (this.away) ws.send(JSON.stringify({ t: 'away' } satisfies ClientFrame));
       this.opts.onStatus('online');
       this.ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('ping'), PING_MS);
       this.opts
         .contactsFrame()
-        .then((f) => f && ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(f)))
+        .then((f) => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          if (f) ws.send(JSON.stringify(f));
+          // Then the changes made while offline (after the full list, so a removal wins).
+          const queued = this.later;
+          this.later = [];
+          for (const q of queued) ws.send(JSON.stringify(q));
+        })
         .catch(() => {});
     };
     ws.onmessage = (ev) => {
@@ -219,6 +240,10 @@ export class Inbox {
       return;
     }
     if (f.t === 'hello') {
+      // Authenticated and served: if it also stays up 10 s, start backoff from scratch.
+      setTimeout(() => {
+        if (this.ws === ws && ws.readyState === WebSocket.OPEN) this.attempt = 0;
+      }, 10_000);
       const h = frame as Extract<ServerFrame, { t: 'hello' }>;
       if (typeof h.device === 'string' && Array.isArray(h.devices) && typeof h.vapid === 'string') this.opts.onHello(h);
       return;
