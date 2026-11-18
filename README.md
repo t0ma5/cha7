@@ -286,7 +286,8 @@ signed envelopes along and deletes them once they're delivered.
   optional.
 - **Not provided:** forward secrecy (static keys: a stolen identity key
   decrypts captured traffic) and deniability (envelopes are signed). The
-  envelope has a version field for a future ratchet.
+  envelope has a version field for the change. Rotating keys are planned
+  (see Roadmap).
 
 ## Delivery
 
@@ -322,14 +323,14 @@ signed envelopes along and deletes them once they're delivered.
   online, the ask waits on the server like any sync item and the photo loads
   once one of them opens cha7. Requests are spent only on files someone taps.
 - **Linking a device:** the old device encrypts the account, contacts and
-  chat text with a fresh key and leaves it in a 5-minute "link drop" at the
+  chat text with a fresh key and leaves it in a 10-minute "link drop" at the
   registry; the QR code holds the drop id and key, and the new device also
   needs a typed 8-character code. A drop can be downloaded **once**: a
   second start deletes it, so a copied link is useless after the real device
   has it, and a thief who is first makes the real device see "already used".
   Only the start (part 0) is one-shot. The other parts of that download stay
   for 2 minutes plus 1 minute per part (3 minutes for a 1 MB drop, 10 for
-  8 MB; never past the drop's own 5 minutes) and can be asked for again, so
+  8 MB; never past the drop's own 10 minutes) and can be asked for again, so
   a slow or broken download **goes on from the part it stopped at**. The new
   device keeps every part it got, still encrypted, in IndexedDB (kv `linkdl`,
   `linkdl:<i>`) and nothing in memory between tries: a mistyped code is
@@ -359,7 +360,7 @@ signed envelopes along and deletes them once they're delivered.
   account and contact list that don't fit on their own stop it. The new
   device deletes the drop only after it could read the bundle, so one it
   can't read (an outdated cached app) is still there for a retry. Re-sending a part (a retry or a
-  replayed request) never extends the drop's 5 minutes. Contacts and
+  replayed request) never extends the drop's 10 minutes. Contacts and
   messages from a link are checked and their keys and names cleaned exactly
   like a backup's.
 - **Contacts on the server:** the inbox knows each sender's state (accepted,
@@ -631,10 +632,41 @@ rows per request; measure before and after any server change.
   pasted device link, but not the system's clipboard history (Windows,
   Android keyboards) or a synced clipboard that already took a copy. The link
   alone opens nothing without the typed code, and it dies with its first
-  download or after 5 minutes.
+  download or after 10 minutes.
 - If an inbox can't be reached 10 times in a row (about 10 minutes) when a
   member is removed, it keeps accepting that key until its daily membership
   check (at most a day); the registry logs it.
+
+## Roadmap
+
+- **Rotating keys (forward secrecy, light version).** Each account publishes
+  a signed X25519 key that it replaces every few days (about 7). A message is
+  encrypted with a fresh one-time key of the sender plus the recipient's
+  current rotating key (HPKE-style), under a new envelope version. Old
+  private keys are deleted once the server can no longer hold messages for
+  them (the retention period, at most 30 days). Gain: captured traffic older
+  than that stays sealed even if the account key is stolen later. Not
+  gained: per-message keys and self-healing after a theft (a full Double
+  Ratchet), because all devices of an account share its key and the next
+  rotating key syncs to them. Needs: the current signed key stored per inbox
+  on the server and handed to senders, the rotating private keys synced to my
+  devices and carried in backups and device links, and old envelopes still
+  readable during the change-over. Nothing visible changes for people.
+- **P2P chat (optional, per contact).** Like a "secret chat": two contacts who
+  are both online open a second, separate chat that runs straight between
+  their browsers over a WebRTC data channel, still end-to-end encrypted (DTLS,
+  plus cha7's own encryption). Nothing in it is stored on the server, synced
+  to other devices, backed up or kept after it closes; it ends when either
+  side closes it or the app goes to the background. Both sides see each
+  other's IP address, which the app says before opening (it's for people who
+  know each other). Setting up the connection (offer, answer, ICE candidates)
+  travels over the existing inbox WebSocket as sync-free control messages.
+  Connection: STUN (`stun.cloudflare.com`, free) finds a direct path; when
+  none exists (strict mobile carrier NAT), Cloudflare Realtime TURN relays the
+  encrypted traffic at $0.05 per GB (text is tiny; photos would be the cost),
+  with short-lived TURN credentials made by the Worker from a secret. An
+  optional "relay only" mode would use TURN even when a direct path works, so
+  neither side learns the other's IP.
 
 ## Repository
 

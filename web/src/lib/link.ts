@@ -1,5 +1,5 @@
 // Linking a new device: the old device encrypts its account, contacts and
-// text history with a fresh key, uploads it to a 5-minute "link drop" and
+// text history with a fresh key, uploads it to a 10-minute "link drop" and
 // shows https://…/#link=<id>.<key> as a QR code. The key never reaches the
 // server (it lives in the URL fragment). Whoever has the link gets the
 // account, so it is shown only on the old device's screen.

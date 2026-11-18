@@ -83,7 +83,7 @@ check('no CompressionStream: packs plain instead of throwing', !(old instanceof 
 
 // ---------- Grace after part 0 was read ----------
 check('grace: 2 min + 1 min per part', linkReadGraceMs(1) === 3 * 60_000 && linkReadGraceMs(4) === 6 * 60_000 && linkReadGraceMs(8) === 10 * 60_000);
-check('grace: capped at the most parts (the server also caps it at the drop expiry)', linkReadGraceMs(999) === linkReadGraceMs(MAX_LINK_PARTS) && LINK_TTL_MS === 5 * 60_000);
+check('grace: never more than the drop lives', linkReadGraceMs(MAX_LINK_PARTS) <= LINK_TTL_MS && linkReadGraceMs(999) === linkReadGraceMs(MAX_LINK_PARTS));
 check('grace: nonsense counts as one part', linkReadGraceMs(0) === 3 * 60_000 && linkReadGraceMs(NaN) === 3 * 60_000 && linkReadGraceMs(-5) === 3 * 60_000);
 
 // ---------- Download on the new device ----------
