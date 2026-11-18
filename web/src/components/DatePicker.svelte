@@ -1,11 +1,12 @@
 <script lang="ts">
-  // "Jump to date": three short scrolling columns, day / month / year, and a
-  // Go button. Drawn by the app (the browser's picker ignores the app colours).
+  // "Jump to date": three short scrolling columns (4 rows each), day / month /
+  // year, and a search button. Drawn by the app (the browser's picker ignores the app colours).
   // Future dates stay visible but greyed out and can't be chosen.
   // Keys: Up/Down change the focused column, Left/Right move between columns,
   // Enter goes, Esc closes.
   import { onMount, tick } from 'svelte';
   import { trapFocus } from '../lib/focus.ts';
+  import Icon from './Icon.svelte';
 
   let { start, onPick, onClose }: { start: number; onPick: (dayStart: number) => void; onClose: () => void } = $props();
 
@@ -126,7 +127,7 @@
   </div>
   <div class="actions">
     <button type="button" class="link" onclick={() => onPick(today)}>Today</button>
-    <button type="button" class="gobtn" onclick={go}>Go</button>
+    <button type="button" class="gobtn" aria-label="Show messages from this day" title="Show this day" onclick={go}><Icon name="search" /></button>
   </div>
 </div>
 
@@ -166,7 +167,8 @@
     text-align: center;
   }
   .list {
-    height: 168px;
+    /* Four rows (each 5 + 5 px padding, a 0.85rem line and a 2 px gap). */
+    height: calc(4 * (10px + 0.85rem * 1.25 + 2px) + 2px);
     overflow-y: auto;
     scrollbar-width: none;
     display: flex;
@@ -186,12 +188,15 @@
     color: var(--text);
     font-weight: 500;
     font-size: 0.85rem;
+    line-height: 1.25;
     padding: 5px 0;
     border-radius: 6px;
     font-variant-numeric: tabular-nums;
   }
-  .list button:not(:disabled):hover {
-    background: var(--panel-2);
+  /* Hover: a clear green tint (the dark panel grey was hard to see). */
+  .list button:not(:disabled):not([aria-selected='true']):hover {
+    background: color-mix(in srgb, var(--green) 30%, var(--bg));
+    color: #fff;
   }
   .list button[aria-selected='true'] {
     background: var(--green);
@@ -213,6 +218,8 @@
     font-size: 0.85rem;
   }
   .gobtn {
-    padding: 6px 16px;
+    padding: 7px 16px;
+    font-size: 1rem;
+    line-height: 1;
   }
 </style>

@@ -90,7 +90,7 @@
     { id: 'backup' as const, icon: 'key' as const, label: 'Backup' },
     { id: 'devices' as const, icon: 'device' as const, label: 'Devices' },
     { id: 'invite' as const, icon: 'add-user' as const, label: 'Invite' },
-    { id: 'settings' as const, icon: 'gear' as const, label: 'Settings' },
+    { id: 'settings' as const, icon: 'sliders' as const, label: 'General' },
     ...(me.admin ? [{ id: 'admin' as const, icon: 'shield' as const, label: 'Admin' }] : []),
   ]);
   const oldDevices = $derived(askForget && chats.devices.some((d) => d.id !== chats.deviceId));
@@ -276,6 +276,7 @@
   };
 
   onMount(() => {
+    addEventListener('popstate', onPop);
     chats.start();
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
     kvGet<boolean>('installDismissed').then((d) => (installDismissed = d === true));
@@ -294,6 +295,7 @@
     // svelte-ignore state_referenced_locally
     if (inviter) void connectInviter(inviter);
     return () => {
+      removeEventListener('popstate', onPop);
       off();
       offClick();
     };
@@ -333,6 +335,26 @@
     view = 'list';
   }
 
+  // Phone back gesture / back button: a chat, Add or Settings sits one step
+  // above the chat list in the browser history, so "back" returns to the list
+  // instead of leaving cha7.
+  let inHistory = false;
+  $effect(() => {
+    const inner = view !== 'list';
+    if (inner && !inHistory) {
+      history.pushState({ cha7: 'inner' }, '');
+      inHistory = true;
+    } else if (!inner && inHistory) {
+      inHistory = false;
+      history.back(); // left by the app's own back button: drop our entry
+    }
+  });
+  const onPop = () => {
+    if (!inHistory) return; // our own history.back() above
+    inHistory = false;
+    if (view !== 'list') back();
+  };
+
   async function newInvite() {
     inviteBusy = true;
     inviteError = '';
@@ -353,7 +375,7 @@
       <div class="status {chats.status}" aria-live="polite"><span class="dot"></span>{chats.status}</div>
       <div class="side-actions">
         <button type="button" class="icon-btn" aria-label="Add contact" title="Add contact" aria-pressed={view === 'add'} onclick={() => show('add')}><Icon name="add-user" /></button>
-        <button type="button" class="icon-btn" aria-label="Me and settings" title="Me" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="user" /></button>
+        <button type="button" class="icon-btn" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="gear" /></button>
       </div>
     </header>
 
@@ -674,7 +696,7 @@
       Chats
     </button>
     <button type="button" aria-pressed={view === 'add'} onclick={() => show('add')}><span class="ti"><Icon name="add-user" /></span>Add</button>
-    <button type="button" aria-pressed={view === 'me'} onclick={() => show('me')}><span class="ti"><Icon name="user" /></span>Me</button>
+    <button type="button" aria-pressed={view === 'me'} onclick={() => show('me')}><span class="ti"><Icon name="gear" /></span>Settings</button>
   </nav>
 </div>
 

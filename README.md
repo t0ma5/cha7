@@ -32,7 +32,7 @@ signed envelopes along and deletes them once they're delivered.
   scroll position, pin and mute, chat-list filter, unread badge.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
   photos, audio and links. Received files download by themselves, only up to
-  1 MB, or on a tap (Me › Settings › Photos and audio).
+  1 MB, or on a tap (Settings › General › Photos and audio).
 - Export a chat as .txt or .json; clear history.
 
 **Privacy**
@@ -51,7 +51,7 @@ signed envelopes along and deletes them once they're delivered.
 **Admin**
 - Member list with who invited whom; remove members. Members can delete
   their own account.
-- Server settings, changed from Me › Admin without a deploy, in groups:
+- Server settings, changed from Settings › Admin without a deploy, in groups:
   - *Free-plan safety:* daily read limit per inbox, daily read limit for the
     registry, connects per minute per inbox;
   - *Messages:* messages per minute per sender, stranger messages before
@@ -232,7 +232,7 @@ signed envelopes along and deletes them once they're delivered.
 - **Quotas per inbox:** 50 MB per contact, 2 MB per stranger (one photo),
   200 MB in total, 120 chunks a minute per sender. Image and audio types are
   allow-listed (no HTML or SVG).
-- **Auto-download** (Me › Settings › Photos and audio): *Always* (default),
+- **Auto-download** (Settings › General › Photos and audio): *Always* (default),
   *Only photos and voice notes up to 1 MB* (a shrunk photo and a few minutes
   of voice are well under that; long audio files wait), or *Never*. A file
   that waits shows its size and loads on a tap. Browsers on iPhone can't tell
@@ -250,12 +250,15 @@ signed envelopes along and deletes them once they're delivered.
 - **Landing page** (plain home URL): logo, short pitch, "Restore identity"
   box, what cha7 is, eight key features, how to join, link to the source.
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
-  one screen at a time with a bottom tab bar (Chats / Add / Me) on phones.
+  one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Chat header:** tap the contact's name for name on this device, mute /
   pin, export, clear history · delete chat · block, and the safety number.
   The image button opens photos, audio & links; the calendar button opens a
-  small day / month / year selector (future dates greyed out; arrows, Enter,
-  Esc) to jump to a date.
+  small day / month / year selector, four rows per column (future dates
+  greyed out; arrows, Enter, Esc); the search button shows that day.
+- **Back gesture:** a chat, Add or Settings is one step in the browser
+  history, so the phone's back swipe or back button returns to the chat list
+  instead of leaving cha7.
 - **Keyboard:** text fields show a green focus ring; the gallery, photo viewer
   and calendar keep focus inside while open and give it back on close; the
   message menu moves with the arrow keys, Home and End.
@@ -264,8 +267,11 @@ signed envelopes along and deletes them once they're delivered.
   audio and links are cards (a link shows its site in bold and the address in
   the app green, not underlined); every item has a button to show it in the
   chat. Loaded from the whole local history (`listMedia`, `listWithLinks`).
-- **Me:** my contact link (QR), invite, backup, devices, notification
-  settings, delete account; the members list for the admin.
+- **Settings** (gear icon): my contact link (QR), backup, devices, invite,
+  General (notifications, photos and audio, delete account); Admin for the
+  admin (server settings, members).
+- **Attach** (square-plus button left of the message box): a photo or an
+  audio file.
 - **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
   palette matching the logo. Exactly **one green**, `#22b26a` (`--green` in
   `web/src/app.css`), is the app's action colour: buttons (with dark text),

@@ -626,7 +626,7 @@ export class Chats {
 
   // ---------- Media ----------
 
-  /** May this photo/audio download without a tap (Me › Settings › Photos and audio)? */
+  /** May this photo/audio download without a tap (Settings › General › Photos and audio)? */
   autoOk(media: MediaMeta): boolean {
     return this.autoDownload === 'always' || (this.autoDownload === 'small' && media.size <= SMALL_MEDIA_BYTES);
   }

@@ -98,7 +98,7 @@
 {:else if !requestsShown.length}
   <p class="empty">
     No chats yet. Tap <strong>Add</strong> and paste a friend's contact link, or share yours from
-    <strong>Me</strong>.
+    <strong>Settings</strong>.
   </p>
 {/if}
 
