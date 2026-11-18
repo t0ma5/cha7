@@ -79,14 +79,21 @@
   let deepTimer: ReturnType<typeof setTimeout> | null = null;
   /** A whole-history scan is running (the count shows "…" until it lands). */
   let scanning = $state(false);
+  /** Search starts at this many letters (one letter matches almost everything). */
+  const MIN_QUERY = 2;
+  /** The search term, or '' while it is shorter than MIN_QUERY. */
+  const term = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return q.length >= MIN_QUERY ? q : '';
+  });
   const localMatches = $derived(
     (() => {
-      const q = query.trim().toLowerCase();
+      const q = term;
       if (!q) return [] as string[];
       return chats.messages.filter((m) => !m.deleted && m.text && m.text.toLowerCase().includes(q)).map((m) => m.id);
     })(),
   );
-  const matches = $derived(deep && deep.q === query.trim().toLowerCase() ? deep.ids : localMatches);
+  const matches = $derived(deep && term && deep.q === term ? deep.ids : localMatches);
   const hitSet = $derived(new Set(matches));
   /** The match the arrows are on, clamped when the list shrinks under it. */
   const hitId = $derived(matches[Math.min(hitIndex, matches.length - 1)] ?? null);
@@ -738,9 +745,23 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
 
+  /** The date picker is open: the calendar button shows pressed (like search). */
+  let picking = $state(false);
+
   function pickDate(ts?: number) {
     const el = dateInput;
     if (!el) return;
+    picking = true;
+    // Closed without picking: the next tap or key anywhere ends "pressed".
+    const done = () => {
+      picking = false;
+      removeEventListener('pointerdown', done, true);
+      removeEventListener('keydown', done, true);
+    };
+    setTimeout(() => {
+      addEventListener('pointerdown', done, true);
+      addEventListener('keydown', done, true);
+    }, 0);
     el.value = isoDay(ts ?? Date.now());
     try {
       el.showPicker();
@@ -751,6 +772,7 @@
   }
 
   async function onDatePicked() {
+    picking = false;
     const v = dateInput?.value;
     if (!v) return;
     const [y, mo, d] = v.split('-').map(Number);
@@ -813,7 +835,7 @@
   function searchHistory() {
     if (deepTimer) clearTimeout(deepTimer);
     deepTimer = null;
-    const q = query.trim().toLowerCase();
+    const q = term;
     const peer = chats.active;
     if (!q || !peer) {
       scanning = false;
@@ -827,7 +849,7 @@
       deepTimer = null;
       searchMessages(peer, q)
         .then((ids) => {
-          if (chats.active !== peer || query.trim().toLowerCase() !== q) return;
+          if (chats.active !== peer || term !== q) return;
           deep = { q, ids };
           scanning = false;
           if (anchor) {
@@ -838,7 +860,7 @@
           if (!hadLocal && ids.length) void scrollToHit().catch(() => {});
         })
         .catch(() => {
-          if (chats.active === peer && query.trim().toLowerCase() === q) scanning = false;
+          if (chats.active === peer && term === q) scanning = false;
         });
     }, 160);
   }
@@ -1063,7 +1085,7 @@
         </button>
         <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
         <span class="datepick">
-          <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" onclick={() => pickDate()}><Icon name="calendar" /></button>
+          <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" aria-pressed={picking} onclick={() => pickDate()}><Icon name="calendar" /></button>
           <input bind:this={dateInput} type="date" tabindex="-1" aria-hidden="true" max={isoDay(Date.now())} onchange={onDatePicked} />
         </span>
         <button type="button" class="icon-btn" aria-label="Photos, audio and links" title="Photos, audio and links" onclick={() => ((gallery = true), (menu = false))}><Icon name="image" /></button>
@@ -1082,7 +1104,7 @@
           placeholder="Search this chat"
           aria-label="Search this chat"
           autocomplete="off" />
-        <span class="muted small count" aria-live="polite">{query.trim() ? (matches.length ? `${hitNo} / ${matches.length}` : scanning ? '…' : 'None') : ''}</span>
+        <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo} / ${matches.length}` : scanning ? '…' : 'None') : query.trim() ? `${MIN_QUERY}+ letters` : ''}</span>
         <button type="button" class="icon-btn" aria-label="Previous match" onclick={() => searchStep(-1)} disabled={!matches.length}><Icon name="up" /></button>
         <button type="button" class="icon-btn" aria-label="Next match" onclick={() => searchStep(1)} disabled={!matches.length}><Icon name="down" /></button>
         <button type="button" class="icon-btn" aria-label="Close search" onclick={closeSearch}><Icon name="close" /></button>
@@ -1834,6 +1856,9 @@
   }
   /* Present for the native picker to anchor to, but never seen or tabbed to. */
   .datepick input {
+    /* The browser's own date picker: dark, in the app green (not its default blue). */
+    color-scheme: dark;
+    accent-color: var(--green);
     position: absolute;
     left: 0;
     bottom: 0;

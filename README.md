@@ -22,7 +22,7 @@ signed envelopes along and deletes them once they're delivered.
 - Enter sends on computers (Shift+Enter for a new line, and never while an
   input method is composing a word); on phones Enter is a new line and the
   send button sends.
-- Search the whole history (Ctrl/Cmd+F), jump to a date, per-chat drafts and
+- Search the whole history (Ctrl/Cmd+F, from 2 letters), jump to a date, per-chat drafts and
   scroll position, pin and mute, chat-list filter, unread badge.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
   photos, audio and links.
