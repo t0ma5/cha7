@@ -573,7 +573,7 @@
   }
   .tabbar button[aria-pressed='true'] .ti {
     background: var(--panel-2);
-    color: var(--blue);
+    color: var(--green);
   }
   .ti .count {
     position: absolute;
@@ -671,11 +671,6 @@
   .storage {
     align-self: stretch;
     text-align: center;
-  }
-  @media (min-width: 880px) {
-    .storage {
-      text-align: right;
-    }
   }
   .welcome-pane {
     flex: 1;

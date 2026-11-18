@@ -10,9 +10,9 @@ const VARIANT = process.argv[2] === 'bubble' ? 'bubble' : 'ring';
 const BG = VARIANT === 'bubble' ? [0x0f, 0x11, 0x15] : [0x0b, 0x0d, 0x12];
 const FG = [0x4f, 0xb3, 0x8a];
 const RED = [0xd8, 0x1e, 0x05];
-const GREEN = [0x00, 0x7a, 0x3d];
+const GREEN = [0x22, 0xb2, 0x6a]; // the app's one green (--green)
 const YELLOW = [0xfc, 0xd1, 0x16];
-const BLUE = [0x5b, 0x82, 0xe6]; // the app's one blue (--blue)
+const BLUE = [0x6c, 0x8f, 0xeb]; // the app's one blue (--blue)
 
 type Pt = [number, number];
 const seven: Pt[] = [[200, 182], [316, 182], [258, 322], [218, 322], [270, 218], [200, 218]];

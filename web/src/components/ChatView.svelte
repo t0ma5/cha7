@@ -1658,7 +1658,7 @@
     box-shadow: 0 0 0 2px var(--accent);
   }
   .bubble.hit {
-    box-shadow: 0 0 0 1px var(--blue);
+    box-shadow: 0 0 0 1px var(--green);
   }
   .bubble.hit.cur {
     box-shadow: 0 0 0 2px var(--accent);
@@ -1772,7 +1772,7 @@
     align-items: center;
   }
   .tick.read {
-    color: var(--attn);
+    color: var(--green);
   }
   .retry {
     font-size: 0.7rem;
@@ -1873,10 +1873,10 @@
     border-radius: 999px;
     padding: 2px 10px;
   }
-  /* Links keep the text colour; the underline marks them. */
+  /* Links in messages: the app green, no underline. */
   .text a {
-    color: inherit;
-    text-decoration: underline;
+    color: var(--green);
+    text-decoration: none;
     overflow-wrap: anywhere;
   }
   .preview img {
@@ -1950,7 +1950,7 @@
   .jump.new {
     background: var(--brand);
     border-color: var(--brand);
-    color: #fff;
+    color: var(--accent-ink);
   }
   .composer {
     display: flex;

@@ -371,7 +371,7 @@
   }
   /* The logo's four colours, one per row of features. */
   .features li:nth-child(4n + 2) .fi {
-    color: #4fd08a;
+    color: var(--green);
   }
   .features li:nth-child(4n + 3) .fi {
     color: var(--logo-yellow);

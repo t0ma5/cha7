@@ -166,7 +166,7 @@
   }
   .row.active {
     background: var(--panel-2);
-    box-shadow: inset 3px 0 0 var(--blue);
+    box-shadow: inset 3px 0 0 var(--green);
   }
   .avatar {
     width: 44px;
@@ -180,18 +180,22 @@
     font-weight: 700;
     flex-shrink: 0;
   }
+  /* Avatars: the logo's four colours, solid (no extra tints), letter in a readable ink. */
   .avatar.t0 {
     background: var(--blue);
+    color: #0b0d12;
   }
   .avatar.t1 {
-    background: color-mix(in srgb, var(--logo-red) 55%, var(--bg));
+    background: var(--logo-red);
+    color: #fff;
   }
   .avatar.t2 {
-    background: color-mix(in srgb, var(--logo-green) 70%, var(--bg));
+    background: var(--green);
+    color: #0b0d12;
   }
   .avatar.t3 {
-    background: color-mix(in srgb, var(--logo-yellow) 30%, var(--bg));
-    color: var(--logo-yellow);
+    background: var(--logo-yellow);
+    color: #0b0d12;
   }
   .avatar.req {
     background: var(--panel-2);

@@ -3,10 +3,12 @@
   /* Neutral ink base; colour from the logo, used as signals:
      blue = brand/action, green = online/ok, yellow = unread/attention, red = danger. */
   --logo-red: #d81e05;
-  --logo-green: #007a3d;
+  --logo-green: var(--green);
   --logo-yellow: #fcd116;
-  /* ONE blue for the whole app: logo, buttons, links, icons, highlights. */
-  --blue: #5b82e6;
+  /* ONE blue (logo and its palette) and ONE green (the app's action colour:
+     buttons, links, ticks, active states, online). */
+  --blue: #6c8feb;
+  --green: #22b26a;
   --logo-blue: var(--blue);
   --bg: #0b0d12;
   --panel: #12151c;
@@ -14,13 +16,13 @@
   --border: #242936;
   --text: #e9ebf1;
   --muted: #8b92a4;
-  --brand: var(--blue);
-  --accent: var(--blue);
-  --accent-text: var(--blue);
-  --accent-ink: #ffffff;
+  --brand: var(--green);
+  --accent: var(--green);
+  --accent-text: var(--green);
+  --accent-ink: #0b0d12; /* dark text on green buttons (white would be too faint) */
   --out: #272c38; /* own bubbles: a lighter shade of theirs, no blue */
   --in: #171a23; /* their bubbles */
-  --ok: #22b26a;
+  --ok: var(--green);
   --attn: #fcd116;
   --attn-ink: #1a1400;
   --danger: #f0503c;
@@ -229,7 +231,7 @@ button.link {
 }
 .icon-btn[aria-pressed='true'] {
   background: var(--panel-2);
-  color: var(--blue);
+  color: var(--green);
 }
 
 /* Tag chip (beta, admin). */
@@ -279,15 +281,9 @@ button.link {
   padding-block: 10px;
 }
 
-/* Error lines under card actions: centred on phones, right on wide screens
-   (same as the storage line). */
+/* Error lines under card actions: centred (same as the storage line). */
 .panel > p.error {
   text-align: center;
-}
-@media (min-width: 880px) {
-  .panel > p.error {
-    text-align: right;
-  }
 }
 
 .narrow {
@@ -318,8 +314,8 @@ button.link {
 }
 
 ::selection {
-  background: var(--blue);
-  color: #fff;
+  background: var(--green);
+  color: var(--accent-ink);
 }
 
 * {

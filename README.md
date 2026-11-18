@@ -193,10 +193,12 @@ signed envelopes along and deletes them once they're delivered.
 - **Me:** my contact link (QR), invite, backup, devices, notification
   settings, delete account; the members list for the admin.
 - **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
-  palette matching the logo. There is exactly **one blue**, `#5b82e6`
-  (`--blue` in `web/src/app.css`), used for the logo, buttons, links, icons
-  and highlights alike; highlighted backgrounds are neutral greys, never a
-  second blue tone. Icons are Font Awesome Free, generated into
+  palette matching the logo. Exactly **one green**, `#22b26a` (`--green` in
+  `web/src/app.css`), is the app's action colour: buttons (with dark text),
+  links in messages (no underline), read ticks, active tabs, selections and
+  the online dot. Exactly **one blue**, `#6c8feb` (`--blue`), appears only in
+  the logo and its palette (an avatar colour, a landing icon). Highlighted
+  backgrounds are neutral greys, never a second tone. Icons are Font Awesome Free, generated into
   `web/src/lib/fa.ts` by `scripts/icons-fa.py` (SVG paths, CSP-safe).
 
 ## Client storage and reliability
