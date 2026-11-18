@@ -52,6 +52,32 @@ signed envelopes along and deletes them once they're delivered.
   themselves stay in the flow and scroll away). It shows only for older
   days, for someone scrolling back through the past; over today's messages
   it stays hidden. Clicking it, or a separator, opens the jump-to-date picker.
+- **P2P chat** (optional, per contact; "Start P2P chat" in the chat's name
+  menu): a second, separate chat with an accepted contact that runs straight
+  between the two browsers over a WebRTC data channel, while both have cha7
+  open. Text only (formatting and links as in the normal chat). Nothing in
+  it is stored on the server or on the device, synced to my other devices,
+  backed up or exported; it lives in memory and is gone when it ends.
+  - *Before it opens*, both sides are told: "You'll both see each other's IP
+    address. Nothing is saved. It ends when either of you closes it." (it's
+    for people who know each other). The contact sees "<name> wants a P2P
+    chat · Join · Decline" in that chat (and "Wants a P2P chat" in the chat
+    list) for 60 seconds. If I have several devices open, all show it; the
+    first to join gets the chat. If both press Start at once, one chat opens.
+  - *The chat* is its own panel over the normal chat, marked "P2P · not
+    saved", with the state (waiting, connecting, connected) and an End
+    button. The back arrow (or Esc) shows the normal chat while the P2P chat
+    stays connected ("P2P chat is open · Open · End").
+  - *It ends* when either side presses End, closes or reloads the app,
+    loses the connection, keeps the app in the background for more than a
+    minute, or blocks / deletes the contact. Both sides then see "P2P chat
+    ended." in the normal chat: a line on screen, not a message.
+  - *Connection:* STUN only (`stun.cloudflare.com:3478`, free, no account or
+    secret) finds a direct path. Where none exists (both sides behind strict
+    carrier or company NAT, or UDP blocked: roughly 10–20% of pairs, mostly
+    phone to phone on mobile data) the app says "Couldn't connect directly
+    from these networks. Try on Wi-Fi, or keep using the normal chat." after
+    20 seconds. Nothing falls back to the server.
 - Message requests: strangers can send up to 10 messages until accepted;
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out
@@ -272,7 +298,26 @@ signed envelopes along and deletes them once they're delivered.
   `cha7-aead-v2 | v | id | from | to | ts`); `sig` = Ed25519 over canonical,
   length-prefixed bytes of every field (context `cha7-msg-v1`).
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
-  `delete`, `receipt`, `sync` (to my own devices), `hello` (onboarding).
+  `delete`, `react`, `receipt`, `sync` (to my own devices), `hello`
+  (onboarding), `p2p` (setting up a P2P chat).
+- **P2P chat.** Setting up is two envelopes: `{t: 'p2p', kind: 'offer' |
+  'answer', sid, sdp}` (`sid`: 16 random bytes, base64url; `sdp`: the whole
+  WebRTC session description with its ICE candidates, printable ASCII, at
+  most 8,000 characters; no trickle ICE: each side waits up to 4 s for its
+  candidates), plus `{t: 'p2p', kind: 'decline' | 'end', sid}`. They are
+  sealed and signed like any message, so the DTLS certificate fingerprint in
+  the SDP comes from the contact's key and nobody in between (the server
+  included) can swap it: the data channel (DTLS 1.2+, SCTP) is authenticated
+  and encrypted end to end without a second cha7 encryption layer inside
+  it. These payloads are sent at once, never through the outbox (an
+  offer is useless a minute later), with no push, no receipt and no `sync`
+  copy; the receiving app takes them only from accepted contacts, ignores
+  any older than 60 s (by the server's stamp; the sender's clock gets the
+  usual 2 minutes on top), and writes nothing for them (no message, no seen
+  marker). On the channel: JSON frames `{t: 'msg', id, text, ts}` (text up
+  to 10 KB, as in normal messages) and `{t: 'end'}`, at most 32 KB each;
+  anything malformed is ignored (`web/src/lib/p2pwire.ts`). The session
+  itself is `web/src/lib/p2p.svelte.ts`.
 - **Separate signing contexts** for every purpose (WebSocket auth, envelopes,
   admin actions, joins, file upload and download, device links).
 - **WebSocket auth:** `GET /inbox/<pub>/ws?ts&n&s&d`; `s` signs
@@ -446,7 +491,8 @@ signed envelopes along and deletes them once they're delivered.
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Chat header:** tap the contact's name for name on this device, mute /
-  pin, import (WhatsApp, Telegram), export (.txt, .json), clear history ·
+  pin, Start P2P chat (accepted contacts only; asks first, see Features),
+  import (WhatsApp, Telegram), export (.txt, .json), clear history ·
   block · delete chat (button groups in the same
   segmented style as the gallery tabs), and the safety number. The name menu,
   the search bar and the date picker close when you tap the messages or the
@@ -628,6 +674,26 @@ rows per request; measure before and after any server change.
   a reaction from a contact, which waits on the server (at most 20 per
   contact, 7 days) until that device is updated. Nothing is lost on updated
   devices.
+- **P2P chat:**
+  - Both sides learn each other's IP address (that is what "direct" means),
+    and Cloudflare's STUN server sees each side's address when it starts. The
+    cha7 server sees that two sealed envelopes passed between the two
+    members, not what they were.
+  - STUN only, no relay: some pairs of networks can't connect (see Roadmap).
+  - The offer is a normal envelope: if no device of the contact is open, it
+    waits on the server (sealed) until one opens cha7, which then drops it
+    as too old. Nothing wakes a closed app (no push), and a hidden app
+    shows no pop-up for it: P2P chat is for two people who are both there.
+  - With several devices, one that joins after another already did (or
+    after a Decline from another) waits 20 s and then says it couldn't
+    connect.
+  - An app from before P2P chat doesn't know the `p2p` payload: it shows "A
+    message came from a newer cha7. Reload…" and leaves the offer on the
+    server (at most 20 per contact, 7 days); once reloaded it drops them as
+    too old. The side that asked sees "… didn't join the P2P chat." after a
+    minute.
+  - Messages are only in memory, but not hidden from the device: a
+    screenshot, or anyone looking at the open screen, still sees them.
 - **A device link on the clipboard:** the app empties the clipboard after a
   pasted device link, but not the system's clipboard history (Windows,
   Android keyboards) or a synced clipboard that already took a copy. The link
@@ -652,22 +718,11 @@ rows per request; measure before and after any server change.
   on the server and handed to senders, the rotating private keys synced to my
   devices and carried in backups and device links, and old envelopes still
   readable during the change-over. Nothing visible changes for people.
-- **P2P chat (optional, per contact).** Like a "secret chat": two contacts who
-  are both online open a second, separate chat that runs straight between
-  their browsers over a WebRTC data channel, still end-to-end encrypted (DTLS,
-  plus cha7's own encryption). Nothing in it is stored on the server, synced
-  to other devices, backed up or kept after it closes; it ends when either
-  side closes it or the app goes to the background. Both sides see each
-  other's IP address, which the app says before opening (it's for people who
-  know each other). Setting up the connection (offer, answer, ICE candidates)
-  travels over the existing inbox WebSocket as sync-free control messages.
-  Connection: STUN only (`stun.cloudflare.com:3478`, free, no account or
-  secret) finds a direct path. Where none exists (both sides behind strict
-  carrier or company NAT, or UDP blocked: roughly 10–20% of pairs, mostly
-  phone to phone on mobile data) the app says it couldn't connect directly
-  and to try on Wi-Fi or keep using the normal chat; nothing falls back to
-  the server. Cloudflare Realtime TURN ($0.05 per GB, short-lived
-  credentials from the Worker) may come later as a relay for those cases.
+- **A relay for P2P chat (TURN).** P2P chat is STUN only: where no direct
+  path exists it doesn't connect. Cloudflare Realtime TURN ($0.05 per GB,
+  short-lived credentials handed out by the Worker to members) may come
+  later as a relay for those pairs. The relay would see only DTLS
+  ciphertext, and the two sides would no longer see each other's IP.
 
 ## Repository
 
@@ -678,7 +733,7 @@ rows per request; measure before and after any server change.
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (106 checks). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
-| `scripts/*-test.ts` | Unit tests: crypto, backup, invites, client inbox, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
+| `scripts/*-test.ts` | Unit tests: crypto and payloads (P2P signaling and frames too), backup, invites, client inbox, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 

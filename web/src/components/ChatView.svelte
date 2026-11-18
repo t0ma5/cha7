@@ -21,6 +21,7 @@
   import ImageViewer from './ImageViewer.svelte';
   import MediaGallery from './MediaGallery.svelte';
   import DatePicker from './DatePicker.svelte';
+  import P2PChat from './P2PChat.svelte';
   import { menuKeys, trapFocus } from '../lib/focus.ts';
   import { readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
   import type { Quote } from '@cha7/shared';
@@ -110,6 +111,42 @@
   const chatError = $derived(!chats.errorPeer || chats.errorPeer === chats.active ? chats.error : '');
   /** Chat options (tap the name): gallery, rename, mute/pin, export, clear, delete, block. */
   let menu = $state(false);
+
+  // ---------- P2P chat (direct, not saved; see lib/p2p.svelte.ts) ----------
+  const P2P_WARNING = "You'll both see each other's IP address. Nothing is saved. It ends when either of you closes it.";
+  /** The P2P chat with this contact is open or opening. */
+  const p2pHere = $derived(!!c && chats.p2p.session?.peer === c.pub);
+  /** This contact is asking for a P2P chat right now. */
+  const p2pInvite = $derived(!!c && !!chats.p2p.invites[c.pub]);
+  /** How the last P2P chat with this contact ended: a line in this chat, never a stored message. */
+  const p2pNote = $derived.by(() => {
+    const n = c ? chats.p2p.notes[c.pub] : undefined;
+    if (!n || !c) return '';
+    if (n === 'failed') return "Couldn't connect directly from these networks. Try on Wi-Fi, or keep using the normal chat.";
+    if (n === 'declined') return `${displayName(c)} declined the P2P chat.`;
+    if (n === 'noanswer') return `${displayName(c)} didn't join the P2P chat.`;
+    if (n === 'nosend') return "Couldn't start the P2P chat. Check your connection.";
+    return 'P2P chat ended.';
+  });
+  /** Asking "sure?" before Start (in the menu) or Join (in the banner). */
+  let p2pAsk = $state(false);
+  let p2pJoinAsk = $state(false);
+  /** The P2P panel covers the chat; "back" shows the normal chat while it stays connected. */
+  let p2pOpen = $state(true);
+  $effect(() => {
+    if (chats.p2p.session?.sid) p2pOpen = true; // a new P2P chat opens its panel
+  });
+  $effect(() => {
+    if (!menu) p2pAsk = false;
+  });
+  $effect(() => {
+    if (!p2pInvite) p2pJoinAsk = false;
+  });
+  function startP2p() {
+    if (!c) return;
+    menu = false;
+    void chats.p2p.start(c.pub);
+  }
   let gallery = $state(false);
   let alias = $state('');
   let safety = $state('');
@@ -462,14 +499,16 @@
   });
 
   function onKeyWindow(e: KeyboardEvent) {
+    const p2pShown = p2pHere && p2pOpen;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-      if (viewer) return;
+      if (viewer || p2pShown) return;
       e.preventDefault();
       openSearch();
       return;
     }
     if (e.key !== 'Escape') return;
-    if (searching) closeSearch();
+    if (p2pShown) p2pOpen = false; // back to the normal chat; the P2P chat stays connected
+    else if (searching) closeSearch();
     else if (selecting) endSelect();
     else if (forwarding) forwarding = null;
     else if (viewer) viewer = null;
@@ -1242,6 +1281,9 @@
     {#if picker !== null}
       <DatePicker start={picker} onClose={() => (picker = null)} onPick={(d) => ((picker = null), void jumpToDay(d))} />
     {/if}
+    {#if p2pHere && p2pOpen}
+      <P2PChat {chats} name={displayName(c)} onHide={() => (p2pOpen = false)} />
+    {/if}
     {#if gallery}
       <MediaGallery
         {chats}
@@ -1323,6 +1365,22 @@
             arrive: for privacy, it doesn't say which chat it's from. Mute and pin apply to this device only.
           </p>
         </div>
+        {#if chats.canP2p(c)}
+          <div class="sect">
+            {#if p2pAsk}
+              <p class="small">{P2P_WARNING}</p>
+              <div class="seg">
+                <button type="button" onclick={startP2p}>Start</button>
+                <button type="button" onclick={() => (p2pAsk = false)}>Cancel</button>
+              </div>
+            {:else}
+              <div class="seg">
+                <button type="button" disabled={p2pHere} onclick={() => (p2pAsk = true)}><Icon name="p2p" /> Start P2P chat</button>
+              </div>
+              <p class="muted small">A direct chat between your two browsers, while both are open. Not saved anywhere.</p>
+            {/if}
+          </div>
+        {/if}
         <div class="sect">
           <div class="seg">
             <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
@@ -1404,6 +1462,30 @@
       <div class="note">
         <span>Blocked. Their messages are dropped.</span>
         <button type="button" class="ghost" onclick={() => chats.unblock(c.pub)}>Unblock</button>
+      </div>
+    {/if}
+    {#if p2pInvite && chats.canP2p(c)}
+      <div class="note" role="status">
+        {#if p2pJoinAsk}
+          <span>{P2P_WARNING}</span>
+          <button type="button" onclick={() => chats.p2p.join(c.pub)}>Join</button>
+          <button type="button" class="ghost" onclick={() => (p2pJoinAsk = false)}>Cancel</button>
+        {:else}
+          <span><Icon name="p2p" /> {displayName(c)} wants a P2P chat</span>
+          <button type="button" onclick={() => (p2pJoinAsk = true)}>Join</button>
+          <button type="button" class="ghost" onclick={() => chats.p2p.decline(c.pub)}>Decline</button>
+        {/if}
+      </div>
+    {:else if p2pHere}
+      <div class="note" role="status">
+        <span><Icon name="p2p" /> P2P chat is open</span>
+        <button type="button" onclick={() => (p2pOpen = true)}>Open</button>
+        <button type="button" class="ghost danger" onclick={() => chats.p2p.end()}>End</button>
+      </div>
+    {:else if p2pNote}
+      <div class="note" role="status">
+        <span>{p2pNote}</span>
+        <button type="button" class="x" aria-label="Dismiss" onclick={() => delete chats.p2p.notes[c.pub]}><Icon name="close" /></button>
       </div>
     {/if}
 

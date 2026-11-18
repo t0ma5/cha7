@@ -1,0 +1,325 @@
+// P2P chat: an optional second chat with a contact that runs straight between
+// the two browsers over a WebRTC data channel. Nothing here touches IndexedDB:
+// the session and its messages live in memory and are dropped when it ends.
+//
+// Setting up takes two sealed, signed envelopes over the normal send path
+// (offer, answer; the whole SDP at once, no trickle ICE). The DTLS fingerprint
+// is inside those envelopes, so the channel is authenticated end to end and
+// needs no encryption layer of its own. STUN only: where no direct path
+// exists, it fails and says so; nothing falls back to the server.
+
+import { MSG_ID_RE, P2P_SIGNAL_TTL_MS, randomBytes, toB64url, type P2pPayload } from '@cha7/shared';
+import { encodeFrame, parseFrame } from './p2pwire.ts';
+
+export interface P2pMessage {
+  id: string;
+  out: boolean;
+  text: string;
+  ts: number;
+}
+
+/** calling: my offer is out, nobody joined yet. connecting: both sides are finding a path. */
+export type P2pState = 'calling' | 'connecting' | 'connected';
+/** Why the last P2P chat with someone ended (shown once in the normal chat, never stored). */
+export type P2pNote = 'ended' | 'declined' | 'noanswer' | 'failed' | 'nosend';
+
+const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+/** Wait this long for all ICE candidates, then send what there is. */
+const GATHER_MS = 4_000;
+/** From "both sides have the SDP" to an open channel. */
+const CONNECT_MS = 20_000;
+/** Hidden for longer than this ends the chat (phones freeze background pages anyway). */
+const HIDDEN_MS = 60_000;
+/** Messages kept in memory; older ones fall off. */
+const MAX_MESSAGES = 2_000;
+
+interface Live {
+  peer: string;
+  sid: string;
+  offerer: boolean;
+  pc: RTCPeerConnection;
+  dc: RTCDataChannel | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Message ids already shown (a repeated frame is ignored). */
+  ids: Set<string>;
+}
+
+export const p2pSupported = (): boolean => typeof RTCPeerConnection === 'function';
+
+export class P2p {
+  /** The one open (or opening) P2P chat, or null. */
+  session = $state<{ peer: string; sid: string; state: P2pState } | null>(null);
+  messages = $state<P2pMessage[]>([]);
+  /** Who is asking me for a P2P chat right now: peer -> session id. */
+  invites = $state<Record<string, string>>({});
+  notes = $state<Record<string, P2pNote>>({});
+
+  private cur: Live | null = null;
+  /** Offers waiting for Join / Decline (not reactive: the SDP is no UI state). */
+  private offers = new Map<string, { sid: string; sdp: string; timer: ReturnType<typeof setTimeout> }>();
+  /** Session ids I closed lately: a late answer to one gets an `end`, so the joiner stops waiting. */
+  private closed = new Set<string>();
+  /** Session ids already handled: a replayed offer doesn't bring a banner back. */
+  private seen = new Set<string>();
+  private hiddenAt = 0;
+  private hideTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private myPub: string,
+    /** Sends one signaling payload now, as a normal sealed envelope. No outbox: a late offer is useless. */
+    private signal: (peer: string, p: P2pPayload) => Promise<void>,
+  ) {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', this.onVisibility);
+    window.addEventListener('pagehide', this.onPageHide);
+  }
+
+  dispose(): void {
+    this.end();
+    for (const peer of [...this.offers.keys()]) this.dropOffer(peer);
+    if (typeof document === 'undefined') return;
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    window.removeEventListener('pagehide', this.onPageHide);
+  }
+
+  private onPageHide = () => this.end();
+
+  private onVisibility = () => {
+    if (document.hidden) {
+      this.hiddenAt = Date.now();
+      this.hideTimer ??= setTimeout(() => this.end(), HIDDEN_MS);
+      return;
+    }
+    if (this.hideTimer) clearTimeout(this.hideTimer);
+    this.hideTimer = null;
+    // A frozen page's timer may not have run: check the clock on the way back.
+    if (this.hiddenAt && Date.now() - this.hiddenAt > HIDDEN_MS) this.end();
+    this.hiddenAt = 0;
+  };
+
+  // ---------- Starting and joining ----------
+
+  /** Opens a P2P chat with `peer`: sends the offer and waits for them to join. */
+  async start(peer: string): Promise<void> {
+    if (this.offers.has(peer)) return this.join(peer); // they asked first: just join
+    this.end();
+    const s = this.open(peer, toB64url(randomBytes(16)), true);
+    this.wire(s, s.pc.createDataChannel('cha7'));
+    try {
+      await s.pc.setLocalDescription(await s.pc.createOffer());
+      const sdp = await this.gathered(s.pc);
+      if (this.cur !== s) return;
+      // Unanswered after a minute, the offer is dead on the other side too.
+      s.timer = setTimeout(() => this.finish(s, 'noanswer'), P2P_SIGNAL_TTL_MS);
+      await this.signal(peer, { t: 'p2p', kind: 'offer', sid: s.sid, sdp });
+    } catch {
+      this.finish(s, 'nosend');
+    }
+  }
+
+  /** Answers the waiting offer from `peer`. */
+  async join(peer: string): Promise<void> {
+    const offer = this.offers.get(peer);
+    if (!offer) return;
+    this.dropOffer(peer);
+    this.end();
+    const s = this.open(peer, offer.sid, false);
+    s.pc.ondatachannel = (ev) => this.wire(s, ev.channel);
+    s.timer = setTimeout(() => this.finish(s, 'failed'), CONNECT_MS);
+    try {
+      await s.pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+      await s.pc.setLocalDescription(await s.pc.createAnswer());
+      const sdp = await this.gathered(s.pc);
+      if (this.cur !== s) return;
+      await this.signal(peer, { t: 'p2p', kind: 'answer', sid: s.sid, sdp });
+    } catch {
+      this.finish(s, 'failed');
+    }
+  }
+
+  decline(peer: string): void {
+    const offer = this.offers.get(peer);
+    if (!offer) return;
+    this.dropOffer(peer);
+    void this.signal(peer, { t: 'p2p', kind: 'decline', sid: offer.sid }).catch(() => {});
+  }
+
+  private open(peer: string, sid: string, offerer: boolean): Live {
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const s: Live = { peer, sid, offerer, pc, dc: null, timer: null, ids: new Set() };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed') this.finish(s, this.session?.state === 'connected' ? 'ended' : 'failed');
+    };
+    this.cur = s;
+    this.seen.add(sid);
+    this.messages = [];
+    delete this.notes[peer];
+    this.session = { peer, sid, state: offerer ? 'calling' : 'connecting' };
+    return s;
+  }
+
+  /** The local SDP once ICE gathering is done (or after a few seconds, with the candidates found so far). */
+  private gathered(pc: RTCPeerConnection): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer);
+        pc.removeEventListener('icegatheringstatechange', check);
+        const sdp = pc.localDescription?.sdp;
+        if (sdp) resolve(sdp);
+        else reject(new Error('no sdp'));
+      };
+      const check = () => {
+        if (pc.iceGatheringState === 'complete') done();
+      };
+      const timer = setTimeout(done, GATHER_MS);
+      pc.addEventListener('icegatheringstatechange', check);
+      check();
+    });
+  }
+
+  private wire(s: Live, dc: RTCDataChannel): void {
+    s.dc = dc;
+    const opened = () => {
+      if (this.cur !== s || !this.session) return;
+      if (s.timer) clearTimeout(s.timer);
+      s.timer = null;
+      this.session.state = 'connected';
+    };
+    dc.onopen = opened;
+    dc.onclose = () => this.finish(s, this.session?.state === 'connected' ? 'ended' : 'failed');
+    dc.onmessage = (ev) => this.onFrame(s, ev.data);
+    if (dc.readyState === 'open') opened();
+  }
+
+  // ---------- Signaling from the other side ----------
+
+  /** A fresh P2P payload from an accepted contact (the caller checked both). */
+  onSignal(from: string, p: P2pPayload): void {
+    const s = this.cur;
+    if (p.kind === 'offer') {
+      if (this.seen.has(p.sid) || !p2pSupported()) return;
+      this.seen.add(p.sid);
+      if (s && s.peer === from && s.offerer && this.session?.state === 'calling') {
+        // Both pressed Start at once. The lower key's offer stands; the other side joins it.
+        if (this.myPub < from) return;
+        this.finish(s, null);
+        this.keepOffer(from, p.sid, p.sdp);
+        void this.join(from);
+        return;
+      }
+      this.keepOffer(from, p.sid, p.sdp);
+      return;
+    }
+    if (p.kind === 'answer') {
+      if (s && s.peer === from && s.sid === p.sid && s.offerer && this.session?.state === 'calling') {
+        // The first answer wins; another device of theirs answering later is ignored.
+        if (s.timer) clearTimeout(s.timer);
+        s.timer = setTimeout(() => this.finish(s, 'failed'), CONNECT_MS);
+        this.session.state = 'connecting';
+        s.pc.setRemoteDescription({ type: 'answer', sdp: p.sdp }).catch(() => this.finish(s, 'failed'));
+      } else if (this.closed.delete(p.sid)) {
+        // They joined a chat I already closed: tell them, so they don't wait 20 s.
+        void this.signal(from, { t: 'p2p', kind: 'end', sid: p.sid }).catch(() => {});
+      }
+      return;
+    }
+    // decline / end
+    if (this.offers.get(from)?.sid === p.sid) this.dropOffer(from);
+    if (!s || s.peer !== from || s.sid !== p.sid) return;
+    if (p.kind === 'end') this.finish(s, 'ended');
+    else if (s.offerer && this.session?.state === 'calling') this.finish(s, 'declined');
+  }
+
+  private keepOffer(peer: string, sid: string, sdp: string): void {
+    this.dropOffer(peer);
+    const timer = setTimeout(() => {
+      if (this.offers.get(peer)?.sid === sid) this.dropOffer(peer);
+    }, P2P_SIGNAL_TTL_MS);
+    this.offers.set(peer, { sid, sdp, timer });
+    this.invites[peer] = sid;
+    delete this.notes[peer]; // the note about the last one is old news now
+  }
+
+  /** Forgets a waiting offer (answered, declined, expired, or the contact was blocked). */
+  dropOffer(peer: string): void {
+    const o = this.offers.get(peer);
+    if (!o) return;
+    clearTimeout(o.timer);
+    this.offers.delete(peer);
+    delete this.invites[peer];
+  }
+
+  // ---------- Messages ----------
+
+  private onFrame(s: Live, data: unknown): void {
+    if (this.cur !== s) return;
+    const f = parseFrame(data);
+    if (!f) return;
+    if (f.t === 'end') return this.finish(s, 'ended');
+    if (s.ids.has(f.id)) return;
+    s.ids.add(f.id);
+    // My clock for the time shown: theirs is only a claim.
+    this.push({ id: f.id, out: false, text: f.text, ts: Date.now() });
+  }
+
+  /** Sends one text message. Throws with a reason the user can read. */
+  send(text: string): void {
+    const s = this.cur;
+    if (!s || s.dc?.readyState !== 'open') throw new Error('Not connected.');
+    const m: P2pMessage = { id: toB64url(randomBytes(16)), out: true, text, ts: Date.now() };
+    const frame = encodeFrame({ t: 'msg', id: m.id, text, ts: m.ts });
+    if (!frame) throw new Error('Message is over 10 KB.');
+    s.dc.send(frame);
+    this.push(m);
+  }
+
+  private push(m: P2pMessage): void {
+    if (!MSG_ID_RE.test(m.id)) return;
+    this.messages.push(m);
+    if (this.messages.length > MAX_MESSAGES) this.messages.splice(0, this.messages.length - MAX_MESSAGES);
+  }
+
+  // ---------- Ending ----------
+
+  /** Closes the chat for both sides: over the channel if it is up, else over signaling. */
+  end(): void {
+    const s = this.cur;
+    if (!s) return;
+    let told = false;
+    if (s.dc?.readyState === 'open') {
+      try {
+        s.dc.send(encodeFrame({ t: 'end' })!);
+        told = true;
+      } catch {
+        // channel just went: signaling below
+      }
+    }
+    if (!told) void this.signal(s.peer, { t: 'p2p', kind: 'end', sid: s.sid }).catch(() => {});
+    this.finish(s, 'ended');
+  }
+
+  /** Tears the session down and drops its messages. `note`: what the normal chat says about it. */
+  private finish(s: Live, note: P2pNote | null): void {
+    if (this.cur !== s) return;
+    this.cur = null;
+    if (s.timer) clearTimeout(s.timer);
+    this.closed.add(s.sid);
+    if (this.closed.size > 20) this.closed.delete(this.closed.values().next().value!);
+    if (this.seen.size > 200) this.seen.clear();
+    const { pc, dc } = s;
+    pc.onconnectionstatechange = null;
+    pc.ondatachannel = null;
+    if (dc) {
+      dc.onopen = dc.onclose = dc.onmessage = null;
+      try {
+        dc.close(); // lets a just-sent "end" frame leave before the connection goes
+      } catch {
+        // already closed
+      }
+    }
+    setTimeout(() => pc.close(), 300);
+    this.messages = [];
+    this.session = null;
+    if (note) this.notes[s.peer] = note;
+  }
+}

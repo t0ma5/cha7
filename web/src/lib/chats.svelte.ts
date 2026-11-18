@@ -11,6 +11,8 @@ import {
   MAX_MEDIA_BYTES,
   MAX_RECEIPT_IDS,
   MAX_TEXT_BYTES,
+  AUTH_SKEW_MS,
+  P2P_SIGNAL_TTL_MS,
   utf8,
   MAX_SNIPPET_CHARS,
   RETENTION_MS,
@@ -64,6 +66,7 @@ import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.
 import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
 import { plainText } from './text.ts';
 import { pushSupported, pushWanted, subscribePush } from './push.ts';
+import { P2p, p2pSupported } from './p2p.svelte.ts';
 
 const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
@@ -143,6 +146,12 @@ export class Chats {
   onNotify: ((title: string, body: string, pub: string) => void) | null = null;
 
   private inbox: Inbox;
+  /**
+   * P2P chats (direct, in memory only). Its signaling is sent at once with
+   * `inbox.send`: never through the outbox (an offer is useless a minute
+   * later), and with no copy for my other devices.
+   */
+  readonly p2p: P2p;
   /** Receipts waiting to be sent, batched per peer. */
   private pending = new Map<string, { delivered: Set<string>; read: Set<string> }>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -158,12 +167,14 @@ export class Chats {
   private downloading = new Set<string>();
 
   constructor(private me: Identity) {
+    this.p2p = new P2p(me.pub, (peer, payload) => this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), payload));
     this.inbox = new Inbox(me, {
       keepAliveHidden: () => this.keepAliveHidden,
       onStatus: (s) => {
         this.status = s;
         // Remembered: after a reload the app doesn't connect or send again (each try costs requests).
         if (s === 'removed') void kvSet(REMOVED_KEY, true);
+        if (s === 'removed' || s === 'forgotten') this.p2p.end();
         if (s === 'forgotten') void this.wipeForgotten();
         if (s === 'online') {
           void this.flushOutbox();
@@ -313,6 +324,7 @@ export class Chats {
   stop(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
+    this.p2p.dispose();
     this.inbox.stop();
   }
   /** Largest photo/audio the server accepts (admin setting, from the inbox's hello). */
@@ -422,6 +434,16 @@ export class Chats {
       return markSeen(m.from, m.id);
     }
     if (m.from === this.me.pub) return markSeen(m.from, m.id);
+    if (p.t === 'p2p') {
+      // Setting up a P2P chat. Not a message: no row, no receipt, no pop-up,
+      // nothing written (not even a seen marker; the session id stops repeats).
+      // Only from accepted contacts, and only fresh: one that waited on the
+      // server for a device that was away is dropped (`at` is the server's
+      // stamp; the sender's own clock gets the usual allowance).
+      const fresh = now - m.at <= P2P_SIGNAL_TTL_MS && now - m.ts <= P2P_SIGNAL_TTL_MS + AUTH_SKEW_MS;
+      if (fresh && (await getContact(m.from))?.status === 'accepted') this.p2p.onSignal(m.from, p);
+      return;
+    }
     if (p.t === 'hello') {
       await this.applyHello(m.from, p);
       return markSeen(m.from, m.id);
@@ -873,8 +895,21 @@ export class Chats {
   async block(pub: string): Promise<void> {
     const c = (await getContact(pub)) ?? this.blank(pub, '', 'blocked');
     await this.save({ ...c, status: 'blocked', unread: 0 });
+    this.dropP2p(pub);
     this.inbox.sendFrame({ t: 'contact', pub, state: 'blocked' });
     await this.syncContact(pub);
+  }
+
+  /** May a P2P chat be started with this contact? Accepted contacts only, never my notes. */
+  canP2p(c: Contact | undefined): boolean {
+    return !!c && c.status === 'accepted' && !this.isNotes(c.pub) && this.status !== 'removed' && p2pSupported();
+  }
+
+  /** Blocked or removed: an open P2P chat with them ends, a waiting request goes. */
+  private dropP2p(pub: string): void {
+    if (this.p2p.session?.peer === pub) this.p2p.end();
+    this.p2p.dropOffer(pub);
+    delete this.p2p.notes[pub];
   }
 
   async unblock(pub: string): Promise<void> {
@@ -945,6 +980,7 @@ export class Chats {
   /** Deletes the chat history and the contact. A blocked contact stays blocked. */
   async remove(pub: string): Promise<void> {
     if (this.isNotes(pub)) return this.clearHistory(pub); // the notes chat stays
+    this.dropP2p(pub);
     for (const m of await listMessages(pub, 100_000)) {
       if (m.media) {
         await deleteMedia(m.media.id);

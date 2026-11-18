@@ -74,6 +74,10 @@
             <span class="last">
               {#if c.status === 'blocked'}
                 Blocked
+              {:else if chats.p2p.invites[c.pub]}
+                <span class="you">Wants a P2P chat</span>
+              {:else if chats.p2p.session?.peer === c.pub}
+                <span class="you">P2P chat open</span>
               {:else if c.lastText}
                 {#if c.lastOut}<span class="you">You:</span>{' '}{/if}{c.lastText}
               {:else}

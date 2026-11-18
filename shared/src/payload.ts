@@ -119,7 +119,25 @@ export interface HelloPayload {
   inv: string;
 }
 
-export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload;
+/**
+ * Setting up (or calling off) a P2P chat: a WebRTC data channel straight
+ * between two browsers. Travels like any message (sealed, signed), so the
+ * DTLS fingerprint inside the SDP is authenticated end to end. Never stored
+ * as a message, never receipted, never synced to my other devices.
+ * `offer` / `answer` carry the whole SDP with its ICE candidates (no trickle).
+ */
+export type P2pPayload =
+  | { t: 'p2p'; kind: 'offer' | 'answer'; sid: string; sdp: string }
+  | { t: 'p2p'; kind: 'decline' | 'end'; sid: string };
+
+export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload;
+
+/** A data-channel SDP with a dozen candidates is about 2 KB; this leaves room and still fits one envelope. */
+export const MAX_SDP_CHARS = 8000;
+/** A P2P offer, answer or end older than this is ignored (it sat on the server for a device that was away). */
+export const P2P_SIGNAL_TTL_MS = 60_000;
+/** SDP is lines of printable ASCII. Anything else is not from a browser. */
+const SDP_RE = /^v=0\r?\n[\x20-\x7e\r\n]+$/;
 
 export const MAX_RECEIPT_IDS = 100;
 export const MAX_SNIPPET_CHARS = 200;
@@ -226,6 +244,13 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     return { t: 'react', id: o.id, e: o.e };
   }
   if (o.t === 'sync') return parseSync(o);
+  if (o.t === 'p2p') {
+    if (typeof o.sid !== 'string' || !MSG_ID_RE.test(o.sid)) return null;
+    if (o.kind === 'decline' || o.kind === 'end') return { t: 'p2p', kind: o.kind, sid: o.sid };
+    if (o.kind !== 'offer' && o.kind !== 'answer') return null;
+    if (typeof o.sdp !== 'string' || o.sdp.length > MAX_SDP_CHARS || !SDP_RE.test(o.sdp)) return null;
+    return { t: 'p2p', kind: o.kind, sid: o.sid, sdp: o.sdp };
+  }
   if (o.t === 'hello') {
     if (typeof o.name !== 'string' || o.name.length > MAX_NAME_CHARS * 4) return null;
     if (typeof o.inv !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(o.inv)) return null;
