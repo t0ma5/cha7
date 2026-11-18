@@ -433,7 +433,9 @@ signed envelopes along and deletes them once they're delivered.
   General (notifications, photos and audio, delete account); Admin for the
   admin (server settings, members).
 - **Attach** (square-plus button left of the message box): a photo or an
-  audio file.
+  audio file. The preview shows the photo (or the audio's name and player)
+  with its size, and a caption field with Cancel (✕) and Send at its right
+  end; Enter sends, Esc cancels. The message box hides meanwhile.
 - **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
   palette matching the logo. Exactly **one green**, `#22b26a` (`--green` in
   `web/src/app.css`), is the app's action colour: buttons (with dark text),

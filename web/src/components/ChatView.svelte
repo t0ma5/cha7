@@ -129,6 +129,20 @@
 
   // Attachment preview
   let pending = $state<{ a: Attachment; url: string } | null>(null);
+  let captionBox: HTMLInputElement | undefined = $state();
+
+  /** "Photo · 1600 × 1200 · 312 KB" / "Audio · 2:41 · 1.4 MB" under the preview. */
+  function previewInfo(a: Attachment): string {
+    const size = a.data.size >= 1024 * 1024 ? `${(a.data.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(a.data.size / 1024))} KB`;
+    if (a.kind === 'image') return ['Photo', a.w && a.h ? `${a.w} × ${a.h}` : '', size].filter(Boolean).join(' · ');
+    return ['Audio', a.dur ? fmtDur(a.dur) : '', size].filter(Boolean).join(' · ');
+  }
+
+  // A picked photo or audio: the caption is ready to type (not on touch
+  // screens, where the keyboard would cover the preview).
+  $effect(() => {
+    if (pending && !touchKeyboard) void tick().then(() => captionBox?.focus({ preventScroll: true }));
+  });
   let caption = $state('');
   let preparing = $state(false);
   /** 0–1 while an attached audio file is being compressed, else null. */
@@ -1618,17 +1632,33 @@
     {/if}
 
     {#if pending}
-      <div class="panel preview">
+      <div class="panel preview" role="group" aria-label={pending.a.kind === 'image' ? 'Photo to send' : 'Audio to send'}>
         {#if pending.a.kind === 'image'}
-          <img src={pending.url} alt="Preview" />
+          <div class="pframe"><img src={pending.url} alt="To send" /></div>
         {:else}
+          <div class="paudio">
+            <Icon name="music" />
+            <span class="pname">{pending.a.fname ?? 'Voice message'}</span>
+          </div>
           <audio controls src={pending.url}></audio>
-          <span class="muted small">{pending.a.fname ?? 'Voice message'}{pending.a.dur ? ` · ${fmtDur(pending.a.dur)}` : ''}</span>
         {/if}
-        <input bind:value={caption} placeholder="Add a caption" maxlength="1000" aria-label="Caption" />
-        <div class="row">
-          <button type="button" onclick={sendPending}>Send</button>
-          <button type="button" class="ghost" onclick={cancelPending}>Cancel</button>
+        <span class="pinfo">{previewInfo(pending.a)}</span>
+        <!-- Caption with Cancel and Send at its right end; Enter sends, Esc cancels. -->
+        <div class="pcap">
+          <input
+            bind:this={captionBox}
+            bind:value={caption}
+            placeholder="Add a caption"
+            maxlength="1000"
+            aria-label="Caption"
+            onkeydown={(e) => {
+              if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
+                void sendPending();
+              }
+            }} />
+          <button type="button" class="icon-btn" aria-label="Cancel" title="Cancel" onmousedown={(e) => e.preventDefault()} onclick={cancelPending}><Icon name="close" /></button>
+          <button type="button" class="icon-btn solid" aria-label="Send" title="Send" onmousedown={(e) => e.preventDefault()} onclick={sendPending}><Icon name="send" /></button>
         </div>
       </div>
     {/if}
@@ -1664,7 +1694,8 @@
         <button type="button" class="icon-btn" aria-label="Cancel recording" onclick={() => stopRecording(false)}><Icon name="trash" /></button>
         <button type="button" class="icon-btn solid" aria-label="Send voice message" onclick={() => stopRecording(true)}><Icon name="send" /></button>
       </div>
-    {:else}
+    {:else if !pending}
+      <!-- Hidden while a photo or audio waits in the preview: its caption is the one field. -->
       <form class="composer" onsubmit={send}>
         {#if !editing}
           <input
@@ -2331,15 +2362,65 @@
     text-decoration: none;
     overflow-wrap: anywhere;
   }
-  .preview img {
+  /* Photo or audio about to be sent: the picture on a dark frame, a line of
+     details, then the caption with Cancel and Send at its right end. */
+  .preview {
+    gap: 8px;
+    padding: 10px;
+  }
+  .pframe {
+    display: flex;
+    justify-content: center;
+    background: var(--bg);
+    border-radius: var(--radius-ctl);
+    overflow: hidden;
+  }
+  .pframe img {
+    display: block;
     max-width: 100%;
-    max-height: 40vh;
+    max-height: min(45vh, 420px);
     object-fit: contain;
-    border-radius: 8px;
-    align-self: center;
+  }
+  .paudio {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    min-width: 0;
+  }
+  .pname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .preview audio {
     width: 100%;
+  }
+  .pinfo {
+    font-size: 0.72rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .pcap {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 3px 3px 3px 14px;
+  }
+  .pcap:focus-within {
+    border-color: var(--green);
+  }
+  .pcap input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: none;
+    padding: 8px 0;
+    outline: none;
+    box-shadow: none;
   }
   .bar {
     display: flex;
