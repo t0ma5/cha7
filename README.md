@@ -411,7 +411,9 @@ signed envelopes along and deletes them once they're delivered.
 - **Chat header:** tap the contact's name for name on this device, mute /
   pin, import (WhatsApp, Telegram), export (.txt, .json), clear history ·
   block · delete chat (button groups in the same
-  segmented style as the gallery tabs), and the safety number.
+  segmented style as the gallery tabs), and the safety number. The name menu,
+  the search bar and the date picker close when you tap the messages or the
+  message box.
   The image button opens photos, audio & links; the calendar button opens a
   small day / month / year selector, four rows per column (future dates
   greyed out; arrows, Enter, Esc); the green magnifier (like "Today", no button background) shows that day.

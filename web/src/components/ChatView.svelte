@@ -968,7 +968,7 @@
     tick().then(() => searchBox?.focus());
   }
 
-  function closeSearch() {
+  function closeSearch(focusBox = true) {
     searching = false;
     query = '';
     hitIndex = 0;
@@ -976,8 +976,24 @@
     scanning = false;
     if (deepTimer) clearTimeout(deepTimer);
     deepTimer = null;
-    box?.focus();
+    if (focusBox) box?.focus();
   }
+
+  // The name menu and the search bar close when the person goes back to the
+  // chat (taps the messages or the message box), like the date picker does.
+  // Taps inside them, or on their own buttons in the header, don't count.
+  $effect(() => {
+    if (!menu && !searching) return;
+    const away = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (!t?.closest('.log, .composer')) return;
+      if (menu) menu = false;
+      // From the messages: no keyboard popping up. From the message box: it has the focus anyway.
+      if (searching) closeSearch(false);
+    };
+    addEventListener('pointerdown', away, true);
+    return () => removeEventListener('pointerdown', away, true);
+  });
 
   function onQuery() {
     hitIndex = 0;
@@ -1266,7 +1282,7 @@
         <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo} / ${matches.length}` : scanning ? '…' : 'None') : ''}</span>
         <button type="button" class="icon-btn" aria-label="Previous match" onclick={() => searchStep(-1)} disabled={!matches.length}><Icon name="up" /></button>
         <button type="button" class="icon-btn" aria-label="Next match" onclick={() => searchStep(1)} disabled={!matches.length}><Icon name="down" /></button>
-        <button type="button" class="icon-btn" aria-label="Close search" onclick={closeSearch}><Icon name="close" /></button>
+        <button type="button" class="icon-btn" aria-label="Close search" onclick={() => closeSearch()}><Icon name="close" /></button>
       </div>
     {/if}
 
