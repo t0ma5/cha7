@@ -651,7 +651,13 @@
       suppressClick = true; // the release is not a tap
       swp = null;
       swipe = null;
-      startSelect(m.id);
+      // Long-press opens the message menu (Select is in it), like other
+      // messengers; while selecting, it picks or unpicks the message.
+      if (selecting) togglePick(m.id);
+      else {
+        menuFor = m.id;
+        confirmAll = null;
+      }
       holdFiredAt = Date.now();
       navigator.vibrate?.(8);
     }, HOLD_MS);
@@ -676,8 +682,9 @@
       return;
     }
     suppressClick = false;
-    // A touch long-press selects, even when it starts on a photo or link.
-    if (e.pointerType !== 'mouse' && !m.deleted) armHold(e, m);
+    // A touch long-press opens the menu, even when it starts on a photo or
+    // link (a deleted message's menu still has Select and Delete for me).
+    if (e.pointerType !== 'mouse') armHold(e, m);
     // Buttons and media players keep their own gestures.
     if ((e.target as Element).closest('button, a, audio, video, input, textarea, .menu')) return;
     swp = { id: m.id, x0: e.clientX, y0: e.clientY, pid: e.pointerId, m, el: e.currentTarget as HTMLElement, axis: 0 };
@@ -1209,7 +1216,7 @@
           class:g-mid={!first && !last}
           class:g-last={!first && last}>
           <!-- Swipe: right edits mine / quotes theirs, left deletes mine. A touch
-               long-press (or right-click) starts selection; right-click alone opens the menu. -->
+               long-press or a right-click opens the menu (Select is in it). -->
           {#if swipe?.id === m.id}
             <span
               class="swipe-hint"
@@ -1246,7 +1253,7 @@
             }}
             oncontextmenu={(e) => {
               e.preventDefault();
-              // Android fires contextmenu for the same long-press that just started selecting.
+              // Android fires contextmenu for the same long-press that just opened the menu.
               if (Date.now() - holdFiredAt < 800) return;
               if (selecting) {
                 togglePick(m.id);
@@ -1799,19 +1806,12 @@
   .bubble > .more.open {
     opacity: 1;
   }
-  /* Mouse: right-click a bubble opens its menu, so no dots. They still show
-     for the keyboard (Tab onto them), the only way there without a mouse. */
-  @media (hover: hover) and (pointer: fine) {
-    .bubble > .more:not(:focus-visible):not(.open) {
-      opacity: 0;
-      pointer-events: none;
-    }
-  }
-  /* Touch: always there, faintly (see the README: long-press selects). */
-  @media (hover: none) {
-    .bubble > .more {
-      opacity: 0.55;
-    }
+  /* Right-click (mouse) or long-press (touch) opens a bubble's menu, so no
+     dots. They still show for the keyboard (Tab onto them), the only way
+     there without a mouse or a finger. */
+  .bubble > .more:not(:focus-visible):not(.open) {
+    opacity: 0;
+    pointer-events: none;
   }
   .edited {
     font-style: italic;

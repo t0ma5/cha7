@@ -29,11 +29,11 @@ signed envelopes along and deletes them once they're delivered.
 - Minimal bubbles: the time (24-hour, no AM/PM), "edited" and the ticks sit
   just below the bubble, not inside it. My bubbles are a darker grey
   (`--out: #232832`).
-- Message menu: with a mouse, right-click a bubble (no ⋮ button). On touch
-  screens a faint ⋮ sits just outside each bubble, vertically centred (left
-  of mine, right of theirs): there a long-press starts selecting, so ⋮ is the
-  way to the menu. Keyboard users reach the same ⋮ with Tab. Edit comes first
-  on my messages, Reply first on theirs; then Copy text, Select, Delete.
+- Message menu: right-click a bubble with a mouse, long-press it on a touch
+  screen; no ⋮ buttons on screen. "Select" in the menu starts picking several
+  messages (then a long-press picks or unpicks one). Keyboard users Tab to a
+  ⋮ that shows just outside the focused bubble. Edit comes first on my
+  messages, Reply first on theirs; then Copy text, Select, Delete.
 - Search the whole history (Ctrl/Cmd+F, from 2 letters), jump to a date, per-chat drafts and
   scroll position, pin and mute, chat-list filter, unread badge.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
