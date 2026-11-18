@@ -1300,7 +1300,7 @@
           </div>
           <input bind:this={waInput} type="file" accept=".zip,.txt,.md,application/zip,text/plain,text/markdown" hidden onchange={(e) => pickImport('whatsapp', e.currentTarget)} />
           <input bind:this={tgInput} type="file" accept=".json,.zip,application/json,application/zip" hidden onchange={(e) => pickImport('telegram', e.currentTarget)} />
-          <p class="muted small">Import your history from WhatsApp &amp; Telegram chats. Stored on this device only.</p>
+          <p class="muted small">Import your history from WhatsApp &amp; Telegram chats. Saved on this device only.</p>
           {#if importing}
             <div class="importbox" role="group" aria-label="Import">
               <p class="small">
