@@ -681,6 +681,12 @@ function statusError(status: number): SendError {
   if (status === 400)
     return new SendError("The server refused this message. Check that this device's date and time are right, then send it again.", false, 400);
   if (status === 429) return new SendError('Sending too fast. It goes out by itself in a moment.', true, 429);
+  if (status === 507)
+    return new SendError(
+      "Their inbox is full: 1,000 of your messages are waiting for them to open cha7. It goes out by itself once they do.",
+      true,
+      507,
+    );
   if (status === 503) return new SendError('The server is busy or reached its daily limit. It goes out by itself later.', true, 503);
   return new SendError(`Send failed (${status}).`, status >= 500, status);
 }

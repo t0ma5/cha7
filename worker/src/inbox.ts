@@ -68,7 +68,7 @@ interface Attachment {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 /** Small tables that are rewritten without a rowid (v8). Same columns as in ensureSchema. */
 const SMALL_TABLES: [string, string][] = [
   ['meta', 'k TEXT PRIMARY KEY, v TEXT NOT NULL'],
@@ -94,6 +94,12 @@ const HEAVY = 100;
  * and only then does the sender get its 202, so nothing can be lost.
  */
 const LIVE_ACK_WAIT_MS = 1500;
+/**
+ * "This inbox can't take more from you right now" (507 Insufficient Storage):
+ * too many messages waiting that none of the owner's devices has received.
+ * Retryable, and told apart from 429 so the sender's app can say why.
+ */
+const INBOX_FULL = 507;
 /** How long a forgotten device stays turned away (it wipes itself on its next connect). */
 const GONE_KEEP_DAYS = 365;
 
@@ -164,6 +170,11 @@ export class InboxDO extends DurableObject<Env> {
 
   private ensureSchema(): void {
     this.hasSchema = true;
+    // v10: the persisted counts could drift upward (acks right after a wake
+    // weren't subtracted) and now mean "not received by any device": forget
+    // them, they are rebuilt on demand.
+    this.ctx.storage.kv.delete('n');
+    for (const [k] of this.ctx.storage.kv.list({ prefix: 'c:' })) this.ctx.storage.kv.delete(k);
     // v8: the small tables without a hidden rowid (one write per change, not two). Data copied.
     for (const [name, cols] of SMALL_TABLES) {
       const def = this.sql
@@ -560,11 +571,14 @@ export class InboxDO extends DurableObject<Env> {
   private ackOne(device: string, seq: number, sender: string, id: string): boolean {
     // An ack from a device this inbox no longer knows (forgotten) counts for nothing.
     if (!this.deviceIds().has(device)) return false;
+    this.storedCount(); // load the count before a row goes, so it's subtracted from the right number
     const devs = this.deviceCount();
     if (devs <= 1) {
       // The common case: no per-device bookkeeping at all.
       const del = this.sql.exec('DELETE FROM msgs WHERE seq = ? AND sender = ? AND id = ?', seq, sender, id).rowsWritten;
-      if (del) this.removed(sender);
+      // A row kept with acks from a time with more devices was already reached.
+      if (del) this.removed(sender, !this.hadAcks(seq));
+      if (del) this.sql.exec('DELETE FROM acks WHERE seq = ?', seq);
       return del > 0;
     }
     const ins = this.sql.exec(
@@ -573,12 +587,18 @@ export class InboxDO extends DurableObject<Env> {
     ).rowsWritten;
     if (!ins) return false;
     const n = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM acks WHERE seq = ?', seq).one().n;
+    if (n === 1) this.reached(sender); // the first device has it: no longer "waiting"
     if (n >= devs) {
       const del = this.sql.exec('DELETE FROM msgs WHERE seq = ?', seq).rowsWritten;
       this.sql.exec('DELETE FROM acks WHERE seq = ?', seq);
-      if (del) this.removed(sender);
+      if (del) this.removed(sender, false);
     }
     return true;
+  }
+
+  /** Does this stored row have an ack from some device? (PK lookup) */
+  private hadAcks(seq: number): boolean {
+    return this.sql.exec('SELECT 1 FROM acks WHERE seq = ? LIMIT 1', seq).toArray().length > 0;
   }
 
   // ---------- Counts: cheap when small, persisted when large ----------
@@ -595,36 +615,58 @@ export class InboxDO extends DurableObject<Env> {
     return (this.total = n);
   }
 
-  /** Messages from one sender, only asked near the caps (kept in KV). */
+  /**
+   * Messages from one sender that no device of the owner has received yet,
+   * only asked near the caps (kept in KV). One a device already has doesn't
+   * count: an old device the owner never opens again keeps those for 30 days,
+   * and they must not block the sender.
+   */
   private senderCount(sender: string): number {
     const k = `c:${sender}`;
     let c = this.ctx.storage.kv.get<number>(k);
     if (c === undefined) {
-      c = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM msgs WHERE sender = ?', sender).one().n;
+      c = this.sql
+        .exec<{ n: number }>('SELECT COUNT(*) AS n FROM msgs m WHERE m.sender = ? AND NOT EXISTS (SELECT 1 FROM acks a WHERE a.seq = m.seq)', sender)
+        .one().n;
       this.ctx.storage.kv.put(k, c);
     }
     return c;
   }
 
-  private added(sender: string): void {
-    if (this.total === undefined) return;
-    this.total++;
+  /** A row was stored. `waiting`: no device has it yet (counts toward the sender's cap). */
+  private added(sender: string, waiting: boolean): void {
+    this.storedCount(); // know the regime (after a wake the count isn't loaded yet)
+    this.total = (this.total ?? 0) + 1;
     if (this.total < HEAVY) return; // light: memory only
     this.ctx.storage.kv.put('n', this.total);
-    const c = this.ctx.storage.kv.get<number>(`c:${sender}`);
-    if (c !== undefined) this.ctx.storage.kv.put(`c:${sender}`, c + 1);
+    if (waiting) this.bumpSender(sender, 1);
   }
 
-  private removed(sender: string): void {
-    if (this.total === undefined) return;
-    this.total--;
+  /**
+   * A row was deleted. `waiting`: it still counted toward the sender's cap.
+   * The count is loaded first: skipping this right after a wake (as before)
+   * left the persisted counts too high, until a sender was refused for good.
+   */
+  private removed(sender: string, waiting: boolean): void {
+    this.storedCount();
+    this.total = Math.max(0, (this.total ?? 1) - 1);
     if (this.total < HEAVY) {
       if (this.total === HEAVY - 1) this.dropHeavy(); // just left the heavy regime
       return;
     }
     this.ctx.storage.kv.put('n', this.total);
+    if (waiting) this.bumpSender(sender, -1);
+  }
+
+  /** The first device got a stored row: it no longer counts toward the sender's cap. */
+  private reached(sender: string): void {
+    this.storedCount();
+    if ((this.total ?? 0) >= HEAVY) this.bumpSender(sender, -1);
+  }
+
+  private bumpSender(sender: string, d: number): void {
     const c = this.ctx.storage.kv.get<number>(`c:${sender}`);
-    if (c !== undefined) this.ctx.storage.kv.put(`c:${sender}`, Math.max(0, c - 1));
+    if (c !== undefined) this.ctx.storage.kv.put(`c:${sender}`, Math.max(0, c + d));
   }
 
   /** Leaves the heavy regime: forget the persisted counts. */
@@ -977,9 +1019,9 @@ export class InboxDO extends DurableObject<Env> {
   private async acceptEnv(env: Envelope, now: number, except?: string, onStored?: (missed?: Set<string>) => void): Promise<number> {
     // Full inbox: refuse before anything is kept, so the sender can retry later.
     const stored = this.storedCount();
-    if (stored >= MAX_STORED_TOTAL) return 429;
+    if (stored >= MAX_STORED_TOTAL) return INBOX_FULL;
     // A sender can't hold more than their share (only possible in the heavy regime).
-    if (stored >= MAX_STORED_PER_SENDER && this.senderCount(env.from) >= MAX_STORED_PER_SENDER) return 429;
+    if (stored >= MAX_STORED_PER_SENDER && this.senderCount(env.from) >= MAX_STORED_PER_SENDER) return INBOX_FULL;
     // One stored during this wake: already safe.
     const key = `${env.from} ${env.id}`;
     if (this.seqOf.has(key)) return 202;
@@ -1090,7 +1132,9 @@ export class InboxDO extends DurableObject<Env> {
     this.storedCount(); // know the regime before counting this one
     const seq = this.nextSeq(now);
     this.sql.exec('INSERT INTO msgs (seq, sender, id, env) VALUES (?, ?, ?, ?)', seq, env.from, env.id, JSON.stringify(env));
-    this.added(env.from);
+    // Kept with acks (some device already has it): not "waiting" for the sender's cap.
+    const someHave = !!acked && acked.size > 0 && this.deviceCount() > 1;
+    this.added(env.from, !someHave);
     if (this.seqOf.size > 5000) this.seqOf.clear();
     this.seqOf.set(`${env.from} ${env.id}`, seq);
     if (acked && this.deviceCount() > 1) {

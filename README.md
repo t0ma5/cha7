@@ -470,10 +470,22 @@ signed envelopes along and deletes them once they're delivered.
 - **Rate limits** are counted in memory and saved at a few checkpoints
   (half, three quarters, full), so an inbox that sleeps between messages
   doesn't forget a busy sender.
-- **Limits per inbox:** 60 messages a minute per sender, 1,000 stored per
-  sender, 10,000 stored in total (429: the outbox retries later and keeps
-  sending to others); 30 WebSocket connects a minute, counted only after the
-  signature check, so connects without the key can't lock the owner out.
+- **Limits per inbox:** 60 messages a minute per sender (429), 1,000 stored
+  per sender that **no device of the owner has received yet**, and 10,000
+  stored in total (507 "inbox full": the sender's app says "Their inbox is
+  full: 1,000 of your messages are waiting for them to open cha7"). The
+  outbox retries later and keeps sending to others. A message one device has
+  received but another hasn't (an old device the owner never opens again
+  keeps it for up to 30 days) doesn't count toward the sender's 1,000, so a
+  forgotten device can't block a long chat. 30 WebSocket connects a minute,
+  counted only after the signature check, so connects without the key can't
+  lock the owner out.
+- **Stored counts:** exact while an inbox holds fewer than 100 messages;
+  above that the total and the per-sender "waiting" counts are kept in the
+  inbox's KV and adjusted on every store, first delivery and delete (the
+  count is loaded first, also right after the inbox wakes: skipping that let
+  the counts drift upward until a sender was refused). Bulk deletes forget
+  them and they are counted again.
 
 ## Media
 
