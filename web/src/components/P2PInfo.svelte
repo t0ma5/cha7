@@ -1,5 +1,5 @@
 <script lang="ts">
-  // "P2P Cha7" page for one contact (header button, people-arrows icon): start
+  // "P2P Cha7" page for one contact (header button, arrow-right-arrow-left icon): start
   // or join a P2P chat, how it works, and the relay-only privacy option. A full
   // page over the chat, like "Shared in this chat".
   import type { Chats } from '../lib/chats.svelte.ts';

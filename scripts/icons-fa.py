@@ -61,7 +61,7 @@ ICONS = {
     'incognito': ('solid', 'user-secret'),
     'play': ('solid', 'play'),
     'pause': ('solid', 'pause'),
-    'p2p': ('solid', 'people-arrows'),
+    'p2p': ('solid', 'arrow-right-arrow-left'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')

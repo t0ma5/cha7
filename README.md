@@ -52,7 +52,7 @@ signed envelopes along and deletes them once they're delivered.
   themselves stay in the flow and scroll away). It shows only for older
   days, for someone scrolling back through the past; over today's messages
   it stays hidden. Clicking it, or a separator, opens the jump-to-date picker.
-- **P2P chat** (optional, per contact; the people-arrows button in the chat
+- **P2P chat** (optional, per contact; the arrow-right-arrow-left button in the chat
   header, right of the calendar, opens the "P2P Cha7" page: start or join,
   how it works, and the relay-only option): a second, separate chat with an accepted contact that runs straight
   between the two browsers over a WebRTC data channel, while both have cha7
@@ -528,7 +528,7 @@ signed envelopes along and deletes them once they're delivered.
   it): name on this device, mute / pin, import (WhatsApp, Telegram), export
   (.txt, .json), clear history · block · delete chat (button groups in the
   same segmented style as the gallery tabs), and the safety number. The
-  people-arrows button (not in Saved Messages; green while a P2P chat is
+  arrow-right-arrow-left button (not in Saved Messages; green while a P2P chat is
   open or asked for) opens the "P2P Cha7" page, also a full page. The search
   bar and the date picker close when you tap the messages or the message
   box.
