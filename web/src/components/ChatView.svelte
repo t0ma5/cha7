@@ -22,6 +22,7 @@
   import MediaGallery from './MediaGallery.svelte';
   import DatePicker from './DatePicker.svelte';
   import P2PChat from './P2PChat.svelte';
+  import P2PInfo from './P2PInfo.svelte';
   import { menuKeys, trapFocus } from '../lib/focus.ts';
   import { readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
   import type { Quote } from '@cha7/shared';
@@ -133,25 +134,25 @@
     if (n === 'norelay') return "Relay only is on, but the relay isn't available right now, so the P2P chat didn't start.";
     return 'P2P chat ended.';
   });
-  /** Asking "sure?" before Start (in the menu) or Join (in the banner). */
-  let p2pAsk = $state(false);
+  /** Asking "sure?" before Join (in the banner). Start asks on the P2P page. */
   let p2pJoinAsk = $state(false);
+  /** The "P2P Cha7" page (header button): start/join, how it works, relay only. */
+  let p2pInfo = $state(false);
   /** The P2P panel covers the chat; "back" shows the normal chat while it stays connected. */
   let p2pOpen = $state(true);
   $effect(() => {
-    if (chats.p2p.session?.sid) p2pOpen = true; // a new P2P chat opens its panel
-  });
-  $effect(() => {
-    if (!menu) p2pAsk = false;
+    // A new P2P chat opens its panel, over any page (the P2P page or chat info would hide under it).
+    if (chats.p2p.session?.sid) {
+      p2pOpen = true;
+      p2pInfo = false;
+      menu = false;
+    }
   });
   $effect(() => {
     if (!p2pInvite) p2pJoinAsk = false;
+    // A request has a minute: don't let the chat info page hide its banner.
+    else menu = false;
   });
-  function startP2p() {
-    if (!c) return;
-    menu = false;
-    void chats.p2p.start(c.pub);
-  }
   let gallery = $state(false);
   let alias = $state('');
   let safety = $state('');
@@ -527,20 +528,21 @@
   function onKeyWindow(e: KeyboardEvent) {
     const p2pShown = p2pHere && p2pOpen;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-      if (viewer || p2pShown) return;
+      if (viewer || p2pShown || menu || p2pInfo || gallery) return; // a full page is open: no search underneath
       e.preventDefault();
       openSearch();
       return;
     }
     if (e.key !== 'Escape') return;
     if (p2pShown) p2pOpen = false; // back to the normal chat; the P2P chat stays connected
-    else if (searching) closeSearch();
-    else if (selecting) endSelect();
-    else if (forwarding) forwarding = null;
     else if (viewer) viewer = null;
     else if (picker !== null) picker = null;
     else if (gallery) gallery = false;
+    else if (p2pInfo) p2pInfo = false;
     else if (menu) menu = false;
+    else if (searching) closeSearch();
+    else if (selecting) endSelect();
+    else if (forwarding) forwarding = null;
     else if (menuFor) menuFor = null;
     else if (pending) cancelPending();
     else if (editing) cancelEdit();
@@ -1307,6 +1309,9 @@
     {#if picker !== null}
       <DatePicker start={picker} onClose={() => (picker = null)} onPick={(d) => ((picker = null), void jumpToDay(d))} />
     {/if}
+    {#if p2pInfo && c}
+      <P2PInfo {chats} {c} name={displayName(c)} onClose={() => (p2pInfo = false)} onOpenChat={() => (p2pOpen = true)} />
+    {/if}
     {#if p2pHere && p2pOpen}
       <P2PChat {chats} name={displayName(c)} onHide={() => (p2pOpen = false)} />
     {/if}
@@ -1335,7 +1340,8 @@
         <button
           type="button"
           class="title"
-          aria-label="Chat options"
+          aria-label="Chat info"
+          aria-haspopup="dialog"
           aria-expanded={menu}
           aria-controls="chat-menu"
           onclick={() => (menu = !menu)}>
@@ -1345,6 +1351,9 @@
         </button>
         <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
         <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" aria-pressed={picker !== null} onclick={() => pickDate()}><Icon name="calendar" /></button>
+        {#if !notes}
+          <button type="button" class="icon-btn" class:p2pon={p2pHere || p2pInvite} aria-label="P2P Cha7" title="P2P Cha7" onclick={() => ((p2pInfo = true), (menu = false))}><Icon name="p2p" /></button>
+        {/if}
         <button type="button" class="icon-btn" aria-label="Photos, audio and links" title="Photos, audio and links" onclick={() => ((gallery = true), (menu = false))}><Icon name="image" /></button>
       </header>
     {/if}
@@ -1369,7 +1378,16 @@
     {/if}
 
     {#if menu}
-      <div class="panel chatmenu" id="chat-menu">
+      <!-- Chat info: a full page over the chat, like "Shared in this chat". -->
+      <div class="page" id="chat-menu" role="dialog" aria-modal="true" aria-label="Chat info" use:trapFocus>
+        <header>
+          <button type="button" class="icon-btn" aria-label="Close" onclick={() => (menu = false)}><Icon name="back" /></button>
+          <div class="pagetitle">{displayName(c)}</div>
+        </header>
+        <div class="pagebody">
+      {#if error || chatError}<p class="error" role="alert">{error || chatError}</p>{/if}
+      {#if notice}<p class="note" role="status"><span>{notice}</span></p>{/if}
+      <div class="panel chatmenu">
         <div class="sect">
           <label for="alias">Name on this device</label>
           <div class="row namerow">
@@ -1391,22 +1409,6 @@
             arrive: for privacy, it doesn't say which chat it's from. Mute and pin apply to this device only.
           </p>
         </div>
-        {#if chats.canP2p(c)}
-          <div class="sect">
-            {#if p2pAsk}
-              <p class="small">{P2P_WARNING}</p>
-              <div class="seg">
-                <button type="button" onclick={startP2p}>Start</button>
-                <button type="button" onclick={() => (p2pAsk = false)}>Cancel</button>
-              </div>
-            {:else}
-              <div class="seg">
-                <button type="button" disabled={p2pHere} onclick={() => (p2pAsk = true)}><Icon name="p2p" /> P2P Cha7</button>
-              </div>
-              <p class="muted small">Peer to peer chat when both parties are online. Not saved anywhere.</p>
-            {/if}
-          </div>
-        {/if}
         <div class="sect">
           <div class="seg">
             <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
@@ -1475,6 +1477,8 @@
           </p>
         </div>
         {/if}
+      </div>
+        </div>
       </div>
     {/if}
 
@@ -1929,6 +1933,49 @@
     gap: 18px;
     padding: 16px;
   }
+  /* Full pages over the chat (chat info), styled like "Shared in this chat". */
+  .page {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    background: var(--bg);
+  }
+  .page header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  /* The P2P button lights up while a P2P chat is open or asked for. */
+  .p2pon {
+    color: var(--green);
+  }
+  .pagetitle {
+    font-weight: 700;
+    font-size: 1.05rem;
+    letter-spacing: -0.01em;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pagebody {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  /* The card grows with the page; only the page scrolls. */
+  .pagebody .chatmenu {
+    max-height: none;
+    overflow: visible;
+    flex: none;
+  }
   .sect {
     display: flex;
     flex-direction: column;
@@ -1965,9 +2012,6 @@
   }
   .namerow input {
     flex: 1;
-  }
-  .chatmenu {
-    max-height: min(75vh, 640px);
   }
   .name {
     font-weight: 700;

@@ -615,7 +615,7 @@
           </label>
           <p class="muted small">
             On: P2P chats always go through Cloudflare's relay, so contacts never see your IP address. A little
-            slower, and no P2P chat starts while the relay is unavailable. Applies from the next P2P chat. Kept on
+            slower, and no P2P chat starts while the relay is unavailable. Turning it on ends an open P2P chat. Kept on
             this device.
           </p>
         </section>

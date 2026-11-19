@@ -52,8 +52,9 @@ signed envelopes along and deletes them once they're delivered.
   themselves stay in the flow and scroll away). It shows only for older
   days, for someone scrolling back through the past; over today's messages
   it stays hidden. Clicking it, or a separator, opens the jump-to-date picker.
-- **P2P chat** (optional, per contact; "P2P Cha7" in the chat's name
-  menu): a second, separate chat with an accepted contact that runs straight
+- **P2P chat** (optional, per contact; the people-arrows button in the chat
+  header, right of the calendar, opens the "P2P Cha7" page: start or join,
+  how it works, and the relay-only option): a second, separate chat with an accepted contact that runs straight
   between the two browsers over a WebRTC data channel, while both have cha7
   open. Text only (formatting and links as in the normal chat). Nothing in
   it is stored on the server or on the device, synced to my other devices,
@@ -105,7 +106,7 @@ signed envelopes along and deletes them once they're delivered.
   photo / audio from this device, to another chat or to Saved Messages. It's
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
   not sent along. A photo or audio must be loaded on this device first.
-- **Import WhatsApp / Telegram history** (chat menu, under Export): the
+- **Import WhatsApp / Telegram history** (chat info page: tap the contact's name; above Export): the
   history goes into the open chat, on this device only. Nothing is sent to
   the server or the contact, so it costs no Cloudflare usage; it travels in
   backups and device links like other messages (each device that wants it
@@ -293,12 +294,24 @@ signed envelopes along and deletes them once they're delivered.
   which drops the link and returns to the start screen: an expired device
   link or a used invite is not a dead end in the installed iPhone app (no
   address bar, no way to reload without the link).
-- **iPhone / iPad and the Home Screen app:** iOS gives the Home Screen app
-  its own storage, separate from Safari, and links always open in Safari.
-  So an account made in Safari isn't in the Home Screen app, and nothing
-  can be opened there by tapping a link. cha7 handles it like this:
-  - the invite page in Safari says to add cha7 to the Home Screen first,
-    with a *Copy invite* button, so the account can be made in the app;
+- **iPhone / iPad / Mac and the installed app:** Safari gives an installed
+  app (Home Screen on iPhone / iPad, Add to Dock on a Mac) its own storage,
+  separate from the browser, and links always open in Safari. So an account
+  made in Safari isn't in the app, and nothing can be opened there by
+  tapping a link. cha7 handles it like this:
+  - an invite or device link opened on an iPhone / iPad (any browser) or in
+    Safari 17+ on a Mac (not Chrome, Edge, Firefox or Android on computers
+    and Android phones, whose installed app shares the browser's data) first
+    shows one screen and nothing else: "Install cha7 first?" with the
+    reason, **Install the app** and **Continue in Safari**. In another iOS
+    browser or an app's built-in browser (Telegram, WhatsApp…), where
+    installing isn't possible, it says to open the link in Safari (copy it,
+    paste it in Safari's address bar) or continue there. If copying fails,
+    the link shows in a field to copy by hand. Install shows the steps: *Copy link*,
+    Share › Add to Home Screen (Mac: File › Add to Dock), open cha7 from
+    there, tap *Have a link?* and paste (for a device link, then the code;
+    the link works once and for 10 minutes, so right away). Nothing is
+    downloaded or created in Safari meanwhile;
   - the install hint in Safari says the Home Screen app starts empty and
     how to move the account: Settings › Devices › Show link and QR, Copy,
     then paste it on the app's start screen and type the code;
@@ -505,13 +518,15 @@ signed envelopes along and deletes them once they're delivered.
   to join, link to the source.
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
-- **Chat header:** tap the contact's name for name on this device, mute /
-  pin, P2P Cha7 (accepted contacts only; asks first, see Features),
-  import (WhatsApp, Telegram), export (.txt, .json), clear history ·
-  block · delete chat (button groups in the same
-  segmented style as the gallery tabs), and the safety number. The name menu,
-  the search bar and the date picker close when you tap the messages or the
-  message box.
+- **Chat header:** tap the contact's name for the chat info page (a full
+  page over the chat, like "Shared in this chat"; back arrow or Esc closes
+  it): name on this device, mute / pin, import (WhatsApp, Telegram), export
+  (.txt, .json), clear history · block · delete chat (button groups in the
+  same segmented style as the gallery tabs), and the safety number. The
+  people-arrows button (not in Saved Messages; green while a P2P chat is
+  open or asked for) opens the "P2P Cha7" page, also a full page. The search
+  bar and the date picker close when you tap the messages or the message
+  box.
   The image button opens photos, audio & links; the calendar button opens a
   small day / month / year selector, four rows per column (future dates
   greyed out; arrows, Enter, Esc); the green magnifier (like "Today", no button background) shows that day.

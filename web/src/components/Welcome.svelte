@@ -34,8 +34,33 @@
     onReady: (id: Identity) => void;
   } = $props();
 
-  // iPhone/iPad in Safari: the Home Screen app keeps its own, separate storage.
-  const iosSafari = isIOS() && !isInstalled();
+  // Safari keeps an installed app's data apart from the browser's: on iPhone /
+  // iPad (Home Screen app) and on a Mac (Safari › Add to Dock). Joining or
+  // linking in the browser there means doing it again in the app later.
+  // Chrome, Edge and Android share the data, so they don't need this.
+  const ua = navigator.userAgent;
+  const iosAny = isIOS() && !isInstalled();
+  /** iOS but not Safari: Chrome / Firefox / Edge for iOS, or an app's built-in browser (Telegram, WhatsApp, Gmail…). */
+  const iosOther = iosAny && (/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua) || !/Safari\//.test(ua));
+  const iosSafari = iosAny && !iosOther;
+  /** Safari on a Mac, version 17 or later (Add to Dock came with Safari 17). */
+  const macSafari =
+    !isIOS() &&
+    !isInstalled() &&
+    /Macintosh/.test(ua) &&
+    /Safari\//.test(ua) &&
+    !/Chrome|Chromium|CriOS|Edg|Firefox|FxiOS|OPR/.test(ua) &&
+    Number(/Version\/(\d+)/.exec(ua)?.[1] ?? 0) >= 17;
+  const separateApp = iosAny || macSafari;
+  const deviceWord = iosAny ? (/iPad/.test(ua) || !/iPhone|iPod/.test(ua) ? 'iPad' : 'iPhone') : 'Mac';
+  /** Copying failed: the link is shown to select by hand (the address bar no longer has it). */
+  let copyFailed = $state(false);
+  /** Install-first screen before an invite or device link: ask, then the steps; null once past it. */
+  // svelte-ignore state_referenced_locally
+  let install = $state<'ask' | 'how' | null>(separateApp && ((invite && invite.kind === 'invite' && inviteLink) || deviceLink) ? 'ask' : null);
+  /** The link that opened this page, to paste into the installed app. */
+  // svelte-ignore state_referenced_locally
+  const openedLink = deviceLink ? `${location.origin}/#link=${deviceLink.id}.${deviceLink.key}` : inviteLink;
 
   // ---------- Paste an invite or device link ----------
   // Links always open in Safari on iPhone; the Home Screen app has no address
@@ -91,13 +116,14 @@
   }
 
   let copied = $state(false);
-  async function copyInvite() {
-    if (!inviteLink) return;
+  async function copyOpened() {
+    if (!openedLink) return;
     try {
-      await navigator.clipboard.writeText(inviteLink);
+      await navigator.clipboard.writeText(openedLink);
       copied = true;
     } catch {
       copied = false;
+      copyFailed = true;
     }
   }
 
@@ -227,7 +253,52 @@
     </ul>
   </header>
 
-  {#if mode === 'link' && deviceLink}
+  {#if install === 'ask'}
+    <div class="panel step">
+      <h2>Install cha7 first?</h2>
+      <p>
+        On this {deviceWord}, the installed app keeps its own data, separate from the browser. {deviceLink
+          ? 'Link it here and you would have to link the app again later.'
+          : 'Join here and you would have to move your account into the app later.'}
+        {#if iosOther}Installing works from Safari, so open this link there.{/if}
+      </p>
+      <button type="button" onclick={() => (install = 'how')}>{iosOther ? 'Open it in Safari' : 'Install the app'}</button>
+      <button type="button" class="link" onclick={() => (install = null)}>{iosOther ? 'Continue here' : 'Continue in Safari'}</button>
+    </div>
+  {:else if install === 'how'}
+    <div class="panel step">
+      <h2>Install cha7</h2>
+      <ol class="steps">
+        <li>
+          <span>Copy this {deviceLink ? 'device link' : 'invite'}.</span>
+          <button type="button" onclick={copyOpened}>{copied ? 'Copied' : 'Copy link'}</button>
+        </li>
+        {#if iosOther}
+          <li>Open <strong>Safari</strong>, paste it in the address bar and open it.</li>
+          <li>There, tap <strong>Install the app</strong> and follow the steps.</li>
+        {:else}
+          <li>
+            {#if iosSafari}
+              Tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>.
+            {:else}
+              In Safari's menu: <strong>File › Add to Dock</strong>.
+            {/if}
+          </li>
+          <li>Open cha7 from the {iosSafari ? 'Home Screen' : 'Dock'}.</li>
+          <li>{iosSafari ? 'Tap' : 'Click'} <strong>Have a link?</strong> and paste it.{#if deviceLink}{' '}Then type the code from your other device.{/if}</li>
+        {/if}
+      </ol>
+      {#if copyFailed}
+        <p class="small">Copying didn't work here. Select the link and copy it by hand:</p>
+        <input class="linkbox" readonly value={openedLink} onfocus={(e) => e.currentTarget.select()} aria-label="Link" />
+      {/if}
+      {#if deviceLink}
+        <p class="muted small">The link works once and for 10 minutes: install now, then paste it right away.</p>
+      {/if}
+      <button type="button" class="link" onclick={() => (install = 'ask')}>Back</button>
+      <button type="button" class="link" onclick={() => (install = null)}>{iosOther ? 'Continue here instead' : 'Continue in Safari instead'}</button>
+    </div>
+  {:else if mode === 'link' && deviceLink}
     <div class="panel">
       <h2>Link this device</h2>
       <p class="small">
@@ -271,15 +342,6 @@
       <button type="button" class="link" onclick={() => (mode = 'restore')}>I already have a backup</button>
       {#if onPasted}
         <button type="button" class="link" onclick={otherLink}>Use a different link</button>
-      {/if}
-      {#if iosSafari && invite.kind === 'invite' && inviteLink}
-        <div class="note ios">
-          <span>
-            <strong>Want cha7 on your Home Screen?</strong> Do that first: the Home Screen app keeps its own data,
-            separate from Safari. Copy this invite, tap Share › Add to Home Screen, open cha7 from there and paste it.
-          </span>
-          <button type="button" class="ghost small" onclick={copyInvite}>{copied ? 'Copied' : 'Copy invite'}</button>
-        </div>
       {/if}
     </form>
   {:else if landing}
@@ -499,6 +561,32 @@
     width: 100%;
     max-width: 440px;
     margin: 0 auto;
+  }
+  /* Install-first screen (Safari): one decision, nothing else on screen. */
+  .step {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .step p {
+    margin: 0;
+    line-height: 1.5;
+  }
+  .steps {
+    margin: 0;
+    padding-left: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    line-height: 1.45;
+  }
+  .linkbox {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.8rem;
+  }
+  .steps li > span {
+    display: block;
+    margin-bottom: 6px;
   }
   .doors {
     display: flex;
