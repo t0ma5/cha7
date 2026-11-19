@@ -14,6 +14,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 // ---------- browser stand-ins ----------
 type Sent = { t: string; env?: { id: string } };
 class FakeWS {
+  static CONNECTING = 0;
   static OPEN = 1;
   static last: FakeWS | null = null;
   readyState = 0;
@@ -158,6 +159,31 @@ inbox.stop();
   inbox.poke();
   await new Promise((r) => setTimeout(r, 50));
   check('the replacement is used (old one dropped, no second reconnect)', FakeWS.last === fresh && fresh.readyState === 1);
+  inbox.stop();
+}
+
+// ---------- a stale frame doesn't make a dead connection look alive ----------
+{
+  inbox.start();
+  const ws = FakeWS.last!;
+  ws.open();
+  FakeWS.pong = false;
+  inbox.poke();
+  // A frame that was on its way before the connection died arrives now.
+  ws.onmessage?.({ data: JSON.stringify({ t: 'hello', device: 'x', devices: [], vapid: '' }) });
+  await new Promise((r) => setTimeout(r, 4_300));
+  check('only its own pong counts: a late frame does not keep a dead connection', FakeWS.last !== ws);
+  FakeWS.pong = true;
+  inbox.stop();
+}
+
+// ---------- a connect that hangs is replaced when the app comes back ----------
+{
+  inbox.start();
+  const hanging = FakeWS.last!; // never opens
+  await new Promise((r) => setTimeout(r, 5_200));
+  inbox.poke();
+  check('a connect pending over 5 s is replaced on resume', FakeWS.last !== hanging);
   inbox.stop();
 }
 

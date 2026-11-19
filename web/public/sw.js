@@ -1,10 +1,14 @@
 // cha7 service worker: makes the app installable and loadable offline.
 // - /inbox and /api are never touched (always network).
-// - Page loads: network first, cached copy only when offline, so a new
-//   deploy is picked up on the next online load.
+// - Page loads: network first, so a new deploy is picked up on the next
+//   online load. The cached copy is used when offline, and also when the
+//   network takes longer than NAV_WAIT_MS (a phone whose radio is just
+//   waking up): the app then starts at once and the network answer still
+//   updates the cache for next time.
 // - /assets/* (content-hashed): cache first.
 
-const CACHE = 'cha7-v4';
+const CACHE = 'cha7-v5';
+const NAV_WAIT_MS = 2500;
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -25,16 +29,47 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/inbox/') || url.pathname.startsWith('/api/') || url.pathname === '/version.json') return;
 
   if (req.mode === 'navigate') {
+    let saving = Promise.resolve();
+    const fromNet = (async () => {
+      const res = await fetch(req);
+      // Only the app shell itself may become the offline page, and only with
+      // the files it loads: a shell whose assets aren't cached would start
+      // blank when offline.
+      if (res.ok && url.pathname === '/' && (res.headers.get('Content-Type') ?? '').includes('text/html')) {
+        const copy = res.clone();
+        saving = (async () => {
+          const html = await copy.clone().text();
+          const cache = await caches.open(CACHE);
+          const assets = [...new Set(html.match(/\/assets\/[A-Za-z0-9._-]+/g) ?? [])];
+          for (const a of assets) {
+            if (await cache.match(a)) continue;
+            const r = await fetch(a);
+            if (!r.ok || (r.headers.get('Content-Type') ?? '').includes('text/html')) return; // not complete: keep the old shell
+            await cache.put(a, r);
+          }
+          await cache.put('/', copy);
+        })().catch(() => {});
+      }
+      return res;
+    })();
+    // Keep the worker alive until the cache is updated, even if the cached copy answered first.
+    event.waitUntil(fromNet.then(() => saving).catch(() => {}));
     event.respondWith(
       (async () => {
+        const cached = url.pathname === '/' ? await caches.match('/') : undefined;
+        if (!cached) {
+          try {
+            return await fromNet;
+          } catch {
+            return (await caches.match('/')) ?? Response.error();
+          }
+        }
+        const slow = new Promise((r) => setTimeout(() => r(null), NAV_WAIT_MS));
         try {
-          const res = await fetch(req);
-          // Only the app shell itself may become the offline page.
-          if (res.ok && url.pathname === '/' && (res.headers.get('Content-Type') ?? '').includes('text/html'))
-            (await caches.open(CACHE)).put('/', res.clone());
-          return res;
+          const first = await Promise.race([fromNet, slow]);
+          return first && first.ok ? first : cached; // slow, or a server error: the cached app
         } catch {
-          return (await caches.match('/')) ?? Response.error();
+          return cached;
         }
       })(),
     );
@@ -47,7 +82,8 @@ self.addEventListener('fetch', (event) => {
         const cached = await caches.match(req);
         if (cached) return cached;
         const res = await fetch(req);
-        if (res.ok) (await caches.open(CACHE)).put(req, res.clone());
+        // Never cache an HTML fallback page under an asset name (a file gone after a deploy).
+        if (res.ok && !(res.headers.get('Content-Type') ?? '').includes('text/html')) (await caches.open(CACHE)).put(req, res.clone());
         return res;
       })(),
     );

@@ -481,7 +481,7 @@ export class Chats {
     // No receipts to people you haven't accepted: they don't learn you're active.
     const arrived = Math.min(m.at, now);
     const msg: Message = {
-      peer: m.from, id: m.id, out: false, ts: arrived, sts: m.ts,
+      peer: m.from, id: m.id, out: false, ts: arrived, sts: m.ts, rcv: now,
       ...(p.fwd ? { fwd: true } : {}),
       status: viewing && accepted ? 'seen' : 'received',
       ...(p.t === 'text'
@@ -1312,7 +1312,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   /** Serialized read-modify-write of the outbox list. */
   /** Atomic read-modify-write of the outbox: one IndexedDB transaction, safe across tabs. */
   private async mutateOutbox(fn: (keys: string[]) => string[]): Promise<void> {
-    const next = await kvUpdate<string[]>('outbox', (k) => fn(k ?? []));
+    // Deduped: after a lost database connection the update may run twice (see kvUpdate).
+    const next = await kvUpdate<string[]>('outbox', (k) => [...new Set(fn(k ?? []))]);
     this.queued = countQueued(next);
   }
 

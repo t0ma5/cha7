@@ -201,7 +201,8 @@ const isReaction = (x: unknown): boolean => (REACTIONS as readonly unknown[]).in
 export function cleanMessages(list: unknown): Message[] {
   if (!Array.isArray(list)) return [];
   return (list as Message[]).filter(validMessage).map((m) => {
-    const { reactMe, reactThem, ...rest } = m;
+    // `rcv` (when this device got it) is the other device's own clock: not carried over.
+    const { reactMe, reactThem, rcv: _rcv, ...rest } = m;
     return {
       ...rest,
       peer: canonB64url(m.peer, 32) ?? m.peer,

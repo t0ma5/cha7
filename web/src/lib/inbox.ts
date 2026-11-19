@@ -7,6 +7,7 @@
 // other devices go over the open socket (20 frames = 1 request), and several
 // envelopes to one inbox go in one POST.
 
+import { diag } from './diag.ts';
 import {
   MAX_BATCH,
   MAX_BODY_BYTES,
@@ -92,6 +93,12 @@ const PING_MS = 50_000;
 const PONG_WAIT_MS = 10_000;
 /** The same check when the app comes back to the front or the network changes: a shorter wait. */
 const PONG_WAIT_RESUME_MS = 4_000;
+/** A connect that hasn't opened by then is given up and tried again (a waking phone's first try can hang). */
+const CONNECT_TIMEOUT_MS = 10_000;
+/** Coming back to the app with a connect pending longer than this: start a fresh one. */
+const STALE_CONNECT_MS = 5_000;
+/** A probe ran out but frames were still arriving this recently: the connection is busy, not dead (give it once more). */
+const BUSY_GRACE_MS = 2_000;
 /** How long a `self` frame waits for the server's answer before falling back to HTTP. */
 const SELF_WAIT_MS = 5_000;
 /** Bytes per batched POST (the server allows MAX_BATCH bodies of MAX_BODY_BYTES). */
@@ -118,10 +125,29 @@ export class Inbox {
   private selfWait = new Map<string, (status: number) => void>();
   /** Gave up reconnecting while hidden/offline; poke() resumes. */
   private parked = false;
-  /** When the current connection last delivered anything (a frame or a pong). */
-  private heard = 0;
-  /** A ping is out and its answer awaited. */
+  /**
+   * Pings sent and pongs received on the current connection. A probe waits
+   * for its own pong (not just any frame: one buffered before the connection
+   * died would make a dead one look alive).
+   */
+  private pings = 0;
+  private pongs = 0;
+  /** A ping is out and its answer awaited: until when (performance.now). */
   private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private probeUntil = 0;
+  private probeSentAt = 0;
+  /** When the current connect started: performance.now (for timings) and Date.now (iOS stops performance.now while suspended). */
+  private connectAt = 0;
+  private connectWall = 0;
+  /** Last frame of any kind on the current connection (Date.now: performance.now stops while iOS suspends): a busy connection isn't dead. */
+  private lastFrameAt = 0;
+  /** A probe already got one extension for a busy connection. */
+  private probeExtended = false;
+  /** How many `unconfirmed` frames were sent before the ping now out (its pong confirms only those). */
+  private unconfirmedAtPing = 0;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Contact / file-done / forget frames sent since the last pong: sent again if the connection turns out dead. */
+  private unconfirmed: ClientFrame[] = [];
 
   constructor(
     private me: Identity,
@@ -140,6 +166,12 @@ export class Inbox {
   stop(): void {
     this.closed = true;
     this.stopProbe();
+    // Frames not yet confirmed go out again after a later start().
+    this.later = [...this.unconfirmed, ...this.later].slice(0, 500);
+    this.unconfirmed = [];
+    this.unconfirmedAtPing = 0;
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
     if (this.timer) clearTimeout(this.timer);
     if (this.ping) clearInterval(this.ping);
     this.ws?.close(1000);
@@ -168,8 +200,10 @@ export class Inbox {
    * covered by the contact list sent on connect).
    */
   sendFrame(frame: ClientFrame): void {
+    const keep = frame.t === 'contact' || frame.t === 'blobdone' || frame.t === 'unlink';
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(frame));
+      if (keep && this.unconfirmed.length < 500) this.unconfirmed.push(frame);
       return;
     }
     if (frame.t === 'contact' || frame.t === 'blobdone' || frame.t === 'unlink') {
@@ -184,10 +218,16 @@ export class Inbox {
    */
   poke(): void {
     if (this.closed) return;
+    this.attempt = 0; // a person is here: no long wait left over from a night of failed tries
     if (this.ws) {
       if (this.ws.readyState === WebSocket.OPEN) this.probe(PONG_WAIT_RESUME_MS);
+      else if (this.ws.readyState === WebSocket.CONNECTING && Date.now() - this.connectWall > STALE_CONNECT_MS) {
+        diag('resume: connect pending too long, starting a fresh one');
+        this.replace(this.ws, true);
+      }
       return;
     }
+    diag(this.parked ? 'resume: connecting (was parked)' : 'resume: connecting');
     this.parked = false;
     if (this.timer) clearTimeout(this.timer);
     this.attempt = 0;
@@ -197,6 +237,12 @@ export class Inbox {
   private connect(): void {
     if (this.ended) return;
     this.opts.onStatus('connecting');
+    this.connectAt = performance.now();
+    this.connectWall = Date.now();
+    this.pings = 0;
+    this.pongs = 0;
+    this.probeExtended = false;
+    diag(`connect (try ${this.attempt + 1})`);
     const ts = Date.now();
     const nonce = toB64url(randomBytes(16));
     const sig = this.me.sign(authSigningBytes(this.me.pub, location.origin, ts, nonce));
@@ -204,6 +250,14 @@ export class Inbox {
     const url = `${proto}//${location.host}/inbox/${this.me.pub}/ws?ts=${ts}&n=${nonce}&s=${sig}&d=${this.opts.deviceId()}`;
     const ws = new WebSocket(url);
     this.ws = ws;
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (this.ws === ws && ws.readyState === WebSocket.CONNECTING) {
+        diag(`connect timed out after ${CONNECT_TIMEOUT_MS / 1000} s`);
+        this.replace(ws, false);
+      }
+    }, CONNECT_TIMEOUT_MS);
 
     ws.onopen = () => {
       // The backoff resets only once this socket has stayed up for a while
@@ -211,7 +265,9 @@ export class Inbox {
       // A new socket starts as "here" on the server.
       if (this.away) ws.send(JSON.stringify({ t: 'away' } satisfies ClientFrame));
       this.opts.onStatus('online');
-      this.heard = Date.now();
+      if (this.connectTimer) clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+      diag(`open after ${Math.round(performance.now() - this.connectAt)} ms`);
       this.ping = setInterval(() => this.probe(PONG_WAIT_MS), PING_MS);
       this.opts
         .contactsFrame()
@@ -221,22 +277,46 @@ export class Inbox {
           // Then the changes made while offline (after the full list, so a removal wins).
           const queued = this.later;
           this.later = [];
-          for (const q of queued) ws.send(JSON.stringify(q));
+          for (const q of queued) {
+            ws.send(JSON.stringify(q));
+            if (this.unconfirmed.length < 500) this.unconfirmed.push(q); // confirmed by the next pong
+          }
         })
         .catch(() => {});
     };
     ws.onmessage = (ev) => {
-      if (this.ws === ws) this.heard = Date.now();
+      if (this.ws === ws) this.lastFrameAt = Date.now();
+      if (ev.data === 'pong') {
+        if (this.ws !== ws) return;
+        this.pongs++;
+        if (this.probeTimer && this.pongs >= this.pings) {
+          diag(`pong in ${Math.round(performance.now() - this.probeSentAt)} ms`);
+          this.stopProbe();
+        }
+        // The frames sent before that ping got through.
+        this.unconfirmed.splice(0, this.unconfirmedAtPing);
+        this.unconfirmedAtPing = 0;
+        return;
+      }
       this.queue = this.queue.then(() => this.onFrame(ws, ev.data)).catch(() => {});
     };
     ws.onclose = (ev) => {
       if (this.ws !== ws && this.ws) return; // an old connection, already replaced
+      diag(`closed (code ${ev.code}${ev.wasClean ? '' : ', not clean'})`);
+      if (this.connectTimer) clearTimeout(this.connectTimer);
+      this.connectTimer = null;
       if (this.ping) clearInterval(this.ping);
       this.ping = null;
       this.stopProbe();
       if (this.ws === ws) this.ws = null;
       for (const done of this.selfWait.values()) done(0); // fall back to HTTP
       this.selfWait.clear();
+      if (ev.code !== 4001 && ev.code !== 4003) {
+        // What may have been lost with the connection goes out again on the next one.
+        this.later = [...this.unconfirmed, ...this.later].slice(0, 500); // older ones first
+      }
+      this.unconfirmed = [];
+      this.unconfirmedAtPing = 0;
       if (ev.code === 4001 || ev.code === 4003) {
         // 4001: the server ended this account. 4003: another device of mine
         // forgot this one. Reconnecting would only fail.
@@ -252,19 +332,45 @@ export class Inbox {
     };
   }
 
-  /** Sends a ping; no answer within `waitMs` (nothing at all heard since) replaces the connection. */
+  /**
+   * Sends a ping; if its pong hasn't come within `waitMs`, the connection is
+   * replaced. A probe already running is shortened to `waitMs` if that is sooner.
+   */
   private probe(waitMs: number): void {
     const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN || this.probeTimer) return;
-    const sent = Date.now();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const now = performance.now();
+    if (this.probeTimer) {
+      if (now + waitMs < this.probeUntil) this.armProbe(ws, waitMs);
+      return;
+    }
     try {
       ws.send('ping');
     } catch {
-      return this.replace(ws);
+      diag('ping failed to send');
+      return this.replace(ws, true);
     }
+    this.pings++;
+    this.probeSentAt = now;
+    this.probeExtended = false;
+    this.unconfirmedAtPing = this.unconfirmed.length;
+    this.armProbe(ws, waitMs);
+  }
+
+  private armProbe(ws: WebSocket, waitMs: number): void {
+    if (this.probeTimer) clearTimeout(this.probeTimer);
+    this.probeUntil = performance.now() + waitMs;
     this.probeTimer = setTimeout(() => {
       this.probeTimer = null;
-      if (this.ws === ws && this.heard < sent) this.replace(ws);
+      if (this.ws !== ws || this.pongs >= this.pings) return;
+      // Still receiving (a backlog on a slow link: the pong waits behind it)? Once more, then judge.
+      if (!this.probeExtended && Date.now() - this.lastFrameAt < BUSY_GRACE_MS) {
+        this.probeExtended = true;
+        diag('no pong yet, but frames still arriving: waiting a little longer');
+        return this.armProbe(ws, waitMs);
+      }
+      diag(`no pong within ${waitMs / 1000} s: connection dead, replacing it`);
+      this.replace(ws, true);
     }, waitMs);
   }
 
@@ -273,10 +379,20 @@ export class Inbox {
     this.probeTimer = null;
   }
 
-  /** Drops a dead connection without waiting for the browser to notice, and connects again now. */
-  private replace(ws: WebSocket): void {
+  /**
+   * Drops a dead (or hanging) connection without waiting for the browser to
+   * notice. `now`: connect again at once; otherwise with the usual backoff
+   * (a connect that timed out shouldn't be hammered).
+   */
+  private replace(ws: WebSocket, now: boolean): void {
     if (this.ws !== ws) return;
     ws.onopen = ws.onmessage = ws.onclose = null;
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
+    // What may have gone into the dead connection goes out again on the next one.
+    this.later = [...this.unconfirmed, ...this.later].slice(0, 500); // older ones first
+    this.unconfirmed = [];
+    this.unconfirmedAtPing = 0;
     try {
       ws.close();
     } catch {
@@ -290,7 +406,9 @@ export class Inbox {
     this.selfWait.clear();
     this.opts.onStatus('offline');
     if (this.closed) return;
+    if (!now) return this.scheduleReconnect();
     if (!navigator.onLine || (document.hidden && !this.opts.keepAliveHidden?.())) {
+      diag('parked (hidden or offline)');
       this.parked = true; // poke() on "visible" / "online" connects
       return;
     }
@@ -305,6 +423,7 @@ export class Inbox {
     // unless pop-ups need the socket (push covers closed apps). poke() on
     // "visible" / "online" picks it up again.
     if (!navigator.onLine || (document.hidden && !this.opts.keepAliveHidden?.())) {
+      diag('parked (hidden or offline)');
       this.parked = true;
       return;
     }
@@ -312,6 +431,7 @@ export class Inbox {
     const base = Math.min(cap, 1000 * 2 ** this.attempt);
     this.attempt++;
     const delay = base / 2 + Math.random() * (base / 2);
+    diag(`next try in ${(delay / 1000).toFixed(1)} s`);
     this.timer = setTimeout(() => {
       this.timer = null;
       this.connect();
@@ -336,6 +456,7 @@ export class Inbox {
       return;
     }
     if (f.t === 'hello') {
+      diag(`hello after ${Math.round(performance.now() - this.connectAt)} ms`);
       // Authenticated and served: if it also stays up 10 s, start backoff from scratch.
       setTimeout(() => {
         if (this.ws === ws && ws.readyState === WebSocket.OPEN) this.attempt = 0;
@@ -345,6 +466,8 @@ export class Inbox {
       return;
     }
     if (f.t !== 'msgs' || !Array.isArray(f.envs)) return;
+    const began = performance.now();
+    let failed = 0;
 
     const acks: { from: string; id: string; k?: number }[] = [];
     const ks = Array.isArray((frame as { ks?: unknown }).ks) ? ((frame as { ks: unknown[] }).ks) : [];
@@ -363,7 +486,9 @@ export class Inbox {
         if (payload) {
           try {
             await this.opts.onMessage({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
-          } catch {
+          } catch (e) {
+            failed++;
+            if (failed === 1) diag(`could not store a message: ${(e as { name?: string } | null)?.name ?? 'error'}`);
             continue; // couldn't store it (e.g. storage full): no ack, it comes again later
           }
         }
@@ -374,6 +499,8 @@ export class Inbox {
     if (acks.length && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ t: 'ack', keys: acks } satisfies ClientFrame));
     }
+    const stored = ks.some((x) => typeof x === 'number');
+    if (stored || failed) diag(`received ${f.envs.length} (${stored ? 'waiting on the server' : 'live'}) in ${Math.round(performance.now() - began)} ms${failed ? `, ${failed} not stored` : ''}`);
   }
 
   /** Encrypts and signs one envelope. Throws SendError (not retryable) on bad input. */

@@ -2,6 +2,7 @@
 
 import type { BlobRef, Quote } from '@cha7/shared';
 import { linkify } from './text.ts';
+import { diag, diagClear } from './diag.ts';
 
 const DB_NAME = 'cha7';
 const VERSION = 4;
@@ -78,6 +79,12 @@ export interface Message {
   ts: number;
   /** Sender's clock for received messages (shown only as a hint). */
   sts?: number;
+  /**
+   * Received messages: when this device got it (its own clock). With `sts`
+   * (sender) and `ts` (server) it shows where a delay was: the sender's phone,
+   * or this device's connection.
+   */
+  rcv?: number;
   status: MessageStatus;
 }
 
@@ -85,7 +92,13 @@ let dbp: Promise<IDBDatabase> | null = null;
 
 function db(): Promise<IDBDatabase> {
   dbp ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, VERSION);
+    const opening = performance.now();
+    let req: IDBOpenDBRequest;
+    try {
+      req = indexedDB.open(DB_NAME, VERSION);
+    } catch (e) {
+      return reject(e); // dbp is reset below, so a later call may succeed
+    }
     req.onupgradeneeded = () => {
       const d = req.result;
       if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv');
@@ -100,15 +113,68 @@ function db(): Promise<IDBDatabase> {
       // Decrypted photos and audio, keyed by blob id. Not part of backups.
       if (!d.objectStoreNames.contains('media')) d.createObjectStore('media', { keyPath: 'id' });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const d = req.result;
+      // iOS can drop the connection after a long time in the background
+      // ("Connection to Indexed Database server lost"): forget it, so the next
+      // call opens a new one instead of failing until the app is reloaded.
+      d.onclose = () => {
+        diag('database connection closed by the browser');
+        if (dbp === mine) dbp = null;
+      };
+      d.onversionchange = () => {
+        d.close();
+        if (dbp === mine) dbp = null;
+      };
+      const ms = Math.round(performance.now() - opening);
+      if (ms > 300) diag(`database opened in ${ms} ms`);
+      resolve(d);
+    };
     req.onerror = () => reject(req.error);
     req.onblocked = () => reject(new Error('Close other cha7 tabs and reload.'));
+  });
+  const mine = dbp;
+  // A failed open (error, blocked, or a throw) isn't kept: the next call tries again.
+  mine.catch(() => {
+    if (dbp === mine) dbp = null;
   });
   return dbp;
 }
 
+/** The errors a lost connection gives (WebKit: closed handle, or the server connection gone). */
+function lostConnection(e: unknown): boolean {
+  const name = (e as { name?: string } | null)?.name ?? '';
+  const msg = (e as { message?: string } | null)?.message ?? '';
+  return name === 'InvalidStateError' || name === 'UnknownError' || /connection.*lost|database.*closed|closing/i.test(msg);
+}
+
+/**
+ * Runs `fn` with the database; if the connection turned out to be lost, opens
+ * a new one and tries once more.
+ */
+async function withDb<T>(fn: (d: IDBDatabase) => Promise<T>): Promise<T> {
+  const p = db();
+  // A call that neither finishes nor fails would block silently: at least log it.
+  const slow = setTimeout(() => diag('database call still pending after 5 s'), 5_000);
+  try {
+    return await fn(await p);
+  } catch (e) {
+    if (!lostConnection(e)) throw e;
+    diag(`database connection lost (${(e as { name?: string }).name ?? 'error'}): reopening`);
+    if (dbp === p) dbp = null;
+    try {
+      (await p).close();
+    } catch {
+      // already unusable
+    }
+    return await fn(await db());
+  } finally {
+    clearTimeout(slow);
+  }
+}
+
 function run<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest): Promise<T> {
-  return db().then(
+  return withDb(
     (d) =>
       new Promise<T>((resolve, reject) => {
         const tx = d.transaction(store, mode);
@@ -125,10 +191,12 @@ export const kvGet = <T>(key: string) => run<T | undefined>('kv', 'readonly', (s
 /**
  * Read-modify-write of one kv key in a single IndexedDB transaction. IndexedDB
  * serializes overlapping readwrite transactions, so this is safe across tabs
- * (an in-memory lock is not). `fn` must be synchronous.
+ * (an in-memory lock is not). `fn` must be synchronous, and safe to apply
+ * twice: after a lost connection the update is retried once, and the first try
+ * may have been saved already.
  */
 export function kvUpdate<T>(key: string, fn: (v: T | undefined) => T): Promise<T> {
-  return db().then(
+  return withDb(
     (d) =>
       new Promise<T>((resolve, reject) => {
         const tx = d.transaction('kv', 'readwrite');
@@ -155,18 +223,24 @@ function walk(
   visit: (v: unknown, cur: IDBCursorWithValue) => boolean,
   mode: IDBTransactionMode = 'readonly',
 ): Promise<void> {
-  return db().then(
+  return withDb(
     (d) =>
       new Promise<void>((resolve, reject) => {
         const tx = d.transaction(store, mode);
         const req = tx.objectStore(store).index(index).openCursor(range, dir);
+        // Rows already handed to `visit` must not come twice: a failure after
+        // the first one is not retried (withDb only retries untouched calls).
+        let visited = false;
+        const fail = () => reject(visited ? Object.assign(new Error('Database read interrupted.'), { name: 'ReadInterrupted' }) : tx.error);
         req.onsuccess = () => {
           const cur = req.result;
-          if (cur && visit(cur.value, cur)) cur.continue();
+          if (!cur) return;
+          visited = true;
+          if (visit(cur.value, cur)) cur.continue();
         };
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
+        tx.onerror = fail;
+        tx.onabort = fail;
       }),
   );
 }
@@ -293,7 +367,7 @@ export async function seenBefore(peer: string, id: string): Promise<boolean> {
  * lose the message: a redelivery would be treated as a duplicate.)
  */
 export function putMessageSeen(m: Message, contact?: Contact): Promise<void> {
-  return db().then(
+  return withDb(
     (d) =>
       new Promise<void>((resolve, reject) => {
         // With the contact in the same transaction: a first message from someone
@@ -338,9 +412,8 @@ export const markSeen = (peer: string, id: string) =>
 
 /** Drops seen-ids older than `maxAgeMs` (the server refuses envelopes that old anyway). */
 export async function pruneSeen(maxAgeMs: number): Promise<void> {
-  const d = await db();
   const cutoff = Date.now() - maxAgeMs;
-  await new Promise<void>((resolve, reject) => {
+  await withDb((d) => new Promise<void>((resolve, reject) => {
     const tx = d.transaction('seen', 'readwrite');
     const req = tx.objectStore('seen').openCursor();
     req.onsuccess = () => {
@@ -351,18 +424,19 @@ export async function pruneSeen(maxAgeMs: number): Promise<void> {
     };
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
-  });
+    tx.onabort = () => reject(tx.error);
+  }));
 }
 
 export async function deleteMessages(peer: string): Promise<void> {
-  const d = await db();
-  await new Promise<void>((resolve, reject) => {
+  await withDb((d) => new Promise<void>((resolve, reject) => {
     const tx = d.transaction('messages', 'readwrite');
     const range = IDBKeyRange.bound([peer, ''], [peer, '￿']);
     tx.objectStore('messages').delete(range);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
-  });
+    tx.onabort = () => reject(tx.error);
+  }));
 }
 
 /** Strips Svelte state proxies before structured cloning. */
@@ -372,7 +446,13 @@ function $plain<T>(x: T): T {
 
 /** Deletes everything this app stored in this browser (account, chats, cache). */
 export async function wipeLocal(): Promise<void> {
-  if (dbp) (await dbp).close();
+  if (dbp) {
+    try {
+      (await dbp).close();
+    } catch {
+      // never opened: nothing to close
+    }
+  }
   dbp = null;
   await new Promise<void>((resolve, reject) => {
     const req = indexedDB.deleteDatabase(DB_NAME);
@@ -381,4 +461,5 @@ export async function wipeLocal(): Promise<void> {
     req.onblocked = () => resolve(); // other tabs: deleted once they close
   });
   for (const key of (await caches?.keys?.()) ?? []) await caches.delete(key);
+  diagClear(); // the connection log goes too
 }

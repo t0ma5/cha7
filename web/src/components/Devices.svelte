@@ -6,6 +6,7 @@
   import { listAllMessages, listContacts } from '../lib/db.ts';
   import { createLink, formatCode } from '../lib/link.ts';
   import LinkCard from './LinkCard.svelte';
+  import { diagClear, diagLines } from '../lib/diag.ts';
   import Icon from './Icon.svelte';
 
   let { chats, me }: { chats: Chats; me: Identity } = $props();
@@ -16,6 +17,24 @@
   let left = $state(0);
   let confirmForget = $state<string | null>(null);
   let timer: ReturnType<typeof setInterval> | null = null;
+
+  // ---------- Connection log (see lib/diag.ts) ----------
+  let logOpen = $state(false);
+  let logText = $state('');
+  let logCopied = $state(false);
+  function showLog() {
+    logText = diagLines().join('\n');
+    logOpen = true;
+    logCopied = false;
+  }
+  async function copyLog() {
+    try {
+      await navigator.clipboard.writeText(diagLines().join('\n'));
+      logCopied = true;
+    } catch {
+      logCopied = false;
+    }
+  }
 
   const fmt = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -106,7 +125,45 @@
   {#if error}<p class="error small">{error}</p>{/if}
 </section>
 
+<section class="panel">
+  <h2>Connection log</h2>
+  <p class="muted small">
+    When messages arrive late, this shows why: when cha7 opened, connected, lost the connection, retried, and how
+    long receiving took. Only times and events, no messages, names or keys; kept on this device. Send it to whoever
+    helps you (Copy).
+  </p>
+  {#if logOpen}
+    <pre class="log">{logText || 'Nothing logged yet.'}</pre>
+    <div class="row">
+      <button type="button" class="ghost" onclick={copyLog}>{logCopied ? 'Copied' : 'Copy'}</button>
+      <button type="button" class="ghost" onclick={showLog}>Refresh</button>
+      <button type="button" class="ghost" onclick={() => (diagClear(), showLog())}>Clear</button>
+      <button type="button" class="ghost" onclick={() => (logOpen = false)}>Hide</button>
+    </div>
+  {:else}
+    <button type="button" class="ghost" onclick={showLog}>Show log</button>
+  {/if}
+</section>
+
 <style>
+  .log {
+    margin: 0;
+    max-height: 320px;
+    overflow: auto;
+    padding: 8px 10px;
+    border-radius: var(--radius-ctl);
+    background: var(--panel-2);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.7rem;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
   .devs {
     list-style: none;
     margin: 0;

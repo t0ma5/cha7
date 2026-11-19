@@ -108,6 +108,22 @@
       fail(err, 'Forward failed.');
     }
   }
+  /** Hours, minutes and seconds (and the day if not today), for the delivery times in the message menu. */
+  function clock(t: number): string {
+    const d = new Date(t);
+    const hms = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+    return d.toDateString() === new Date().toDateString() ? hms : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${hms}`;
+  }
+  /**
+   * Delivery times of a received message. Live deliveries have no server time
+   * of their own (`ts` is this device's clock then), so they show two times.
+   * The sender's clock may differ from this one by a little.
+   */
+  function stamps(m: Message): string {
+    const sent = clock(m.sts ?? m.ts);
+    if (!m.rcv || m.rcv - m.ts < 2_000) return `Sent ${sent} · here ${clock(m.rcv ?? m.ts)}`;
+    return `Sent ${sent} · waited on the server from ${clock(m.ts)} · here ${clock(m.rcv)}`;
+  }
   /** App-wide errors, and send errors of this chat only (not another chat's). */
   const chatError = $derived(!chats.errorPeer || chats.errorPeer === chats.active ? chats.error : '');
   /** Chat options (tap the name): gallery, rename, mute/pin, export, clear, delete, block. */
@@ -1686,6 +1702,10 @@
                   <button type="button" role="menuitem" onclick={() => ((menuFor = null), (forwarding = m))}><Icon name="forward" /> Forward</button>
                 {/if}
                 <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
+                {#if !m.out && !m.imported && m.rcv}
+                  <!-- Where a delay came from: their phone (sent → server) or this one (server → here). -->
+                  <span class="muted small hint stamps" role="note">{stamps(m)}</span>
+                {/if}
                 <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
                 {#if chats.canDeleteForAll(m)}
                   {#if confirmAll === m.id}
@@ -1951,6 +1971,9 @@
   /* The P2P button lights up while a P2P chat is open or asked for. */
   .p2pon {
     color: var(--green);
+  }
+  .stamps {
+    font-variant-numeric: tabular-nums;
   }
   .pagetitle {
     font-weight: 700;

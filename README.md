@@ -586,7 +586,47 @@ signed envelopes along and deletes them once they're delivered.
   the app comes to the front or the network changes it pings at once and
   waits 4 s; with no answer, the connection is dropped and a new one opened
   right away (the server answers pings even while its inbox sleeps, so this
-  costs nothing extra).
+  costs nothing extra). A probe waits for its own pong, counted (a frame
+  buffered before the connection died doesn't count as "alive"); coming
+  back to the app shortens a probe already running to 4 s. Contact changes,
+  "file done" and "forget device" frames sent since the last pong go out
+  again on the new connection (also when the browser itself reports the
+  close). A probe that runs out while frames are still arriving (a backlog
+  on a slow link, the pong waiting behind it) gets one more round before the
+  connection is called dead.
+- **Hanging connects:** a connect that hasn't opened after 10 s is dropped
+  and tried again with the usual backoff, and coming back to the app replaces
+  one pending over 5 s (wall clock: iOS stops the page's own timer while
+  suspended) and resets the backoff (a night of failed tries in
+  the background no longer leaves a long wait).
+- **App start on a slow network:** the service worker serves the cached app
+  if the network hasn't answered a page load within 2.5 s (a phone whose
+  radio is just waking), or if it answered with a server error; the network
+  answer still updates the cache, but a new app shell replaces the cached one
+  only once all the files it loads are cached too (no blank start offline
+  after a deploy), and an HTML fallback page is never cached as an asset.
+- **Lost database (iOS):** iOS can drop an installed app's IndexedDB
+  connection after a long time in the background. cha7 then opens a new one
+  and retries the failed step once, instead of failing until the app is
+  reloaded (`withDb` in `web/src/lib/db.ts`). A read that already returned
+  rows isn't retried (no duplicates), the outbox list is deduplicated (an
+  update can run twice), and a database call pending over 5 s or an open
+  slower than 0.3 s is logged.
+- **Connection log** (Settings › Devices › Connection log): on this device
+  only, in localStorage (so it works even when IndexedDB is the problem), the
+  last 400 events with times: page load (and whether as installed app),
+  visible / hidden, network on / off, connect, open and hello times, closes
+  with their code, pings and pong times, dead connections replaced, parking
+  and backoff, and each received batch (live or waiting on the server, how
+  long storing took, failures). No message content, names or keys. *Copy*
+  puts it on the clipboard to send to whoever is helping.
+- **Delivery times:** a received message shows them at the bottom of its
+  menu: sent (the sender's clock) and here (when this device got it), and for
+  one that waited on the server, also since when. A long sent → server gap
+  means the sender's phone held it; a long wait on the server means this
+  device's connection did. Only for messages received on this device (not
+  carried in backups or device links); the two phones' clocks can differ a
+  little.
 - Receipts wait up to 3 s to be batched, but go out at once when the app is
   hidden or closed. Waiting receipts are also saved on the device right away,
   so an app killed within those 3 s sends them on its next start. Contact changes, "file done" and "forget device" made
