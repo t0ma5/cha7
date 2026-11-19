@@ -11,8 +11,6 @@ import {
   MAX_MEDIA_BYTES,
   MAX_RECEIPT_IDS,
   MAX_TEXT_BYTES,
-  AUTH_SKEW_MS,
-  P2P_SIGNAL_TTL_MS,
   utf8,
   MAX_SNIPPET_CHARS,
   RETENTION_MS,
@@ -22,8 +20,6 @@ import {
   toB64url,
   type ClientFrame,
   type DeviceInfo,
-  type HelloPayload,
-  type MediaPayload,
   type Payload,
   type Reaction,
   type Quote,
@@ -45,22 +41,22 @@ import {
   listMessages,
   listMessagesBefore,
   listStarred,
-  markSeen,
   markAllSeen,
-  putMessageSeen,
+  batchTx,
   kvUpdate,
   pruneSeen,
   putContact,
   putMedia,
   putMessage,
-  seenBefore,
   type Contact,
   type MediaMeta,
   type Message,
 } from './db.ts';
-import { MY_INVITES_KEY, turnServers, type MyInvites } from './api.ts';
+import { MY_INVITES_KEY, turnServers } from './api.ts';
 import type { Identity } from './identity.ts';
-import { Inbox, SendError, type Incoming, type Outgoing, type Status } from './inbox.ts';
+import { Inbox, SendError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
+import { RANK, batchNeeds, blankContact, displayName, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
+import { diag } from './diag.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
@@ -68,7 +64,6 @@ import { plainText } from './text.ts';
 import { pushSupported, pushWanted, subscribePush } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
 
-const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
 const RECEIPT_DELAY_MS = 3000;
 const PENDING_RECEIPTS_KEY = 'pendingReceipts';
@@ -83,19 +78,8 @@ const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
 /** Messages loaded when a chat opens, and added by each "earlier messages" page. */
 const HISTORY_PAGE = 200;
-/** Slack for clock differences when checking edit/delete windows. */
-const WINDOW_SLACK_MS = 60_000;
-
-export const displayName = (c: Pick<Contact, 'alias' | 'name' | 'pub'>) =>
-  c.alias || c.name || `${c.pub.slice(0, 6)}…${c.pub.slice(-4)}`;
-
-/** One-line summary for the chat list, notifications and quotes (formatting markers taken out). */
-export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted'>): string {
-  if (m.deleted) return 'Message deleted';
-  if (m.kind === 'image') return m.text ? `Photo: ${plainText(m.text)}` : 'Photo';
-  if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
-  return plainText(m.text);
-}
+// The rules for received messages (and these two helpers) live in batch.ts.
+export { displayName, preview };
 
 /** What the composer hands over for a photo or audio. */
 export interface Attachment {
@@ -187,24 +171,7 @@ export class Chats {
           void this.retryDownloads();
         }
       },
-      onMessage: (m) => this.receive(m),
-      onUnknown: (from, id, at) => {
-        // Only people I trust can make a message wait for an app update, and
-        // only a few, for a few days: a modified app can't park junk on my
-        // inbox for 30 days (it comes back on every connect and uses space).
-        const trusted = from === this.me.pub || this.contacts.some((c) => c.pub === from && c.status === 'accepted');
-        if (!trusted || Date.now() - at > UNKNOWN_WAIT_MS) return false;
-        let ids = this.unknownIds.get(from);
-        if (!ids) this.unknownIds.set(from, (ids = new Set()));
-        if (!ids.has(id) && ids.size >= MAX_UNKNOWN_PER_SENDER) return false;
-        ids.add(id);
-        if (!this.unknownShown) {
-          this.unknownShown = true;
-          this.errorPeer = null;
-          this.error = 'A message came from a newer cha7. Reload the app to read it (it waits on the server).';
-        }
-        return true;
-      },
+      onBatch: (items) => this.receiveBatch(items),
       contactsFrame: () => this.contactsFrame(),
       deviceId: () => this.deviceId,
       onHello: (h) => {
@@ -390,14 +357,26 @@ export class Chats {
 
   /** Mirrors a stored contact into the UI list. */
   private remember(c: Contact): void {
-    if (c.status !== 'request' && c.pub !== this.me.pub) void kvSet('contactsEverSet', true);
+    if (c.status !== 'request' && c.pub !== this.me.pub) this.contactsSet();
     const i = this.contacts.findIndex((x) => x.pub === c.pub);
     if (i >= 0) this.contacts[i] = c;
     else this.contacts.push(c);
   }
 
+  /** Saved once per session, not with every contact change (each received message changes one). */
+  private everSet = false;
+
+  /** This device has (or had) contacts: its list may replace the server's on connect (see contactsFrame). */
+  private contactsSet(): void {
+    if (this.everSet) return;
+    this.everSet = true;
+    void kvSet('contactsEverSet', true).catch(() => {
+      this.everSet = false; // not saved: the next change tries again
+    });
+  }
+
   private blank(pub: string, name: string, status: Contact['status']): Contact {
-    return { pub, name: cleanName(name), alias: '', status, added: Date.now(), lastTs: 0, lastText: '', lastOut: false, unread: 0 };
+    return blankContact(pub, name, status, Date.now());
   }
 
   /** Writes a message and mirrors it in the open chat. */
@@ -425,122 +404,145 @@ export class Chats {
   }
 
   // ---------- Incoming ----------
+  // The rules for each message type are in batch.ts (pure, tested by
+  // scripts/batch-test.ts). Here: one transaction per batch, then the screen
+  // and everything that isn't storage.
 
-  private async receive(m: Incoming): Promise<void> {
-    const p = m.payload;
-    if (p.t === 'receipt') return this.applyReceipt(m.from, p.kind, p.ids);
-    const now = Date.now();
-    // Replays: the server refuses old envelopes, but don't trust it. (The
-    // future side is the server's job: the message is stored with my clock.)
-    if (m.ts < now - RETENTION_MS - 24 * 3600_000) return;
-    if (await seenBefore(m.from, m.id)) return; // duplicate or replayed delivery
-    // Side handlers first, seen marker after: if a handler fails, the
-    // envelope isn't acked and comes again (handlers are idempotent).
-    if (p.t === 'sync') {
-      if (m.from === this.me.pub) await this.applySync(p); // only my own key may sync
-      return markSeen(m.from, m.id);
+  /**
+   * One frame of received messages (up to 200 that waited on the server, or 1
+   * live one). All of it is stored in one transaction; if that fails, each
+   * message is tried by itself, in order, so one that can't be stored doesn't
+   * hold back the others (it alone is not acked and comes again).
+   */
+  private async receiveBatch(items: Incoming[]): Promise<Taken[]> {
+    try {
+      return await this.takeBatch(items);
+    } catch (e) {
+      const why = (e as { name?: string } | null)?.name ?? 'error';
+      diag(`could not store ${items.length === 1 ? 'a message' : `a batch of ${items.length}, trying one by one`}: ${why}`);
+      if (items.length === 1) return ['failed'];
     }
-    if (m.from === this.me.pub) return markSeen(m.from, m.id);
-    if (p.t === 'p2p') {
-      // Setting up a P2P chat. Not a message: no row, no receipt, no pop-up,
-      // nothing written (not even a seen marker; the session id stops repeats).
-      // Only from accepted contacts, and only fresh: one that waited on the
-      // server for a device that was away is dropped (`at` is the server's
-      // stamp; the sender's own clock gets the usual allowance).
-      const fresh = now - m.at <= P2P_SIGNAL_TTL_MS && now - m.ts <= P2P_SIGNAL_TTL_MS + AUTH_SKEW_MS;
-      if (fresh && (await getContact(m.from))?.status === 'accepted') this.p2p.onSignal(m.from, p);
-      return;
-    }
-    if (p.t === 'hello') {
-      await this.applyHello(m.from, p);
-      return markSeen(m.from, m.id);
-    }
-    if (p.t === 'edit' || p.t === 'delete') {
-      await this.applyChange(m.from, m.ts, p, m.at);
-      return markSeen(m.from, m.id);
-    }
-    if (p.t === 'react') {
-      const c = await getContact(m.from);
-      // Only accepted contacts can react (a stranger's reaction is dropped).
-      if (c?.status === 'accepted') await this.setReaction(m.from, p.id, 'reactThem', p.e);
-      return markSeen(m.from, m.id);
-    }
-
-    let c = await getContact(m.from);
-    if (c?.status === 'blocked') return markSeen(m.from, m.id);
-    c ??= this.blank(m.from, p.name, 'request');
-    // Accepted contacts keep the name you know them by: they can't rename
-    // themselves into someone else.
-    if (p.name && c.status === 'request') c.name = p.name;
-    const viewing = this.active === m.from && !document.hidden;
-    const accepted = c.status === 'accepted';
-    // Ordered by arrival time at the SERVER (its queue key; "now" for a live
-    // delivery): a sender can't backdate a message into the past, and a device
-    // catching up after a while places the waiting messages where they belong
-    // among my own (synced) ones, not all at the bottom.
-    // No receipts to people you haven't accepted: they don't learn you're active.
-    const arrived = Math.min(m.at, now);
-    const msg: Message = {
-      peer: m.from, id: m.id, out: false, ts: arrived, sts: m.ts, rcv: now,
-      ...(p.fwd ? { fwd: true } : {}),
-      status: viewing && accepted ? 'seen' : 'received',
-      ...(p.t === 'text'
-        ? { kind: 'text' as const, text: p.text }
-        : { kind: p.kind, text: p.caption ?? '', media: this.metaFrom(p) }),
-      ...(p.reply ? { reply: p.reply } : {}),
-    };
-    // Message and its seen marker in one transaction: both or neither.
-    c.lastTs = Math.max(c.lastTs, arrived);
-    c.lastText = preview(msg).slice(0, 120);
-    c.lastOut = false;
-    if (!viewing) c.unread++;
-    // Message, seen marker and chat entry: one transaction, all or nothing.
-    await putMessageSeen(msg, { ...c });
-    this.mirror(msg);
-    this.remember({ ...c });
-    if (accepted) this.queueReceipt(m.from, viewing ? 'read' : 'delivered', m.id);
-    // Photos and audio from contacts download by themselves; requests wait for a tap.
-    if (msg.media && accepted && this.autoOk(msg.media)) void this.fetchMedia(msg);
-    if (document.hidden && !c.muted) {
-      // Strangers don't get to choose what pops up on your screen.
-      if (accepted) this.onNotify?.(displayName(c), preview(msg), m.from);
-      else this.onNotify?.('cha7', '', m.from);
-    }
+    const out: Taken[] = [];
+    for (const m of items) out.push(await this.takeBatch([m]).then((r) => r[0], (): Taken => 'failed'));
+    return out;
   }
 
-  private metaFrom(p: MediaPayload): MediaMeta {
-    return {
-      ...p.blob, kind: p.kind, mime: p.mime, have: false,
-      ...(p.w !== undefined ? { w: p.w } : {}),
-      ...(p.h !== undefined ? { h: p.h } : {}),
-      ...(p.dur !== undefined ? { dur: p.dur } : {}),
-      ...(p.thumb ? { thumb: p.thumb } : {}),
-      ...(p.fname ? { fname: p.fname } : {}),
+  /** Reads, decides and writes a batch in one transaction; after the commit, the screen and the side effects. */
+  private async takeBatch(items: Incoming[]): Promise<Taken[]> {
+    const ctx: BatchCtx = {
+      me: this.me.pub,
+      now: Date.now(),
+      active: this.active,
+      hidden: document.hidden,
+      autoOk: (media) => this.autoOk(media),
+      invitesKey: MY_INVITES_KEY,
     };
+    const plan = await batchTx(batchNeeds(items, ctx), (state) => planBatch(state, items, ctx));
+    try {
+      this.applyPlan(plan);
+    } catch (e) {
+      // Stored is stored: the messages are acked whatever went wrong on the screen.
+      diag(`stored a batch but could not show it: ${(e as { name?: string } | null)?.name ?? 'error'}`);
+    }
+    return plan.unknown.map((trusted, i) => (trusted && this.mayWait(items[i]) ? 'wait' : 'done'));
   }
 
-  /** The other side edited or deleted one of their own messages. */
-  private async applyChange(peer: string, ts: number, p: Extract<Payload, { t: 'edit' | 'delete' }>, at: number): Promise<void> {
-    const c = await getContact(peer);
-    if (!c || c.status === 'blocked') return;
-    const orig = await getMessage(peer, p.id);
-    // Only their own messages, only inside the window (by their clock: both stamps are theirs).
-    if (!orig || orig.out || orig.deleted) return;
-    const age = ts - (orig.sts ?? orig.ts);
-    // Also by times the sender can't set: when the server got the change, after
-    // the original arrived here. (A late delivery of both is never refused: the
-    // original then arrived late too.) Stops a modified app backdating its stamps.
-    const realAge = at - orig.ts;
-    if (p.t === 'edit') {
-      const max = EDIT_WINDOW_MS + WINDOW_SLACK_MS;
-      if (age > max || realAge > max || (!p.text && orig.kind !== 'image' && orig.kind !== 'audio')) return;
-      await this.store({ ...orig, text: p.text, edited: Date.now() });
-    } else {
-      const max = DELETE_WINDOW_MS + WINDOW_SLACK_MS;
-      if (age > max || realAge > max) return;
-      await this.wipeMessage(orig);
+  /**
+   * A message of a type this app doesn't know, from someone I trust: may it
+   * wait on the server for an app update? Only a few, for a few days: a
+   * modified app can't park junk on my inbox for 30 days (it comes back on
+   * every connect and uses space).
+   */
+  private mayWait(m: Incoming): boolean {
+    if (Date.now() - m.at > UNKNOWN_WAIT_MS) return false;
+    let ids = this.unknownIds.get(m.from);
+    if (!ids) this.unknownIds.set(m.from, (ids = new Set()));
+    if (!ids.has(m.id) && ids.size >= MAX_UNKNOWN_PER_SENDER) return false;
+    ids.add(m.id);
+    if (!this.unknownShown) {
+      this.unknownShown = true;
+      this.errorPeer = null;
+      this.error = 'A message came from a newer cha7. Reload the app to read it (it waits on the server).';
     }
-    await this.refreshLast(peer);
+    return true;
+  }
+
+  /** A committed batch: one update of the open chat and of the chat list, then what isn't storage. */
+  private applyPlan(plan: BatchPlan): void {
+    if (plan.closed && this.active === plan.closed) this.close();
+    this.mirrorAll(plan.rows);
+    this.rememberAll(plan.contacts, plan.gone);
+    let receipts = false;
+    for (const e of plan.effects) {
+      try {
+        if (e.t === 'receipt') {
+          this.noteReceipt(e.peer, e.kind, e.id);
+          receipts = true;
+        } else if (e.t === 'notify') this.onNotify?.(e.title, e.body, e.pub);
+        else if (e.t === 'fetch') void this.fetchMedia(e.msg);
+        else if (e.t === 'frame') this.inbox.sendFrame(e.frame);
+        else if (e.t === 'dropUrl') this.dropUrl(e.id);
+        else if (e.t === 'p2p') this.p2p.onSignal(e.from, e.payload);
+        else if (e.t === 'share') this.later(() => this.shareFile(e.peer, e.id));
+        else this.later(() => this.syncContact(e.pub));
+      } catch {
+        // one failed pop-up or frame must not stop the rest
+      }
+    }
+    if (receipts) this.receiptsNoted(); // saved once for the whole batch
+  }
+
+  /**
+   * Follow-ups of received messages that take a while (an upload for another
+   * device of mine, the outbox): one after another, without holding up the
+   * ack or the next batch.
+   */
+  private followUps: Promise<void> = Promise.resolve();
+
+  private later(fn: () => Promise<void>): void {
+    this.followUps = this.followUps.then(fn).catch(() => {});
+  }
+
+  /**
+   * Shows a batch of stored rows in the open chat, by the rules of `mirror`,
+   * as one update of the list (200 single inserts would redraw 200 times).
+   */
+  private mirrorAll(rows: Message[]): void {
+    const mine = rows.filter((m) => m.peer === this.active);
+    if (!mine.length) return;
+    const list = [...this.messages];
+    // Rows already shown are replaced where they are; an insert never moves one to the left.
+    const at = new Map(list.map((m, i) => [m.id, i]));
+    const fresh: Message[] = [];
+    for (const m of mine) {
+      const i = at.get(m.id);
+      if (i !== undefined) list[i] = m;
+      else fresh.push(m);
+    }
+    for (const m of fresh) {
+      // Older than the loaded page: it lives in the database (see mirror).
+      if (this.hasOlder && list.length && m.ts < list[0].ts) continue;
+      // Late arrivals go to their place in time, not to the bottom.
+      let pos = list.length;
+      while (pos > 0 && list[pos - 1].ts > m.ts) pos--;
+      list.splice(pos, 0, m);
+    }
+    this.messages = list;
+  }
+
+  /** Mirrors a batch of stored (and removed) contacts into the chat list: one update. */
+  private rememberAll(changed: Contact[], gone: string[]): void {
+    if (!changed.length && !gone.length) return;
+    const drop = new Set(gone);
+    const list = drop.size ? this.contacts.filter((c) => !drop.has(c.pub)) : [...this.contacts];
+    const at = new Map(list.map((c, i) => [c.pub, i]));
+    for (const c of changed) {
+      const i = at.get(c.pub);
+      if (i !== undefined) list[i] = c;
+      else at.set(c.pub, list.push(c) - 1);
+    }
+    this.contacts = list;
+    if (changed.some((c) => c.status !== 'request' && c.pub !== this.me.pub)) this.contactsSet();
   }
 
   // ---------- Self-sync between my devices ----------
@@ -548,85 +550,6 @@ export class Chats {
   /** Queues a sync item to my own inbox if I have other devices. */
   private async syncOut(p: SyncPayload): Promise<void> {
     if (this.multi) await this.queueControl(this.me.pub, p);
-  }
-
-  private async applySync(p: SyncPayload): Promise<void> {
-    const peer = p.peer;
-    if (peer === this.me.pub) {
-      // My notes chat: its messages and their changes sync, and the name I gave
-      // it. From a `contact` op only the alias is taken: no status, no name,
-      // nothing for the server. Read and remove ops don't apply to it.
-      if (p.op === 'contact') {
-        const c = await getContact(peer);
-        if (c && c.alias !== p.alias) await this.save({ ...c, alias: p.alias });
-        return;
-      }
-      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready') return;
-    }
-    if (p.op === 'want') {
-      await this.shareFile(peer, p.id);
-      return;
-    }
-    if (p.op === 'ready') {
-      const m = await getMessage(peer, p.id);
-      if (m?.media && !m.media.have && !m.deleted) void this.fetchMedia({ ...m, media: { ...m.media, error: undefined } });
-      return;
-    }
-    if (p.op === 'react') {
-      await this.setReaction(peer, p.id, 'reactMe', p.e);
-      return;
-    }
-    if (p.op === 'contact') {
-      const c = (await getContact(peer)) ?? this.blank(peer, p.name, p.status);
-      await this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias });
-      // Tell the server too (idempotent): the device that made the change may have been offline.
-      if (p.status === 'accepted' || p.status === 'blocked') this.inbox.sendFrame({ t: 'contact', pub: peer, state: p.status });
-      return;
-    }
-    if (p.op === 'remove') {
-      for (const m of await listMessages(peer, 100_000)) if (m.media) await deleteMedia(m.media.id);
-      await deleteMessages(peer);
-      const c = await getContact(peer);
-      if (c && c.status !== 'blocked') {
-        await deleteContact(peer);
-        this.contacts = this.contacts.filter((x) => x.pub !== peer);
-      }
-      if (this.active === peer) this.close();
-      return;
-    }
-    if (p.op === 'read') {
-      const c = await getContact(peer);
-      if (c?.unread) await this.save({ ...c, unread: 0 });
-      for (const m of await listMessages(peer, 100_000)) if (!m.out && m.status === 'received') await this.store({ ...m, status: 'seen' });
-      return;
-    }
-    if (p.op === 'msg') {
-      const existing = await getMessage(peer, p.msg.id);
-      if (existing) {
-        // My own copy: tell my inbox this device has the file.
-        if (existing.media?.have) this.inbox.sendFrame({ t: 'blobdone', id: existing.media.id });
-        return;
-      }
-      const c = (await getContact(peer)) ?? this.blank(peer, '', 'accepted');
-      const msg: Message = {
-        // Its clock may run ahead of mine: never place it in my future.
-        peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: Math.min(p.msg.ts, Date.now()), status: 'sent',
-        ...(p.msg.fwd ? { fwd: true } : {}),
-        ...(p.msg.reply ? { reply: p.msg.reply } : {}),
-        ...(p.msg.media
-          ? { media: { ...this.metaFrom({ ...p.msg.media, t: 'media', name: '' } as MediaPayload), uploaded: true } }
-          : {}),
-      };
-      await this.store(msg);
-      await this.save({ ...c, lastTs: Math.max(c.lastTs, msg.ts), lastText: preview(msg).slice(0, 120), lastOut: true });
-      if (msg.media && this.autoOk(msg.media)) void this.fetchMedia(msg);
-      return;
-    }
-    const orig = await getMessage(peer, p.id);
-    if (!orig || !orig.out) return;
-    if (p.op === 'edit') await this.store({ ...orig, text: p.text, edited: Date.now() });
-    else await this.wipeMessage(orig);
-    await this.refreshLast(peer);
   }
 
   private async syncContact(pub: string): Promise<void> {
@@ -677,14 +600,6 @@ export class Chats {
     await this.save({ ...c, lastText: last ? preview(last).slice(0, 120) : '', lastOut: last?.out ?? false });
   }
 
-  private async applyReceipt(peer: string, kind: 'delivered' | 'read', ids: string[]): Promise<void> {
-    for (const id of ids) {
-      const msg = await getMessage(peer, id);
-      if (!msg || !msg.out || RANK[msg.status] >= RANK[kind]) continue;
-      await this.setStatus(msg, kind);
-    }
-  }
-
   async setP2pRelayOnly(on: boolean): Promise<void> {
     // An open (or opening) P2P chat was set up the old way: turning it on ends it.
     if (on && !this.p2p.relayOnly && this.p2p.session) this.p2p.end();
@@ -698,12 +613,21 @@ export class Chats {
   }
 
   private queueReceipt(peer: string, kind: 'delivered' | 'read', id: string): void {
+    this.noteReceipt(peer, kind, id);
+    this.receiptsNoted();
+  }
+
+  /** Adds a receipt to the waiting ones. `receiptsNoted` must follow (once for a whole batch). */
+  private noteReceipt(peer: string, kind: 'delivered' | 'read', id: string): void {
     // Read receipts off: a message seen as it arrives still says "delivered".
     if (kind === 'read' && !this.readReceipts) kind = 'delivered';
     let p = this.pending.get(peer);
     if (!p) this.pending.set(peer, (p = { delivered: new Set(), read: new Set() }));
     p[kind].add(id);
     if (kind === 'read') p.delivered.delete(id);
+  }
+
+  private receiptsNoted(): void {
     this.savePending();
     this.flushTimer ??= setTimeout(() => void this.flushReceipts().catch(() => {}), RECEIPT_DELAY_MS);
   }
@@ -1400,36 +1324,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     await this.flushOutbox();
   }
 
-  /** New member: tell my inviter who I am (their app adds me back, see applyHello). */
+  /** New member: tell my inviter who I am (their app adds me back, see `hello` in batch.ts). */
   async sendHello(pub: string, proof: string): Promise<void> {
     await this.queueControl(pub, { t: 'hello', name: this.me.name, inv: proof });
-  }
-
-  /**
-   * Someone joined with one of my invites: add them as a contact. Only a
-   * proof from an invite this device created counts; anything else is
-   * dropped silently (a stranger can't use "hello" to skip the request list).
-   */
-  private async applyHello(from: string, p: HelloPayload): Promise<void> {
-    const mine = (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? {};
-    if (!(mine[p.inv] > Date.now())) return;
-    await kvUpdate<MyInvites>(MY_INVITES_KEY, (m) => {
-      const next = { ...(m ?? {}) };
-      delete next[p.inv]; // single use
-      return next;
-    });
-    const existing = await getContact(from);
-    if (existing?.status === 'blocked') return;
-    const c = existing ?? this.blank(from, p.name, 'accepted');
-    if (c.status === 'request' || !c.name) c.name = p.name;
-    c.status = 'accepted';
-    c.lastTs = Math.max(c.lastTs, Date.now());
-    c.lastText = 'Joined with your invite';
-    c.lastOut = false;
-    await this.save({ ...c });
-    this.inbox.sendFrame({ t: 'contact', pub: from, state: 'accepted' });
-    await this.syncContact(from);
-    if (document.hidden && !c.muted) this.onNotify?.(displayName(c), 'Joined with your invite', from);
   }
 
   async send(pub: string, text: string, reply?: Quote, fwd = false): Promise<void> {

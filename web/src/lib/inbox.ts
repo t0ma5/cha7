@@ -2,7 +2,9 @@
 // Reconnects with exponential backoff and jitter, but not while offline or
 // hidden (unless background pop-ups need the socket); keepalive pings are
 // answered by the DO without waking it. Messages are acked only after the app
-// has stored them, so a crash between receive and save loses nothing.
+// has stored them, so a crash between receive and save loses nothing. A frame
+// of received messages is decrypted as a whole and handed over as one batch
+// (one database transaction, one screen update), then acked with one frame.
 // Requests are what the Free plan runs out of first, so: sync copies for my
 // other devices go over the open socket (20 frames = 1 request), and several
 // envelopes to one inbox go in one POST.
@@ -50,19 +52,29 @@ export interface Incoming {
   ts: number;
   /** When the server got it: its stamp for stored messages, else now (live). The sender can't set this. */
   at: number;
-  payload: Payload;
+  /**
+   * null: it decrypted fine but its type is unknown, so this app may be out
+   * of date. From people I trust (contacts and my own devices) it can be left
+   * on the server for a newer app; from anyone else it is junk.
+   */
+  payload: Payload | null;
 }
+
+/**
+ * What became of one received message: `done` = stored, or dropped for good
+ * (ack it); `wait` = left on the server for a newer app; `failed` = could not
+ * be stored (no ack, it comes again).
+ */
+export type Taken = 'done' | 'wait' | 'failed';
 
 export interface InboxOptions {
   onStatus(s: Status): void;
-  /** Must resolve once the message is safely stored (reject = keep it on the server, retry later). */
-  onMessage(m: Incoming): Promise<void>;
   /**
-   * A message decrypted fine but its type is unknown: this app may be out of
-   * date. Return true to leave it on the server for a newer app (only for
-   * people I trust: contacts and my own devices); false acks it as junk.
+   * The messages of one frame, in order (up to 200 that waited on the server,
+   * or 1 live one). Must resolve once they are safely stored, with what became
+   * of each. A rejection counts as `failed` for all of them.
    */
-  onUnknown?(from: string, id: string, at: number): boolean;
+  onBatch(items: Incoming[]): Promise<Taken[]>;
   /** Called on every (re)connect; the frame that syncs the contact list, or null to skip. */
   contactsFrame(): Promise<ClientFrame | null>;
   /** This device's id (sent with every connect so the inbox tracks acks per device). */
@@ -104,6 +116,8 @@ const SELF_WAIT_MS = 5_000;
 /** Bytes per batched POST (the server allows MAX_BATCH bodies of MAX_BODY_BYTES). */
 const BATCH_BYTES = MAX_BATCH * MAX_BODY_BYTES;
 const MAX_BACKOFF_MS = 30_000;
+/** Verifying and decrypting a big frame gives the page a turn about once per drawn frame. */
+const SLICE_MS = 16;
 /**
  * After this many connects in a row that never got a "hello" (about 2 min of
  * failures: the server is down, or this inbox reached its daily read limit),
@@ -467,40 +481,61 @@ export class Inbox {
     }
     if (f.t !== 'msgs' || !Array.isArray(f.envs)) return;
     const began = performance.now();
-    let failed = 0;
-
-    const acks: { from: string; id: string; k?: number }[] = [];
     const ks = Array.isArray((frame as { ks?: unknown }).ks) ? ((frame as { ks: unknown[] }).ks) : [];
+
+    // First verify and decrypt the whole frame (nothing is stored yet), then
+    // hand it over as one batch: one database transaction for all of it.
+    type AckKey = { from: string; id: string; k?: number };
+    /** Per envelope of the frame: its ack, or null while it must stay on the server. */
+    const acks: (AckKey | null)[] = [];
+    const items: Incoming[] = [];
+    /** Where each item's ack goes in `acks`. */
+    const slots: { n: number; key: AckKey }[] = [];
+    let slice = began;
     for (let n = 0; n < f.envs.length; n++) {
-      const raw = f.envs[n];
-      const env = parseEnvelope(raw);
+      // Checking 200 signatures in one go would freeze the page for a moment: let it draw in between.
+      if (performance.now() - slice > SLICE_MS) {
+        await breathe();
+        slice = performance.now();
+      }
+      const env = parseEnvelope(f.envs[n]);
       if (!env) continue;
       // The stored seq comes back with the ack: the server deletes by key, no lookup.
       const k = typeof ks[n] === 'number' && (ks[n] as number) > 0 ? (ks[n] as number) : undefined;
+      const key: AckKey = k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id };
       if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
         const { payload, unknown } = openDetailed(this.me.seed, this.me.pub, env);
-        if (unknown && this.opts.onUnknown?.(env.from, env.id, k ? Math.floor(k / 1000) : Date.now())) {
-          // From a newer app: don't ack, so it waits on the server until this app updates.
+        if (payload || unknown) {
+          items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
+          slots.push({ n: acks.length, key });
+          acks.push(null);
           continue;
-        }
-        if (payload) {
-          try {
-            await this.opts.onMessage({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
-          } catch (e) {
-            failed++;
-            if (failed === 1) diag(`could not store a message: ${(e as { name?: string } | null)?.name ?? 'error'}`);
-            continue; // couldn't store it (e.g. storage full): no ack, it comes again later
-          }
         }
       }
       // Ack garbage too (bad signature, can't decrypt), so it doesn't sit in the inbox forever.
-      acks.push(k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id });
+      acks.push(key);
     }
-    if (acks.length && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ t: 'ack', keys: acks } satisfies ClientFrame));
+    const opened = Math.round(performance.now() - began);
+    let failed = 0;
+    if (items.length) {
+      // Couldn't store them (e.g. storage full): no ack, they come again later.
+      const taken = await this.opts.onBatch(items).catch(() => items.map((): Taken => 'failed'));
+      slots.forEach((s, i) => {
+        // `wait`: from a newer app, not acked, so it stays on the server until this app updates.
+        if (taken[i] === 'done') acks[s.n] = s.key;
+        else if (taken[i] !== 'wait') failed++;
+      });
+    }
+    // Only what is stored (or junk) is acked: one frame for the whole batch.
+    const keys = acks.filter((a) => a !== null);
+    if (keys.length && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ t: 'ack', keys } satisfies ClientFrame));
     }
     const stored = ks.some((x) => typeof x === 'number');
-    if (stored || failed) diag(`received ${f.envs.length} (${stored ? 'waiting on the server' : 'live'}) in ${Math.round(performance.now() - began)} ms${failed ? `, ${failed} not stored` : ''}`);
+    if (stored || failed) {
+      const ms = Math.round(performance.now() - began);
+      diag(`received ${f.envs.length} (${stored ? 'waiting on the server' : 'live'}) in ${ms} ms (decrypting ${opened}, storing ${ms - opened})${failed ? `, ${failed} not stored` : ''}`);
+    }
   }
 
   /** Encrypts and signs one envelope. Throws SendError (not retryable) on bad input. */
@@ -616,6 +651,21 @@ export class Inbox {
     if (!s) return all(new SendError('Send failed (bad answer).', true));
     return s.map((x) => outcome(typeof x === 'number' ? x : 500));
   }
+}
+
+/**
+ * Hands the thread back to the page for one turn (drawing, taps). Not a
+ * timer: those are slowed to one a second while the app is in the background.
+ */
+function breathe(): Promise<void> {
+  return new Promise((resolve) => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => {
+      ch.port1.close();
+      resolve();
+    };
+    ch.port2.postMessage(0);
+  });
 }
 
 /** Server answer for one envelope: 202 = accepted (null), anything else = its SendError. */

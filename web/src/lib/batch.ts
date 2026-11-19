@@ -1,0 +1,575 @@
+// Received messages are applied a batch at a time: everything one WebSocket
+// frame brought (up to 200 waiting messages, or 1 live one) becomes ONE
+// IndexedDB transaction and ONE screen update, instead of several
+// transactions and updates per message.
+//
+// This file is the pure part (no storage, no network, no clock): from the
+// decrypted messages it says which rows the decision needs (`batchNeeds`) and,
+// given those rows, what to write and what to do after the commit
+// (`planBatch`). db.ts (`batchTx`) reads, plans and writes inside one
+// transaction; chats.svelte.ts applies the result to the screen and runs the
+// side effects. Messages are handled in order against the planned state, so a
+// text and a later edit, delete or reaction to it in the same batch work.
+
+import {
+  AUTH_SKEW_MS,
+  DELETE_WINDOW_MS,
+  EDIT_WINDOW_MS,
+  P2P_SIGNAL_TTL_MS,
+  RETENTION_MS,
+  cleanName,
+  type ClientFrame,
+  type HelloPayload,
+  type MediaPayload,
+  type P2pPayload,
+  type Payload,
+  type Reaction,
+  type SyncPayload,
+} from '@cha7/shared';
+import type { Contact, MediaMeta, Message } from './db.ts';
+import type { Incoming } from './inbox.ts';
+import { plainText } from './text.ts';
+
+/** Outgoing statuses in order: a receipt only ever moves a message forward. */
+export const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
+/** Slack for clock differences when checking edit/delete windows. */
+export const WINDOW_SLACK_MS = 60_000;
+
+export const displayName = (c: Pick<Contact, 'alias' | 'name' | 'pub'>) =>
+  c.alias || c.name || `${c.pub.slice(0, 6)}…${c.pub.slice(-4)}`;
+
+/** One-line summary for the chat list, notifications and quotes (formatting markers taken out). */
+export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted'>): string {
+  if (m.deleted) return 'Message deleted';
+  if (m.kind === 'image') return m.text ? `Photo: ${plainText(m.text)}` : 'Photo';
+  if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
+  return plainText(m.text);
+}
+
+export function blankContact(pub: string, name: string, status: Contact['status'], now: number): Contact {
+  return { pub, name: cleanName(name), alias: '', status, added: now, lastTs: 0, lastText: '', lastOut: false, unread: 0 };
+}
+
+export function metaFrom(p: MediaPayload): MediaMeta {
+  return {
+    ...p.blob, kind: p.kind, mime: p.mime, have: false,
+    ...(p.w !== undefined ? { w: p.w } : {}),
+    ...(p.h !== undefined ? { h: p.h } : {}),
+    ...(p.dur !== undefined ? { dur: p.dur } : {}),
+    ...(p.thumb ? { thumb: p.thumb } : {}),
+    ...(p.fname ? { fname: p.fname } : {}),
+  };
+}
+
+/** Key of a message row (and of a seen marker) in the planned state. */
+export const rowKey = (peer: string, id: string) => `${peer} ${id}`;
+
+/** What the app looks like while the batch is planned (taken once, before the transaction). */
+export interface BatchCtx {
+  /** My own key. */
+  me: string;
+  /** One clock reading for the whole batch: a second run plans the same. */
+  now: number;
+  /** The open chat, or null. */
+  active: string | null;
+  /** The app is in the background. */
+  hidden: boolean;
+  /** May this photo/audio download without a tap? */
+  autoOk(media: MediaMeta): boolean;
+  /** kv key of the invites this device created (a `hello` is checked against them). */
+  invitesKey: string;
+}
+
+/** What `planBatch` will look at; `batchTx` reads exactly this at the start of the transaction. */
+export interface BatchNeeds {
+  stores: string[];
+  /** false: nothing in the batch can write (only P2P signaling, unknown types), so a read-only transaction will do. */
+  write: boolean;
+  /** Seen markers to look up: [peer, id]. */
+  seen: [string, string][];
+  /** Message rows to look up: [peer, id]. */
+  rows: [string, string][];
+  /** Peers whose newest row is needed (the chat-list preview after an edit or delete). */
+  last: string[];
+  /** Peers whose unread received rows are all needed (another device of mine read the chat). */
+  unread: string[];
+  /** Peers whose stored files are all needed (another device of mine removed the chat). */
+  files: string[];
+  kv: string[];
+}
+
+/**
+ * The part of the database a batch works on, changed in place while planning.
+ * `messages` holds every row the needs asked for: one that isn't there isn't
+ * in the database.
+ */
+export interface BatchState {
+  contacts: Map<string, Contact>;
+  messages: Map<string, Message>;
+  seen: Set<string>;
+  /** Blob ids of the stored rows with a file, for the peers in `needs.files`. */
+  files: Map<string, string[]>;
+  kv: Map<string, unknown>;
+}
+
+export const emptyState = (): BatchState => ({ contacts: new Map(), messages: new Map(), seen: new Set(), files: new Map(), kv: new Map() });
+
+/**
+ * Final values only (a row changed five times is one put), keyed by id, so
+ * writing them twice gives the same database. Written in this order.
+ */
+export interface BatchWrites {
+  /** Stored files (media store) to delete. */
+  files: string[];
+  /** Peers whose rows all go (before `rows` is written). */
+  cleared: string[];
+  rows: Message[];
+  seen: { peer: string; id: string; at: number }[];
+  /** Contacts to delete. */
+  gone: string[];
+  contacts: Contact[];
+  kv: [string, unknown][];
+}
+
+/** What happens outside the database, after the commit, in this order. */
+export type Effect =
+  | { t: 'receipt'; peer: string; kind: 'delivered' | 'read'; id: string }
+  | { t: 'notify'; title: string; body: string; pub: string }
+  /** Download this row's file (the row as it is at the end of the batch). */
+  | { t: 'fetch'; msg: Message }
+  | { t: 'frame'; frame: ClientFrame }
+  /** The file of a deleted message: let go of its object URL. */
+  | { t: 'dropUrl'; id: string }
+  /** Another device of mine wants this message's file. */
+  | { t: 'share'; peer: string; id: string }
+  /** Tell my other devices about this contact. */
+  | { t: 'syncContact'; pub: string }
+  | { t: 'p2p'; from: string; payload: P2pPayload };
+
+export interface BatchPlan {
+  writes: BatchWrites;
+  /**
+   * Per message: true = of a type this app doesn't know, from someone I trust
+   * (it may wait on the server for an app update; the caller applies the
+   * limits). Everything else is done with once the writes are committed.
+   */
+  unknown: boolean[];
+  /** Rows written, as they are at the end, in the order they were first touched (for the open chat). */
+  rows: Message[];
+  /** Contacts written, and removed, for the chat list. */
+  contacts: Contact[];
+  gone: string[];
+  /** The open chat was removed by another device of mine: close it. */
+  closed: string | null;
+  effects: Effect[];
+}
+
+/** Lists what `planBatch` will read for these messages. Must cover every lookup it makes. */
+export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
+  const seen = new Map<string, [string, string]>();
+  const rows = new Map<string, [string, string]>();
+  const last = new Set<string>();
+  const unread = new Set<string>();
+  const files = new Set<string>();
+  let write = false;
+  let media = false;
+  let hello = false;
+  const row = (peer: string, id: string) => rows.set(rowKey(peer, id), [peer, id]);
+  for (const m of items) {
+    const p = m.payload;
+    if (!p) continue; // decided from the contact list alone
+    if (p.t === 'receipt') {
+      write = true;
+      for (const id of p.ids) row(m.from, id);
+      continue;
+    }
+    seen.set(rowKey(m.from, m.id), [m.from, m.id]);
+    if (p.t === 'p2p' && m.from !== ctx.me) continue; // signaling writes nothing
+    write = true;
+    if (p.t === 'sync') {
+      if (m.from !== ctx.me) continue;
+      if (p.op === 'msg') row(p.peer, p.msg.id);
+      else if (p.op === 'read') unread.add(p.peer);
+      else if (p.op === 'remove') files.add(p.peer);
+      else if (p.op !== 'contact') row(p.peer, p.id);
+      if (p.op === 'edit' || p.op === 'delete') last.add(p.peer);
+      if (p.op === 'delete' || p.op === 'remove') media = true;
+    } else if (m.from === ctx.me) continue;
+    else if (p.t === 'edit' || p.t === 'delete') {
+      row(m.from, p.id);
+      last.add(m.from);
+      if (p.t === 'delete') media = true;
+    } else if (p.t === 'react') row(m.from, p.id);
+    else if (p.t === 'hello') hello = true;
+  }
+  return {
+    stores: write ? ['messages', 'seen', 'contacts', ...(media ? ['media'] : []), ...(hello ? ['kv'] : [])] : ['seen', 'contacts'],
+    write,
+    seen: [...seen.values()],
+    rows: [...rows.values()],
+    last: [...last],
+    unread: [...unread],
+    files: [...files],
+    kv: hello ? [ctx.invitesKey] : [],
+  };
+}
+
+/**
+ * Decides what a batch of received messages does, in order. Synchronous on
+ * purpose: it runs inside the IndexedDB transaction, between its reads and
+ * its writes, where nothing may be awaited.
+ */
+export function planBatch(state: BatchState, items: Incoming[], ctx: BatchCtx): BatchPlan {
+  const plan = new Planner(state, ctx);
+  const unknown = items.map((m) => plan.take(m));
+  return plan.finish(unknown);
+}
+
+/** The rules of each message type. They read and change the planned state, never the database. */
+class Planner {
+  private s: BatchState;
+  private ctx: BatchCtx;
+  /** The open chat; null once it was removed in this batch. */
+  private active: string | null;
+  private closed: string | null = null;
+  /** Keys of the rows to write, in the order first touched. */
+  private rows = new Set<string>();
+  private contacts = new Set<string>();
+  private gone = new Set<string>();
+  private cleared = new Set<string>();
+  private files = new Set<string>();
+  private seen: BatchWrites['seen'] = [];
+  private kv = new Set<string>();
+  private effects: Effect[] = [];
+
+  constructor(s: BatchState, ctx: BatchCtx) {
+    this.s = s;
+    this.ctx = ctx;
+    this.active = ctx.active;
+  }
+
+  private row(peer: string, id: string): Message | undefined {
+    return this.s.messages.get(rowKey(peer, id));
+  }
+
+  private store(m: Message): void {
+    const k = rowKey(m.peer, m.id);
+    this.s.messages.set(k, m);
+    this.rows.add(k);
+  }
+
+  private save(c: Contact): void {
+    this.s.contacts.set(c.pub, c);
+    this.contacts.add(c.pub);
+    this.gone.delete(c.pub);
+  }
+
+  private markSeen(m: Incoming): void {
+    this.s.seen.add(rowKey(m.from, m.id));
+    this.seen.push({ peer: m.from, id: m.id, at: this.ctx.now });
+  }
+
+  /** One received message. Returns true if it is of an unknown type from someone I trust. */
+  take(m: Incoming): boolean {
+    const p = m.payload;
+    const { me, now } = this.ctx;
+    // Only people I trust can make a message wait for an app update.
+    if (!p) return m.from === me || this.s.contacts.get(m.from)?.status === 'accepted';
+    if (p.t === 'receipt') {
+      this.receipt(m.from, p.kind, p.ids);
+      return false;
+    }
+    // Replays: the server refuses old envelopes, but don't trust it. (The
+    // future side is the server's job: the message is stored with my clock.)
+    if (m.ts < now - RETENTION_MS - 24 * 3600_000) return false;
+    if (this.s.seen.has(rowKey(m.from, m.id))) return false; // duplicate or replayed delivery (also inside this batch)
+    if (p.t === 'sync') {
+      if (m.from === me) this.sync(p); // only my own key may sync
+      this.markSeen(m);
+      return false;
+    }
+    if (m.from !== me && p.t === 'p2p') {
+      // Setting up a P2P chat. Not a message: no row, no receipt, no pop-up,
+      // nothing written (not even a seen marker; the session id stops repeats).
+      // Only from accepted contacts, and only fresh: one that waited on the
+      // server for a device that was away is dropped (`at` is the server's
+      // stamp; the sender's own clock gets the usual allowance).
+      const fresh = now - m.at <= P2P_SIGNAL_TTL_MS && now - m.ts <= P2P_SIGNAL_TTL_MS + AUTH_SKEW_MS;
+      if (fresh && this.s.contacts.get(m.from)?.status === 'accepted') this.effects.push({ t: 'p2p', from: m.from, payload: p });
+      return false;
+    }
+    // Anything else from my own key does nothing; from others:
+    if (m.from === me || p.t === 'p2p') {
+      // nothing
+    } else if (p.t === 'hello') this.hello(m.from, p);
+    else if (p.t === 'edit' || p.t === 'delete') this.change(m.from, m.ts, p, m.at);
+    else if (p.t === 'react') {
+      // Only accepted contacts can react (a stranger's reaction is dropped).
+      if (this.s.contacts.get(m.from)?.status === 'accepted') this.react(m.from, p.id, 'reactThem', p.e);
+    } else this.message(m, p);
+    this.markSeen(m);
+    return false;
+  }
+
+  /** A text, photo or audio from someone else. */
+  private message(m: Incoming, p: Extract<Payload, { t: 'text' | 'media' }>): void {
+    const { now, hidden } = this.ctx;
+    const known = this.s.contacts.get(m.from);
+    if (known?.status === 'blocked') return;
+    const c = { ...(known ?? blankContact(m.from, p.name, 'request', now)) };
+    // Accepted contacts keep the name you know them by: they can't rename
+    // themselves into someone else.
+    if (p.name && c.status === 'request') c.name = p.name;
+    const viewing = this.active === m.from && !hidden;
+    const accepted = c.status === 'accepted';
+    // Ordered by arrival time at the SERVER (its queue key; "now" for a live
+    // delivery): a sender can't backdate a message into the past, and a device
+    // catching up after a while places the waiting messages where they belong
+    // among my own (synced) ones, not all at the bottom.
+    // No receipts to people you haven't accepted: they don't learn you're active.
+    const arrived = Math.min(m.at, now);
+    const msg: Message = {
+      peer: m.from, id: m.id, out: false, ts: arrived, sts: m.ts, rcv: now,
+      ...(p.fwd ? { fwd: true } : {}),
+      status: viewing && accepted ? 'seen' : 'received',
+      ...(p.t === 'text'
+        ? { kind: 'text' as const, text: p.text }
+        : { kind: p.kind, text: p.caption ?? '', media: metaFrom(p) }),
+      ...(p.reply ? { reply: p.reply } : {}),
+    };
+    c.lastTs = Math.max(c.lastTs, arrived);
+    c.lastText = preview(msg).slice(0, 120);
+    c.lastOut = false;
+    // Counted on the contact as it is in this transaction: a second run can't count twice.
+    if (!viewing) c.unread++;
+    this.store(msg);
+    this.save(c);
+    if (accepted) this.effects.push({ t: 'receipt', peer: m.from, kind: viewing ? 'read' : 'delivered', id: m.id });
+    // Photos and audio from contacts download by themselves; requests wait for a tap.
+    if (msg.media && accepted && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
+    if (hidden && !c.muted) {
+      // Strangers don't get to choose what pops up on your screen.
+      this.effects.push({ t: 'notify', title: accepted ? displayName(c) : 'cha7', body: accepted ? preview(msg) : '', pub: m.from });
+    }
+  }
+
+  /** The other side edited or deleted one of their own messages. */
+  private change(peer: string, ts: number, p: Extract<Payload, { t: 'edit' | 'delete' }>, at: number): void {
+    const c = this.s.contacts.get(peer);
+    if (!c || c.status === 'blocked') return;
+    const orig = this.row(peer, p.id);
+    // Only their own messages, only inside the window (by their clock: both stamps are theirs).
+    if (!orig || orig.out || orig.deleted) return;
+    const age = ts - (orig.sts ?? orig.ts);
+    // Also by times the sender can't set: when the server got the change, after
+    // the original arrived here. (A late delivery of both is never refused: the
+    // original then arrived late too.) Stops a modified app backdating its stamps.
+    const realAge = at - orig.ts;
+    if (p.t === 'edit') {
+      const max = EDIT_WINDOW_MS + WINDOW_SLACK_MS;
+      if (age > max || realAge > max || (!p.text && orig.kind !== 'image' && orig.kind !== 'audio')) return;
+      this.store({ ...orig, text: p.text, edited: this.ctx.now });
+    } else {
+      const max = DELETE_WINDOW_MS + WINDOW_SLACK_MS;
+      if (age > max || realAge > max) return;
+      this.wipe(orig);
+    }
+    this.refreshLast(peer);
+  }
+
+  /** Turns a message into a "deleted" placeholder and drops its file. */
+  private wipe(m: Message): void {
+    if (m.media) {
+      this.files.add(m.media.id);
+      if (!m.out && !m.media.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: m.media.id } });
+      this.effects.push({ t: 'dropUrl', id: m.media.id });
+    }
+    // Reactions go with the message: a pill on a placeholder couldn't be taken back.
+    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, ...rest } = m;
+    this.store({ ...rest, text: '', deleted: true });
+  }
+
+  /**
+   * Recomputes the chat-list preview from the newest message: the newest
+   * stored row was read for this peer (`needs.last`), and the rows this batch
+   * added are in the state too. Same order as the byPeerTs index: time, then id.
+   */
+  private refreshLast(peer: string): void {
+    const c = this.s.contacts.get(peer);
+    if (!c) return;
+    let last: Message | undefined;
+    for (const m of this.s.messages.values()) {
+      if (m.peer === peer && (!last || m.ts > last.ts || (m.ts === last.ts && m.id > last.id))) last = m;
+    }
+    this.save({ ...c, lastText: last ? preview(last).slice(0, 120) : '', lastOut: last?.out ?? false });
+  }
+
+  private react(peer: string, id: string, who: 'reactMe' | 'reactThem', e: Reaction | ''): void {
+    const cur = this.row(peer, id);
+    if (!cur || cur.deleted) return;
+    const { [who]: _old, ...rest } = cur;
+    this.store(e ? { ...rest, [who]: e } : rest);
+  }
+
+  /** Ticks for my own messages: only ever forward (delivered, then read). */
+  private receipt(peer: string, kind: 'delivered' | 'read', ids: string[]): void {
+    for (const id of ids) {
+      const msg = this.row(peer, id);
+      if (!msg || !msg.out || RANK[msg.status] >= RANK[kind]) continue;
+      this.store({ ...msg, status: kind });
+    }
+  }
+
+  /**
+   * Someone joined with one of my invites: add them as a contact. Only a
+   * proof from an invite this device created counts; anything else is
+   * dropped silently (a stranger can't use "hello" to skip the request list).
+   */
+  private hello(from: string, p: HelloPayload): void {
+    const { now, invitesKey } = this.ctx;
+    const mine = (this.s.kv.get(invitesKey) as Record<string, number> | undefined) ?? {};
+    if (!(mine[p.inv] > now)) return;
+    const left = { ...mine };
+    delete left[p.inv]; // single use
+    this.s.kv.set(invitesKey, left);
+    this.kv.add(invitesKey);
+    const existing = this.s.contacts.get(from);
+    if (existing?.status === 'blocked') return;
+    const c = { ...(existing ?? blankContact(from, p.name, 'accepted', now)) };
+    if (c.status === 'request' || !c.name) c.name = p.name;
+    c.status = 'accepted';
+    c.lastTs = Math.max(c.lastTs, now);
+    c.lastText = 'Joined with your invite';
+    c.lastOut = false;
+    this.save(c);
+    this.effects.push({ t: 'frame', frame: { t: 'contact', pub: from, state: 'accepted' } });
+    this.effects.push({ t: 'syncContact', pub: from });
+    if (this.ctx.hidden && !c.muted) this.effects.push({ t: 'notify', title: displayName(c), body: 'Joined with your invite', pub: from });
+  }
+
+  /** Something I did on another device of mine. */
+  private sync(p: SyncPayload): void {
+    const peer = p.peer;
+    const { me, now } = this.ctx;
+    if (peer === me) {
+      // My notes chat: its messages and their changes sync, and the name I gave
+      // it. From a `contact` op only the alias is taken: no status, no name,
+      // nothing for the server. Read and remove ops don't apply to it.
+      if (p.op === 'contact') {
+        const c = this.s.contacts.get(peer);
+        if (c && c.alias !== p.alias) this.save({ ...c, alias: p.alias });
+        return;
+      }
+      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready') return;
+    }
+    if (p.op === 'want') {
+      this.effects.push({ t: 'share', peer, id: p.id });
+      return;
+    }
+    if (p.op === 'ready') {
+      const m = this.row(peer, p.id);
+      if (m?.media && !m.media.have && !m.deleted) this.effects.push({ t: 'fetch', msg: m });
+      return;
+    }
+    if (p.op === 'react') return this.react(peer, p.id, 'reactMe', p.e);
+    if (p.op === 'contact') {
+      const c = this.s.contacts.get(peer) ?? blankContact(peer, p.name, p.status, now);
+      this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias });
+      // Tell the server too (idempotent): the device that made the change may have been offline.
+      this.effects.push({ t: 'frame', frame: { t: 'contact', pub: peer, state: p.status } });
+      return;
+    }
+    if (p.op === 'remove') return this.remove(peer);
+    if (p.op === 'read') {
+      const c = this.s.contacts.get(peer);
+      if (c?.unread) this.save({ ...c, unread: 0 });
+      // Every unread row of this chat is in the state (`needs.unread`), and the ones this batch added.
+      for (const m of this.s.messages.values()) {
+        if (m.peer === peer && !m.out && m.status === 'received') this.store({ ...m, status: 'seen' });
+      }
+      return;
+    }
+    if (p.op === 'msg') {
+      const existing = this.row(peer, p.msg.id);
+      if (existing) {
+        // My own copy: tell my inbox this device has the file.
+        if (existing.media?.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: existing.media.id } });
+        return;
+      }
+      const c = this.s.contacts.get(peer) ?? blankContact(peer, '', 'accepted', now);
+      const msg: Message = {
+        // Its clock may run ahead of mine: never place it in my future.
+        peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: Math.min(p.msg.ts, now), status: 'sent',
+        ...(p.msg.fwd ? { fwd: true } : {}),
+        ...(p.msg.reply ? { reply: p.msg.reply } : {}),
+        ...(p.msg.media
+          ? { media: { ...metaFrom({ ...p.msg.media, t: 'media', name: '' } as MediaPayload), uploaded: true } }
+          : {}),
+      };
+      this.store(msg);
+      this.save({ ...c, lastTs: Math.max(c.lastTs, msg.ts), lastText: preview(msg).slice(0, 120), lastOut: true });
+      if (msg.media && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
+      return;
+    }
+    const orig = this.row(peer, p.id);
+    if (!orig || !orig.out) return;
+    if (p.op === 'edit') this.store({ ...orig, text: p.text, edited: now });
+    else this.wipe(orig);
+    this.refreshLast(peer);
+  }
+
+  /** Another device of mine removed this chat: its rows and files go, and the contact unless blocked. */
+  private remove(peer: string): void {
+    for (const id of this.s.files.get(peer) ?? []) this.files.add(id);
+    for (const [k, m] of this.s.messages) {
+      if (m.peer !== peer) continue;
+      if (m.media) this.files.add(m.media.id);
+      this.s.messages.delete(k);
+      this.rows.delete(k);
+    }
+    this.s.files.set(peer, []);
+    this.cleared.add(peer);
+    const c = this.s.contacts.get(peer);
+    if (c && c.status !== 'blocked') {
+      this.s.contacts.delete(peer);
+      this.contacts.delete(peer);
+      this.gone.add(peer);
+    }
+    if (this.active === peer) {
+      this.closed = peer;
+      this.active = null;
+    }
+  }
+
+  finish(unknown: boolean[]): BatchPlan {
+    const rows = [...this.rows].map((k) => this.s.messages.get(k)!);
+    const contacts = [...this.contacts].map((pub) => this.s.contacts.get(pub)!);
+    const effects: Effect[] = [];
+    for (const e of this.effects) {
+      if (e.t !== 'fetch') {
+        effects.push(e);
+        continue;
+      }
+      // A file is fetched for the row as the batch left it: not for one deleted or removed further on.
+      const m = this.row(e.msg.peer, e.msg.id);
+      if (m?.media && !m.media.have && !m.deleted) effects.push({ t: 'fetch', msg: { ...m, media: { ...m.media, error: undefined } } });
+    }
+    return {
+      writes: {
+        files: [...this.files],
+        cleared: [...this.cleared],
+        rows,
+        seen: this.seen,
+        gone: [...this.gone],
+        contacts,
+        kv: [...this.kv].map((k) => [k, this.s.kv.get(k)]),
+      },
+      unknown,
+      rows,
+      contacts,
+      gone: [...this.gone],
+      closed: this.closed,
+      effects,
+    };
+  }
+}

@@ -12,7 +12,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 };
 
 // ---------- browser stand-ins ----------
-type Sent = { t: string; env?: { id: string } };
+type Sent = { t: string; env?: { id: string; sig: string }; keys?: { from: string; id: string; k?: number }[] };
 class FakeWS {
   static CONNECTING = 0;
   static OPEN = 1;
@@ -65,6 +65,8 @@ g.fetch = async (url: string, init: { body: string }) => {
 };
 
 const { Inbox, outcome } = await import('../web/src/lib/inbox.ts');
+type Incoming = import('../web/src/lib/inbox.ts').Incoming;
+type Taken = import('../web/src/lib/inbox.ts').Taken;
 
 const seed = ed25519.utils.randomSecretKey();
 const pub = toB64url(ed25519.getPublicKey(seed));
@@ -73,9 +75,15 @@ const me = {
   sign: (d: Uint8Array) => toB64url(ed25519.sign(d, seed)),
   xSecret: () => new Uint8Array(32),
 };
+/** What the app answers for a batch of received messages (see the "received frames" checks). */
+let onBatch: (items: Incoming[]) => Promise<Taken[]> = async (items) => items.map(() => 'done');
+const batches: Incoming[][] = [];
 const inbox = new Inbox(me, {
   onStatus: () => {},
-  onMessage: async () => {},
+  onBatch: (items) => {
+    batches.push(items);
+    return onBatch(items);
+  },
   contactsFrame: async () => null,
   deviceId: () => 'd'.repeat(22),
   onHello: () => {},
@@ -96,6 +104,43 @@ FakeWS.last!.open();
 const r1 = await inbox.sendMany(pub, [item('a'.repeat(22)), item('b'.repeat(22))]);
 check('self frames answered 202 are sent (audit H4)', r1.every((r) => r === null), JSON.stringify(r1.map((r) => r?.message)));
 check('self copies went over the socket, not HTTP', FakeWS.last!.sent.filter((f) => f.t === 'self').length === 2 && posts.length === 0);
+
+// ---------- received frames: one batch, one ack ----------
+{
+  const ws = FakeWS.last!;
+  // The three envelopes just sealed to my own inbox come back as waiting messages, with one forged in between.
+  const envs = ws.sent.filter((f) => f.t === 'self').map((f) => f.env!);
+  const third = (await inbox.sendMany(pub, [item('z'.repeat(22))]), ws.sent.filter((f) => f.t === 'self').at(-1)!.env!);
+  const forged = { ...envs[0], id: 'y'.repeat(22), sig: envs[1].sig };
+  const frame = { t: 'msgs', envs: [envs[0], forged, envs[1], third], ks: [1000, 2000, 3000, 4000] };
+  const deliver = async () => {
+    ws.sent.length = 0;
+    batches.length = 0;
+    ws.onmessage?.({ data: JSON.stringify(frame) });
+    await new Promise((r) => setTimeout(r, 20));
+    return ws.sent.filter((f) => f.t === 'ack');
+  };
+  let acks = await deliver();
+  check('a frame of waiting messages is handed over as one batch, in order', batches.length === 1 && batches[0].map((m) => m.id).join() === [envs[0].id, envs[1].id, third.id].join());
+  check('decrypted, with the server stamp as arrival time', batches[0][0].payload?.t === 'text' && batches[0][0].at === 1 && batches[0][2].at === 4);
+  check('one ack for the whole frame, junk included, in frame order with the stored keys', acks.length === 1 && acks[0].keys!.map((k) => k.k).join() === '1000,2000,3000,4000');
+  onBatch = async () => ['done', 'wait', 'failed'];
+  acks = await deliver();
+  check('only stored messages (and junk) are acked: not one left waiting, not one that failed', acks.length === 1 && acks[0].keys!.map((k) => k.k).join() === '1000,2000');
+  onBatch = async () => {
+    throw new Error('storage full');
+  };
+  acks = await deliver();
+  check('a batch that could not be stored is not acked at all (junk still is)', acks.length === 1 && acks[0].keys!.map((k) => k.k).join() === '2000');
+  onBatch = async (items) => items.map(() => 'done');
+  ws.sent.length = 0;
+  batches.length = 0;
+  ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [third] }) });
+  await new Promise((r) => setTimeout(r, 20));
+  const live = ws.sent.filter((f) => f.t === 'ack');
+  check('a live message is a batch of one, acked without a key', batches.length === 1 && batches[0].length === 1 && live[0]?.keys?.length === 1 && live[0].keys[0].k === undefined && live[0].keys[0].id === third.id);
+  ws.sent.length = 0;
+}
 
 FakeWS.selfStatus = 429;
 const r2 = await inbox.sendMany(pub, [item('c'.repeat(22))]);

@@ -347,13 +347,17 @@
   $effect(() => {
     const last = chats.messages.at(-1)?.id ?? null;
     if (!chats.active || !last || last === lastSeenId) return;
+    const was = lastSeenId;
     lastSeenId = last;
     if (quietTail) {
       quietTail = false;
       return;
     }
     if (!stick) {
-      unseen++;
+      // Messages that waited on the server come as one update: count every row after the one that was newest.
+      let i = chats.messages.length - 1;
+      while (i >= 0 && chats.messages[i].id !== was) i--;
+      unseen += i >= 0 ? chats.messages.length - 1 - i : 1;
       return;
     }
     tick().then(() => log?.scrollTo({ top: log.scrollHeight }));

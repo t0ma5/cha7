@@ -560,10 +560,35 @@ signed envelopes along and deletes them once they're delivered.
 
 ## Client storage and reliability
 
-- A received message and its "seen" marker are written in one IndexedDB
-  transaction, and only then acked; a storage failure means no ack, so it
-  comes again. The app remembers every message id for 32 days, so replays
-  and duplicates are dropped.
+- **Received messages are stored a batch at a time.** Everything one frame
+  from the inbox brings (up to 200 messages that waited on the server, or 1
+  live one) is first verified and decrypted, then written in **one**
+  IndexedDB transaction, then acked with one frame, then shown with **one**
+  update of the open chat and the chat list. Before, each message cost
+  several transactions and a redraw, which is what made catching up after a
+  while slow (most of all on iPhone).
+  - The transaction reads what the decision needs (seen markers, the
+    messages an edit, delete, reaction or receipt points at, the contacts),
+    decides, and writes, with nothing awaited in between: IndexedDB commits a
+    transaction as soon as the code waits for anything else. Decrypting
+    happens before it, everything that isn't storage after it.
+  - Messages are decided in order against the state the batch is building,
+    so a text and a later edit, delete or reaction to it in the same batch
+    work, a repeated id is stored once, and a row or chat entry changed many
+    times is written once, with its final values (unread counts are
+    computed, not added up, so nothing is counted twice).
+  - All or nothing: messages, their seen markers, the chat entries, a used
+    invite. Only then the ack; a storage failure means no ack, so they come
+    again. If a whole batch can't be stored, its messages are tried one by
+    one, in order, so a single bad one doesn't hold back the rest.
+  - Only after the commit: receipts (saved once per batch), pop-ups, photo
+    and audio downloads, "file done" and contact frames, P2P signaling, and
+    what another device of mine asked for (a file upload for "Get it from my
+    other devices" no longer holds up the ack or the next batch).
+  - The rules are in `web/src/lib/batch.ts` (pure, tested by `npm run
+    test:batch`); `batchTx` in `web/src/lib/db.ts` is the transaction.
+  The app remembers every message id for 32 days, so replays and duplicates
+  are dropped.
 - The outbox is updated in a single transaction (several tabs can't lose
   each other's items) and flushed oldest first; neighbouring items for the
   same inbox go in one request. If anything is left after a flush (no
@@ -610,15 +635,18 @@ signed envelopes along and deletes them once they're delivered.
   and retries the failed step once, instead of failing until the app is
   reloaded (`withDb` in `web/src/lib/db.ts`). A read that already returned
   rows isn't retried (no duplicates), the outbox list is deduplicated (an
-  update can run twice), and a database call pending over 5 s or an open
+  update can run twice), a batch of received messages is decided again from
+  what the database then holds (already stored ones are duplicates, so
+  nothing is applied twice), and a database call pending over 5 s or an open
   slower than 0.3 s is logged.
 - **Connection log** (Settings › Devices › Connection log): on this device
   only, in localStorage (so it works even when IndexedDB is the problem), the
   last 400 events with times: page load (and whether as installed app),
   visible / hidden, network on / off, connect, open and hello times, closes
   with their code, pings and pong times, dead connections replaced, parking
-  and backoff, and each received batch (live or waiting on the server, how
-  long storing took, failures). No message content, names or keys. *Copy*
+  and backoff, and each received batch (how many, live or waiting on the
+  server, how long decrypting and storing took, failures). No message
+  content, names or keys. *Copy*
   puts it on the clipboard to send to whoever is helping.
 - **Delivery times:** a received message shows them at the bottom of its
   menu: sent (the sender's clock) and here (when this device got it), and for
@@ -644,9 +672,7 @@ signed envelopes along and deletes them once they're delivered.
   "now" for a live delivery), so a device that catches up after a while puts
   them among my own synced messages in the right order, not all at the
   bottom; contact names are frozen
-  once accepted; a stranger's text never appears in a notification. A
-  received message, its seen marker and its chat entry are saved in one
-  transaction.
+  once accepted; a stranger's text never appears in a notification.
 - Backups: the app counts a backup only after you confirm the file was saved
   (a cancelled download looks the same to the browser). After a restore or a
   device link, a note offers to forget the old device (messages are kept for
@@ -838,7 +864,7 @@ Done from this list:
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (106 checks). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
-| `scripts/*-test.ts` | Unit tests: crypto and payloads (P2P signaling and frames too), backup, invites, client inbox, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
+| `scripts/*-test.ts` | Unit tests: crypto and payloads (P2P signaling and frames too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 
@@ -859,7 +885,7 @@ BASE=http://127.0.0.1:8790 npm run smoke
   keeps the old values); the first requests after a restart can fail while
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
-  `test:backup`, `test:invite`, `test:inbox`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
+  `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
   `test:group`, `test:swipe`, `test:export`, `test:link`, `test:import`.
 
 ## Deploy

@@ -3,6 +3,7 @@
 import type { BlobRef, Quote } from '@cha7/shared';
 import { linkify } from './text.ts';
 import { diag, diagClear } from './diag.ts';
+import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
 
 const DB_NAME = 'cha7';
 const VERSION = 4;
@@ -358,30 +359,132 @@ export async function listWithLinks(peer: string, limit = 1000): Promise<Message
   return out;
 }
 
-export async function seenBefore(peer: string, id: string): Promise<boolean> {
-  return (await run<unknown>('seen', 'readonly', (s) => s.get([peer, id]))) !== undefined;
-}
 /**
- * Stores a received message and records its id as seen in ONE transaction:
- * either both happen or neither. (Seen first and the message later could
- * lose the message: a redelivery would be treated as a duplicate.)
+ * A batch of received messages in ONE transaction: reads what the decision
+ * needs, lets `plan` decide (synchronously), writes the result. All or
+ * nothing: a message and its seen marker, its chat entry, an edit of it
+ * further on in the batch. (Seen first and the message later could lose the
+ * message: a redelivery would be treated as a duplicate.)
+ *
+ * IndexedDB commits a transaction as soon as it has nothing left to do, so
+ * nothing is awaited in here: every read is issued at once, and the writes go
+ * out from the callback of the last read. `plan` must not touch anything but
+ * the state it is given. After a lost connection (withDb) the whole thing
+ * runs again on what the database holds then: `plan` writes final values
+ * keyed by id and counts from the rows it read, so a second run can't apply
+ * anything twice.
  */
-export function putMessageSeen(m: Message, contact?: Contact): Promise<void> {
+export function batchTx<P extends { writes: BatchWrites }>(needs: BatchNeeds, plan: (s: BatchState) => P): Promise<P> {
   return withDb(
     (d) =>
-      new Promise<void>((resolve, reject) => {
-        // With the contact in the same transaction: a first message from someone
-        // new can't end up stored (and marked seen) without its chat entry.
-        const tx = d.transaction(contact ? ['messages', 'seen', 'contacts'] : ['messages', 'seen'], 'readwrite');
-        tx.objectStore('messages').put($plain(m));
-        tx.objectStore('seen').put({ peer: m.peer, id: m.id, at: Date.now() });
-        if (contact) tx.objectStore('contacts').put($plain(contact));
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
+      new Promise<P>((resolve, reject) => {
+        const tx = d.transaction(needs.stores, needs.write ? 'readwrite' : 'readonly');
+        const state = emptyState();
+        let out: P | undefined;
+        let failure: unknown;
+        let open = 0;
+        const settle = () => {
+          if (--open > 0) return;
+          try {
+            out = plan(state);
+            if (needs.write) writeBatch(tx, out.writes);
+          } catch (e) {
+            failure = e; // nothing of this batch is kept
+            try {
+              tx.abort();
+            } catch {
+              // already aborted
+            }
+          }
+        };
+        const read = <R>(req: IDBRequest<R>, take: (r: R) => void) => {
+          open++;
+          req.onsuccess = () => {
+            take(req.result);
+            settle();
+          };
+        };
+        const hold = (m: Message) => {
+          const k = rowKey(m.peer, m.id);
+          if (!state.messages.has(k)) state.messages.set(k, m);
+        };
+        read(tx.objectStore('contacts').getAll() as IDBRequest<Contact[]>, (all) => {
+          for (const c of all) state.contacts.set(c.pub, c);
+        });
+        if (needs.seen.length) {
+          const st = tx.objectStore('seen');
+          for (const [peer, id] of needs.seen) {
+            read(st.get([peer, id]), (r) => {
+              if (r !== undefined) state.seen.add(rowKey(peer, id));
+            });
+          }
+        }
+        for (const key of needs.kv) read(tx.objectStore('kv').get(key), (v) => state.kv.set(key, v));
+        if (needs.rows.length || needs.last.length || needs.unread.length || needs.files.length) {
+          const st = tx.objectStore('messages');
+          const byTs = st.index('byPeerTs');
+          const all = (peer: string) => IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]);
+          /** Every row of one chat, through a cursor (a long chat isn't loaded into memory at once). */
+          const scan = (peer: string, visit: (m: Message) => void) => {
+            open++;
+            const req = byTs.openCursor(all(peer));
+            req.onsuccess = () => {
+              const cur = req.result;
+              if (!cur) return settle();
+              visit(cur.value as Message);
+              cur.continue();
+            };
+          };
+          for (const [peer, id] of needs.rows) {
+            read(st.get([peer, id]) as IDBRequest<Message | undefined>, (m) => {
+              if (m) hold(m);
+            });
+          }
+          for (const peer of needs.last) {
+            read(byTs.openCursor(all(peer), 'prev'), (cur) => {
+              if (cur) hold(cur.value as Message);
+            });
+          }
+          for (const peer of needs.unread) {
+            scan(peer, (m) => {
+              if (!m.out && m.status === 'received') hold(m);
+            });
+          }
+          for (const peer of needs.files) {
+            const ids: string[] = [];
+            state.files.set(peer, ids);
+            scan(peer, (m) => {
+              if (m.media) ids.push(m.media.id);
+            });
+          }
+        }
+        tx.oncomplete = () => resolve(out as P);
+        const fail = () => reject(failure ?? tx.error);
+        tx.onerror = fail;
+        tx.onabort = fail;
       }),
   );
 }
+
+/** The writes of a batch, issued in one go (no callbacks, nothing awaited). Rows come from the database or a decrypted payload: plain objects. */
+function writeBatch(tx: IDBTransaction, w: BatchWrites): void {
+  if (w.files.length) {
+    const media = tx.objectStore('media');
+    for (const id of w.files) media.delete(id);
+  }
+  const messages = tx.objectStore('messages');
+  for (const peer of w.cleared) messages.delete(peerRows(peer));
+  for (const m of w.rows) messages.put(m);
+  const seen = tx.objectStore('seen');
+  for (const s of w.seen) seen.put(s);
+  const contacts = tx.objectStore('contacts');
+  for (const pub of w.gone) contacts.delete(pub);
+  for (const c of w.contacts) contacts.put(c);
+  for (const [key, value] of w.kv) tx.objectStore('kv').put(value, key);
+}
+
+/** Primary-key range of every message row with one peer. */
+const peerRows = (peer: string) => IDBKeyRange.bound([peer, ''], [peer, '￿']);
 
 /**
  * Marks every unread received message with `peer` as seen, across the whole
@@ -431,8 +534,7 @@ export async function pruneSeen(maxAgeMs: number): Promise<void> {
 export async function deleteMessages(peer: string): Promise<void> {
   await withDb((d) => new Promise<void>((resolve, reject) => {
     const tx = d.transaction('messages', 'readwrite');
-    const range = IDBKeyRange.bound([peer, ''], [peer, '￿']);
-    tx.objectStore('messages').delete(range);
+    tx.objectStore('messages').delete(peerRows(peer));
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);

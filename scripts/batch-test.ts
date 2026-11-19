@@ -1,0 +1,387 @@
+// Unit test for web/src/lib/batch.ts: what a batch of received messages
+// writes and does, against a small in-memory stand-in for IndexedDB that reads
+// exactly what `batchNeeds` asks for (like `batchTx` in db.ts).
+// Run: node scripts/batch-test.ts
+
+import { batchNeeds, emptyState, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
+import type { Contact, Message } from '../web/src/lib/db.ts';
+import type { Incoming } from '../web/src/lib/inbox.ts';
+import { DELETE_WINDOW_MS, EDIT_WINDOW_MS, RETENTION_MS, type Payload } from '../shared/src/index.ts';
+
+let failures = 0;
+const check = (name: string, ok: boolean, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  (${detail})`}`);
+  if (!ok) failures++;
+};
+
+const ME = 'me'.padEnd(43, 'M');
+const ANN = 'ann'.padEnd(43, 'A');
+const BOB = 'bob'.padEnd(43, 'B');
+const NOW = 1_800_000_000_000;
+const INVITES = 'myInvites';
+
+/** The database: the five stores a batch touches. */
+class Db {
+  contacts = new Map<string, Contact>();
+  messages = new Map<string, Message>();
+  seen = new Set<string>();
+  media = new Set<string>();
+  kv = new Map<string, unknown>();
+  ctx: BatchCtx = { me: ME, now: NOW, active: null, hidden: false, autoOk: () => true, invitesKey: INVITES };
+
+  of(peer: string): Message[] {
+    return [...this.messages.values()].filter((m) => m.peer === peer).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
+  }
+
+  /** What batchTx reads: only what the needs name. `all`: every row instead (to prove the needs are enough). */
+  load(needs: BatchNeeds, all = false): BatchState {
+    const s = emptyState();
+    for (const c of this.contacts.values()) s.contacts.set(c.pub, structuredClone(c));
+    const hold = (m: Message | undefined) => m && s.messages.set(rowKey(m.peer, m.id), structuredClone(m));
+    for (const [peer, id] of needs.seen) if (this.seen.has(rowKey(peer, id))) s.seen.add(rowKey(peer, id));
+    for (const [peer, id] of needs.rows) hold(this.messages.get(rowKey(peer, id)));
+    for (const peer of needs.last) hold(this.of(peer).at(-1));
+    for (const peer of needs.unread) for (const m of this.of(peer)) if (!m.out && m.status === 'received') hold(m);
+    for (const peer of needs.files) s.files.set(peer, this.of(peer).filter((m) => m.media).map((m) => m.media!.id));
+    for (const key of needs.kv) s.kv.set(key, structuredClone(this.kv.get(key)));
+    if (all) for (const m of this.messages.values()) hold(m);
+    return s;
+  }
+
+  write(w: BatchWrites): void {
+    for (const id of w.files) this.media.delete(id);
+    for (const peer of w.cleared) for (const m of this.of(peer)) this.messages.delete(rowKey(m.peer, m.id));
+    for (const m of w.rows) this.messages.set(rowKey(m.peer, m.id), structuredClone(m));
+    for (const s of w.seen) this.seen.add(rowKey(s.peer, s.id));
+    for (const pub of w.gone) this.contacts.delete(pub);
+    for (const c of w.contacts) this.contacts.set(c.pub, structuredClone(c));
+    for (const [k, v] of w.kv) this.kv.set(k, structuredClone(v));
+  }
+
+  /** One batch, like the app: needs, read, plan, write. */
+  run(items: Incoming[]): BatchPlan {
+    const needs = batchNeeds(items, this.ctx);
+    const plan = planBatch(this.load(needs), items, this.ctx);
+    // The same plan must come out when every row is at hand: the needs cover every lookup.
+    const full = planBatch(this.load(needs, true), items, this.ctx);
+    if (canon(plan) !== canon(full)) check('the needs cover every lookup of the plan', false, JSON.stringify(items.map((m) => m.payload?.t)));
+    if (!needs.write && (plan.writes.rows.length || plan.writes.seen.length || plan.writes.contacts.length)) check('a read-only batch writes nothing', false);
+    this.write(plan.writes);
+    return plan;
+  }
+
+  dump(): string {
+    const sorted = <T>(m: Iterable<T>) => [...m].map((x) => JSON.stringify(x)).sort();
+    return JSON.stringify([sorted(this.contacts), sorted(this.messages), sorted(this.seen), sorted(this.media), sorted(this.kv)]);
+  }
+}
+
+/** A plan with its lists sorted (the order rows are first touched in may differ with more rows at hand). */
+function canon(p: BatchPlan): string {
+  const sort = <T>(xs: T[]) => xs.map((x) => JSON.stringify(x)).sort();
+  const w = p.writes;
+  return JSON.stringify([sort(w.files), sort(w.cleared), sort(w.rows), sort(w.seen), sort(w.gone), sort(w.contacts), w.kv, p.unknown, p.closed, p.effects]);
+}
+
+const contact = (pub: string, status: Contact['status'], more: Partial<Contact> = {}): Contact => ({
+  pub, name: pub.slice(0, 3), alias: '', status, added: 1, lastTs: 0, lastText: '', lastOut: false, unread: 0, ...more,
+});
+let n = 0;
+/** An envelope's content as the inbox hands it over. `at` defaults to "it waited on the server for a minute". */
+const env = (from: string, payload: Payload | null, more: Partial<Incoming> = {}): Incoming => ({
+  id: `e${++n}`, from, ts: NOW - 60_000, at: NOW - 60_000, payload, ...more,
+});
+const text = (from: string, t: string, more: Partial<Incoming> = {}) => env(from, { t: 'text', text: t, name: 'Their Name' }, more);
+const blob = (id: string) => ({ id, key: 'k'.repeat(43), nb: 'n'.repeat(22), n: 1, size: 100 });
+const photo = (from: string, id: string, more: Partial<Incoming> = {}) =>
+  env(from, { t: 'media', kind: 'image', name: 'Their Name', blob: blob(id), mime: 'image/jpeg', caption: 'look' }, more);
+const kinds = (p: BatchPlan) => p.effects.map((e) => e.t).join(',');
+const eff = <T extends Effect['t']>(p: BatchPlan, t: T) => p.effects.filter((e) => e.t === t) as Extract<Effect, { t: T }>[];
+const fresh = (...cs: Contact[]) => {
+  const d = new Db();
+  for (const c of cs) d.contacts.set(c.pub, c);
+  return d;
+};
+
+// ---------- a message from a contact ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const m = text(ANN, 'hello *you*');
+  const p = d.run([m]);
+  const row = d.messages.get(rowKey(ANN, m.id));
+  check('a text is stored as received', row?.status === 'received' && row.text === 'hello *you*' && row.out === false && row.kind === 'text');
+  check('ordered by the server stamp; sender clock and arrival time kept', row?.ts === m.at && row?.sts === m.ts && row?.rcv === NOW);
+  const c = d.contacts.get(ANN)!;
+  check('the chat entry gets time, preview and one unread', c.unread === 1 && c.lastTs === m.at && c.lastText === 'hello you' && c.lastOut === false);
+  check('an accepted contact keeps the name I know', c.name === 'ann');
+  check('its id is remembered as seen', d.seen.has(rowKey(ANN, m.id)));
+  check('a contact gets "delivered", and no pop-up while the app is in front', kinds(p) === 'receipt' && eff(p, 'receipt')[0].kind === 'delivered');
+  check('one row, one seen marker, one contact written', p.writes.rows.length === 1 && p.writes.seen.length === 1 && p.writes.contacts.length === 1);
+  check('nothing is of an unknown type', p.unknown.join() === 'false');
+}
+{
+  const d = fresh(contact(ANN, 'accepted', { unread: 2 }));
+  d.ctx = { ...d.ctx, active: ANN };
+  const m = text(ANN, 'hi');
+  const p = d.run([m]);
+  check('chat open and visible: stored as seen, not counted unread, "read" receipt', d.messages.get(rowKey(ANN, m.id))?.status === 'seen' && d.contacts.get(ANN)!.unread === 2 && eff(p, 'receipt')[0].kind === 'read');
+  d.ctx = { ...d.ctx, hidden: true };
+  const m2 = text(ANN, 'still there?');
+  const p2 = d.run([m2]);
+  check('chat open but app hidden: unread, "delivered", and a pop-up with name and text', d.messages.get(rowKey(ANN, m2.id))?.status === 'received' && d.contacts.get(ANN)!.unread === 3 && eff(p2, 'receipt')[0].kind === 'delivered' && eff(p2, 'notify')[0]?.title === 'ann' && eff(p2, 'notify')[0]?.body === 'still there?');
+  d.contacts.set(ANN, { ...d.contacts.get(ANN)!, muted: true });
+  check('a muted chat makes no pop-up', eff(d.run([text(ANN, 'psst')]), 'notify').length === 0);
+}
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const late = text(ANN, 'from the future', { at: NOW + 5_000 });
+  d.run([late]);
+  check("a stamp ahead of my clock is clamped to now", d.messages.get(rowKey(ANN, late.id))?.ts === NOW);
+  const old = text(ANN, 'replayed', { ts: NOW - RETENTION_MS - 25 * 3600_000 });
+  const p = d.run([old]);
+  check('a replay older than the retention does nothing (and is acked)', !d.messages.has(rowKey(ANN, old.id)) && !d.seen.has(rowKey(ANN, old.id)) && p.unknown[0] === false);
+}
+
+// ---------- order and one write per row ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const a = text(ANN, 'one', { at: NOW - 3000 });
+  const b = text(ANN, 'two', { at: NOW - 2000 });
+  const c = text(ANN, 'three', { at: NOW - 1000 });
+  const p = d.run([a, b, c]);
+  check('three messages keep their order', p.rows.map((m) => m.text).join() === 'one,two,three' && d.of(ANN).map((m) => m.text).join() === 'one,two,three');
+  check('the chat entry is written once, with the final values', p.writes.contacts.length === 1 && d.contacts.get(ANN)!.unread === 3 && d.contacts.get(ANN)!.lastText === 'three' && d.contacts.get(ANN)!.lastTs === NOW - 1000);
+  check('a receipt for each', eff(p, 'receipt').map((e) => e.id).join() === [a.id, b.id, c.id].join());
+}
+
+// ---------- duplicates ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const m = text(ANN, 'once');
+  const p = d.run([m, { ...m }, text(ANN, 'other')]);
+  check('the same id twice in one batch is stored once', d.of(ANN).length === 2 && d.contacts.get(ANN)!.unread === 2 && eff(p, 'receipt').length === 2 && p.writes.seen.length === 2);
+  check('the duplicate is still done with (acked)', p.unknown.join() === 'false,false,false');
+  const before = d.dump();
+  const again = d.run([{ ...m }]);
+  check('a redelivery in a later batch writes nothing and has no effects', again.writes.rows.length === 0 && again.writes.contacts.length === 0 && again.effects.length === 0 && d.dump() === before);
+}
+
+// ---------- edit, delete, reaction to a message of the same batch ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const m = text(ANN, 'frist');
+  const p = d.run([m, env(ANN, { t: 'edit', id: m.id, text: 'first' })]);
+  const row = d.messages.get(rowKey(ANN, m.id));
+  check('a text and its edit in one batch: stored edited', row?.text === 'first' && row.edited === NOW && row.status === 'received');
+  check('the row is written once and the preview shows the edit', p.writes.rows.length === 1 && d.contacts.get(ANN)!.lastText === 'first' && d.contacts.get(ANN)!.unread === 1);
+  check('both ids are seen', p.writes.seen.length === 2);
+}
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  d.media.add('blob1');
+  const m = photo(ANN, 'blob1');
+  const p = d.run([m, env(ANN, { t: 'react', id: m.id, e: '👍' }), env(ANN, { t: 'delete', id: m.id })]);
+  const row = d.messages.get(rowKey(ANN, m.id));
+  check('a photo and its delete in one batch: a placeholder without file, caption or reaction', row?.deleted === true && row.text === '' && !row.media && !row.reactThem);
+  check('the preview says deleted', d.contacts.get(ANN)!.lastText === 'Message deleted');
+  check('the stored file goes, the server copy is let go, nothing is downloaded', !d.media.has('blob1') && eff(p, 'frame').some((e) => e.frame.t === 'blobdone') && eff(p, 'dropUrl').length === 1 && eff(p, 'fetch').length === 0);
+}
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const m = photo(ANN, 'blob2');
+  const p = d.run([m]);
+  check('a photo from a contact downloads by itself', eff(p, 'fetch')[0]?.msg.id === m.id && d.messages.get(rowKey(ANN, m.id))?.media?.have === false && d.contacts.get(ANN)!.lastText === 'Photo: look');
+  d.ctx = { ...d.ctx, autoOk: () => false };
+  check('not when auto-download is off', eff(d.run([photo(ANN, 'blob3')]), 'fetch').length === 0);
+}
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const m = text(ANN, 'nice');
+  d.run([m, env(ANN, { t: 'react', id: m.id, e: '❤️' })]);
+  check('a text and a reaction to it in one batch', d.messages.get(rowKey(ANN, m.id))?.reactThem === '❤️');
+  d.run([env(ANN, { t: 'react', id: m.id, e: '' })]);
+  check('a reaction taken back in a later batch', d.messages.get(rowKey(ANN, m.id))?.reactThem === undefined);
+  d.run([env(ANN, { t: 'delete', id: m.id }), env(ANN, { t: 'react', id: m.id, e: '👍' }), env(ANN, { t: 'edit', id: m.id, text: 'again' })]);
+  const row = d.messages.get(rowKey(ANN, m.id));
+  check('nothing sticks to a message deleted earlier in the batch', row?.deleted === true && !row.reactThem && row.text === '');
+}
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const old = text(ANN, 'old', { at: NOW - 3 * 3600_000, ts: NOW - 3 * 3600_000 });
+  const newest = text(ANN, 'newest');
+  d.run([old, newest]);
+  d.run([env(ANN, { t: 'edit', id: old.id, text: 'too late' })]);
+  check('an edit after the 15 minutes is refused', d.messages.get(rowKey(ANN, old.id))?.text === 'old');
+  d.run([env(ANN, { t: 'edit', id: old.id, text: 'backdated' }, { ts: old.ts + 1000, at: NOW })]);
+  check('also when only its own stamp says it was in time', d.messages.get(rowKey(ANN, old.id))?.text === 'old');
+  d.run([env(ANN, { t: 'delete', id: old.id })]);
+  check('a delete within 2 days works, and the preview stays that of the newest message', d.messages.get(rowKey(ANN, old.id))?.deleted === true && d.contacts.get(ANN)!.lastText === 'newest');
+  d.run([env(ANN, { t: 'edit', id: newest.id, text: '' })]);
+  check('an edit to nothing is refused for a text', d.messages.get(rowKey(ANN, newest.id))?.text === 'newest');
+  const mine: Message = { peer: ANN, id: 'mine1', out: true, kind: 'text', text: 'my words', ts: NOW - 1000, status: 'sent' };
+  d.messages.set(rowKey(ANN, mine.id), mine);
+  d.run([env(ANN, { t: 'edit', id: 'mine1', text: 'hacked' }), env(ANN, { t: 'delete', id: 'mine1' })]);
+  check("they can't edit or delete my messages", d.messages.get(rowKey(ANN, 'mine1'))?.text === 'my words');
+  const ancient = text(ANN, 'ancient', { at: NOW - DELETE_WINDOW_MS - 3600_000, ts: NOW - DELETE_WINDOW_MS - 3600_000 });
+  d.run([ancient]);
+  d.run([env(ANN, { t: 'delete', id: ancient.id })]);
+  check('a delete after 2 days is refused', d.messages.get(rowKey(ANN, ancient.id))?.deleted !== true);
+  check('the edit window constant is what the test assumes', EDIT_WINDOW_MS < 3600_000);
+}
+
+// ---------- strangers and blocked contacts ----------
+{
+  const d = fresh();
+  d.ctx = { ...d.ctx, hidden: true };
+  const m = text(BOB, 'buy now');
+  const p = d.run([m, text(BOB, 'really', { payload: { t: 'text', text: 'really', name: 'Bobby' } })]);
+  const c = d.contacts.get(BOB);
+  check('a stranger becomes a message request with two unread', c?.status === 'request' && c.unread === 2 && c.added === NOW);
+  check('a request shows the name they last gave', c?.name === 'Bobby');
+  check('no receipt to a stranger, and a pop-up without their text', eff(p, 'receipt').length === 0 && eff(p, 'notify').every((e) => e.title === 'cha7' && e.body === ''));
+  const ph = photo(BOB, 'blob9');
+  const r = d.run([ph, env(BOB, { t: 'react', id: m.id, e: '👍' })]);
+  check("a stranger's photo waits for a tap and their reaction is dropped", eff(r, 'fetch').length === 0 && !d.messages.get(rowKey(BOB, m.id))?.reactThem);
+}
+{
+  const d = fresh(contact(BOB, 'blocked'));
+  const m = text(BOB, 'let me in');
+  const p = d.run([m, env(BOB, { t: 'edit', id: 'x', text: 'y' })]);
+  check('a blocked contact: nothing stored, nothing shown, only seen markers', d.of(BOB).length === 0 && p.effects.length === 0 && p.writes.contacts.length === 0 && d.seen.has(rowKey(BOB, m.id)));
+}
+
+// ---------- receipts ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const out = (id: string, status: Message['status']): Message => ({ peer: ANN, id, out: true, kind: 'text', text: id, ts: NOW - 1000, status });
+  for (const m of [out('s1', 'sent'), out('s2', 'sent'), out('s3', 'read'), out('s4', 'sending')]) d.messages.set(rowKey(ANN, m.id), m);
+  const got = text(ANN, 'theirs');
+  d.run([got]);
+  const p = d.run([
+    env(ANN, { t: 'receipt', kind: 'delivered', ids: ['s1', 's2', 's3', 'gone', got.id] }),
+    env(ANN, { t: 'receipt', kind: 'read', ids: ['s1', 's4'] }),
+    env(ANN, { t: 'receipt', kind: 'delivered', ids: ['s1'] }),
+  ]);
+  const st = (id: string) => d.messages.get(rowKey(ANN, id))?.status;
+  check('receipts move my messages forward, never back', st('s1') === 'read' && st('s2') === 'delivered' && st('s3') === 'read' && st('s4') === 'read');
+  check("a receipt can't touch a received message or one that isn't there", st(got.id) === 'received' && !d.messages.has(rowKey(ANN, 'gone')));
+  check('each changed row is written once; receipts leave no seen marker', p.writes.rows.length === 3 && p.writes.seen.length === 0);
+}
+
+// ---------- my other devices (sync) ----------
+const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload => ({ t: 'sync', op: 'msg', peer, msg: { id, ts, kind: 'text', text: t } });
+{
+  const d = fresh(contact(ANN, 'accepted', { lastTs: 5 }));
+  const p = d.run([
+    env(ME, syncMsg(ANN, 'o1', 'sent elsewhere')),
+    env(ME, { t: 'sync', op: 'edit', peer: ANN, id: 'o1', text: 'sent elsewhere, edited' }),
+    env(ME, { t: 'sync', op: 'react', peer: ANN, id: 'o1', e: '👀' }),
+    env(ME, syncMsg(ANN, 'o2', 'ahead', NOW + 60_000)),
+  ]);
+  const row = d.messages.get(rowKey(ANN, 'o1'));
+  check('my message from another device, edited and reacted to in one batch', row?.out === true && row.status === 'sent' && row.text === 'sent elsewhere, edited' && row.reactMe === '👀' && p.writes.rows.length === 2);
+  check('its clock ahead of mine is clamped', d.messages.get(rowKey(ANN, 'o2'))?.ts === NOW);
+  check('the chat entry shows it as mine and counts nothing unread', d.contacts.get(ANN)!.lastOut === true && d.contacts.get(ANN)!.unread === 0 && d.contacts.get(ANN)!.lastText === 'ahead');
+  d.run([env(ME, { t: 'sync', op: 'delete', peer: ANN, id: 'o2' })]);
+  check('deleted for everyone on another device', d.messages.get(rowKey(ANN, 'o2'))?.deleted === true && d.contacts.get(ANN)!.lastText === 'Message deleted');
+  const before = d.dump();
+  d.run([env(BOB, syncMsg(ANN, 'forged', 'not me'))]);
+  check('a sync item from someone else does nothing', !d.messages.has(rowKey(ANN, 'forged')) && d.dump() !== before && d.seen.size === 6);
+  const have: Message = { peer: ANN, id: 'o3', out: true, kind: 'image', text: '', ts: NOW - 10, status: 'sent', media: { ...blob('b3'), kind: 'image', mime: 'image/jpeg', have: true } };
+  d.messages.set(rowKey(ANN, 'o3'), have);
+  const again = d.run([env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: 'o3', ts: NOW, kind: 'image', text: '', media: { kind: 'image', blob: blob('b3'), mime: 'image/jpeg' } } })]);
+  check('my own copy of a message I sent from here: only "file done"', again.writes.rows.length === 0 && eff(again, 'frame')[0]?.frame.t === 'blobdone');
+}
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const a = text(ANN, 'unread before', { at: NOW - 9000 });
+  d.run([a]);
+  const b = text(ANN, 'unread in the batch', { at: NOW - 5000 });
+  const p = d.run([b, env(ME, { t: 'sync', op: 'read', peer: ANN }), text(ANN, 'after the read', { at: NOW - 1000 })]);
+  check('read on another device: earlier rows and those of this batch are seen, later ones not', d.of(ANN).map((m) => m.status).join() === 'seen,seen,received');
+  check('unread counts only what came after', d.contacts.get(ANN)!.unread === 1 && p.writes.contacts.length === 1);
+  check('the older row is among the rows to show', p.rows.some((m) => m.id === a.id && m.status === 'seen'));
+}
+{
+  const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'blocked'));
+  d.ctx = { ...d.ctx, active: ANN };
+  d.media.add('f1');
+  d.run([photo(ANN, 'f1'), text(ANN, 'bye')]);
+  const p = d.run([text(ANN, 'one more'), env(ME, { t: 'sync', op: 'remove', peer: ANN }), env(ME, { t: 'sync', op: 'remove', peer: BOB })]);
+  check('chat removed on another device: rows, files and contact go', d.of(ANN).length === 0 && !d.media.has('f1') && !d.contacts.has(ANN) && p.gone.join() === ANN && p.writes.rows.length === 0);
+  check('the open chat is closed; a blocked contact stays blocked', p.closed === ANN && d.contacts.get(BOB)?.status === 'blocked');
+  d.ctx = { ...d.ctx, active: null };
+  const q = d.run([text(ANN, 'hello again'), env(ME, { t: 'sync', op: 'remove', peer: ANN }), env(ME, syncMsg(ANN, 'back', 'I wrote back'))]);
+  check('removed, then written to again in the same batch: only the new message is left', d.of(ANN).map((m) => m.id).join() === 'back' && d.contacts.get(ANN)?.status === 'accepted' && q.gone.length === 0 && q.closed === null);
+}
+{
+  const d = fresh(contact(ME, 'accepted', { name: 'Saved Messages', pinned: true }));
+  const p = d.run([
+    env(ME, { t: 'sync', op: 'contact', peer: ANN, status: 'accepted', name: 'Ann', alias: 'Annie' }),
+    env(ME, { t: 'sync', op: 'contact', peer: ME, status: 'blocked', name: 'x', alias: 'Notes' }),
+    env(ME, syncMsg(ME, 'n1', 'note to self')),
+    env(ME, { t: 'sync', op: 'read', peer: ME }),
+    env(ME, { t: 'sync', op: 'remove', peer: ME }),
+    text(ME, 'not a sync item'),
+  ]);
+  check('a contact accepted on another device is added and told to the server', d.contacts.get(ANN)?.status === 'accepted' && d.contacts.get(ANN)?.alias === 'Annie' && eff(p, 'frame').length === 1);
+  const notes = d.contacts.get(ME)!;
+  check('Saved Messages: only the alias and the notes sync; it is never blocked or removed', notes.status === 'accepted' && notes.alias === 'Notes' && notes.name === 'Saved Messages' && d.of(ME).map((m) => m.id).join() === 'n1' && notes.lastText === 'note to self');
+  check('all six are seen', p.writes.seen.length === 6);
+}
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const lacking: Message = { peer: ANN, id: 'w1', out: false, kind: 'image', text: '', ts: NOW - 10, status: 'seen', media: { ...blob('bw'), kind: 'image', mime: 'image/jpeg', have: false, error: 'gone' } };
+  d.messages.set(rowKey(ANN, 'w1'), lacking);
+  const p = d.run([env(ME, { t: 'sync', op: 'want', peer: ANN, id: 'w1' }), env(ME, { t: 'sync', op: 'ready', peer: ANN, id: 'w1' }), env(ME, { t: 'sync', op: 'ready', peer: ANN, id: 'nope' })]);
+  check('"want" and "ready" write only seen markers', p.writes.rows.length === 0 && p.writes.seen.length === 3);
+  check('"want" shares the file, "ready" downloads it (the old error cleared)', kinds(p) === 'share,fetch' && eff(p, 'fetch')[0].msg.media?.error === undefined);
+}
+
+// ---------- hello (joined with my invite) ----------
+{
+  const d = fresh();
+  d.ctx = { ...d.ctx, hidden: true };
+  d.kv.set(INVITES, { proofA: NOW + 1000, expired: NOW - 1 });
+  const hello = (inv: string): Payload => ({ t: 'hello', name: 'Newcomer', inv });
+  const p = d.run([env(ANN, hello('proofA')), env(BOB, hello('proofA')), env(BOB, hello('expired')), text(ANN, 'thanks for the invite')]);
+  check('my invite adds them as a contact, once', d.contacts.get(ANN)?.status === 'accepted' && d.contacts.get(ANN)?.name === 'Newcomer' && !d.contacts.has(BOB));
+  check('the invite is used up, the others are left alone', JSON.stringify(d.kv.get(INVITES)) === JSON.stringify({ expired: NOW - 1 }));
+  check('the server and my devices are told, and a pop-up says who joined', eff(p, 'frame')[0]?.frame.t === 'contact' && eff(p, 'syncContact')[0]?.pub === ANN && eff(p, 'notify')[0]?.body === 'Joined with your invite');
+  check('their first message in the same batch already counts as from a contact', eff(p, 'receipt').length === 1 && d.contacts.get(ANN)!.lastText === 'thanks for the invite');
+}
+
+// ---------- P2P signaling and unknown types ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const offer: Payload = { t: 'p2p', kind: 'end', sid: 's1' };
+  const items = [env(ANN, offer, { ts: NOW, at: NOW }), env(ANN, offer, { ts: NOW - 120_000, at: NOW - 120_000 }), env(BOB, offer, { ts: NOW, at: NOW })];
+  const needs = batchNeeds(items, d.ctx);
+  const before = d.dump();
+  const p = d.run(items);
+  check('P2P signaling opens no write transaction and writes nothing', needs.write === false && d.dump() === before);
+  check('only a fresh one from a contact is passed on', eff(p, 'p2p').length === 1 && eff(p, 'p2p')[0].from === ANN && p.effects.length === 1);
+}
+{
+  const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'request'));
+  const p = d.run([env(ANN, null), env(BOB, null), env(ME, null), text(ANN, 'known')]);
+  check('an unknown type may wait only from a contact or my own device', p.unknown.join() === 'true,false,true,false');
+  check('and leaves no seen marker', p.writes.seen.length === 1);
+}
+
+// ---------- running twice ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const items = [text(ANN, 'a'), text(ANN, 'b'), env(ME, syncMsg(ANN, 'mine', 'c'))];
+  const needs = batchNeeds(items, d.ctx);
+  const plan = planBatch(d.load(needs), items, d.ctx);
+  d.write(plan.writes);
+  const once = d.dump();
+  d.write(plan.writes);
+  check('the same writes applied twice leave the same database', d.dump() === once);
+  const second = d.run(items);
+  check('the whole batch run again (after a lost connection) changes nothing: unread is not counted twice', d.dump() === once && d.contacts.get(ANN)!.unread === 2 && second.writes.rows.length === 0);
+}
+
+console.log(failures === 0 ? '\nAll batch checks passed.' : `\n${failures} failed.`);
+process.exit(failures ? 1 : 0);
