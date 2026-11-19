@@ -311,8 +311,8 @@ signed envelopes along and deletes them once they're delivered.
 - **P2P chat.** Setting up is two envelopes: `{t: 'p2p', kind: 'offer' |
   'answer', sid, sdp}` (`sid`: 16 random bytes, base64url; `sdp`: the whole
   WebRTC session description with its ICE candidates, printable ASCII, at
-  most 8,000 characters; no trickle ICE: each side waits up to 4 s for its
-  candidates), plus `{t: 'p2p', kind: 'decline' | 'end', sid}`. They are
+  most 8,000 characters; no trickle ICE: each side waits up to 6 s for its
+  candidates, relay ones included), plus `{t: 'p2p', kind: 'decline' | 'end', sid}`. They are
   sealed and signed like any message, so the DTLS certificate fingerprint in
   the SDP comes from the contact's key and nobody in between (the server
   included) can swap it: the data channel (DTLS 1.2+, SCTP) is authenticated
@@ -735,6 +735,14 @@ rows per request; measure before and after any server change.
   readable during the change-over. Nothing visible changes for people.
 - **P2P chat "relay only".** An option to use TURN even when a direct path
   exists, so neither side learns the other's IP (at the relay's GB cost).
+
+Done from this list:
+
+- **P2P chat** (text only, nothing saved): built; see Features.
+- **TURN relay for P2P chat**: built. STUN tries a direct path first; when
+  none exists, Cloudflare Realtime TURN relays the encrypted traffic, with
+  short-lived credentials the Worker hands to members (`/api/turn`). Needs
+  the Worker secrets `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` (see Deploy).
 
 ## Repository
 
