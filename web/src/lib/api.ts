@@ -104,8 +104,10 @@ const TURN_EMPTY_FOR_MS = 15 * 60_000;
  * when the server has no TURN set up or can't be reached: the chat then
  * tries STUN only.
  */
-export function turnServers(me: Identity): Promise<RTCIceServer[]> {
-  if (turnCache?.pub === me.pub && turnCache.until > Date.now()) return Promise.resolve(turnCache.servers);
+export function turnServers(me: Identity, fresh = false): Promise<RTCIceServer[]> {
+  const hit = turnCache?.pub === me.pub && turnCache.until > Date.now() ? turnCache : null;
+  // `fresh` (relay only): an empty answer is asked again; credentials are still reused.
+  if (hit && (hit.servers.length || !fresh)) return Promise.resolve(hit.servers);
   if (turnAsking?.pub === me.pub) return turnAsking.p;
   const p = (async () => {
     let servers: RTCIceServer[] = [];

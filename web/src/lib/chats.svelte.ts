@@ -112,6 +112,8 @@ export interface Attachment {
 export type AutoDownload = 'always' | 'small' | 'never';
 const AUTO_DOWNLOAD_KEY = 'autoDownload';
 const READ_RECEIPTS_KEY = 'readReceipts';
+/** P2P chat through the TURN relay only, so the contact never learns my IP. */
+const P2P_RELAY_ONLY_KEY = 'p2pRelayOnly';
 /** Set once the server said this account was removed: no more connects or sends. */
 const REMOVED_KEY = 'accountRemoved';
 /** sessionStorage: this device was just wiped because another device forgot it (the start page says so). */
@@ -170,7 +172,7 @@ export class Chats {
     this.p2p = new P2p(
       me.pub,
       (peer, payload) => this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), payload),
-      () => turnServers(me),
+      (fresh) => turnServers(me, fresh),
     );
     this.inbox = new Inbox(me, {
       keepAliveHidden: () => this.keepAliveHidden,
@@ -272,6 +274,7 @@ export class Chats {
     }
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
     this.readReceipts = (await kvGet<boolean>(READ_RECEIPTS_KEY)) !== false;
+    this.p2p.relayOnly = (await kvGet<boolean>(P2P_RELAY_ONLY_KEY)) === true;
     const ad = await kvGet<AutoDownload>(AUTO_DOWNLOAD_KEY);
     if (ad === 'small' || ad === 'never') this.autoDownload = ad;
     await this.ensureNotes();
@@ -680,6 +683,13 @@ export class Chats {
       if (!msg || !msg.out || RANK[msg.status] >= RANK[kind]) continue;
       await this.setStatus(msg, kind);
     }
+  }
+
+  async setP2pRelayOnly(on: boolean): Promise<void> {
+    // An open (or opening) P2P chat was set up the old way: turning it on ends it.
+    if (on && !this.p2p.relayOnly && this.p2p.session) this.p2p.end();
+    this.p2p.relayOnly = on;
+    await kvSet(P2P_RELAY_ONLY_KEY, on);
   }
 
   async setReadReceipts(on: boolean): Promise<void> {

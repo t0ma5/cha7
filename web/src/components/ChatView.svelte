@@ -113,7 +113,11 @@
   let menu = $state(false);
 
   // ---------- P2P chat (direct, not saved; see lib/p2p.svelte.ts) ----------
-  const P2P_WARNING = "You'll both see each other's IP address. Nothing is saved. It ends when either of you closes it.";
+  const P2P_WARNING = $derived(
+    chats.p2p.relayOnly
+      ? "Relay only: your IP address stays hidden from them (theirs may not). Nothing is saved. It ends when either of you closes it."
+      : "You'll both see each other's IP address. Nothing is saved. It ends when either of you closes it.",
+  );
   /** The P2P chat with this contact is open or opening. */
   const p2pHere = $derived(!!c && chats.p2p.session?.peer === c.pub);
   /** This contact is asking for a P2P chat right now. */
@@ -126,6 +130,7 @@
     if (n === 'declined') return `${displayName(c)} declined the P2P chat.`;
     if (n === 'noanswer') return `${displayName(c)} didn't join the P2P chat.`;
     if (n === 'nosend') return "Couldn't start the P2P chat. Check your connection.";
+    if (n === 'norelay') return "Relay only is on, but the relay isn't available right now, so the P2P chat didn't start.";
     return 'P2P chat ended.';
   });
   /** Asking "sure?" before Start (in the menu) or Join (in the banner). */
@@ -376,10 +381,31 @@
     tick().then(queueFloatDay);
   });
 
+  // The keyboard opening (or anything else) makes the message list shorter:
+  // keep the bottom where it was, so the last message stays in view instead
+  // of ending up under the keyboard.
+  // Restores the distance to the bottom in both directions, so opening and
+  // closing the keyboard (or the reply bar, a longer draft…) never drifts.
+  // Not while a chat is still landing on its first unread or remembered message.
+  let bottomGap = 0;
+  $effect(() => {
+    const el = log;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let h = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const nh = el.clientHeight;
+      if (nh !== h && (stick || Date.now() > settleUntil)) el.scrollTop = el.scrollHeight - nh - (stick ? 0 : bottomGap);
+      h = nh;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
   function onScroll() {
     if (!log) return;
     queueFloatDay();
-    stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    bottomGap = log.scrollHeight - log.scrollTop - log.clientHeight;
+    stick = bottomGap < 80;
     if (stick) {
       if (unseen) unseen = 0;
       memoId = null;
@@ -1471,7 +1497,7 @@
           <button type="button" onclick={() => chats.p2p.join(c.pub)}>Join</button>
           <button type="button" class="ghost" onclick={() => (p2pJoinAsk = false)}>Cancel</button>
         {:else}
-          <span><Icon name="p2p" /> {displayName(c)} wants a P2P chat</span>
+          <span><Icon name="p2p" /> {displayName(c)} wants a P2P chat{#if chats.p2p.notes[c.pub] === 'norelay'}. The relay isn't available right now (relay only is on): try Join again in a moment.{/if}</span>
           <button type="button" onclick={() => (p2pJoinAsk = true)}>Join</button>
           <button type="button" class="ghost" onclick={() => chats.p2p.decline(c.pub)}>Decline</button>
         {/if}

@@ -3,9 +3,11 @@ import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
 import { initPwa } from './lib/pwa.ts';
+import { trackViewport } from './lib/viewport.ts';
 import { watchForUpdates } from './lib/update.svelte.ts';
 
 initPwa();
+trackViewport();
 watchForUpdates();
 
 // Opening an invite/contact link while the app is already loaded only changes

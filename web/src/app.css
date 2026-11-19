@@ -51,6 +51,8 @@ body {
 #app {
   height: 100%;
   height: 100dvh;
+  /* What is really visible: smaller while the on-screen keyboard is open (lib/viewport.ts). */
+  height: var(--app-h, 100dvh);
 }
 
 h1 {

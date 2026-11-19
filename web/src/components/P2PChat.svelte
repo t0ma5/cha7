@@ -27,6 +27,22 @@
     window.scrollTo(0, 0);
   });
 
+  // The keyboard opening makes the list shorter: keep its bottom in view.
+  // Restores the distance to the bottom both ways (no drift when it closes).
+  let bottomGap = 0;
+  $effect(() => {
+    const el = log;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let h = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const nh = el.clientHeight;
+      if (nh !== h) el.scrollTop = el.scrollHeight - nh - bottomGap;
+      h = nh;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
   // New messages keep the view at the bottom.
   $effect(() => {
     void p2p.messages.length;
@@ -78,7 +94,7 @@
     <button type="button" class="danger" onclick={() => p2p.end()}>End</button>
   </header>
 
-  <ol class="log" bind:this={log}>
+  <ol class="log" bind:this={log} onscroll={() => log && (bottomGap = log.scrollHeight - log.scrollTop - log.clientHeight)}>
     {#each p2p.messages as m (m.id)}
       <li class:out={m.out}>
         <div class="wrap">
@@ -89,7 +105,7 @@
     {:else}
       <li class="empty">
         {st === 'connected'
-          ? 'Connected directly. Messages here are not saved and are gone when the chat ends.'
+          ? `${p2p.relayOnly ? 'Connected through the relay' : 'Connected'}. Messages here are not saved and are gone when the chat ends.`
           : st === 'calling'
             ? `Waiting for ${name} to join…`
             : 'Connecting…'}
@@ -136,7 +152,7 @@
     .p2p {
       position: fixed;
       inset: 0;
-      height: 100dvh;
+      height: var(--app-h, 100dvh);
       z-index: 40;
       padding: max(10px, env(safe-area-inset-top)) var(--pane-x, 12px) max(10px, env(safe-area-inset-bottom));
     }

@@ -609,6 +609,15 @@
             Off: contacts see your messages as delivered, never as read, and you don't see when they read yours
             either. Kept on this device.
           </p>
+          <label class="check">
+            <input type="checkbox" checked={chats.p2p.relayOnly} onchange={(e) => void chats.setP2pRelayOnly(e.currentTarget.checked)} />
+            P2P chat: relay only
+          </label>
+          <p class="muted small">
+            On: P2P chats always go through Cloudflare's relay, so contacts never see your IP address. A little
+            slower, and no P2P chat starts while the relay is unavailable. Applies from the next P2P chat. Kept on
+            this device.
+          </p>
         </section>
         <section class="panel">
           <h2>Photos and audio</h2>

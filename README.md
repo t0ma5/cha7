@@ -94,6 +94,13 @@ signed envelopes along and deletes them once they're delivered.
   input method is composing a word); on phones Enter is a new line and the
   send button sends. Tapping Send keeps the keyboard open (the button never
   takes the focus from the message box).
+- **On-screen keyboard:** the chat shrinks to sit above it, so the last
+  message stays in view. Android resizes the page itself
+  (`interactive-widget=resizes-content`); on iPhone and iPad the keyboard lies
+  over the page, so the app sizes itself to the visible area
+  (`visualViewport`, CSS `--app-h`, `web/src/lib/viewport.ts`) and undoes the
+  page shift Safari adds while typing in a chat. When the message list gets
+  shorter, its bottom stays put (normal and P2P chat).
 - **Forward:** "Forward" in the message menu sends the same text, or the same
   photo / audio from this device, to another chat or to Saved Messages. It's
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
@@ -690,6 +697,21 @@ rows per request; measure before and after any server change.
   - Relayed through TURN, each side still offers its own addresses first,
     so the contact can still learn your IP (direct is tried first). The TURN
     relay sees both addresses, never the content.
+  - **Relay only** (Settings › General › Privacy, off by default, kept on
+    this device): the browser offers only relay candidates
+    (`iceTransportPolicy: 'relay'`, no STUN), so your IP addresses never reach
+    the contact; theirs can still reach you unless they turn it on too. Every
+    message then goes through the relay (slower to start, billed per GB like
+    any relayed chat). The app doesn't rely on the browser alone: before
+    the setup goes out it drops every candidate that isn't a relay one and
+    blanks the related address (`raddr`, which can be your public IP) and
+    the connection address. It waits up to 10 s for TURN credentials and
+    asks again even after an empty answer; without them (or with no relay
+    candidate) nothing is sent: "Relay only is on, but the relay isn't
+    available right now…" (when joining, the request stays so Join can be
+    tried again). Turning it on ends an open P2P chat; it applies from the
+    next one. The warning before starting or joining says your IP stays
+    hidden.
   - TURN cost: the daily cap limits credential fetches, not traffic. One
     credential relays for 4 hours, so a member running a modified app (or
     one removed less than 4 hours ago) could push large amounts of data
@@ -733,8 +755,6 @@ rows per request; measure before and after any server change.
   on the server and handed to senders, the rotating private keys synced to my
   devices and carried in backups and device links, and old envelopes still
   readable during the change-over. Nothing visible changes for people.
-- **P2P chat "relay only".** An option to use TURN even when a direct path
-  exists, so neither side learns the other's IP (at the relay's GB cost).
 
 Done from this list:
 
@@ -743,6 +763,7 @@ Done from this list:
   none exists, Cloudflare Realtime TURN relays the encrypted traffic, with
   short-lived credentials the Worker hands to members (`/api/turn`). Needs
   the Worker secrets `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` (see Deploy).
+- **P2P chat "relay only"**: built; see Known limits › P2P chat.
 
 ## Repository
 

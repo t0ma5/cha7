@@ -22,7 +22,7 @@ export interface P2pMessage {
 /** calling: my offer is out, nobody joined yet. connecting: both sides are finding a path. */
 export type P2pState = 'calling' | 'connecting' | 'connected';
 /** Why the last P2P chat with someone ended (shown once in the normal chat, never stored). */
-export type P2pNote = 'ended' | 'declined' | 'noanswer' | 'failed' | 'nosend';
+export type P2pNote = 'ended' | 'declined' | 'noanswer' | 'failed' | 'nosend' | 'norelay';
 
 /** Finds a direct path. TURN servers (a relay, when there is none) are added per chat; see `relays`. */
 const STUN: RTCIceServer = { urls: 'stun:stun.cloudflare.com:3478' };
@@ -30,6 +30,8 @@ const STUN: RTCIceServer = { urls: 'stun:stun.cloudflare.com:3478' };
 const GATHER_MS = 6_000;
 /** Longest wait for TURN credentials before going on with STUN only. */
 const RELAYS_WAIT_MS = 3_000;
+/** Relay only needs the credentials: wait longer for them. */
+const RELAYS_WAIT_ONLY_MS = 10_000;
 /** From "both sides have the SDP" to an open channel. */
 const CONNECT_MS = 20_000;
 /** Hidden for longer than this ends the chat (phones freeze background pages anyway). */
@@ -54,6 +56,12 @@ export class P2p {
   /** The one open (or opening) P2P chat, or null. */
   session = $state<{ peer: string; sid: string; state: P2pState } | null>(null);
   messages = $state<P2pMessage[]>([]);
+  /**
+   * Relay only: connect through TURN even when a direct path exists, so my
+   * IP addresses never reach the contact (only relay addresses are in my SDP).
+   * Their IP may still reach me unless they use it too. Needs TURN.
+   */
+  relayOnly = $state(false);
   /** Who is asking me for a P2P chat right now: peer -> session id. */
   invites = $state<Record<string, string>>({});
   notes = $state<Record<string, P2pNote>>({});
@@ -74,8 +82,8 @@ export class P2p {
     private myPub: string,
     /** Sends one signaling payload now, as a normal sealed envelope. No outbox: a late offer is useless. */
     private signal: (peer: string, p: P2pPayload) => Promise<void>,
-    /** TURN servers for this chat (short-lived credentials from the server), or [] for STUN only. */
-    private relays: () => Promise<RTCIceServer[]> = async () => [],
+    /** TURN servers for this chat (short-lived credentials from the server), or [] for STUN only. `fresh`: don't trust a cached empty answer. */
+    private relays: (fresh: boolean) => Promise<RTCIceServer[]> = async () => [],
   ) {
     if (typeof document === 'undefined') return;
     document.addEventListener('visibilitychange', this.onVisibility);
@@ -116,12 +124,14 @@ export class P2p {
     // Ended, blocked, logged out or another start meanwhile: don't send my addresses.
     if (g !== this.gen || this.busy()) return;
     if (this.offers.has(peer)) return this.join(peer); // they asked while I waited
+    if (this.relayOnly && !ice.length) return void (this.notes[peer] = 'norelay');
     const s = this.open(peer, toB64url(randomBytes(16)), true, ice);
     this.wire(s, s.pc.createDataChannel('cha7'));
     try {
       await s.pc.setLocalDescription(await s.pc.createOffer());
-      const sdp = await this.gathered(s.pc);
+      const sdp = this.outgoing(await this.gathered(s.pc));
       if (this.cur !== s) return;
+      if (sdp === null) return this.finish(s, 'norelay'); // relay only, but no relay address came
       if (sdp.length > MAX_SDP_CHARS) throw new Error('sdp too big'); // the other side would drop it
       // Unanswered after a minute, the offer is dead on the other side too.
       s.timer = setTimeout(() => this.finish(s, 'noanswer'), P2P_SIGNAL_TTL_MS);
@@ -135,19 +145,25 @@ export class P2p {
   async join(peer: string): Promise<void> {
     const offer = this.offers.get(peer);
     if (!offer) return;
-    this.dropOffer(peer);
-    this.end();
+    // Relay servers first: if relay only can't be had, the request stays (Join can be tried again)
+    // and no other open chat is ended for nothing.
     const g = ++this.gen;
     const ice = await this.iceServers();
-    if (g !== this.gen || this.busy()) return; // ended, blocked or another chat meanwhile
+    if (g !== this.gen) return; // ended or blocked meanwhile
+    if (this.offers.get(peer)?.sid !== offer.sid) return; // the request is gone or replaced
+    if (this.relayOnly && !ice.length) return void (this.notes[peer] = 'norelay');
+    this.dropOffer(peer);
+    this.end();
+    delete this.notes[peer];
     const s = this.open(peer, offer.sid, false, ice);
     s.pc.ondatachannel = (ev) => this.wire(s, ev.channel);
     s.timer = setTimeout(() => this.finish(s, 'failed'), CONNECT_MS);
     try {
       await s.pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
       await s.pc.setLocalDescription(await s.pc.createAnswer());
-      const sdp = await this.gathered(s.pc);
+      const sdp = this.outgoing(await this.gathered(s.pc));
       if (this.cur !== s) return;
+      if (sdp === null) return this.finish(s, 'norelay');
       if (sdp.length > MAX_SDP_CHARS) throw new Error('sdp too big');
       await this.signal(peer, { t: 'p2p', kind: 'answer', sid: s.sid, sdp });
     } catch {
@@ -160,10 +176,41 @@ export class P2p {
    * must not leave Start or Join hanging with nothing on screen.
    */
   private iceServers(): Promise<RTCIceServer[]> {
+    // Relay only can't go on without them: wait longer, and ask again even if
+    // the last answer was empty (a hiccup shouldn't block it for minutes).
+    const only = this.relayOnly;
     return Promise.race([
-      this.relays().catch(() => []),
-      new Promise<RTCIceServer[]>((r) => setTimeout(() => r([]), RELAYS_WAIT_MS)),
+      this.relays(only).catch(() => []),
+      new Promise<RTCIceServer[]>((r) => setTimeout(() => r([]), only ? RELAYS_WAIT_ONLY_MS : RELAYS_WAIT_MS)),
     ]);
+  }
+
+  /**
+   * The SDP to send. Relay only: the browser should offer relay candidates
+   * only, but this doesn't depend on it: every other candidate line is
+   * dropped, the related address of relay candidates (raddr, which can be my
+   * public IP) is blanked, and so is the connection address. null if no relay
+   * candidate is left: then nothing goes out.
+   */
+  private outgoing(sdp: string): string | null {
+    if (!this.relayOnly) return sdp;
+    let relays = 0;
+    const lines = sdp.split(/\r?\n/).filter((l) => l !== '');
+    const out: string[] = [];
+    for (const l of lines) {
+      if (/^a=candidate:/.test(l)) {
+        if (!/ typ relay( |$)/.test(l)) continue;
+        relays++;
+        out.push(l.replace(/ raddr \S+ rport \d+/, ' raddr 0.0.0.0 rport 0'));
+      } else if (/^c=IN IP[46] /.test(l)) {
+        out.push(l.startsWith('c=IN IP6') ? 'c=IN IP6 ::' : 'c=IN IP4 0.0.0.0');
+      } else if (/^a=rtcp:/.test(l)) {
+        out.push(l.replace(/ IN IP[46] \S+$/, ' IN IP4 0.0.0.0'));
+      } else {
+        out.push(l);
+      }
+    }
+    return relays ? out.join('\r\n') + '\r\n' : null;
   }
 
   /** A chat is open or opening (a method, so a check after an await isn't narrowed away). */
@@ -179,7 +226,10 @@ export class P2p {
   }
 
   private open(peer: string, sid: string, offerer: boolean, relays: RTCIceServer[]): Live {
-    const pc = new RTCPeerConnection({ iceServers: [STUN, ...relays] });
+    // Relay only: no STUN, and the browser offers relay candidates only.
+    const pc = new RTCPeerConnection(
+      this.relayOnly ? { iceServers: relays, iceTransportPolicy: 'relay' } : { iceServers: [STUN, ...relays] },
+    );
     const s: Live = { peer, sid, offerer, pc, dc: null, timer: null, ids: new Set() };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed') this.finish(s, this.session?.state === 'connected' ? 'ended' : 'failed');
