@@ -363,6 +363,24 @@
     tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
   });
 
+  // At the bottom, stay there when the messages already shown grow: the last
+  // one edited to a longer text, a reaction added, a photo loaded, a quote
+  // filled in. The effect above only follows a *new* last message. Changes to
+  // the floating day label don't count (they come from scrolling itself).
+  $effect(() => {
+    const el = log;
+    if (!el || typeof MutationObserver === 'undefined') return;
+    let height = el.scrollHeight;
+    const mo = new MutationObserver((records) => {
+      if (records.every((r) => (r.target as Element).closest?.('.floatday') ?? r.target.parentElement?.closest('.floatday'))) return;
+      const grew = el.scrollHeight > height;
+      height = el.scrollHeight;
+      if (grew && stick && Date.now() > settleUntil) el.scrollTop = el.scrollHeight;
+    });
+    mo.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => mo.disconnect();
+  });
+
   // ---------- Floating day label ----------
   // The day separators stay in the flow of the chat. One label floats at the
   // top of the log and shows the day of the messages under it: the last

@@ -95,6 +95,11 @@ signed envelopes along and deletes them once they're delivered.
   input method is composing a word); on phones Enter is a new line and the
   send button sends. Tapping Send keeps the keyboard open (the button never
   takes the focus from the message box).
+- **Staying at the bottom:** reading the newest messages, the chat follows
+  new ones and also messages already shown that grow (the last one edited to
+  a longer text, a reaction added, a photo loaded), so their end never hides
+  below the screen. Scrolled up (more than 80 px from the bottom), it stays
+  where you are and counts new messages on a "N new" button.
 - **On-screen keyboard:** the chat shrinks to sit above it, so the last
   message stays in view. Android resizes the page itself
   (`interactive-widget=resizes-content`); on iPhone and iPad the keyboard lies
