@@ -26,8 +26,15 @@ class FakeWS {
   constructor(public url: string) {
     FakeWS.last = this;
   }
+  /** Does the fake server answer pings? false = a dead connection that still looks open. */
+  static pong = true;
+  pings = 0;
   send(data: string) {
-    if (data === 'ping') return;
+    if (data === 'ping') {
+      this.pings++;
+      if (FakeWS.pong) queueMicrotask(() => this.onmessage?.({ data: 'pong' }));
+      return;
+    }
     const f = JSON.parse(data) as Sent;
     this.sent.push(f);
     if (f.t === 'self' && FakeWS.selfStatus !== null) {
@@ -131,6 +138,29 @@ const kinds = ws2.sent.map((f) => f.t);
 check('contact removal and blobdone made offline are sent on reconnect', kinds.includes('contact') && kinds.includes('blobdone'), kinds.join(','));
 
 inbox.stop();
+
+// ---------- a connection that looks open but is dead is replaced ----------
+{
+  inbox.start();
+  const live = FakeWS.last!;
+  live.open();
+  FakeWS.pong = true;
+  inbox.poke(); // the app came back: is the connection alive?
+  await new Promise((r) => setTimeout(r, 4_300));
+  check('a live connection answers the ping and is kept', FakeWS.last === live && live.pings === 1);
+  FakeWS.pong = false; // now it died silently
+  inbox.poke();
+  await new Promise((r) => setTimeout(r, 4_300));
+  check('a dead connection (no pong) is replaced at once', FakeWS.last !== live, `pings ${live.pings}`);
+  const fresh = FakeWS.last!;
+  fresh.open();
+  FakeWS.pong = true;
+  inbox.poke();
+  await new Promise((r) => setTimeout(r, 50));
+  check('the replacement is used (old one dropped, no second reconnect)', FakeWS.last === fresh && fresh.readyState === 1);
+  inbox.stop();
+}
+
 if (failures) {
   console.log(`${failures} inbox check(s) failed.`);
   process.exit(1);

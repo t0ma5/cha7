@@ -578,6 +578,15 @@ signed envelopes along and deletes them once they're delivered.
   limit, which closes with code 1013), they slow to every 5–10 minutes, so a
   paused inbox doesn't cost thousands of requests a day. Opening the app,
   bringing it to the front or coming back online tries again at once.
+- **Dead connections:** a connection can die without the browser noticing
+  (the phone slept overnight, switched between Wi-Fi and mobile data, or a
+  router dropped it): it still looks open, nothing arrives, and the browser
+  can take minutes to give up, so messages seemed slow and then came all at
+  once. Now every ping (each 50 s) must be answered within 10 s, and when
+  the app comes to the front or the network changes it pings at once and
+  waits 4 s; with no answer, the connection is dropped and a new one opened
+  right away (the server answers pings even while its inbox sleeps, so this
+  costs nothing extra).
 - Receipts wait up to 3 s to be batched, but go out at once when the app is
   hidden or closed. Waiting receipts are also saved on the device right away,
   so an app killed within those 3 s sends them on its next start. Contact changes, "file done" and "forget device" made

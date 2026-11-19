@@ -82,6 +82,16 @@ export interface Outgoing {
 
 /** Under Cloudflare's ~100 s idle cutoff; fewer pings, fewer billed frames. */
 const PING_MS = 50_000;
+/**
+ * A connection can die without the browser noticing (the phone slept, it
+ * switched networks, a router dropped the idle connection): it still looks
+ * open, nothing comes through, and the browser may take minutes to give up.
+ * So a ping must be answered ("pong", answered by the server even while it
+ * sleeps) within this long, or the connection is replaced at once.
+ */
+const PONG_WAIT_MS = 10_000;
+/** The same check when the app comes back to the front or the network changes: a shorter wait. */
+const PONG_WAIT_RESUME_MS = 4_000;
 /** How long a `self` frame waits for the server's answer before falling back to HTTP. */
 const SELF_WAIT_MS = 5_000;
 /** Bytes per batched POST (the server allows MAX_BATCH bodies of MAX_BODY_BYTES). */
@@ -108,6 +118,10 @@ export class Inbox {
   private selfWait = new Map<string, (status: number) => void>();
   /** Gave up reconnecting while hidden/offline; poke() resumes. */
   private parked = false;
+  /** When the current connection last delivered anything (a frame or a pong). */
+  private heard = 0;
+  /** A ping is out and its answer awaited. */
+  private probeTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private me: Identity,
@@ -125,6 +139,7 @@ export class Inbox {
 
   stop(): void {
     this.closed = true;
+    this.stopProbe();
     if (this.timer) clearTimeout(this.timer);
     if (this.ping) clearInterval(this.ping);
     this.ws?.close(1000);
@@ -162,9 +177,17 @@ export class Inbox {
     }
   }
 
-  /** Reconnect immediately (e.g. the tab became visible or the network came back). */
+  /**
+   * Reconnect immediately (e.g. the tab became visible or the network came
+   * back). With a connection that looks open, check it's really alive first:
+   * after a night away it often isn't.
+   */
   poke(): void {
-    if (this.closed || this.ws) return;
+    if (this.closed) return;
+    if (this.ws) {
+      if (this.ws.readyState === WebSocket.OPEN) this.probe(PONG_WAIT_RESUME_MS);
+      return;
+    }
     this.parked = false;
     if (this.timer) clearTimeout(this.timer);
     this.attempt = 0;
@@ -188,7 +211,8 @@ export class Inbox {
       // A new socket starts as "here" on the server.
       if (this.away) ws.send(JSON.stringify({ t: 'away' } satisfies ClientFrame));
       this.opts.onStatus('online');
-      this.ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('ping'), PING_MS);
+      this.heard = Date.now();
+      this.ping = setInterval(() => this.probe(PONG_WAIT_MS), PING_MS);
       this.opts
         .contactsFrame()
         .then((f) => {
@@ -202,11 +226,14 @@ export class Inbox {
         .catch(() => {});
     };
     ws.onmessage = (ev) => {
+      if (this.ws === ws) this.heard = Date.now();
       this.queue = this.queue.then(() => this.onFrame(ws, ev.data)).catch(() => {});
     };
     ws.onclose = (ev) => {
+      if (this.ws !== ws && this.ws) return; // an old connection, already replaced
       if (this.ping) clearInterval(this.ping);
       this.ping = null;
+      this.stopProbe();
       if (this.ws === ws) this.ws = null;
       for (const done of this.selfWait.values()) done(0); // fall back to HTTP
       this.selfWait.clear();
@@ -223,6 +250,54 @@ export class Inbox {
       if (ev.code === 1013) this.attempt = Math.max(this.attempt, SLOW_AFTER_ATTEMPTS);
       if (!this.closed) this.scheduleReconnect();
     };
+  }
+
+  /** Sends a ping; no answer within `waitMs` (nothing at all heard since) replaces the connection. */
+  private probe(waitMs: number): void {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN || this.probeTimer) return;
+    const sent = Date.now();
+    try {
+      ws.send('ping');
+    } catch {
+      return this.replace(ws);
+    }
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = null;
+      if (this.ws === ws && this.heard < sent) this.replace(ws);
+    }, waitMs);
+  }
+
+  private stopProbe(): void {
+    if (this.probeTimer) clearTimeout(this.probeTimer);
+    this.probeTimer = null;
+  }
+
+  /** Drops a dead connection without waiting for the browser to notice, and connects again now. */
+  private replace(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    try {
+      ws.close();
+    } catch {
+      // already gone
+    }
+    if (this.ping) clearInterval(this.ping);
+    this.ping = null;
+    this.stopProbe();
+    this.ws = null;
+    for (const done of this.selfWait.values()) done(0); // fall back to HTTP
+    this.selfWait.clear();
+    this.opts.onStatus('offline');
+    if (this.closed) return;
+    if (!navigator.onLine || (document.hidden && !this.opts.keepAliveHidden?.())) {
+      this.parked = true; // poke() on "visible" / "online" connects
+      return;
+    }
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.attempt = 0;
+    this.connect();
   }
 
   private scheduleReconnect(): void {
