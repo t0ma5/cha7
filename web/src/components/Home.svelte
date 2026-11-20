@@ -284,6 +284,48 @@
   /** Closing or leaving the page: waiting receipts go out now. */
   const onHide = () => chats.setVisible(false);
 
+  // ---------- Test notification ----------
+  let testBusy = $state(false);
+  let testLines = $state<{ text: string; bad: boolean }[]>([]);
+  const serviceName = (host: string) =>
+    /googleapis/.test(host) ? 'Google (Chrome, Brave, Edge on Android…)' : /apple/.test(host) ? 'Apple (Safari)' : /mozilla/.test(host) ? 'Mozilla (Firefox)' : /windows/.test(host) ? 'Microsoft (Edge on Windows)' : host;
+  function explain(status: number): { text: string; bad: boolean } {
+    if (status >= 200 && status < 300) return { text: 'sent: it should show within seconds', bad: false };
+    if (status === 404 || status === 410) return { text: 'the subscription is gone: turn “Notify me when the app is closed” off and on there', bad: true };
+    if (status === 401 || status === 403) return { text: `refused (${status}): the push service didn't accept the server's key; turn notifications off and on there`, bad: true };
+    if (status === 429) return { text: 'the push service is limiting pushes right now (429): try later', bad: true };
+    if (status === 0) return { text: "the push service couldn't be reached", bad: true };
+    return { text: `refused (${status})`, bad: true };
+  }
+  async function runPushTest() {
+    testBusy = true;
+    testLines = [];
+    try {
+      const r = await chats.testPush();
+      if (!r)
+        testLines = [
+          {
+            text:
+              chats.status === 'online'
+                ? 'No answer from the server yet (the app was in the background): did the notification show?'
+                : 'Not connected to the server: try again when online.',
+            bad: true,
+          },
+        ];
+      else if (r.s === 429) testLines = [{ text: 'Wait a minute before the next test.', bad: true }];
+      else if (!r.results.length)
+        testLines = [{ text: 'No device has “Notify me when the app is closed” on, so nothing was sent.', bad: true }];
+      else
+        testLines = r.results.map((x, i) => {
+          const e = explain(x.status);
+          const who = x.device === chats.deviceId ? 'This device' : `Other device ${i + 1}`;
+          return { text: `${who} · ${serviceName(x.host)}: ${e.text}`, bad: e.bad };
+        });
+    } finally {
+      testBusy = false;
+    }
+  }
+
   async function setNotify(next: NotifySettings) {
     notifyMsg = '';
     if (next.enabled && !(await requestNotifyPermission())) {
@@ -567,6 +609,22 @@
             </p>
           {/if}
           {#if pushMsg}<p class="error small">{pushMsg}</p>{/if}
+          {#if pushSupported()}
+            <div class="pushtest">
+              <button type="button" class="ghost" disabled={testBusy} onclick={runPushTest}>
+                {testBusy ? 'Sending in 5 s… leave the app now' : 'Send a test notification'}
+              </button>
+              <p class="muted small">
+                Sends “New message” to each of your devices with “Notify me when the app is closed” on, 5 seconds after
+                you tap. Leave the app or switch tab right away: a device with cha7 in front shows nothing.
+              </p>
+              {#if testLines.length}
+                <ul class="testres">
+                  {#each testLines as l, i (i)}<li class:bad={l.bad}>{l.text}</li>{/each}
+                </ul>
+              {/if}
+            </div>
+          {/if}
           {#if notifySupported()}
             <label class="check">
               <input
@@ -1089,6 +1147,23 @@
   .check input {
     width: auto;
     accent-color: var(--accent);
+  }
+  .pushtest {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: flex-start;
+  }
+  .testres {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .testres .bad {
+    color: var(--danger);
   }
   .members {
     list-style: none;

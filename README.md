@@ -467,6 +467,20 @@ signed envelopes along and deletes them once they're delivered.
   didn't ack a live delivery (at most once every 15 s). The push has no
   payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
   secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
+  - *Errors are logged:* a push the service doesn't accept is logged with
+    the service's host and status (never the endpoint), visible with
+    `wrangler tail`; a subscription the service calls gone (404 / 410) is
+    removed.
+  - *Test notification* (Settings › Notifications): the app sends a
+    `pushtest` frame; 5 s later (time to leave the app: one in front shows
+    nothing) the inbox pushes to every device of the account with push set
+    up and answers with each service's status, shown per device in plain
+    words (sent, subscription gone, key refused, service unreachable…). At
+    most twice a minute.
+  - *Chromium browsers* (Chrome, Brave, Edge, Opera) deliver pushes through
+    Google's service; on a computer only while the browser runs (Windows:
+    "Continue running background apps"). Brave needs brave://settings/privacy
+    › "Use Google services for push messaging" on, then a restart.
 - **Retention:** undelivered messages and files are deleted after 30 days,
   devices not seen for 30 days are forgotten (both adjustable by the admin;
   retention 1 to 30 days). The inbox's `hello` frame tells the app the

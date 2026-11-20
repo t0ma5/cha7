@@ -94,6 +94,8 @@ const HEAVY = 100;
  * and only then does the sender get its 202, so nothing can be lost.
  */
 const LIVE_ACK_WAIT_MS = 1500;
+/** A test push waits this long, so the person can leave the app (one in front shows none). */
+const PUSH_TEST_DELAY_MS = 5_000;
 /**
  * "This inbox can't take more from you right now" (507 Insufficient Storage):
  * too many messages waiting that none of the owner's devices has received.
@@ -739,7 +741,59 @@ export class InboxDO extends DurableObject<Env> {
         console.error('push failed', e instanceof Error ? e.message : e);
         return 0;
       });
-      if (status === 404 || status === 410) this.sql.exec('DELETE FROM push WHERE device = ?', r.device);
+      this.pushResult(r.device, r.endpoint, status);
+    }
+  }
+
+  /**
+   * After a push: a subscription the service says is gone is dropped, and any
+   * other refusal is logged (wrangler tail) with the service's host and the
+   * status, never the endpoint (it identifies the device at that service).
+   */
+  private pushResult(device: string, endpoint: string, status: number): void {
+    if (status >= 200 && status < 300) return;
+    let host = '?';
+    try {
+      host = new URL(endpoint).hostname;
+    } catch {
+      // stored endpoints are checked, so this doesn't happen
+    }
+    if (status === 404 || status === 410) {
+      this.sql.exec('DELETE FROM push WHERE device = ?', device);
+      console.warn(`push: ${host} says the subscription is gone (${status}); removed`);
+      return;
+    }
+    console.warn(`push: ${host} refused with ${status || 'no answer'}`);
+  }
+
+  /**
+   * A test push to every device of this account with push set up, after a
+   * few seconds (so the person can leave the app first: an app in front shows
+   * no push). At most twice a minute. Answers with each service's status.
+   */
+  private async pushTest(ws: WebSocket): Promise<void> {
+    if (!this.rateOk('pushtest', 2)) {
+      ws.send(JSON.stringify({ t: 'pushtest', s: 429, results: [] } satisfies ServerFrame));
+      return;
+    }
+    await new Promise((r) => setTimeout(r, PUSH_TEST_DELAY_MS));
+    const rows = this.sql.exec<{ device: string; endpoint: string }>('SELECT device, endpoint FROM push').toArray();
+    const results: { device: string; host: string; status: number }[] = [];
+    for (const r of rows) {
+      const status = await sendPush(this.env, r.endpoint).catch(() => 0);
+      this.pushResult(r.device, r.endpoint, status);
+      let host = '?';
+      try {
+        host = new URL(r.endpoint).hostname;
+      } catch {
+        // checked when stored
+      }
+      results.push({ device: r.device, host, status });
+    }
+    try {
+      ws.send(JSON.stringify({ t: 'pushtest', s: 200, results } satisfies ServerFrame));
+    } catch {
+      // the app closed meanwhile (it may have been put away for the test)
     }
   }
 
@@ -840,6 +894,10 @@ export class InboxDO extends DurableObject<Env> {
           device, frame.endpoint,
         );
       else ws.send(JSON.stringify({ t: 'error', code: 'push-endpoint' } satisfies ServerFrame));
+      return;
+    }
+    if (frame.t === 'pushtest') {
+      await this.pushTest(ws);
       return;
     }
     if (frame.t === 'unlink') {

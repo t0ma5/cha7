@@ -81,6 +81,8 @@ export interface InboxOptions {
   deviceId(): string;
   /** First frame after connecting: my devices and the push key. */
   onHello(f: Extract<ServerFrame, { t: 'hello' }>): void;
+  /** Answer to a test push (Settings › Notifications). */
+  onPushTest?(f: Extract<ServerFrame, { t: 'pushtest' }>): void;
   /** Keep reconnecting while the page is hidden (background pop-ups are on). */
   keepAliveHidden?(): boolean;
 }
@@ -461,6 +463,11 @@ export class Inbox {
       return;
     }
     const f = frame as { t?: unknown; envs?: unknown };
+    if (f.t === 'pushtest') {
+      const r = frame as Extract<ServerFrame, { t: 'pushtest' }>;
+      if (typeof r.s === 'number' && Array.isArray(r.results)) this.opts.onPushTest?.(r);
+      return;
+    }
     if (f.t === 'sent') {
       const r = frame as { id?: unknown; s?: unknown };
       if (typeof r.id === 'string' && typeof r.s === 'number') {

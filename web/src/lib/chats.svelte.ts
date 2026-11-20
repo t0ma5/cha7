@@ -23,6 +23,7 @@ import {
   type Payload,
   type Reaction,
   type Quote,
+  type ServerFrame,
   type SyncPayload,
 } from '@cha7/shared';
 import {
@@ -96,6 +97,7 @@ export interface Attachment {
 export type AutoDownload = 'always' | 'small' | 'never';
 const AUTO_DOWNLOAD_KEY = 'autoDownload';
 const READ_RECEIPTS_KEY = 'readReceipts';
+export type PushTestAnswer = Extract<ServerFrame, { t: 'pushtest' }>;
 /** Show received photos blurred until opened (Settings › Privacy). Off by default. */
 const BLUR_PHOTOS_KEY = 'blurPhotos';
 /** P2P chat through the TURN relay only, so the contact never learns my IP. */
@@ -176,6 +178,11 @@ export class Chats {
       onBatch: (items) => this.receiveBatch(items),
       contactsFrame: () => this.contactsFrame(),
       deviceId: () => this.deviceId,
+      onPushTest: (f) => {
+        const done = this.pushTestDone;
+        this.pushTestDone = null;
+        done?.(f);
+      },
       onHello: (h) => {
         this.devices = h.devices;
         if (typeof h.maxFile === 'number' && h.maxFile > 0) this.maxFile = Math.min(MAX_MEDIA_BYTES, h.maxFile);
@@ -321,6 +328,29 @@ export class Chats {
   readReceipts = $state(true);
   /** Photos in chats and the gallery shown blurred until tapped (privacy over the shoulder). */
   blurPhotos = $state(false);
+
+  private pushTestDone: ((f: PushTestAnswer) => void) | null = null;
+
+  /**
+   * Asks the server to send a test push to every device of mine with push set
+   * up, in 5 s. Resolves with each push service's answer, or null if the
+   * server didn't answer (not connected).
+   */
+  testPush(): Promise<PushTestAnswer | null> {
+    return new Promise((resolve) => {
+      if (this.status !== 'online') return resolve(null);
+      const timer = setTimeout(() => {
+        if (this.pushTestDone === done) this.pushTestDone = null;
+        resolve(null);
+      }, 60_000);
+      const done = (f: PushTestAnswer) => {
+        clearTimeout(timer);
+        resolve(f);
+      };
+      this.pushTestDone = done;
+      this.inbox.sendFrame({ t: 'pushtest' });
+    });
+  }
 
   async setBlurPhotos(on: boolean): Promise<void> {
     this.blurPhotos = on;

@@ -145,7 +145,13 @@ export type ServerFrame =
     }
   | { t: 'error'; code: string }
   /** Answer to a `self` frame: HTTP-like status (202 = safely held for my other devices). */
-  | { t: 'sent'; id: string; s: number };
+  | { t: 'sent'; id: string; s: number }
+  /**
+   * Answer to `pushtest`: per device with push set up, the push service's
+   * host and its HTTP status (201 = accepted; 0 = not reached; 404/410 = the
+   * subscription is gone). `s` 429 = asked too often; no results then.
+   */
+  | { t: 'pushtest'; s: number; results: { device: string; host: string; status: number }[] };
 
 /** How the inbox treats a sender. Anyone not listed is a stranger (request). */
 export type ContactState = 'accepted' | 'blocked';
@@ -167,6 +173,8 @@ export type ClientFrame =
   | { t: 'push'; endpoint: string | null }
   /** Forget another device of this account (it stops holding messages). */
   | { t: 'unlink'; id: string }
+  /** Send a test push to every device of this account with push set up (a few seconds later). */
+  | { t: 'pushtest' }
   | { t: 'contacts'; accepted: string[]; blocked: string[] }
   | { t: 'contact'; pub: string; state: ContactState | null }
   /** An envelope from me to me (sync for my other devices), over the socket
@@ -233,7 +241,7 @@ export function parseClientFrame(raw: string): ClientFrame | null {
     if (!accepted || !blocked || accepted.length + blocked.length > MAX_CONTACTS) return null;
     return { t: 'contacts', accepted, blocked };
   }
-  if (o.t === 'away' || o.t === 'here') return { t: o.t };
+  if (o.t === 'away' || o.t === 'here' || o.t === 'pushtest') return { t: o.t };
   if (o.t === 'self') {
     const env = parseEnvelope(o.env);
     return env && env.from === env.to ? { t: 'self', env } : null;
