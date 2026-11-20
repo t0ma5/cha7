@@ -145,6 +145,17 @@ signed envelopes along and deletes them once they're delivered.
     can't be edited, deleted for everyone or reacted to (the contact doesn't
     have them); reply, forward, copy and delete for me work. The zip reader
     and parsers are `web/src/lib/importer.ts` (tests: `test:import`).
+- **Link cleaning:** links in a message, caption or edit lose known tracking
+  parameters and AMP wrappers: on paste (so the box shows the clean link)
+  and again when sent. Gone: `utm_*`, `fbclid`, `gclid` / `gbraid` /
+  `wbraid` / `dclid`, `msclkid`, `twclid`, `ttclid`, `igshid` / `igsh`,
+  Mailchimp and HubSpot ids, `amp` and similar; per site `si` / `feature`
+  (YouTube), `si` (Spotify), `s` / `t` (X), Amazon's `tag` / `ref` / `pd_rd_*`,
+  TikTok's share ids. Google's `/amp/s/…` and `*.cdn.ampproject.org` links
+  become the page itself, and a trailing `/amp` is dropped. The rest of a
+  query stays (it's often the page: `?v=` on YouTube, `?q=` in a search),
+  and a link typed without `https://` stays without it (`cleanLinks` in
+  `web/src/lib/text.ts`).
 - **Links:** full `https://…` addresses and bare ones like `cha7.pages.dev/x`
   (opened as https://) become links, in the chat and in the gallery's Links tab. A bare address must end in a common
   top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.

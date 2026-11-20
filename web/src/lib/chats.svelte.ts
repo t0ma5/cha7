@@ -60,7 +60,7 @@ import { diag } from './diag.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
-import { plainText } from './text.ts';
+import { cleanLinks, plainText } from './text.ts';
 import { pushSupported, pushWanted, subscribePush } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
 
@@ -1117,7 +1117,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   async edit(m: Message, text: string): Promise<void> {
     if (!this.canEdit(m)) throw new Error('Messages can only be edited for 15 minutes.');
-    const t = text.trim();
+    const t = cleanLinks(text.trim());
     const limit = m.media ? MAX_CAPTION_BYTES : MAX_TEXT_BYTES;
     if (utf8(t).length > limit) throw new Error(m.media ? 'Caption is over 2 KB.' : 'Message is over 10 KB.');
     if (!t && m.kind !== 'image' && m.kind !== 'audio') throw new Error('Message is empty.');
@@ -1340,6 +1340,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   async send(pub: string, text: string, reply?: Quote, fwd = false): Promise<void> {
+    text = cleanLinks(text); // no trackers or AMP wrappers in links (see text.ts)
     if (utf8(text).length > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
     const c = await this.ready(pub);
     await this.enqueue(c, {
@@ -1350,6 +1351,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   async sendMedia(pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false): Promise<void> {
+    caption = cleanLinks(caption);
     // Checked here: an over-long caption would be refused by the other app after "sent".
     if (utf8(caption).length > MAX_CAPTION_BYTES) throw new Error('Caption is over 2 KB.');
     const c = await this.ready(pub);

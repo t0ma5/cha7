@@ -1,6 +1,6 @@
 // Unit test for web/src/lib/text.ts. Run: node scripts/text-test.ts
 
-import { MAX_FORMAT_LINE, formatText, linkify, plainText, trimUrl, type Span } from '../web/src/lib/text.ts';
+import { MAX_FORMAT_LINE, cleanLinks, formatText, linkify, plainText, trimUrl, type Span } from '../web/src/lib/text.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -92,6 +92,20 @@ check('plainText strips nested markers', plainText('*_both_*') === 'both');
 check('plainText keeps what is not formatting', plainText('my_var_name 2*3*4 __init__ * no *') === 'my_var_name 2*3*4 __init__ * no *');
 check('plainText keeps links whole', plainText('see https://a.example/_x_/ *now*') === 'see https://a.example/_x_/ now');
 check('plainText leaves plain text alone', plainText('hola mundo') === 'hola mundo' && plainText('') === '');
+
+// Link cleaning: known trackers and AMP wrappers go, the page's own parameters stay
+const cl = (a: string, b: string, name: string) => check(name, cleanLinks(a) === b);
+cl('https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc&feature=share', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'YouTube keeps the video, drops si and feature');
+cl('see https://example.com/a?utm_source=x&utm_medium=y&id=5 now', 'see https://example.com/a?id=5 now', 'utm_* dropped, other parameters and text kept');
+cl('https://www.google.com/amp/s/www.bbc.com/news/x?utm_campaign=z', 'https://www.bbc.com/news/x', 'Google AMP link becomes the page');
+cl('https://www-theguardian-com.cdn.ampproject.org/c/s/www.theguardian.com/world/x?amp=1', 'https://www.theguardian.com/world/x', 'AMP cache link becomes the page');
+cl('https://news.example/story/amp/', 'https://news.example/story/', 'trailing /amp dropped');
+cl('example.com/page?fbclid=IwAR0', 'example.com/page', 'a bare link stays bare');
+cl('https://www.google.com/search?q=cha7', 'https://www.google.com/search?q=cha7', 'search query kept');
+cl('https://github.com/a/b/tree/main?ref=main', 'https://github.com/a/b/tree/main?ref=main', 'ref kept outside Amazon');
+cl('https://open.spotify.com/track/1?si=xyz', 'https://open.spotify.com/track/1', 'Spotify si dropped');
+cl('no links here, ok.', 'no links here, ok.', 'text without links unchanged');
+cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly as typed');
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

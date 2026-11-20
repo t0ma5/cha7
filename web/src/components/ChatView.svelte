@@ -9,7 +9,7 @@
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
   import { kvDel, kvGet, kvSet, listMessages, searchMessages } from '../lib/db.ts';
-  import { linkify, formatText } from '../lib/text.ts';
+  import { cleanLinks, linkify, formatText } from '../lib/text.ts';
   import { runEnd, runStart } from '../lib/group.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
   import { fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage, stripId3 } from '../lib/media.ts';
@@ -1270,7 +1270,24 @@
     if (f) {
       e.preventDefault();
       void takeFile(f);
+      return;
     }
+    pasteClean(e);
+  }
+
+  /**
+   * A pasted link loses its trackers right away, so the box shows what will be
+   * sent (sending cleans it again anyway). Only when something changes;
+   * otherwise the browser pastes as usual (and keeps its undo).
+   */
+  function pasteClean(e: ClipboardEvent) {
+    const el = e.currentTarget as HTMLInputElement | HTMLTextAreaElement;
+    const raw = e.clipboardData?.getData('text/plain') ?? '';
+    const clean = raw ? cleanLinks(raw) : raw;
+    if (clean === raw) return;
+    e.preventDefault();
+    el.setRangeText(clean, el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length, 'end');
+    el.dispatchEvent(new Event('input', { bubbles: true })); // bound value follows
   }
 
   function onDrop(e: DragEvent) {
@@ -1800,6 +1817,7 @@
           <input
             bind:this={captionBox}
             bind:value={caption}
+            onpaste={pasteClean}
             placeholder="Add a caption"
             maxlength="1000"
             aria-label="Caption"

@@ -64,6 +64,101 @@ export function linkify(text: string): TextPart[] {
   return parts;
 }
 
+// ---------- Link cleaning (trackers, AMP) ----------
+//
+// Links in a message lose known tracking parameters and AMP wrappers before
+// they are sent. Only parameters that are always trackers go: the rest of a
+// query is often the page itself (?v= on YouTube, ?q= in a search), so it
+// stays. Everything else in the message is left exactly as typed.
+
+/** Parameters that only ever track (any site). */
+const TRACKERS = new Set([
+  'fbclid', 'gclid', 'gclsrc', 'gbraid', 'wbraid', 'dclid', 'msclkid', 'twclid', 'ttclid', 'li_fat_id', 'yclid',
+  'igshid', 'igsh', 'mc_cid', 'mc_eid', '_hsenc', '_hsmi', 'mkt_tok', 'oly_anon_id', 'oly_enc_id', 'vero_id',
+  'ref_src', 'ref_url', 'amp', 'amp_js_v', 'amp_gsa', 'usqp', 'outputtype',
+]);
+/** Parameters that track on these sites only (elsewhere they may mean something). */
+const SITE_TRACKERS: [RegExp, string[]][] = [
+  [/(^|\.)(youtube\.com|youtu\.be)$/, ['si', 'feature', 'pp']],
+  [/(^|\.)spotify\.com$/, ['si', 'context']],
+  [/(^|\.)(twitter\.com|x\.com)$/, ['s', 't']],
+  [/(^|\.)instagram\.com$/, ['utm_source', 'igsh']],
+  [/(^|\.)tiktok\.com$/, ['is_from_webapp', 'sender_device', 'web_id', '_r', '_t']],
+  [/(^|\.)amazon\.[a-z.]+$/, ['tag', 'ref', 'ref_', 'pf_rd_p', 'pf_rd_r', 'pd_rd_r', 'pd_rd_w', 'pd_rd_wg', 'psc', 'linkcode', 'th']],
+];
+
+/** The page behind an AMP wrapper (Google's /amp/s/… and the ampproject cache), or null. */
+function unwrapAmp(u: URL): URL | null {
+  const host = u.hostname.toLowerCase();
+  let rest: string | null = null;
+  if (/(^|\.)google\.[a-z.]+$/.test(host)) rest = /^\/amp\/s\/(.+)$/.exec(u.pathname)?.[1] ?? null;
+  else if (host.endsWith('.cdn.ampproject.org')) rest = /^\/[a-z]\/s\/(.+)$/.exec(u.pathname)?.[1] ?? null;
+  if (!rest) return null;
+  try {
+    return new URL(`https://${rest}${u.search}${u.hash}`);
+  } catch {
+    return null;
+  }
+}
+
+/** One link without trackers and AMP, or null if nothing changes. */
+export function cleanUrl(href: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(href);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  let changed = false;
+  const inner = unwrapAmp(u);
+  if (inner) {
+    u = inner;
+    changed = true;
+  }
+  const host = u.hostname.toLowerCase();
+  const site = SITE_TRACKERS.filter(([re]) => re.test(host)).flatMap(([, names]) => names);
+  for (const key of [...u.searchParams.keys()]) {
+    const k = key.toLowerCase();
+    if (k.startsWith('utm_') || TRACKERS.has(k) || site.includes(k)) {
+      u.searchParams.delete(key);
+      changed = true;
+    }
+  }
+  // An AMP copy of a page at …/amp or …/amp/: the page itself.
+  if (/\/amp\/?$/i.test(u.pathname) && u.pathname.length > 4) {
+    u.pathname = u.pathname.replace(/\/amp\/?$/i, '/');
+    changed = true;
+  }
+  if (!changed) return null;
+  let out = u.toString();
+  // No "?" left over, and no "/" added where the typed link had none.
+  if (!u.search) out = out.replace(/\?$/, '');
+  if (u.pathname === '/' && !/^[a-z]+:\/\/[^/?#]+\//i.test(href) && !u.search && !u.hash) out = out.replace(/\/$/, '');
+  return out;
+}
+
+/** The text with every link cleaned of trackers (see cleanUrl). Text around links is untouched. */
+export function cleanLinks(text: string): string {
+  let out = '';
+  let changed = false;
+  for (const p of linkify(text)) {
+    if (p.kind !== 'link') {
+      out += p.text;
+      continue;
+    }
+    const clean = cleanUrl(p.href);
+    if (clean === null) {
+      out += p.text;
+      continue;
+    }
+    changed = true;
+    // A link typed without https:// stays without it.
+    out += /^https?:\/\//i.test(p.text) ? clean : clean.replace(/^https:\/\//i, '');
+  }
+  return changed ? out : text;
+}
+
 // ---------- Formatting (*bold*, _italic_, ~strike~, `code`) ----------
 //
 // The same light markup as WhatsApp and Telegram. Only the app draws it: the
