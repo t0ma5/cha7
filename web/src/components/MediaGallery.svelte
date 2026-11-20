@@ -1,7 +1,7 @@
 <script lang="ts">
   // Every photo, audio and link of one chat, newest first: a grid of photos,
   // a list of audio and a list of links, each with its date. Photos stay
-  // blurred like in the chat; tap opens the viewer. "In chat" closes this and
+  // shown like in the chat (blurred only if chosen in Settings); tap opens the viewer. "In chat" closes this and
   // scrolls to the message.
   import type { Chats } from '../lib/chats.svelte.ts';
   import { listMedia, listWithLinks, type Message } from '../lib/db.ts';

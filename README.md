@@ -61,9 +61,10 @@ signed envelopes along and deletes them once they're delivered.
   backed up or exported; it lives in memory and is gone when it ends.
   - *Before it opens*, both sides are told: "You'll both see each other's IP
     address. Nothing is saved. It ends when either of you closes it." (it's
-    for people who know each other). The contact sees "<name> wants a P2P
-    chat · Join · Decline" in that chat (and "Wants a P2P chat" in the chat
-    list) for 60 seconds. If I have several devices open, all show it; the
+    for people who know each other). The contact sees a large green card in
+    that chat, "<name> wants a P2P chat", with that same warning and **Join**
+    / Decline: one tap joins (and "Wants a P2P chat" in the chat list), for
+    60 seconds. If I have several devices open, all show it; the
     first to join gets the chat. If both press Start at once, one chat opens.
   - *The chat* is its own panel over the normal chat, marked "P2P · not
     saved", with the state (waiting, connecting, connected) and an End
@@ -176,7 +177,10 @@ signed envelopes along and deletes them once they're delivered.
 **Privacy**
 - End-to-end encryption for text, photos, audio, receipts and sync.
 - Safety numbers to check that nobody swapped a key.
-- Photos stay blurred until opened; audio has no save button.
+- **Blur photos** (Settings › General › Privacy, first option, off by
+  default, kept on this device): photos in chats and in "Shared in this
+  chat" stay blurred until tapped. Off, they show as they are. Audio has no
+  save button.
 - Push notifications carry no content: "New message", no name, no text.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
 
@@ -522,8 +526,8 @@ signed envelopes along and deletes them once they're delivered.
   retention time passes (30 days unless the admin set less; the app knows
   it from `hello`); after that the chat shows "No longer on the server".
   The setting says so, with the real number of days. Applies to copies from my other devices too.
-- **In the chat:** photos blurred until opened (the full-screen viewer can
-  save them). Audio plays in the app's own compact player (play/pause, grey
+- **In the chat:** photos as they are, or blurred until opened with *Blur
+  photos* on (the full-screen viewer can save them). Audio plays in the app's own compact player (play/pause, grey
   seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. Neither stops a
   screenshot or a screen recording.
 
@@ -537,7 +541,8 @@ signed envelopes along and deletes them once they're delivered.
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Chat header:** tap the contact's name for the chat info page (a full
   page over the chat, like "Shared in this chat"; back arrow or Esc closes
-  it): name on this device, mute / pin, import (WhatsApp, Telegram), export
+  it): name on this device (with "(original “NAME”)" next to the label when
+  I renamed the contact; the chat header shows only my name for them), mute / pin, import (WhatsApp, Telegram), export
   (.txt, .json), clear history · block · delete chat (button groups in the
   same segmented style as the gallery tabs), and the safety number. The
   arrow-right-arrow-left button (not in Saved Messages; green while a P2P chat is
@@ -555,7 +560,7 @@ signed envelopes along and deletes them once they're delivered.
   message menu moves with the arrow keys, Home and End (Left / Right inside
   the reaction row, which Up / Down treat as one line).
 - **Shared in this chat** (the image button): segmented tabs Photos / Audio /
-  Links with counts, items grouped by month. Photos are square blurred tiles,
+  Links with counts, items grouped by month. Photos are square tiles (blurred with *Blur photos* on),
   audio and links are cards (a link shows its site in bold and the address in
   the app green, not underlined); every item has a button to show it in the
   chat. Loaded from the whole local history (`listMedia`, `listWithLinks`).

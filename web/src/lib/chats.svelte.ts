@@ -96,6 +96,8 @@ export interface Attachment {
 export type AutoDownload = 'always' | 'small' | 'never';
 const AUTO_DOWNLOAD_KEY = 'autoDownload';
 const READ_RECEIPTS_KEY = 'readReceipts';
+/** Show received photos blurred until opened (Settings › Privacy). Off by default. */
+const BLUR_PHOTOS_KEY = 'blurPhotos';
 /** P2P chat through the TURN relay only, so the contact never learns my IP. */
 const P2P_RELAY_ONLY_KEY = 'p2pRelayOnly';
 /** Set once the server said this account was removed: no more connects or sends. */
@@ -241,6 +243,7 @@ export class Chats {
     }
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
     this.readReceipts = (await kvGet<boolean>(READ_RECEIPTS_KEY)) !== false;
+    this.blurPhotos = (await kvGet<boolean>(BLUR_PHOTOS_KEY)) === true;
     this.p2p.relayOnly = (await kvGet<boolean>(P2P_RELAY_ONLY_KEY)) === true;
     const ad = await kvGet<AutoDownload>(AUTO_DOWNLOAD_KEY);
     if (ad === 'small' || ad === 'never') this.autoDownload = ad;
@@ -316,6 +319,13 @@ export class Chats {
    * Kept on this device.
    */
   readReceipts = $state(true);
+  /** Photos in chats and the gallery shown blurred until tapped (privacy over the shoulder). */
+  blurPhotos = $state(false);
+
+  async setBlurPhotos(on: boolean): Promise<void> {
+    this.blurPhotos = on;
+    await kvSet(BLUR_PHOTOS_KEY, on);
+  }
 
   /**
    * Page shown or hidden. Hidden with pop-ups off: tell the inbox this device

@@ -1,6 +1,7 @@
 <script lang="ts">
-  // Shows a photo or audio from a message. Photos stay blurred in the chat
-  // (privacy: nobody reads over your shoulder); tap opens the full view.
+  // Shows a photo or audio from a message. Photos show as they are, or blurred
+  // until opened if the person chose that (Settings › Privacy › Blur photos);
+  // tap opens the full view.
   // Audio gets a speed toggle. No save button: private chat, nothing to export.
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
@@ -102,8 +103,8 @@
     disabled={!url && !waiting}
   >
     {#if url}
-      <img src={url} alt="" class="blur" />
-      <span class="state"><Icon name="image" /> Tap to view</span>
+      <img src={url} alt="" class:blur={chats.blurPhotos} />
+      {#if chats.blurPhotos}<span class="state"><Icon name="image" /> Tap to view</span>{/if}
     {:else}
       {#if media.thumb}<img src={thumbUrl(media.thumb)} alt="" class="blur" />{/if}
       <span class="state">

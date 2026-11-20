@@ -150,8 +150,6 @@
     if (n === 'norelay') return "Relay only is on, but the relay isn't available right now, so the P2P chat didn't start.";
     return 'P2P chat ended.';
   });
-  /** Asking "sure?" before Join (in the banner). Start asks on the P2P page. */
-  let p2pJoinAsk = $state(false);
   /** The "P2P Cha7" page (header button): start/join, how it works, relay only. */
   let p2pInfo = $state(false);
   /** The P2P panel covers the chat; "back" shows the normal chat while it stays connected. */
@@ -165,9 +163,8 @@
     }
   });
   $effect(() => {
-    if (!p2pInvite) p2pJoinAsk = false;
     // A request has a minute: don't let the chat info page hide its banner.
-    else menu = false;
+    if (p2pInvite) menu = false;
   });
   let gallery = $state(false);
   let alias = $state('');
@@ -1385,7 +1382,6 @@
           onclick={() => (menu = !menu)}>
           <span class="name"><span class="nm">{displayName(c)}</span><Icon name="down" /></span>
           <span class="sub"><Icon name="lock" /> {notes ? 'only on your devices' : 'encrypted'}</span>
-          {#if !notes && c.alias && c.name && c.alias !== c.name}<span class="sub">calls themselves “{c.name}”</span>{/if}
         </button>
         <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
         <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" aria-pressed={picker !== null} onclick={() => pickDate()}><Icon name="calendar" /></button>
@@ -1427,7 +1423,7 @@
       {#if notice}<p class="note" role="status"><span>{notice}</span></p>{/if}
       <div class="panel chatmenu">
         <div class="sect">
-          <label for="alias">Name on this device</label>
+          <label for="alias">Name on this device{#if !notes && c.alias && c.name && c.alias !== c.name} (original “{c.name}”){/if}</label>
           <div class="row namerow">
             <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
             <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
@@ -1533,16 +1529,17 @@
       </div>
     {/if}
     {#if p2pInvite && chats.canP2p(c)}
-      <div class="note" role="status">
-        {#if p2pJoinAsk}
-          <span>{P2P_WARNING}</span>
-          <button type="button" onclick={() => chats.p2p.join(c.pub)}>Join</button>
-          <button type="button" class="ghost" onclick={() => (p2pJoinAsk = false)}>Cancel</button>
-        {:else}
-          <span><Icon name="p2p" /> {displayName(c)} wants a P2P chat{#if chats.p2p.notes[c.pub] === 'norelay'}. The relay isn't available right now (relay only is on): try Join again in a moment.{/if}</span>
-          <button type="button" onclick={() => (p2pJoinAsk = true)}>Join</button>
-          <button type="button" class="ghost" onclick={() => chats.p2p.decline(c.pub)}>Decline</button>
+      <!-- A request lasts a minute: big and plain, one tap to join (the warning is right here). -->
+      <div class="p2preq" role="alert">
+        <div class="p2preqtitle"><Icon name="p2p" /> {displayName(c)} wants a P2P chat</div>
+        <p class="small">{P2P_WARNING}</p>
+        {#if chats.p2p.notes[c.pub] === 'norelay'}
+          <p class="small warnline">The relay isn't available right now (relay only is on): try Join again in a moment.</p>
         {/if}
+        <div class="p2preqbtns">
+          <button type="button" class="join" onclick={() => chats.p2p.join(c.pub)}>Join</button>
+          <button type="button" class="ghost" onclick={() => chats.p2p.decline(c.pub)}>Decline</button>
+        </div>
       </div>
     {:else if p2pHere}
       <div class="note" role="status">
@@ -1993,6 +1990,45 @@
   /* The P2P button lights up while a P2P chat is open or asked for. */
   .p2pon {
     color: var(--green);
+  }
+  /* An incoming P2P request: stands out, green like the P2P button. */
+  .p2preq {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 16px;
+    border-radius: var(--radius-card);
+    border: 2px solid var(--green);
+    background: color-mix(in srgb, var(--green) 14%, var(--panel));
+  }
+  .p2preq p {
+    margin: 0;
+  }
+  .p2preqtitle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 1.05rem;
+    font-weight: 700;
+  }
+  .p2preqtitle :global(svg) {
+    color: var(--green);
+  }
+  .warnline {
+    color: var(--attn);
+  }
+  .p2preqbtns {
+    display: flex;
+    gap: 8px;
+  }
+  .p2preqbtns button {
+    flex: 1;
+    padding-block: 10px;
+    font-weight: 600;
+  }
+  .p2preqbtns .join {
+    background: var(--green);
+    color: var(--accent-ink);
   }
   .stamps {
     font-variant-numeric: tabular-nums;

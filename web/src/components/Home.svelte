@@ -602,6 +602,14 @@
         <section class="panel">
           <h2>Privacy</h2>
           <label class="check">
+            <input type="checkbox" checked={chats.blurPhotos} onchange={(e) => void chats.setBlurPhotos(e.currentTarget.checked)} />
+            Blur photos
+          </label>
+          <p class="muted small">
+            On: photos in chats and in "Shared in this chat" stay blurred until you tap one, so nobody sees them over
+            your shoulder. Kept on this device.
+          </p>
+          <label class="check">
             <input type="checkbox" checked={chats.readReceipts} onchange={(e) => void chats.setReadReceipts(e.currentTarget.checked)} />
             Send read receipts
           </label>
