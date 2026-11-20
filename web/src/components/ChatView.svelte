@@ -1440,7 +1440,7 @@
       {#if notice}<p class="note" role="status"><span>{notice}</span></p>{/if}
       <div class="panel chatmenu">
         <div class="sect">
-          <label for="alias">Name on this device{#if !notes && c.alias && c.name && c.alias !== c.name} (original “{c.name}”){/if}</label>
+          <label for="alias">Rename {notes ? displayName(c) : c.name || displayName(c)} on this device</label>
           <div class="row namerow">
             <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
             <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>

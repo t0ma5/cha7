@@ -552,8 +552,8 @@ signed envelopes along and deletes them once they're delivered.
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Chat header:** tap the contact's name for the chat info page (a full
   page over the chat, like "Shared in this chat"; back arrow or Esc closes
-  it): name on this device (with "(original “NAME”)" next to the label when
-  I renamed the contact; the chat header shows only my name for them), mute / pin, import (WhatsApp, Telegram), export
+  it): "Rename NAME on this device" (NAME is the name they gave themselves;
+  the chat header shows only my name for them), mute / pin, import (WhatsApp, Telegram), export
   (.txt, .json), clear history · block · delete chat (button groups in the
   same segmented style as the gallery tabs), and the safety number. The
   arrow-right-arrow-left button (not in Saved Messages; green while a P2P chat is
