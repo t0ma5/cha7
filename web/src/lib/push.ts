@@ -40,6 +40,12 @@ function pushErrorHint(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
   // Brave ships with Google's push service (which Chrome-based browsers use) switched off.
   if ((navigator as { brave?: unknown }).brave !== undefined || /push service/i.test(msg)) {
+    // Brave for Android has no such switch: there it can't do web push at all.
+    if (/Android/i.test(navigator.userAgent))
+      return (
+        'Brave on Android doesn’t support notifications from web apps when they’re closed. For those, open cha7 in ' +
+        'Chrome or Firefox on this phone. In Brave you still get pop-ups while cha7 is open.'
+      );
     return (
       'Your browser refused to set up push. In Brave: open brave://settings/privacy, turn on ' +
       '“Use Google services for push messaging”, restart Brave and try again.'

@@ -479,8 +479,11 @@ signed envelopes along and deletes them once they're delivered.
     most twice a minute.
   - *Chromium browsers* (Chrome, Brave, Edge, Opera) deliver pushes through
     Google's service; on a computer only while the browser runs (Windows:
-    "Continue running background apps"). Brave needs brave://settings/privacy
-    › "Use Google services for push messaging" on, then a restart.
+    "Continue running background apps"). Brave on a computer needs
+    brave://settings/privacy › "Use Google services for push messaging" on,
+    then a restart. Brave on Android has no such switch and can't receive
+    web push: the app says so and suggests Chrome or Firefox on that phone
+    (Brave still shows pop-ups while cha7 is open).
 - **Retention:** undelivered messages and files are deleted after 30 days,
   devices not seen for 30 days are forgotten (both adjustable by the admin;
   retention 1 to 30 days). The inbox's `hello` frame tells the app the
