@@ -184,6 +184,35 @@
     if (p2pInvite) menu = false;
   });
   let gallery = $state(false);
+  /** Phones: the header's tool list (⋯) is open. */
+  let toolsOpen = $state(false);
+  /** The header tools, in this order on every screen: Search, Media, P2P Chat, P2P Call, Calendar. */
+  const tools = $derived.by(() => {
+    const list: { id: string; label: string; icon: 'search' | 'image' | 'p2p' | 'phone' | 'calendar'; on?: boolean; pressed?: boolean; run: () => void }[] = [
+      { id: 'search', label: 'Search', icon: 'search', pressed: searching, run: () => (searching ? closeSearch() : openSearch()) },
+      { id: 'media', label: 'Media', icon: 'image', run: () => ((gallery = true), (menu = false)) },
+    ];
+    if (c && !notes) list.push({ id: 'p2p', label: 'P2P Chat', icon: 'p2p', on: p2pHere || p2pInvite, run: () => ((p2pInfo = true), (menu = false)) });
+    if (c && !notes && chats.canCall(c)) list.push({ id: 'call', label: 'P2P Call', icon: 'phone', on: callHere, run: () => ((menu = false), void chats.calls.start(c.pub)) });
+    list.push({ id: 'date', label: 'Calendar', icon: 'calendar', pressed: picker !== null, run: () => pickDate() });
+    return list;
+  });
+  // The tool list closes on a tap anywhere else, and on Esc.
+  $effect(() => {
+    if (!toolsOpen) return;
+    const away = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest('.toolsmore')) toolsOpen = false;
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') toolsOpen = false;
+    };
+    addEventListener('pointerdown', away, true);
+    addEventListener('keydown', esc, true);
+    return () => {
+      removeEventListener('pointerdown', away, true);
+      removeEventListener('keydown', esc, true);
+    };
+  });
   let alias = $state('');
   let safety = $state('');
   let confirmDelete = $state(false);
@@ -1423,15 +1452,32 @@
           <span class="name"><span class="nm">{displayName(c)}</span><Icon name="down" /></span>
           <span class="sub"><Icon name="lock" /> {notes ? 'only on your devices' : 'encrypted'}</span>
         </button>
-        <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
-        <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" aria-pressed={picker !== null} onclick={() => pickDate()}><Icon name="calendar" /></button>
-        {#if !notes && chats.canCall(c)}
-          <button type="button" class="icon-btn" class:p2pon={callHere} aria-label="Call" title="Call" onclick={() => ((menu = false), void chats.calls.start(c.pub))}><Icon name="phone" /></button>
-        {/if}
-        {#if !notes}
-          <button type="button" class="icon-btn" class:p2pon={p2pHere || p2pInvite} aria-label="P2P Cha7" title="P2P Cha7" onclick={() => ((p2pInfo = true), (menu = false))}><Icon name="p2p" /></button>
-        {/if}
-        <button type="button" class="icon-btn" aria-label="Photos, audio and links" title="Photos, audio and links" onclick={() => ((gallery = true), (menu = false))}><Icon name="image" /></button>
+        <!-- Wide screens: the tools side by side. Phones: one ⋯ button with a list (too many icons for the width). -->
+        <div class="tools">
+          {#each tools as t (t.id)}
+            <button type="button" class="icon-btn" class:p2pon={t.on} aria-label={t.label} title={t.label} aria-pressed={t.pressed} onclick={t.run}><Icon name={t.icon} /></button>
+          {/each}
+        </div>
+        <div class="toolsmore">
+          <button
+            type="button"
+            class="icon-btn"
+            class:p2pon={tools.some((t) => t.on)}
+            aria-label="More"
+            title="More"
+            aria-haspopup="menu"
+            aria-expanded={toolsOpen}
+            onclick={() => (toolsOpen = !toolsOpen)}><Icon name="more" /></button>
+          {#if toolsOpen}
+            <div class="toolsmenu" role="menu" use:menuKeys>
+              {#each tools as t (t.id)}
+                <button type="button" role="menuitem" class:p2pon={t.on} onclick={() => ((toolsOpen = false), t.run())}>
+                  <Icon name={t.icon} /> {t.label}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </header>
     {/if}
 
@@ -1466,7 +1512,7 @@
       {#if notice}<p class="note" role="status"><span>{notice}</span></p>{/if}
       <div class="panel chatmenu">
         <div class="sect">
-          <label for="alias">Rename {notes ? displayName(c) : c.name || displayName(c)} on this device</label>
+          <label for="alias">Rename “{notes ? displayName(c) : c.name || displayName(c)}” on this device</label>
           <div class="row namerow">
             <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
             <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
@@ -2084,6 +2130,56 @@
   .p2preqbtns .join {
     background: var(--green);
     color: var(--accent-ink);
+  }
+  /* Header tools: side by side on wide screens, a ⋯ list on phones. */
+  .tools {
+    display: flex;
+    gap: 2px;
+  }
+  .toolsmore {
+    display: none;
+    position: relative;
+  }
+  @media (max-width: 879px) {
+    .tools {
+      display: none;
+    }
+    .toolsmore {
+      display: block;
+    }
+  }
+  .toolsmenu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 7;
+    min-width: 190px;
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--border);
+    background: var(--panel);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  }
+  .toolsmenu button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    background: none;
+    border: none;
+    border-radius: var(--radius-ctl);
+    color: var(--text);
+    text-align: left;
+    font-size: 0.95rem;
+  }
+  .toolsmenu button:hover,
+  .toolsmenu button:focus-visible {
+    background: var(--panel-2);
+  }
+  .toolsmenu button.p2pon {
+    color: var(--green);
   }
   .stamps {
     font-variant-numeric: tabular-nums;

@@ -265,6 +265,10 @@ signed envelopes along and deletes them once they're delivered.
 - Encrypted backup file protected by a passphrase only the user knows.
 
 **Admin**
+- **Pending invites** (Settings › Admin, under Members): every invite link
+  not used yet and not expired, newest first, with who made it, when, and
+  when it expires; **Delete** (with a confirm) makes its link stop working at
+  once (registry actions `invites` and `uninvite`, signed, admin only).
 - Member list with who invited whom; remove members. Members can delete
   their own account.
 - **Rename members** (admin): the server knows only keys, so a member who
@@ -820,17 +824,21 @@ signed envelopes along and deletes them once they're delivered.
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Chat header:** tap the contact's name for the chat info page (a full
   page over the chat, like "Shared in this chat"; back arrow or Esc closes
-  it): "Rename NAME on this device" (NAME is the name they gave themselves;
+  it): 'Rename "NAME" on this device' (NAME is the name they gave themselves;
   the chat header shows only my name for them), mute / pin, import (WhatsApp, Telegram), export
   (.txt, .json), clear history · block · delete chat (button groups in the
-  same segmented style as the gallery tabs), and the safety number. The
-  arrow-right-arrow-left button (not in Saved Messages; green while a P2P chat is
-  open or asked for) opens the "P2P Cha7" page, also a full page. The phone
-  button left of it (accepted contacts only, not in Saved Messages, and only
-  in browsers with a microphone API; green during a call with this contact)
-  starts a voice call at once. The search
-  bar and the date picker close when you tap the messages or the message
-  box.
+  same segmented style as the gallery tabs), and the safety number.
+- **Header tools,** always in this order: **Search**, **Media** ("Shared in
+  this chat"), **P2P Chat** (the "P2P Cha7" page; not in Saved Messages;
+  green while a P2P chat is open or asked for), **P2P Call** (starts a voice
+  call at once; accepted contacts only, not in Saved Messages, browsers with
+  a microphone API; green during a call) and **Calendar**. Wide screens show
+  them as icons with those names as tooltips; phones (under 880 px) show one
+  ⋯ button that opens a list with icon and name each (a tap elsewhere or Esc
+  closes it). The search bar and the date picker close when you tap the
+  messages or the message box.
+- **Settings tabs,** in this order: General, Devices, Invite, My link,
+  Backup, Admin (admin only).
   The image button opens photos, audio & links; the calendar button opens a
   small day / month / year selector, four rows per column (future dates
   greyed out; arrows, Enter, Esc); the green magnifier (like "Today", no button background) shows that day.
@@ -981,7 +989,10 @@ signed envelopes along and deletes them once they're delivered.
   bottom; contact names are frozen
   once accepted; a stranger's text never appears in a notification.
 - Backups: the app counts a backup only after you confirm the file was saved
-  (a cancelled download looks the same to the browser). After a restore or a
+  (a cancelled download looks the same to the browser): after the download
+  the backup panel turns into one question, "Is the backup saved?", with
+  **Yes, it's saved** and "No, download again"; the yellow reminder goes
+  once you confirm. After a restore or a
   device link, a note offers to forget the old device (messages are kept for
   every known device). Messages that were still on their way when the backup
   was made come back as failed, with a retry button.

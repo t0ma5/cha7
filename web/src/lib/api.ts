@@ -13,6 +13,7 @@ import {
   type InviteResponse,
   type JoinRequest,
   type JoinResponse,
+  type InvitesResponse,
   type MembersResponse,
   type ServerConfig,
   type SignedAction,
@@ -139,6 +140,16 @@ export async function listMembers(me: Identity): Promise<MembersResponse['member
 export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig }> {
   const json = set ? JSON.stringify(set) : '';
   return post<{ config: ServerConfig; defaults: ServerConfig }>('/api/config', { ...signed(me, 'config', [json]), set: json });
+}
+
+/** Admin: open invites (not used, not expired), newest first. */
+export async function listInvites(me: Identity): Promise<InvitesResponse['invites']> {
+  return (await post<InvitesResponse>('/api/invites', signed(me, 'invites', []))).invites;
+}
+
+/** Admin: deletes an open invite; its link stops working. */
+export async function deleteInvite(me: Identity, id: string): Promise<void> {
+  await post<void>('/api/uninvite', { ...signed(me, 'uninvite', [id]), id }, false);
 }
 
 /** Admin: removes a member. Their inbox is wiped and their messages stop. */

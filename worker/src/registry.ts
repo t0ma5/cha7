@@ -33,6 +33,7 @@ import {
   parseApiPath,
   type InviteResponse,
   type JoinResponse,
+  type InvitesResponse,
   type MembersResponse,
   type SignedAction,
 } from '@cha7/shared';
@@ -203,6 +204,8 @@ export class RegistryDO extends DurableObject<Env> {
     if (action === 'delete') return this.deleteSelf(body);
     if (action === 'config') return this.configAction(body);
     if (action === 'turn') return this.turnServers(body);
+    if (action === 'invites') return this.listInvites(body);
+    if (action === 'uninvite') return this.deleteInvite(body);
     return this.join(action as 'bootstrap' | 'join', body);
   }
 
@@ -520,6 +523,29 @@ export class RegistryDO extends DurableObject<Env> {
         ...(r.invited_by ? { invitedBy: r.invited_by } : {}),
       })),
     } satisfies MembersResponse);
+  }
+
+  /** Admin: every invite not used yet and not expired, newest first, with who made it. */
+  private async listInvites(b: Record<string, unknown>): Promise<Response> {
+    const by = await this.checkSigned(b, 'invites', [], this.adminGate);
+    if (by instanceof Response) return by;
+    const rows = this.sql
+      .exec<{ hash: string; created: number; exp: number; created_by: string | null }>(
+        'SELECT hash, created, exp, created_by FROM invites WHERE used_by IS NULL AND exp > ? ORDER BY created DESC LIMIT 500',
+        Date.now(),
+      )
+      .toArray();
+    return json(200, { invites: rows.map((r) => ({ id: r.hash, created: r.created, exp: r.exp, by: r.created_by })) } satisfies InvitesResponse);
+  }
+
+  /** Admin: deletes one open invite; its link stops working at once. */
+  private async deleteInvite(b: Record<string, unknown>): Promise<Response> {
+    const id = b.id;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(id)) return text(400);
+    const by = await this.checkSigned(b, 'uninvite', [id], this.adminGate);
+    if (by instanceof Response) return by;
+    this.sql.exec('DELETE FROM invites WHERE hash = ? AND used_by IS NULL', id);
+    return noContent();
   }
 
   private async removeMember(b: Record<string, unknown>): Promise<Response> {

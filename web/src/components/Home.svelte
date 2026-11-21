@@ -3,7 +3,7 @@
   import { contactFragment, inviteProof } from '@cha7/shared';
   import { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
-  import { createInvite, deleteAccount, listMembers, removeMember, serverConfig } from '../lib/api.ts';
+  import { createInvite, deleteAccount, deleteInvite, listInvites, listMembers, removeMember, serverConfig } from '../lib/api.ts';
   import { CONFIG_RANGES, cleanName, type ServerConfig } from '@cha7/shared';
   import { MEMBER_LABELS_KEY } from '../lib/backup.ts';
   import { displayName, type AutoDownload } from '../lib/chats.svelte.ts';
@@ -90,11 +90,11 @@
   /** Just restored or linked: old devices still count until forgotten. */
   let askForget = $state(false);
   const meTabs = $derived([
-    { id: 'link' as const, icon: 'qr' as const, label: 'My link' },
-    { id: 'backup' as const, icon: 'key' as const, label: 'Backup' },
+    { id: 'settings' as const, icon: 'sliders' as const, label: 'General' },
     { id: 'devices' as const, icon: 'device' as const, label: 'Devices' },
     { id: 'invite' as const, icon: 'add-user' as const, label: 'Invite' },
-    { id: 'settings' as const, icon: 'sliders' as const, label: 'General' },
+    { id: 'link' as const, icon: 'qr' as const, label: 'My link' },
+    { id: 'backup' as const, icon: 'key' as const, label: 'Backup' },
     ...(me.admin ? [{ id: 'admin' as const, icon: 'shield' as const, label: 'Admin' }] : []),
   ]);
   const oldDevices = $derived(askForget && chats.devices.some((d) => d.id !== chats.deviceId));
@@ -197,8 +197,32 @@
   }
   const shortKey = (pub: string) => `${pub.slice(0, 8)}…${pub.slice(-4)}`;
 
+  // ---------- Admin: open invites ----------
+  let invites = $state<{ id: string; created: number; exp: number; by: string | null }[] | null>(null);
+  let invitesError = $state('');
+  let confirmUninvite = $state<string | null>(null);
+  async function loadInvites() {
+    invitesError = '';
+    try {
+      invites = await listInvites(me);
+    } catch (err) {
+      invitesError = err instanceof Error ? err.message : 'Could not load invites.';
+    }
+  }
+  async function doUninvite(id: string) {
+    invitesError = '';
+    try {
+      await deleteInvite(me, id);
+      confirmUninvite = null;
+      invites = (invites ?? []).filter((i) => i.id !== id);
+    } catch (err) {
+      invitesError = err instanceof Error ? err.message : 'Could not delete the invite.';
+    }
+  }
+
   async function loadMembers() {
     membersError = '';
+    void loadInvites();
     try {
       labels = (await kvGet<Record<string, string>>(MEMBER_LABELS_KEY)) ?? {};
       members = await listMembers(me);
@@ -856,6 +880,38 @@
           {/if}
           <button type="button" class="ghost" onclick={loadMembers}>Refresh</button>
           {#if membersError}<p class="error small">{membersError}</p>{/if}
+        </section>
+        <section class="panel">
+          <h2>Pending invites {invites ? `(${invites.length})` : ''}</h2>
+          <p class="muted small">Invite links not used yet. Deleting one makes its link stop working at once.</p>
+          {#if invites?.length}
+            <ul class="members">
+              {#each invites as inv (inv.id)}
+                <li>
+                  <div class="minfo">
+                    <span class="mname">by {inv.by ? memberName(inv.by) : 'the admin'}</span>
+                    <span class="muted small mmeta">
+                      made {new Date(inv.created).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}{' · '}expires {new Date(inv.exp).toLocaleDateString()}
+                    </span>
+                  </div>
+                  <div class="mbtns">
+                    {#if confirmUninvite === inv.id}
+                      <button type="button" class="ghost danger" onclick={() => doUninvite(inv.id)}>Yes, delete</button>
+                      <button type="button" class="ghost" onclick={() => (confirmUninvite = null)}>Keep</button>
+                    {:else}
+                      <button type="button" class="ghost danger" onclick={() => (confirmUninvite = inv.id)}>Delete</button>
+                    {/if}
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          {:else if invites}
+            <p class="muted small">No pending invites.</p>
+          {:else if !invitesError}
+            <p class="muted small">Loading…</p>
+          {/if}
+          <button type="button" class="ghost" onclick={loadInvites}>Refresh</button>
+          {#if invitesError}<p class="error small">{invitesError}</p>{/if}
         </section>
       {/if}
     </div>

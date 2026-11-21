@@ -59,6 +59,16 @@
   }
 </script>
 
+{#if saved}
+  <!-- The browser can't tell a saved file from a cancelled download: one clear question. -->
+  <section class="panel savedq" aria-labelledby="savedq-h">
+    <h2 id="savedq-h">Is the backup saved?</h2>
+    <p>Check that <strong>{saved}</strong> is in your downloads (or wherever you saved it).</p>
+    <button type="button" class="yes" onclick={confirmSaved}>Yes, it's saved</button>
+    <button type="button" class="ghost" onclick={() => (saved = null)}>No, download again</button>
+    <p class="muted small">The yellow “No backup yet” reminder goes away once you confirm.</p>
+  </section>
+{:else}
 <form class="panel" onsubmit={save}>
   <h2>Save a backup</h2>
   <p class="small">
@@ -79,20 +89,30 @@
     Store the file somewhere other than this device (cloud drive, USB stick, email to yourself) and the
     passphrase in a password manager. Forgetting the passphrase makes the file useless.
   </p>
-  {#if saved}
-    <p class="note" role="status">
-      <span>Check that <strong>{saved}</strong> is in your downloads, then confirm. Until then the yellow reminder stays.</span>
-    </p>
-    <button type="button" onclick={confirmSaved}>It's saved</button>
-  {/if}
-  <button type="submit" class:ghost={!!saved} disabled={busy || !!problem || !p1 || p1 !== p2}>
-    {busy ? 'Encrypting… (a few seconds)' : saved ? 'Download again' : 'Download backup file'}
+  <button type="submit" disabled={busy || !!problem || !p1 || p1 !== p2}>
+    {busy ? 'Encrypting… (a few seconds)' : 'Download backup file'}
   </button>
   {#if onCancel}<button type="button" class="link later" onclick={onCancel}>Later</button>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </form>
+{/if}
 
 <style>
+  .savedq {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border: 2px solid var(--green);
+  }
+  .savedq p {
+    margin: 0;
+  }
+  .savedq .yes {
+    background: var(--green);
+    color: var(--accent-ink);
+    font-weight: 700;
+    padding-block: 12px;
+  }
   .later {
     align-self: center;
   }

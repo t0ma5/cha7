@@ -40,7 +40,7 @@ export function joinSigningBytes(kind: 'invite' | 'bootstrap', secret: string, p
   return canonical(CTX_JOIN, [kind, secret, pub, String(ts)]);
 }
 
-export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config' | 'turn';
+export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config' | 'turn' | 'invites' | 'uninvite';
 
 /**
  * Admin actions (invite, members, remove) and a member deleting their own
@@ -59,6 +59,11 @@ export interface SignedRequest {
   ts: number;
   nonce: string;
   sig: string;
+}
+
+/** Admin: invites not used yet and not expired. `id`: the invite's server-side hash (to delete it). */
+export interface InvitesResponse {
+  invites: { id: string; created: number; exp: number; by: string | null }[];
 }
 
 export interface MembersResponse {
