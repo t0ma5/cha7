@@ -10,6 +10,11 @@
 // transaction; chats.svelte.ts applies the result to the screen and runs the
 // side effects. Messages are handled in order against the planned state, so a
 // text and a later edit, delete or reaction to it in the same batch work.
+//
+// Group chats (lib/groups.ts): a group's row is in the contact list under the
+// group's id and its messages under that id as `peer`, so the same rules and
+// the same transaction serve them. A payload with `g` belongs to that group;
+// it counts only from a member of a group this device is in.
 
 import {
   AUTH_SKEW_MS,
@@ -18,7 +23,11 @@ import {
   P2P_SIGNAL_TTL_MS,
   RETENTION_MS,
   cleanName,
+  judgeGroupState,
+  validMentions,
   type ClientFrame,
+  type GroupState,
+  type GroupStatePayload,
   type HelloPayload,
   type MediaPayload,
   type P2pPayload,
@@ -26,9 +35,10 @@ import {
   type Reaction,
   type SyncPayload,
 } from '@cha7/shared';
-import type { Contact, MediaMeta, Message } from './db.ts';
+import type { Contact, GroupInfo, MediaMeta, Message, SysLine } from './db.ts';
 import type { Incoming } from './inbox.ts';
 import { plainText } from './text.ts';
+import { activeMembers, applyState, groupStatus, isGroupId, memberName, memberReceipt, otherMembers, sysPreview, sysRow } from './groups.ts';
 
 /** Outgoing statuses in order: a receipt only ever moves a message forward. */
 export const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
@@ -39,7 +49,8 @@ export const displayName = (c: Pick<Contact, 'alias' | 'name' | 'pub'>) =>
   c.alias || c.name || `${c.pub.slice(0, 6)}…${c.pub.slice(-4)}`;
 
 /** One-line summary for the chat list, notifications and quotes (formatting markers taken out). */
-export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted'>): string {
+export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys'>): string {
+  if (m.sys) return sysPreview(m.sys);
   if (m.deleted) return 'Message deleted';
   if (m.kind === 'image') return m.text ? `Photo: ${plainText(m.text)}` : 'Photo';
   if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
@@ -62,6 +73,15 @@ export function metaFrom(p: MediaPayload): MediaMeta {
   };
 }
 
+/**
+ * The chat-list line for a chat's newest message. In a group, someone else's
+ * message starts with their name ("Ann: see you").
+ */
+export function chatLine(m: Message, c: Pick<Contact, 'group'>, contactOf: (pub: string) => Pick<Contact, 'alias' | 'name'> | undefined): string {
+  const who = c.group && !m.out && m.from && !m.sys ? `${memberName(m.from, contactOf(m.from), c.group)}: ` : '';
+  return (who + preview(m)).slice(0, 120);
+}
+
 /** Key of a message row (and of a seen marker) in the planned state. */
 export const rowKey = (peer: string, id: string) => `${peer} ${id}`;
 
@@ -79,6 +99,8 @@ export interface BatchCtx {
   autoOk(media: MediaMeta): boolean;
   /** kv key of the invites this device created (a `hello` is checked against them). */
   invitesKey: string;
+  /** Is this group state signed by `signer`? (Ed25519 over groupSigningBytes; synchronous.) */
+  groupSigOk(signer: string, state: GroupState): boolean;
 }
 
 /** What `planBatch` will look at; `batchTx` reads exactly this at the start of the transaction. */
@@ -134,7 +156,12 @@ export interface BatchWrites {
 
 /** What happens outside the database, after the commit, in this order. */
 export type Effect =
-  | { t: 'receipt'; peer: string; kind: 'delivered' | 'read'; id: string }
+  /** `g`: the message is in this group chat (the receipt still goes to `peer`, its sender). */
+  | { t: 'receipt'; peer: string; kind: 'delivered' | 'read'; id: string; g?: string }
+  /** The members of a group changed: tell my inbox how to treat each of these people now. */
+  | { t: 'members'; pubs: string[] }
+  /** A member left a group I own: publish a state without them. */
+  | { t: 'gdrop'; g: string; who: string }
   | { t: 'notify'; title: string; body: string; pub: string }
   /** Download this row's file (the row as it is at the end of the batch). */
   | { t: 'fetch'; msg: Message }
@@ -181,7 +208,7 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
     if (!p) continue; // decided from the contact list alone
     if (p.t === 'receipt') {
       write = true;
-      for (const id of p.ids) row(m.from, id);
+      for (const id of p.ids) row(p.g ?? m.from, id);
       continue;
     }
     seen.set(rowKey(m.from, m.id), [m.from, m.id]);
@@ -197,11 +224,13 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       if (p.op === 'delete' || p.op === 'remove') media = true;
     } else if (m.from === ctx.me) continue;
     else if (p.t === 'edit' || p.t === 'delete') {
-      row(m.from, p.id);
-      last.add(m.from);
+      row(p.g ?? m.from, p.id);
+      last.add(p.g ?? m.from);
       if (p.t === 'delete') media = true;
-    } else if (p.t === 'react') row(m.from, p.id);
+    } else if (p.t === 'react') row(p.g ?? m.from, p.id);
     else if (p.t === 'hello') hello = true;
+    // A group message must not reuse an id its chat already has (another member's, or mine).
+    else if ((p.t === 'text' || p.t === 'media') && p.g) row(p.g, m.id);
   }
   return {
     stores: write ? ['messages', 'seen', 'contacts', ...(media ? ['media'] : []), ...(hello ? ['kv'] : [])] : ['seen', 'contacts'],
@@ -278,7 +307,7 @@ class Planner {
     if (!p) return m.from === me || this.s.contacts.get(m.from)?.status === 'accepted';
     if (p.t === 'keys') return false; // key handoff between my devices: inbox.ts answers it, nothing is stored
     if (p.t === 'receipt') {
-      this.receipt(m.from, p.kind, p.ids);
+      this.receipt(m.from, p.kind, p.ids, p.g, Math.min(m.at, now));
       return false;
     }
     // Replays: the server refuses old envelopes, but don't trust it. (The
@@ -287,6 +316,14 @@ class Planner {
     if (this.s.seen.has(rowKey(m.from, m.id))) return false; // duplicate or replayed delivery (also inside this batch)
     if (p.t === 'sync') {
       if (m.from === me) this.sync(p); // only my own key may sync
+      this.markSeen(m);
+      return false;
+    }
+    if (p.t === 'gstate' || p.t === 'gleave') {
+      // A group's state from its owner, or a member leaving. Also from my own
+      // key: what I did to a group on another device of mine arrives this way.
+      if (p.t === 'gstate') this.gstate(m, p);
+      else this.gleave(m, p.g);
       this.markSeen(m);
       return false;
     }
@@ -306,8 +343,9 @@ class Planner {
     } else if (p.t === 'hello') this.hello(m.from, p);
     else if (p.t === 'edit' || p.t === 'delete') this.change(m.from, m.ts, p, m.at);
     else if (p.t === 'react') {
+      if (p.g) this.groupReact(m.from, p.g, p.id, p.e);
       // Only accepted contacts can react (a stranger's reaction is dropped).
-      if (this.s.contacts.get(m.from)?.status === 'accepted') this.react(m.from, p.id, 'reactThem', p.e);
+      else if (this.s.contacts.get(m.from)?.status === 'accepted') this.react(m.from, p.id, 'reactThem', p.e);
     } else this.message(m, p);
     this.markSeen(m);
     return false;
@@ -315,6 +353,7 @@ class Planner {
 
   /** A text, photo, audio or file from someone else. */
   private message(m: Incoming, p: Extract<Payload, { t: 'text' | 'media' }>): void {
+    if (p.g) return this.groupMessage(m, p, p.g);
     const { now, hidden } = this.ctx;
     const known = this.s.contacts.get(m.from);
     if (known?.status === 'blocked') return;
@@ -355,13 +394,140 @@ class Planner {
     }
   }
 
-  /** The other side edited or deleted one of their own messages. */
-  private change(peer: string, ts: number, p: Extract<Payload, { t: 'edit' | 'delete' }>, at: number): void {
+  /** Is `from` someone whose group payloads count here: a member (not blocked by me) of a group I am in? */
+  private member(gid: string, from: string): { c: Contact; g: GroupInfo } | null {
+    const c = this.s.contacts.get(gid);
+    const g = c?.group;
+    if (!c || !g || g.out || !activeMembers(g).includes(from)) return null;
+    if (this.s.contacts.get(from)?.status === 'blocked') return null; // block always wins
+    return { c, g };
+  }
+
+  private line(m: Message, c: Contact): string {
+    return chatLine(m, c, (pub) => this.s.contacts.get(pub));
+  }
+
+  /** A text, photo, audio or file in a group chat, from another member. */
+  private groupMessage(m: Incoming, p: Extract<Payload, { t: 'text' | 'media' }>, gid: string): void {
+    const { now, hidden, me } = this.ctx;
+    const hit = this.member(gid, m.from);
+    // Not a group of mine, or not from one of its members: dropped without a word.
+    if (!hit) return;
+    // An id this chat already has (someone else's message, or mine) is never written over.
+    if (this.row(gid, m.id)) return;
+    const { c: known, g } = hit;
+    const viewing = this.active === gid && !hidden;
+    const arrived = Math.min(m.at, now);
+    const mentions = validMentions(p.mentions, g.members);
+    const msg: Message = {
+      peer: gid, id: m.id, out: false, from: m.from, ts: arrived, sts: m.ts, rcv: now,
+      ...(p.fwd ? { fwd: true } : {}),
+      status: viewing ? 'seen' : 'received',
+      ...(p.t === 'text'
+        ? { kind: 'text' as const, text: p.text }
+        : { kind: p.kind, text: p.caption ?? '', media: metaFrom(p) }),
+      ...(p.reply ? { reply: p.reply } : {}),
+      ...(mentions.length ? { mentions } : {}),
+    };
+    const mine = mentions.includes(me);
+    // The name they give themselves: shown where they are no contact of mine.
+    const names = p.name && g.names?.[m.from] !== p.name ? { ...g.names, [m.from]: p.name } : g.names;
+    const c: Contact = {
+      ...known,
+      group: { ...g, ...(names ? { names } : {}), ...(mine && !viewing ? { mentions: (g.mentions ?? 0) + 1 } : {}) },
+    };
+    c.lastTs = Math.max(c.lastTs, arrived);
+    c.lastText = this.line(msg, c);
+    c.lastOut = false;
+    if (!viewing) c.unread++;
+    this.store(msg);
+    this.save(c);
+    // Receipts go to the sender alone, like in any chat (and say which group the message is in).
+    this.effects.push({ t: 'receipt', peer: m.from, kind: viewing ? 'read' : 'delivered', id: m.id, g: gid });
+    if (msg.media && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
+    // A muted group stays quiet, except when the message mentions me.
+    if (hidden && (!c.muted || mine)) {
+      const who = memberName(m.from, this.s.contacts.get(m.from), c.group);
+      this.effects.push({ t: 'notify', title: displayName(c), body: `${who}: ${preview(msg)}`, pub: gid });
+    }
+  }
+
+  /** Another member's reaction in a group chat (one per member and message; '' takes it back). */
+  private groupReact(from: string, gid: string, id: string, e: Reaction | ''): void {
+    if (!this.member(gid, from)) return;
+    const cur = this.row(gid, id);
+    if (!cur || cur.deleted || cur.sys) return;
+    const { reacts: old, ...rest } = cur;
+    const reacts = { ...old };
+    if (e) reacts[from] = e;
+    else delete reacts[from];
+    this.store(Object.keys(reacts).length ? { ...rest, reacts } : rest);
+  }
+
+  /**
+   * A group's state arrived (`gstate`): taken only if the rules of
+   * judgeGroupState hold (signed by the owner, a higher version, sent by the
+   * signer; a first one only if I am a member). Writes the group's row and
+   * the lines for the chat.
+   */
+  private gstate(m: Incoming, p: GroupStatePayload): void {
+    const { me, now, hidden } = this.ctx;
+    const next = p.state;
+    const c = this.s.contacts.get(next.id);
+    if (c && !c.group) return;
+    const g = c?.group;
+    if (m.from !== me && this.s.contacts.get(m.from)?.status === 'blocked') return;
+    const v = judgeGroupState({
+      have: g ? { owner: g.owner, ver: g.ver, members: g.members, out: !!g.out } : undefined,
+      next, via: p.via, me, from: m.from, sigOk: this.ctx.groupSigOk,
+    });
+    if (!v.ok) return;
+    // Into a group (a new one, or back into one I was out of) only by someone I
+    // accepted as a contact: otherwise anyone who knows my key could put me in a
+    // group and write to me around the message-request limits.
+    if (!v.out && (!g || g.out) && m.from !== me && this.s.contacts.get(m.from)?.status !== 'accepted') return;
+    const before = g && !g.out ? g.members : [];
+    const at = Math.min(m.at, now);
+    const { contact, lines } = applyState(c, next, { me, now: at, out: v.out, names: p.names });
+    this.save(contact);
+    lines.forEach((line, i) => this.store(sysRow(next.id, next.ver, String(i), line, at)));
+    // People who became (or stopped being) members of a group of mine: my inbox treats them differently now.
+    this.effects.push({ t: 'members', pubs: [...new Set([...before, ...next.members])].filter((x) => x !== me) });
+    if ((!g || g.out) && !v.out && hidden && m.from !== me) {
+      this.effects.push({ t: 'notify', title: displayName(contact), body: 'You were added to a group', pub: next.id });
+    }
+  }
+
+  /** A member says they left (`gleave`), or another device of mine left for me. */
+  private gleave(m: Incoming, gid: string): void {
+    const { me, now } = this.ctx;
+    const c = this.s.contacts.get(gid);
+    const g = c?.group;
+    const who = m.from;
+    if (!c || !g || g.out || !activeMembers(g).includes(who)) return;
+    // An owner hands the group over before leaving; only my own device may say I (the owner, alone) left.
+    if (who === g.owner && who !== me) return;
+    const at = Math.min(m.at, now);
+    const line: SysLine = { t: 'leave', who };
+    const { mentions: _mn, ...rest } = g;
+    const group: GroupInfo = who === me ? { ...rest, out: 'left' } : { ...g, gone: [...(g.gone ?? []), who] };
+    this.save({ ...c, group, lastTs: Math.max(c.lastTs, at), lastText: sysPreview(line), lastOut: false });
+    this.store(sysRow(gid, g.ver, `L${who.slice(0, 11)}`, line, at));
+    this.effects.push({ t: 'members', pubs: g.members.filter((x) => x !== me) });
+    // Mine to keep in order: the next version of the state drops them for everyone.
+    if (g.owner === me && who !== me) this.effects.push({ t: 'gdrop', g: gid, who });
+  }
+
+  /** The other side (in a group: the member who wrote it) edited or deleted one of their own messages. */
+  private change(from: string, ts: number, p: Extract<Payload, { t: 'edit' | 'delete' }>, at: number): void {
+    const peer = p.g ?? from;
     const c = this.s.contacts.get(peer);
     if (!c || c.status === 'blocked') return;
+    if (p.g ? !this.member(p.g, from) : !!c.group) return;
     const orig = this.row(peer, p.id);
     // Only their own messages, only inside the window (by their clock: both stamps are theirs).
-    if (!orig || orig.out || orig.deleted) return;
+    if (!orig || orig.out || orig.deleted || orig.sys) return;
+    if (p.g && orig.from !== from) return; // in a group: only whoever wrote it
     const age = ts - (orig.sts ?? orig.ts);
     // Also by times the sender can't set: when the server got the change, after
     // the original arrived here. (A late delivery of both is never refused: the
@@ -387,7 +553,7 @@ class Planner {
       this.effects.push({ t: 'dropUrl', id: m.media.id });
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
-    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, ...rest } = m;
+    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, ...rest } = m;
     this.store({ ...rest, text: '', deleted: true });
   }
 
@@ -403,7 +569,7 @@ class Planner {
     for (const m of this.s.messages.values()) {
       if (m.peer === peer && (!last || m.ts > last.ts || (m.ts === last.ts && m.id > last.id))) last = m;
     }
-    this.save({ ...c, lastText: last ? preview(last).slice(0, 120) : '', lastOut: last?.out ?? false });
+    this.save({ ...c, lastText: last ? this.line(last, c) : '', lastOut: last?.out ?? false });
   }
 
   private react(peer: string, id: string, who: 'reactMe' | 'reactThem', e: Reaction | ''): void {
@@ -413,11 +579,21 @@ class Planner {
     this.store(e ? { ...rest, [who]: e } : rest);
   }
 
-  /** Ticks for my own messages: only ever forward (delivered, then read). */
-  private receipt(peer: string, kind: 'delivered' | 'read', ids: string[]): void {
+  /**
+   * Ticks for my own messages: only ever forward (delivered, then read). In a
+   * group (`g`) each member's receipt is noted with its time, and the
+   * message's one status is worked out from all of them.
+   */
+  private receipt(peer: string, kind: 'delivered' | 'read', ids: string[], g: string | undefined, at: number): void {
     for (const id of ids) {
-      const msg = this.row(peer, id);
-      if (!msg || !msg.out || RANK[msg.status] >= RANK[kind]) continue;
+      const msg = this.row(g ?? peer, id);
+      if (!msg || !msg.out) continue;
+      if (g) {
+        const mem = memberReceipt(msg.mem, peer, kind, at);
+        if (mem && mem !== msg.mem) this.store({ ...msg, mem, status: groupStatus(mem) });
+        continue;
+      }
+      if (RANK[msg.status] >= RANK[kind]) continue;
       this.store({ ...msg, status: kind });
     }
   }
@@ -464,6 +640,9 @@ class Planner {
       }
       if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready') return;
     }
+    // A group chat: only one this device holds (its state comes as `gstate`, never through sync).
+    const grp = isGroupId(peer) ? this.s.contacts.get(peer) : undefined;
+    if (isGroupId(peer) && !grp?.group && p.op !== 'remove') return;
     if (p.op === 'want') {
       this.effects.push({ t: 'share', peer, id: p.id });
       return;
@@ -475,6 +654,7 @@ class Planner {
     }
     if (p.op === 'react') return this.react(peer, p.id, 'reactMe', p.e);
     if (p.op === 'contact') {
+      if (isGroupId(peer)) return;
       const c = this.s.contacts.get(peer) ?? blankContact(peer, p.name, p.status, now);
       this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias });
       // Tell the server too (idempotent): the device that made the change may have been offline.
@@ -484,7 +664,7 @@ class Planner {
     if (p.op === 'remove') return this.remove(peer);
     if (p.op === 'read') {
       const c = this.s.contacts.get(peer);
-      if (c?.unread) this.save({ ...c, unread: 0 });
+      if (c && (c.unread || c.group?.mentions)) this.save({ ...c, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
       // Every unread row of this chat is in the state (`needs.unread`), and the ones this batch added.
       for (const m of this.s.messages.values()) {
         if (m.peer === peer && !m.out && m.status === 'received') this.store({ ...m, status: 'seen' });
@@ -499,9 +679,14 @@ class Planner {
         return;
       }
       const c = this.s.contacts.get(peer) ?? blankContact(peer, '', 'accepted', now);
+      // In a group: who it went to (the members now), so their receipts can be noted here too.
+      const mem = c.group ? Object.fromEntries(otherMembers(c.group, me).map((x) => [x, { st: 'sent' as const }])) : undefined;
+      const mentions = c.group ? validMentions(p.msg.mentions, c.group.members) : [];
       const msg: Message = {
         // Its clock may run ahead of mine: never place it in my future.
         peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: Math.min(p.msg.ts, now), status: 'sent',
+        ...(mem ? { mem } : {}),
+        ...(mentions.length ? { mentions } : {}),
         ...(p.msg.fwd ? { fwd: true } : {}),
         ...(p.msg.reply ? { reply: p.msg.reply } : {}),
         ...(p.msg.media
@@ -514,7 +699,7 @@ class Planner {
       return;
     }
     const orig = this.row(peer, p.id);
-    if (!orig || !orig.out) return;
+    if (!orig || !orig.out || orig.sys) return;
     if (p.op === 'edit') this.store({ ...orig, text: p.text, edited: now });
     else this.wipe(orig);
     this.refreshLast(peer);
@@ -536,6 +721,8 @@ class Planner {
       this.s.contacts.delete(peer);
       this.contacts.delete(peer);
       this.gone.add(peer);
+      // A group chat that is gone: its members may be strangers to my inbox again.
+      if (c.group) this.effects.push({ t: 'members', pubs: c.group.members.filter((x) => x !== this.ctx.me) });
     }
     if (this.active === peer) {
       this.closed = peer;

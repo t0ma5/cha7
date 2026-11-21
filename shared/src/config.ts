@@ -23,6 +23,9 @@ export interface ServerConfig {
   maxFileMB: number;
   /** File space a stranger (not accepted yet) may use in an inbox, in MB. */
   strangerFileMB: number;
+  // Groups
+  /** Most members a group chat can have, owner included (checked by the apps: the server can't see groups). */
+  maxGroupSize: number;
   // Members and invites
   /** Members (not only the admin) can create invites. */
   membersCanInvite: boolean;
@@ -48,6 +51,7 @@ export const DEFAULT_CONFIG: ServerConfig = {
   retentionDays: 30,
   maxFileMB: 10,
   strangerFileMB: 2,
+  maxGroupSize: 3,
   membersCanInvite: true,
   joinsPaused: false,
   inviteDays: 7,
@@ -70,6 +74,7 @@ export const CONFIG_RANGES: Record<NumKey, [number, number]> = {
   retentionDays: [1, 30],
   maxFileMB: [1, 10],
   strangerFileMB: [0, 10],
+  maxGroupSize: [3, 10],
   inviteDays: [1, 30],
   memberOpenInvites: [1, 20],
   memberInvitesPerDay: [1, 100],

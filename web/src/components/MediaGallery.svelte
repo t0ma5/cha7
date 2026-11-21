@@ -40,9 +40,12 @@
     linkMsgs.flatMap((m) =>
       linkify(m.text)
         .filter((p) => p.kind === 'link')
-        .map((p, k) => ({ key: `${m.id}:${k}`, id: m.id, href: p.href ?? p.text, ts: m.ts, out: m.out })),
+        .map((p, k) => ({ key: `${m.id}:${k}`, id: m.id, href: p.href ?? p.text, ts: m.ts, out: m.out, from: m.from })),
     ),
   );
+
+  /** Who sent it: me, the contact, or (in a group chat) the member by name. */
+  const sentBy = (m: { out: boolean; from?: string }) => (m.out ? 'You' : m.from ? chats.memberName(m.from, peer) : 'Them');
 
   // Keep download state fresh: the chat's copy of a message changes when its file arrives.
   const live = (m: Message) => chats.messages.find((x) => x.id === m.id) ?? m;
@@ -120,7 +123,7 @@
               <span class="badge" aria-hidden="true"><Icon name={m.media?.fname ? 'music' : 'mic'} /></span>
               <div class="main">
                 <MediaView {chats} {m} {onOpenImage} />
-                <span class="sub">{m.out ? 'You' : 'Them'} · {when(m.ts)}</span>
+                <span class="sub">{sentBy(m)} · {when(m.ts)}</span>
               </div>
               <button type="button" class="goto flat" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>
             </li>
@@ -139,7 +142,7 @@
               <div class="main">
                 <!-- Name, size and Save (or the load button), the same row as in the chat. -->
                 <MediaView {chats} {m} {onOpenImage} noIcon />
-                <span class="sub">{m.out ? 'You' : 'Them'} · {when(m.ts)}</span>
+                <span class="sub">{sentBy(m)} · {when(m.ts)}</span>
               </div>
               <button type="button" class="goto flat" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>
             </li>
@@ -158,7 +161,7 @@
               <a class="main linkmain" href={l.href} target="_blank" rel="noopener noreferrer">
                 <span class="host">{host(l.href)}</span>
                 <span class="url">{l.href}</span>
-                <span class="sub">{l.out ? 'You' : 'Them'} · {when(l.ts)}</span>
+                <span class="sub">{sentBy(l)} · {when(l.ts)}</span>
               </a>
               <button type="button" class="goto flat" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(l.id)}><Icon name="chats" /></button>
             </li>

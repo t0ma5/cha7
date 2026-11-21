@@ -1,0 +1,279 @@
+// Group chats, the pure part (no storage, no network): who is in a group,
+// how far a message of mine got with each member, the lines the chat shows
+// about the group itself, member names and colours, and @mentions.
+//
+// (Not to be confused with group.ts, which groups consecutive bubbles.)
+//
+// A group chat is stored like any chat: a row in `contacts` whose `pub` is the
+// group id (22 characters; a contact's key has 43) and which carries `group`,
+// and message rows whose `peer` is that id. See shared/src/groups.ts for the
+// signed state and README "Group chats".
+
+import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, type GroupState } from '@cha7/shared';
+import type { Contact, GroupInfo, MemberState, Message, MessageStatus, SysLine } from './db.ts';
+
+export const isGroupId = (s: string | null | undefined): s is string => typeof s === 'string' && GROUP_ID_RE.test(s);
+
+/** Members still in the group: the signed list minus those who said they left since. */
+export function activeMembers(g: Pick<GroupInfo, 'members' | 'gone'>): string[] {
+  return g.gone?.length ? g.members.filter((p) => !g.gone!.includes(p)) : g.members;
+}
+
+/** Everyone a message of mine goes to. */
+export const otherMembers = (g: Pick<GroupInfo, 'members' | 'gone'>, me: string): string[] => activeMembers(g).filter((p) => p !== me);
+
+// ---------- A message of mine: one job per member ----------
+
+/**
+ * The one status a group message of mine shows, from what is known per
+ * member: `sending` while a copy still waits to go out; `failed` if none
+ * could be sent; else `read` / `delivered` once every member it reached has
+ * read / got it; else `sent`. Members it couldn't reach don't hold the ticks
+ * back (the bubble names them instead).
+ */
+export function groupStatus(mem: Record<string, MemberState> | undefined): MessageStatus {
+  const all = Object.values(mem ?? {});
+  if (!all.length) return 'sent';
+  if (all.some((m) => m.st === 'sending')) return 'sending';
+  const reached = all.filter((m) => m.st === 'sent');
+  if (!reached.length) return 'failed';
+  if (reached.every((m) => m.r)) return 'read';
+  if (reached.every((m) => m.d || m.r)) return 'delivered';
+  return 'sent';
+}
+
+/** "Delivered 2/3 · Read 1/3" for the message menu. `showRead` false: my read receipts are off, so theirs aren't shown either. */
+export function groupTally(mem: Record<string, MemberState> | undefined, showRead: boolean): string {
+  const all = Object.values(mem ?? {});
+  if (!all.length) return '';
+  const d = all.filter((m) => m.d || m.r).length;
+  const r = all.filter((m) => m.r).length;
+  return showRead ? `Delivered ${d}/${all.length} · Read ${r}/${all.length}` : `Delivered ${d}/${all.length}`;
+}
+
+/** Members a message of mine couldn't be sent to. */
+export const unreached = (mem: Record<string, MemberState> | undefined): string[] =>
+  Object.entries(mem ?? {}).filter(([, m]) => m.st === 'failed').map(([p]) => p);
+
+/** A receipt from one member: only ever forward. Returns the same object if nothing changed. */
+export function memberReceipt(
+  mem: Record<string, MemberState> | undefined, from: string, kind: 'delivered' | 'read', at: number,
+): Record<string, MemberState> | undefined {
+  const cur = mem?.[from];
+  if (!mem || !cur) return mem; // not someone this message went to
+  if (kind === 'delivered' ? cur.d || cur.r : cur.r) return mem;
+  // A receipt proves it arrived, whatever this device knew about the send.
+  const next: MemberState = { ...cur, st: 'sent', d: cur.d ?? at, ...(kind === 'read' ? { r: at } : {}) };
+  return { ...mem, [from]: next };
+}
+
+// ---------- Names and colours ----------
+
+const shortKey = (pub: string) => `${pub.slice(0, 6)}…${pub.slice(-4)}`;
+
+/**
+ * A member's name: mine for them if they are a contact (or wrote to me), else
+ * the name they gave themselves (as their messages or the owner told it),
+ * else a short key.
+ */
+export function memberName(pub: string, contact: Pick<Contact, 'alias' | 'name'> | undefined, g: Pick<GroupInfo, 'names'> | undefined): string {
+  return contact?.alias || contact?.name || g?.names?.[pub] || shortKey(pub);
+}
+
+/** The name a member gave themselves, if known (what an @mention inserts, so every member's app recognises it). */
+export function ownName(pub: string, contact: Pick<Contact, 'name'> | undefined, g: Pick<GroupInfo, 'names'> | undefined): string {
+  return contact?.name || g?.names?.[pub] || '';
+}
+
+/** How many name colours there are (classes mc0 … mc7 in the chat). */
+export const MEMBER_COLOURS = 8;
+
+/** A stable colour number per member: the same on every device, whatever the group. */
+export function memberColour(pub: string): number {
+  let h = 0;
+  for (let i = 0; i < pub.length; i++) h = (h * 31 + pub.charCodeAt(i)) >>> 0;
+  return h % MEMBER_COLOURS;
+}
+
+// ---------- Lines about the group itself ----------
+
+/** What a group looked like before a new state, as far as the lines need it. */
+export interface GroupBefore {
+  name: string;
+  members: string[];
+  owner: string;
+  gone?: string[];
+  out?: boolean;
+}
+
+/** The lines a new state adds to the chat: who made the group, joined, was removed, the new name, the new owner. */
+export function sysLines(old: GroupBefore | undefined, next: GroupState, me: string): SysLine[] {
+  // A group I wasn't in (new to me, or I come back): one line says it.
+  if (!old || old.out) {
+    if (!next.members.includes(me)) return [];
+    return [next.ver === 1 && !old ? { t: 'create', by: next.owner } : { t: 'add', who: me, by: next.owner }];
+  }
+  const lines: SysLine[] = [];
+  if (old.name !== next.name) lines.push({ t: 'rename', name: next.name, by: old.owner });
+  for (const p of next.members) if (!old.members.includes(p)) lines.push({ t: 'add', who: p, by: old.owner });
+  // Someone who already said they left got their line then.
+  for (const p of old.members) if (!next.members.includes(p) && !old.gone?.includes(p)) lines.push({ t: 'remove', who: p, by: old.owner });
+  if (old.owner !== next.owner) lines.push({ t: 'owner', who: next.owner });
+  return lines;
+}
+
+/**
+ * Id of a line's row: made from the group's version and the line (not
+ * random), so the same state taken twice, or on two devices, gives the same
+ * rows. 22 characters like every message id.
+ */
+export function sysId(ver: number, tag: string): string {
+  return `sys${ver.toString(36).padStart(7, '0').slice(-7)}${tag.replace(/[^A-Za-z0-9_-]/g, '').padEnd(12, '0').slice(0, 12)}`;
+}
+
+/** A line as text. `nameOf`: a member's name ("You" is put in here for my own key). */
+export function sysText(s: SysLine, nameOf: (pub: string) => string, me: string): string {
+  const who = s.who ? (s.who === me ? 'You' : nameOf(s.who)) : '';
+  const by = s.by ? (s.by === me ? 'You' : nameOf(s.by)) : '';
+  switch (s.t) {
+    case 'create':
+      return `${by} created the group`;
+    case 'add':
+      return s.who === me ? `${by} added you` : `${by} added ${who}`;
+    case 'remove':
+      return s.who === me ? 'You were removed' : `${by} removed ${who}`;
+    case 'leave':
+      return s.who === me ? 'You left' : `${who} left`;
+    case 'rename':
+      return `${by} named the group “${s.name ?? ''}”`;
+    case 'owner':
+      return s.who === me ? 'You are now the owner' : `${who} is now the owner`;
+  }
+}
+
+/** A line without names, where there are none to hand (chat list, notifications). */
+export function sysPreview(s: SysLine): string {
+  return { create: 'Group created', add: 'Member added', remove: 'Member removed', leave: 'Member left', rename: 'Group renamed', owner: 'New owner' }[s.t];
+}
+
+/** The row of a line. */
+export function sysRow(gid: string, ver: number, tag: string, line: SysLine, ts: number): Message {
+  return { peer: gid, id: sysId(ver, tag), out: false, kind: 'text', text: '', sys: line, ts, status: 'seen' };
+}
+
+/**
+ * Takes a (checked) state into the chat's row: the new member list, name and
+ * owner, and the lines for the chat. `out`: I am not in it any more.
+ */
+export function applyState(
+  c: Contact | undefined,
+  next: GroupState,
+  o: { me: string; now: number; out: boolean; names?: Record<string, string> },
+): { contact: Contact; lines: SysLine[] } {
+  const g = c?.group;
+  const lines = sysLines(c && g ? { name: c.name, members: g.members, owner: g.owner, gone: g.gone, out: !!g.out } : undefined, next, o.me);
+  // Names I already hold win (they came from the members' own messages); the owner's fill the gaps.
+  // Former members keep theirs, so "Ann removed Cat" still names Cat (bounded: oldest dropped).
+  const names: Record<string, string> = { ...(g?.names ?? {}) };
+  for (const p of next.members) {
+    const n = names[p] || o.names?.[p];
+    if (n) names[p] = n;
+  }
+  const keys = Object.keys(names);
+  for (const p of keys.slice(0, Math.max(0, keys.length - 4 * MAX_GROUP_MEMBERS))) if (!next.members.includes(p)) delete names[p];
+  // The state that made someone else owner is kept: the new owner sends it along (see judgeGroupState).
+  const via = g && g.owner !== next.owner ? next : g?.owner === next.owner ? g.via : undefined;
+  const group: GroupInfo = {
+    members: next.members, owner: next.owner, ver: next.ver, sig: next.sig,
+    ...(Object.keys(names).length ? { names } : {}),
+    // Removed, unless I had left myself.
+    ...(o.out ? { out: g?.out === 'left' ? ('left' as const) : ('removed' as const) } : {}),
+    ...(g?.mentions && !o.out ? { mentions: g.mentions } : {}),
+    ...(via ? { via } : {}),
+  };
+  const base: Contact = c ?? { pub: next.id, name: next.name, alias: '', status: 'accepted', added: o.now, lastTs: 0, lastText: '', lastOut: false, unread: 0 };
+  const last = lines[lines.length - 1];
+  return {
+    contact: {
+      ...base, name: next.name, status: 'accepted', group,
+      ...(last ? { lastTs: Math.max(base.lastTs, o.now), lastText: sysPreview(last), lastOut: false } : {}),
+    },
+    lines,
+  };
+}
+
+/** The state a group row holds, as it was signed. */
+export function stateOf(c: Contact): GroupState | null {
+  const g = c.group;
+  return g ? { id: c.pub, name: c.name, members: g.members, owner: g.owner, ver: g.ver, sig: g.sig } : null;
+}
+
+// ---------- @mentions ----------
+
+/**
+ * Is the cursor in an @mention being typed? An "@" at the start of the text
+ * or after a space, then up to 32 characters without a line break, up to the
+ * cursor. Returns where the "@" is and what was typed after it.
+ */
+export function mentionQuery(text: string, caret: number): { start: number; q: string } | null {
+  const before = text.slice(0, caret);
+  const at = before.lastIndexOf('@');
+  if (at < 0 || (at > 0 && !/\s/.test(before[at - 1]))) return null;
+  const q = before.slice(at + 1);
+  if (q.length > 32 || /[\n\r@]/.test(q)) return null;
+  return { start: at, q };
+}
+
+/** Members whose name starts with (or contains) what was typed, best first. */
+export function mentionMatches<T extends { name: string }>(members: T[], q: string): T[] {
+  const s = q.trim().toLowerCase();
+  if (!s) return members;
+  const starts = members.filter((m) => m.name.toLowerCase().startsWith(s));
+  const has = members.filter((m) => !starts.includes(m) && m.name.toLowerCase().includes(s));
+  return [...starts, ...has];
+}
+
+/** Puts "@Name " where the mention was being typed. Returns the new text and cursor. */
+export function insertMention(text: string, start: number, caret: number, name: string): { text: string; caret: number } {
+  const ins = `@${name} `;
+  return { text: text.slice(0, start) + ins + text.slice(caret), caret: start + ins.length };
+}
+
+/**
+ * The members a text mentions: those whose "@Name" (any of their names) is
+ * in it, as mentionParts finds them (so "@Ann Lee" names Ann Lee, not Ann).
+ * At most MAX_MENTIONS.
+ */
+export function mentionsIn(text: string, members: { pub: string; names: string[] }[]): string[] {
+  if (!text.includes('@')) return [];
+  const found = new Set(mentionParts(text, members.flatMap((m) => m.names)).filter((p) => p.mention).map((p) => p.text.slice(1)));
+  return members.filter((m) => m.names.some((n) => found.has(n))).map((m) => m.pub).slice(0, MAX_MENTIONS);
+}
+
+/**
+ * Splits a piece of text at the given "@Name" tokens, for highlighting.
+ * Longest names first, so "@Ann Lee" isn't cut at "@Ann". A mention starts
+ * the text or follows a space or an opening bracket or quote (not the "@" of
+ * an e-mail address) and doesn't run on into a longer word ("@Bobby" is not Bo).
+ */
+export function mentionParts(text: string, names: string[]): { text: string; mention?: true }[] {
+  const toks = [...new Set(names.filter(Boolean))].sort((a, b) => b.length - a.length).map((n) => `@${n}`);
+  if (!toks.length || !text.includes('@')) return [{ text }];
+  const out: { text: string; mention?: true }[] = [];
+  let plain = '';
+  let i = 0;
+  while (i < text.length) {
+    const opens = text[i] === '@' && (i === 0 || /[\s([{"'“‘]/.test(text[i - 1]));
+    const tok = opens ? toks.find((t) => text.startsWith(t, i) && !/[\p{L}\p{N}_]/u.test(text[i + t.length] ?? ' ')) : undefined;
+    if (!tok) {
+      plain += text[i++];
+      continue;
+    }
+    if (plain) out.push({ text: plain });
+    plain = '';
+    out.push({ text: tok, mention: true });
+    i += tok.length;
+  }
+  if (plain) out.push({ text: plain });
+  return out;
+}

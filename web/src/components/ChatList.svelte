@@ -67,7 +67,8 @@
       <li>
         <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
           <span class="avatar {tint(c.pub)}" class:blocked={c.status === 'blocked'} aria-hidden="true">
-            {[...displayName(c)][0]?.toUpperCase() ?? '?'}
+            <!-- A group chat shows the group icon, a contact their initial. -->
+            {#if c.group}<Icon name="group" />{:else}{[...displayName(c)][0]?.toUpperCase() ?? '?'}{/if}
           </span>
           <span class="mid">
             <span class="name">{displayName(c)}</span>
@@ -95,7 +96,11 @@
               {#if c.muted}<Icon name="mute" label="Muted" />{/if}
               {when(c.lastTs)}
             </span>
-            {#if c.unread && c.status !== 'blocked'}<span class="badge" class:quiet={c.muted}>{c.unread}</span>{/if}
+            <span class="badges">
+              <!-- Unread messages that mention me: shown even when the group is muted. -->
+              {#if c.group?.mentions}<span class="badge at" title="You were mentioned"><Icon name="at" label="You were mentioned" /></span>{/if}
+              {#if c.unread && c.status !== 'blocked'}<span class="badge" class:quiet={c.muted}>{c.unread}</span>{/if}
+            </span>
           </span>
         </button>
       </li>
@@ -259,6 +264,19 @@
   .badge.quiet {
     background: var(--panel-2);
     color: var(--muted);
+  }
+  .badges {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  /* "@": an unread message mentions me. */
+  .badge.at {
+    display: inline-grid;
+    place-items: center;
+    padding: 0 5px;
+    min-height: 18px;
+    font-size: 0.7rem;
   }
   .empty {
     color: var(--muted);

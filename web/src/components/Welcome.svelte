@@ -7,12 +7,10 @@
   import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
   import { fetchLink, forgetLink } from '../lib/link.ts';
   import { saveChain } from '../lib/keys.ts';
-  import { cleanContacts, cleanMessages } from '../lib/backup.ts';
+  import { cleanContacts, cleanGroups, cleanMessages, unsentFailed } from '../lib/backup.ts';
   import { MY_INVITES_KEY } from '../lib/api.ts';
-  import type { Message } from '../lib/db.ts';
 
   /** A message that was still on its way when the backup was made never left: show it as failed (retry). */
-  const unsentFailed = (m: Message): Message => (m.out && m.status === 'sending' ? { ...m, status: 'failed' } : m);
   import Icon from './Icon.svelte';
   import { FORGOTTEN_FLAG } from '../lib/chats.svelte.ts';
   import { trapFocus } from '../lib/focus.ts';
@@ -135,9 +133,13 @@
     try {
       const r = await fetchLink(deviceLink.id, deviceLink.key, linkCode);
       for (const c of cleanContacts(r.contacts)) await putContact(c);
-      for (const m of cleanMessages(r.messages)) {
+      // Group chats, checked like the contacts; their messages come only with them.
+      const groups = cleanGroups(r.groups);
+      for (const g of groups) await putContact(g);
+      for (const m of cleanMessages(r.messages, groups)) {
         await putMessage(unsentFailed(m));
-        await markSeen(m.peer, m.id);
+        // A group message is remembered under its sender, like when it was received.
+        await markSeen(m.from ?? m.peer, m.id);
       }
       await kvSet('askForgetDevices', true);
       await saveChain(r.chain); // before the account: it is never here without its rotating keys
@@ -222,9 +224,10 @@
       if (file.size > 64 * 1024 * 1024) throw new Error('That file is too big to be a cha7 backup.');
       const r = await restoreBackup(await file.text(), passphrase);
       for (const c of r.contacts) await putContact(c);
+      for (const g of r.groups) await putContact(g);
       for (const m of r.messages) {
         await putMessage(unsentFailed(m));
-        if (!m.out) await markSeen(m.peer, m.id);
+        if (!m.out) await markSeen(m.from ?? m.peer, m.id);
       }
       // Invites still open when the backup was made: their "hello" is recognised again.
       if (Object.keys(r.invites).length) await kvSet(MY_INVITES_KEY, r.invites);

@@ -11,6 +11,10 @@
   import { kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { cleanLinks, linkify, formatText } from '../lib/text.ts';
   import { runEnd, runStart } from '../lib/group.ts';
+  import {
+    activeMembers, groupTally, insertMention, memberColour, mentionMatches, mentionParts, mentionQuery, mentionsIn, sysText, unreached,
+  } from '../lib/groups.ts';
+  import type { MemberState } from '../lib/db.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
   import { fileAttachment, fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage, stripId3 } from '../lib/media.ts';
   import { shrinkAudio, wantsShrink } from '../lib/transcode.ts';
@@ -32,6 +36,102 @@
   const c = $derived(chats.activeContact);
   /** My "Saved Messages" chat: nothing is sent, no ticks, no block or safety number. */
   const notes = $derived(chats.isNotes(c?.pub));
+
+  // ---------- Group chat (lib/groups.ts) ----------
+  /** Set when this chat is a group chat. */
+  const grp = $derived(c?.group);
+  /** I left the group or was removed: the chat is read-only. */
+  const gOut = $derived(grp?.out);
+  const gMembers = $derived(grp ? activeMembers(grp) : []);
+  const iOwn = $derived(!!grp && grp.owner === myPub);
+  /** Nothing can be sent or changed here: a blocked contact, or a group I am out of. */
+  const frozen = $derived(c?.status === 'blocked' || !!gOut);
+  const who = (pub: string) => (pub === myPub ? 'You' : chats.memberName(pub, c?.pub));
+  /** A line about the group ("Ann added Bo"), with the names as this device knows them. */
+  const sysLine = (m: Message) => (m.sys ? sysText(m.sys, (p) => chats.memberName(p, m.peer), myPub) : '');
+  const isContact = (pub: string) => chats.contacts.some((x) => x.pub === pub && !x.group && x.status === 'accepted');
+  const isBlocked = (pub: string) => chats.contacts.some((x) => x.pub === pub && !x.group && x.status === 'blocked');
+  // Group info page
+  let gname = $state('');
+  /** The group whose name is in the field (set once per opening, so a message coming in doesn't undo typing). */
+  let gnameFor: string | null = null;
+  let gBusy = $state(false);
+  let gConfirm = $state<{ pub: string; what: 'remove' | 'owner' } | null>(null);
+  let gAdd = $state<string[]>([]);
+  let confirmLeave = $state(false);
+  /** Contacts who could be added, and how many more the admin's "Max group size" allows. */
+  const gAddable = $derived(grp ? chats.people.filter((p) => !gMembers.includes(p.pub)) : []);
+  const gRoom = $derived(Math.max(0, chats.maxGroup - gMembers.length));
+  async function gDo(fn: () => Promise<unknown>) {
+    error = '';
+    gBusy = true;
+    try {
+      await fn();
+      gConfirm = null;
+    } catch (err) {
+      fail(err, 'That did not work.');
+    } finally {
+      gBusy = false;
+    }
+  }
+  /** One member's line under "Delivered N/M": how far my message got with them, with the time. */
+  function memberLine(s: MemberState): string {
+    if (s.st === 'failed') return 'not delivered';
+    if (s.st === 'sending') return 'waiting to send';
+    // My read receipts off: theirs aren't shown either.
+    if (s.r && chats.readReceipts) return `read ${clock(s.r)}`;
+    if (s.d || s.r) return `delivered ${clock((s.d ?? s.r)!)}`;
+    return 'sent';
+  }
+  /** Reactions under a bubble: each emoji once, with how many chose it (theirs first, mine last). */
+  function reactSummary(m: Message): { e: string; n: number }[] {
+    const out: { e: string; n: number }[] = [];
+    for (const e of [m.reactThem, ...Object.values(m.reacts ?? {}), m.reactMe]) {
+      if (!e) continue;
+      const hit = out.find((x) => x.e === e);
+      if (hit) hit.n++;
+      else out.push({ e, n: 1 });
+    }
+    return out;
+  }
+
+  // @mentions: typing "@" in a group's message box offers its members.
+  /** The other members, with the names a mention can be written with (the name they gave themselves first: every member's app knows it). */
+  const mentionable = $derived(
+    grp && c && !gOut
+      ? gMembers
+          .filter((p) => p !== myPub)
+          .map((p) => {
+            const name = chats.memberName(p, c.pub);
+            const own = chats.memberOwnName(p, c.pub);
+            return { pub: p, name, insert: own || name, names: [own, name].filter(Boolean) };
+          })
+      : [],
+  );
+  const namedIn = (text: string) => (grp ? mentionsIn(text, mentionable) : undefined);
+  let mq = $state<{ start: number; q: string } | null>(null);
+  let mIndex = $state(0);
+  const mentionList = $derived(mq ? mentionMatches(mentionable, mq.q).slice(0, 8) : []);
+  function trackMention() {
+    mq = mentionable.length && box && !editing ? mentionQuery(box.value, box.selectionStart ?? box.value.length) : null;
+    mIndex = 0;
+  }
+  function pickMention(mm: { insert: string }) {
+    if (!mq || !box) return;
+    const r = insertMention(draft, mq.start, box.selectionStart ?? draft.length, mm.insert);
+    draft = r.text;
+    mq = null;
+    void tick().then(() => {
+      box?.focus({ preventScroll: true });
+      box?.setSelectionRange(r.caret, r.caret);
+    });
+  }
+  /** The names under which the people a message mentions may stand in its text (for the highlight). */
+  function mentionNames(m: Message): string[] {
+    const out: string[] = [];
+    for (const p of m.mentions ?? []) out.push(chats.memberName(p, m.peer), chats.memberOwnName(p, m.peer));
+    return out.filter(Boolean);
+  }
   let draft = $state('');
   let error = $state('');
   /** A short "done" line (e.g. after forwarding), cleared after a few seconds. */
@@ -92,7 +192,7 @@
   let forwarding = $state<Message | null>(null);
   const forwardTargets = $derived(
     chats.contacts
-      .filter((x) => x.status === 'accepted')
+      .filter((x) => x.status === 'accepted' && !x.group?.out)
       .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastTs - a.lastTs),
   );
 
@@ -192,8 +292,9 @@
       { id: 'search', label: 'Search', icon: 'search', pressed: searching, run: () => (searching ? closeSearch() : openSearch()) },
       { id: 'media', label: 'Media', icon: 'image', run: () => ((gallery = true), (menu = false)) },
     ];
-    if (c && !notes) list.push({ id: 'p2p', label: 'P2P Chat', icon: 'p2p', on: p2pHere || p2pInvite, run: () => ((p2pInfo = true), (menu = false)) });
-    if (c && !notes && chats.canCall(c)) list.push({ id: 'call', label: 'P2P Call', icon: 'phone', on: callHere, run: () => ((menu = false), void chats.calls.start(c.pub)) });
+    // A group chat has Search, Media and Calendar only (P2P chat and calls are between two people).
+    if (c && !notes && !grp) list.push({ id: 'p2p', label: 'P2P Chat', icon: 'p2p', on: p2pHere || p2pInvite, run: () => ((p2pInfo = true), (menu = false)) });
+    if (c && !notes && !grp && chats.canCall(c)) list.push({ id: 'call', label: 'P2P Call', icon: 'phone', on: callHere, run: () => ((menu = false), void chats.calls.start(c.pub)) });
     list.push({ id: 'date', label: 'Calendar', icon: 'calendar', pressed: picker !== null, run: () => pickDate() });
     return list;
   });
@@ -319,13 +420,13 @@
   const startsRun = (i: number) => runStart(chats.messages, i) || chats.messages[i]?.id === chats.unreadFrom;
   const endsRun = (i: number) => runEnd(chats.messages, i) || chats.messages[i + 1]?.id === chats.unreadFrom;
   /** A bubble that must show its footer even inside a run (sending or failed). */
-  const needsMeta = (m: Message) => m.out && (m.status === 'sending' || m.status === 'failed');
+  const needsMeta = (m: Message) => m.out && (m.status === 'sending' || m.status === 'failed' || unreached(m.mem).length > 0);
 
   const label = (st: string) =>
     st === 'sending'
       ? chats.status === 'online' ? 'Sending' : 'Waiting for connection'
       : ({ sent: 'Sent', delivered: 'Delivered', read: 'Read' } as Record<string, string>)[st] ?? '';
-  const authorName = (q: Quote) => (q.author === myPub ? 'You' : c ? displayName(c) : '');
+  const authorName = (q: Quote) => (q.author === myPub ? 'You' : grp ? chats.memberName(q.author, c?.pub) : c ? displayName(c) : '');
 
   /** Messages that arrived while the reader was scrolled up (the "jump" pill). */
   let unseen = $state(0);
@@ -603,7 +704,14 @@
   $effect(() => {
     if (menu && c) {
       alias = c.alias;
-      safetyNumber(myPub, c.pub).then((s) => (safety = s));
+      if (c.group) {
+        if (gnameFor !== c.pub) gname = c.name;
+        gnameFor = c.pub;
+      } else safetyNumber(myPub, c.pub).then((s) => (safety = s));
+    } else if (!menu) {
+      gnameFor = null;
+      gConfirm = null;
+      confirmLeave = false;
     }
   });
 
@@ -653,8 +761,10 @@
     try {
       const all = await listMessages(c.pub, 100_000);
       const name = displayName(c);
+      // A group chat: each message under its sender's name, and the lines about the group as text.
+      const group = c.group ? { member: (p: string) => (p === myPub ? chats.myName : chats.memberName(p, c.pub)), sys: sysLine } : undefined;
       const data =
-        kind === 'txt' ? chatToText(all, name, chats.myName) : chatToJson(all, name, chats.myName);
+        kind === 'txt' ? chatToText(all, name, chats.myName, undefined, group) : chatToJson(all, name, chats.myName, undefined, group);
       saveFile(
         new Blob([data], { type: kind === 'txt' ? 'text/plain;charset=utf-8' : 'application/json' }),
         exportName(name, kind),
@@ -706,9 +816,10 @@
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     draft = '';
     replyTo = null;
+    mq = null;
     void kvDel('draft:' + c.pub);
     try {
-      await chats.send(c.pub, text, reply);
+      await chats.send(c.pub, text, reply, false, namedIn(text));
     } catch (err) {
       fail(err, 'Send failed.');
     }
@@ -740,6 +851,25 @@
   });
 
   function onKey(e: KeyboardEvent) {
+    // The @mention list is open: arrows move in it, Enter or Tab takes one, Esc closes it.
+    if (mq && mentionList.length && !e.isComposing) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        mIndex = (mIndex + (e.key === 'ArrowDown' ? 1 : mentionList.length - 1)) % mentionList.length;
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        pickMention(mentionList[Math.min(mIndex, mentionList.length - 1)]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation(); // not "back to the chat list"
+        mq = null;
+        return;
+      }
+    }
     // isComposing: Enter confirms a word in Chinese/Japanese/Korean input, it doesn't send.
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touchKeyboard) {
       e.preventDefault();
@@ -750,7 +880,7 @@
     if (e.key === 'ArrowUp' && !draft && !editing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing) {
       let last: Message | undefined;
       for (let i = chats.messages.length - 1; i >= 0 && !last; i--) if (chats.messages[i].out && !chats.messages[i].deleted) last = chats.messages[i];
-      if (!last || !chats.canEdit(last) || c?.status === 'blocked') return;
+      if (!last || !chats.canEdit(last) || frozen) return;
       e.preventDefault();
       startEdit(last);
       // Cursor at the end, ready to fix the typo.
@@ -938,7 +1068,7 @@
   let lastPointer = '';
 
   function doubleTap(e: MouseEvent, m: Message) {
-    if (lastPointer !== 'touch' || m.deleted || c?.status === 'blocked') return;
+    if (lastPointer !== 'touch' || m.deleted || m.sys || frozen) return;
     if ((e.target as HTMLElement).closest('a, button, input, audio')) return;
     const now = Date.now();
     if (lastTap?.id === m.id && now - lastTap.t < 350) {
@@ -981,8 +1111,8 @@
     return {
       out: m.out,
       deleted: !!m.deleted,
-      canEdit: chats.canEdit(m) && c?.status !== 'blocked',
-      canReply: !m.out && !!c && c.status !== 'blocked',
+      canEdit: chats.canEdit(m) && !frozen,
+      canReply: !m.out && !!c && !frozen,
     };
   }
 
@@ -1311,7 +1441,7 @@
     replyTo = null;
     stick = true;
     try {
-      await chats.sendMedia(to, a, cap, reply);
+      await chats.sendMedia(to, a, cap, reply, false, namedIn(cap));
     } catch (err) {
       fail(err, 'Send failed.');
     }
@@ -1346,7 +1476,7 @@
     e.preventDefault();
     dragging = false;
     const f = e.dataTransfer?.files?.[0];
-    if (f && c?.status !== 'blocked') void takeFile(f);
+    if (f && !frozen) void takeFile(f);
   }
 
   function onDragOver(e: DragEvent) {
@@ -1449,8 +1579,11 @@
           aria-expanded={menu}
           aria-controls="chat-menu"
           onclick={() => (menu = !menu)}>
-          <span class="name"><span class="nm">{displayName(c)}</span><Icon name="down" /></span>
-          <span class="sub"><Icon name="lock" /> {notes ? 'only on your devices' : 'encrypted'}</span>
+          <span class="name">{#if grp}<Icon name="group" />{/if}<span class="nm">{displayName(c)}</span><Icon name="down" /></span>
+          <span class="sub">
+            <Icon name="lock" />
+            {#if notes}only on your devices{:else if gOut}{gOut === 'left' ? 'you left' : 'you were removed'}{:else if grp}{gMembers.length} members · encrypted{:else}encrypted{/if}
+          </span>
         </button>
         <!-- Wide screens: the tools side by side. Phones: one ⋯ button with a list (too many icons for the width). -->
         <div class="tools">
@@ -1510,6 +1643,125 @@
         <div class="pagebody">
       {#if error || chatError}<p class="error" role="alert">{error || chatError}</p>{/if}
       {#if notice}<p class="note" role="status"><span>{notice}</span></p>{/if}
+      {#if grp}
+      <!-- Group info: name, members, what the owner can do, leaving. -->
+      <div class="panel chatmenu">
+        <div class="sect">
+          {#if iOwn && !gOut}
+            <label for="gname">Group name</label>
+            <div class="row namerow">
+              <input id="gname" bind:value={gname} maxlength="32" placeholder="Name" />
+              <button type="button" disabled={gBusy || !gname.trim() || gname.trim() === c.name} onclick={() => gDo(() => chats.renameGroup(c.pub, gname))}>Save</button>
+            </div>
+          {:else}
+            <span class="label"><Icon name="group" /> {c.name}</span>
+          {/if}
+          {#if gOut}
+            <p class="muted small">{gOut === 'left' ? 'You left this group.' : 'You were removed from this group.'} You can still read what is here; nothing new arrives.</p>
+          {:else}
+            <p class="muted small">Every message goes to each member separately, end-to-end encrypted. Only the owner can rename the group, add or remove members.</p>
+          {/if}
+        </div>
+        <div class="sect">
+          <span class="label"><Icon name="group" /> Members · {gMembers.length} of {chats.maxGroup}</span>
+          <ul class="members">
+            {#each gMembers as p (p)}
+              <li>
+                <span class="mname mc{memberColour(p)}">{who(p)}</span>
+                {#if p === grp.owner}<span class="owner"><Icon name="crown" /> owner</span>{/if}
+                <span class="mbtns">
+                  {#if p === myPub}
+                    <!-- nothing to do with myself here -->
+                  {:else if gConfirm?.pub === p}
+                    <button type="button" class="small danger" disabled={gBusy} onclick={() => gDo(() => (gConfirm?.what === 'owner' ? chats.transferGroup(c.pub, p) : chats.removeMember(c.pub, p)))}>
+                      {gConfirm.what === 'owner' ? 'Yes, make owner' : 'Yes, remove'}
+                    </button>
+                    <button type="button" class="ghost small" onclick={() => (gConfirm = null)}>Keep</button>
+                  {:else}
+                    {#if isContact(p)}
+                      <button type="button" class="ghost small" onclick={() => void chats.open(p)}>Message</button>
+                    {:else if !isBlocked(p)}
+                      <button type="button" class="ghost small" disabled={gBusy} onclick={() => gDo(() => chats.add(p, chats.memberOwnName(p, c.pub)))}>Add contact</button>
+                    {/if}
+                    {#if iOwn && !gOut}
+                      <button type="button" class="ghost small" onclick={() => (gConfirm = { pub: p, what: 'owner' })}>Make owner</button>
+                      <button type="button" class="ghost small danger" onclick={() => (gConfirm = { pub: p, what: 'remove' })}>Remove</button>
+                    {/if}
+                  {/if}
+                </span>
+              </li>
+            {/each}
+          </ul>
+          {#if gConfirm?.what === 'owner'}
+            <p class="muted small">The new owner alone can then rename the group, add and remove members. You stay a member.</p>
+          {/if}
+          {#if iOwn && !gOut}
+            {#if gRoom === 0}
+              <p class="muted small">The group is full: at most {chats.maxGroup} people here.</p>
+            {:else if gAddable.length}
+              <span class="label"><Icon name="add-user" /> Add members</span>
+              <ul class="members">
+                {#each gAddable as p (p.pub)}
+                  <li>
+                    <label class="pick">
+                      <input type="checkbox" checked={gAdd.includes(p.pub)} onchange={() => (gAdd = gAdd.includes(p.pub) ? gAdd.filter((x) => x !== p.pub) : [...gAdd, p.pub])} />
+                      {displayName(p)}
+                    </label>
+                  </li>
+                {/each}
+              </ul>
+              <div class="row">
+                <button type="button" disabled={gBusy || !gAdd.length || gAdd.length > gRoom} onclick={() => gDo(async () => { await chats.addMembers(c.pub, gAdd); gAdd = []; })}>
+                  Add{gAdd.length ? ` ${gAdd.length}` : ''}
+                </button>
+              </div>
+              {#if gAdd.length > gRoom}<p class="muted small">Only {gRoom} more can join (at most {chats.maxGroup} people here).</p>{/if}
+            {:else}
+              <p class="muted small">All your contacts are in this group. Only contacts can be added.</p>
+            {/if}
+          {/if}
+        </div>
+        <div class="sect">
+          <div class="seg">
+            <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
+              <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
+            </button>
+            <button type="button" aria-pressed={!!c.pinned} onclick={() => chats.setPinned(c.pub, !c.pinned)}>
+              <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
+            </button>
+          </div>
+          <p class="muted small">A muted group sends no pop-ups or badge count, except for messages that mention you with @. Mute and pin apply to this device only.</p>
+        </div>
+        <div class="sect">
+          <div class="seg">
+            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
+            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
+          </div>
+          <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
+        </div>
+        <div class="seg dangerrow">
+          {#if confirmClear}
+            <button type="button" class="danger" onclick={clearHistory}>Yes, clear history</button>
+            <button type="button" onclick={() => (confirmClear = false)}>Keep</button>
+          {:else if confirmLeave}
+            <button type="button" class="danger" disabled={gBusy} onclick={() => gDo(async () => { await chats.leaveGroup(c.pub); confirmLeave = false; })}>Yes, leave group</button>
+            <button type="button" onclick={() => (confirmLeave = false)}>Stay</button>
+          {:else if confirmDelete}
+            <button type="button" class="danger" onclick={() => chats.remove(c.pub).then(onBack, (err) => ((confirmDelete = false), fail(err, 'Could not delete the chat.')))}>
+              {gOut ? 'Yes, delete chat' : 'Yes, leave and delete'}
+            </button>
+            <button type="button" onclick={() => (confirmDelete = false)}>Keep</button>
+          {:else}
+            <button type="button" class="danger" onclick={() => (confirmClear = true)}>Clear history</button>
+            {#if !gOut}<button type="button" class="danger" onclick={() => (confirmLeave = true)}><Icon name="leave" /> Leave group</button>{/if}
+            <button type="button" class="danger" onclick={() => (confirmDelete = true)}>Delete chat</button>
+          {/if}
+        </div>
+        {#if !gOut && iOwn && gMembers.length > 1}
+          <p class="muted small">You own this group: make another member the owner before you leave.</p>
+        {/if}
+      </div>
+      {:else}
       <div class="panel chatmenu">
         <div class="sect">
           <label for="alias">Rename “{notes ? displayName(c) : c.name || displayName(c)}” on this device</label>
@@ -1601,6 +1853,7 @@
         </div>
         {/if}
       </div>
+      {/if}
         </div>
       </div>
     {/if}
@@ -1669,6 +1922,10 @@
         {@const showMeta = last || needsMeta(m)}
         {#if newDay(i)}<li class="day" data-ts={m.ts}><button type="button" title="Jump to date" onclick={() => pickDate(m.ts)}>{day(m.ts)}</button></li>{/if}
         {#if m.id === chats.unreadFrom}<li class="unread"><span>Unread messages</span></li>{/if}
+        {#if m.sys}
+        <!-- A line about the group itself (someone joined, left, a new name): not a message. -->
+        <li class="sysline" data-id={m.id}><span>{sysLine(m)}</span></li>
+        {:else}
         <li
           class="msg"
           class:out={m.out}
@@ -1691,6 +1948,10 @@
               aria-hidden="true"><Icon name={swipe?.action === 'delete' ? 'trash' : swipe?.action === 'edit' ? 'edit' : 'reply'} /></span>
           {/if}
           <div class="wrap">
+          {#if grp && !m.out && m.from && first}
+            <!-- Group chat: who wrote it, in that member's colour. -->
+            <span class="sender mc{memberColour(m.from)}">{chats.memberName(m.from, c.pub)}</span>
+          {/if}
           <div
             class="bubble"
             use:swipeOffset={swipe?.id === m.id ? swipe.dx : 0}
@@ -1744,7 +2005,7 @@
               {/if}
               {#if m.fwd}<span class="fwd"><Icon name="forward" /> Forwarded</span>{/if}
               {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => (viewer = { url, mime })} />{/if}
-              {#if m.text}<div class="text">{#each formatText(m.text) as p}{#if p.href}<a href={p.href} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.code}<code class="fc">{p.text}</code>{:else if p.b || p.i || p.s}<span class:fb={p.b} class:fi={p.i} class:fs={p.s}>{p.text}</span>{:else}{p.text}{/if}{/each}</div>{/if}
+              {#if m.text}<div class="text">{#each formatText(m.text) as p}{#if p.href}<a href={p.href} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.code}<code class="fc">{p.text}</code>{:else if p.b || p.i || p.s}<span class:fb={p.b} class:fi={p.i} class:fs={p.s}>{p.text}</span>{:else if m.mentions?.length}{#each mentionParts(p.text, mentionNames(m)) as q}{#if q.mention}<span class="mention" class:me={m.mentions.includes(myPub)}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}</div>{/if}
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
             {#if !selecting}
@@ -1757,15 +2018,18 @@
                 onclick={() => ((menuFor = menuFor === m.id ? null : m.id), (confirmAll = null))}><Icon name="more" /></button>
             {/if}
           </div>
-          {#if !m.deleted && (m.reactMe || m.reactThem)}
+          {#if !m.deleted && (m.reactMe || m.reactThem || m.reacts)}
+            {@const rs = reactSummary(m)}
+            {#if rs.length}
             <button
               type="button"
               class="reacts"
-              aria-label={`Reactions: ${[m.reactThem, m.reactMe].filter(Boolean).join(' ')}${m.reactMe ? '. Tap to remove yours' : ''}`}
-              disabled={!m.reactMe}
+              aria-label={`Reactions: ${rs.map((r) => (r.n > 1 ? `${r.e} ${r.n}` : r.e)).join(' ')}${m.reactMe ? '. Tap to remove yours' : ''}`}
+              disabled={!m.reactMe || frozen}
               onclick={() => m.reactMe && reactTo(m, m.reactMe as Reaction)}>
-              {#if m.reactThem && m.reactThem === m.reactMe}{m.reactThem}<span class="rn">2</span>{:else}{m.reactThem ?? ''}{m.reactMe ?? ''}{/if}
+              {#each rs as r (r.e)}{r.e}{#if r.n > 1}<span class="rn">{r.n}</span>{/if}{/each}
             </button>
+            {/if}
           {/if}
           {#if showMeta}
             <div class="time">
@@ -1773,6 +2037,10 @@
               {#if m.edited && !m.deleted}<span class="edited">edited{m.imported ? '' : ` ${time(m.edited)}`}</span>{/if}
               {#if m.imported}<span class="edited">· {m.imported === 'whatsapp' ? 'WhatsApp' : 'Telegram'}</span>{/if}
               {#if m.out && !m.deleted && !notes && !m.imported}
+                {#if m.status !== 'failed' && unreached(m.mem).length}
+                  <!-- A group message that reached some members: say who it didn't reach. -->
+                  <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not delivered to {unreached(m.mem).map((p) => chats.memberName(p, c.pub)).join(', ')} · retry</button>
+                {/if}
                 {#if m.status === 'failed'}
                   <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
                 {:else if m.status === 'sending'}
@@ -1789,7 +2057,7 @@
           {/if}
             {#if menuFor === m.id}
               <div class="menu" role="menu" use:menuKeys>
-                {#if !m.deleted && !m.imported && c.status !== 'blocked'}
+                {#if !m.deleted && !m.imported && !frozen}
                   <div class="reactrow" role="group" aria-label="React">
                     {#each REACTIONS as e (e)}
                       <button
@@ -1803,10 +2071,10 @@
                   </div>
                 {/if}
                 <!-- Mine: Edit first. Theirs: Reply first. -->
-                {#if chats.canEdit(m) && c.status !== 'blocked'}
+                {#if chats.canEdit(m) && !frozen}
                   <button type="button" role="menuitem" onclick={() => startEdit(m)}><Icon name="edit" /> Edit</button>
                 {/if}
-                {#if !m.deleted && c.status !== 'blocked'}
+                {#if !m.deleted && !frozen}
                   <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
                 {/if}
                 {#if !m.deleted && m.text}
@@ -1819,6 +2087,13 @@
                 {#if !m.out && !m.imported && m.rcv}
                   <!-- Where a delay came from: their phone (sent → server) or this one (server → here). -->
                   <span class="muted small hint stamps" role="note">{stamps(m)}</span>
+                {/if}
+                {#if m.out && m.mem && !m.deleted && Object.keys(m.mem).length}
+                  <!-- My message in a group: how many got and read it, then each member with the time. -->
+                  <span class="muted small hint stamps" role="note">{groupTally(m.mem, chats.readReceipts)}</span>
+                  {#each Object.entries(m.mem) as [p, s] (p)}
+                    <span class="muted small hint stamps" role="note">{chats.memberName(p, c.pub)}: {memberLine(s)}</span>
+                  {/each}
                 {/if}
                 <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
                 {#if chats.canDeleteForAll(m)}
@@ -1833,8 +2108,9 @@
             {/if}
           </div>
         </li>
+        {/if}
       {:else}
-        <li class="empty">Say hi to {displayName(c)}.</li>
+        <li class="empty">{grp ? 'No messages yet.' : `Say hi to ${displayName(c)}.`}</li>
       {/each}
     </ol>
 
@@ -1944,6 +2220,9 @@
     {#if chats.status === 'removed'}
       <!-- Removed: nothing can be sent (each try would only cost requests). -->
       <p class="note danger ended" role="status"><span>Account removed, sorry.</span></p>
+    {:else if gOut}
+      <!-- Out of the group: the chat stays to read. -->
+      <p class="note ended" role="status"><span>{gOut === 'left' ? 'You left this group.' : 'You were removed from this group.'}</span></p>
     {:else if recording}
       <div class="composer rec" role="status">
         <span class="dot-rec" aria-hidden="true"></span>
@@ -1953,6 +2232,21 @@
       </div>
     {:else if !pending}
       <!-- Hidden while a photo, audio or file waits in the preview: its caption is the one field. -->
+      {#if mq && mentionList.length}
+        <!-- Typing "@" in a group: pick a member (arrows, Enter; Esc closes). -->
+        <div class="mpick" role="listbox" aria-label="Mention a member">
+          {#each mentionList as mm, i (mm.pub)}
+            <button
+              type="button"
+              role="option"
+              aria-selected={i === mIndex}
+              class:sel={i === mIndex}
+              onmousedown={(e) => e.preventDefault()}
+              onpointerdown={(e) => e.preventDefault()}
+              onclick={() => pickMention(mm)}><Icon name="at" /> <span class="mc{memberColour(mm.pub)}">{mm.name}</span></button>
+          {/each}
+        </div>
+      {/if}
       <form class="composer" onsubmit={send}>
         {#if !editing}
           <input
@@ -1979,6 +2273,12 @@
           placeholder={c.status === 'blocked' ? 'Unblock to send messages' : editing ? 'Edit message' : 'Message'}
           onkeydown={onKey}
           onpaste={onPaste}
+          oninput={trackMention}
+          onclick={trackMention}
+          onkeyup={(e) => {
+            if (e.key.startsWith('Arrow') && !(mq && mentionList.length)) trackMention();
+          }}
+          onblur={() => (mq = null)}
           aria-label="Message"
           disabled={c.status === 'blocked'}
         ></textarea>
@@ -2751,6 +3051,146 @@
     border: 1px solid var(--border);
     border-radius: 999px;
     padding: 2px 10px;
+  }
+  /* Group chats. A line about the group: centred, quiet, like the day label. */
+  .log li.sysline {
+    justify-content: center;
+    margin: 4px 0;
+  }
+  .sysline span {
+    font-size: 0.75rem;
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 10px;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  /* Who wrote a message in a group: above the first bubble of their run. */
+  .sender {
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* One colour per member, the same wherever their name shows (memberColour in lib/groups.ts). */
+  .mc0 {
+    color: var(--blue);
+  }
+  .mc1 {
+    color: #ff8a80;
+  }
+  .mc2 {
+    color: var(--green);
+  }
+  .mc3 {
+    color: var(--logo-yellow);
+  }
+  .mc4 {
+    color: #c792ea;
+  }
+  .mc5 {
+    color: #4dd0e1;
+  }
+  .mc6 {
+    color: #ffb074;
+  }
+  .mc7 {
+    color: #f48fb1;
+  }
+  /* An @mention in a message; one of me stands out more. */
+  .mention {
+    color: var(--green);
+    font-weight: 600;
+  }
+  .mention.me {
+    background: var(--panel-2);
+    border-radius: 4px;
+    padding: 0 3px;
+  }
+  /* The member list while typing "@". */
+  .mpick {
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-ctl);
+    padding: 4px;
+    max-height: 40vh;
+    overflow-y: auto;
+  }
+  .mpick button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    font-weight: 500;
+    padding: 8px 10px;
+    border-radius: var(--radius-ctl);
+  }
+  .mpick button.sel,
+  .mpick button:hover {
+    background: var(--panel-2);
+  }
+  /* Group info: the member list. */
+  .members {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .members li {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 4px 0;
+    min-height: 40px;
+  }
+  .mname {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+  .owner {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .mbtns {
+    margin-left: auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    justify-content: flex-end;
+  }
+  .chatmenu .mbtns button {
+    padding: 5px 9px;
+    font-size: 0.8rem;
+  }
+  .pick {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    font-weight: 500;
+    font-size: 0.95rem;
+    color: var(--text);
+  }
+  .pick input {
+    width: auto;
+    flex: none;
   }
   /* Links in messages: the app green, no underline. */
   .text a {

@@ -67,6 +67,10 @@ ICONS = {
     'mic-off': ('solid', 'microphone-slash'),
     'speaker': ('solid', 'volume-high'),
     'file': ('solid', 'file'),
+    'group': ('solid', 'user-group'),
+    'at': ('solid', 'at'),
+    'crown': ('solid', 'crown'),
+    'leave': ('solid', 'right-from-bracket'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')

@@ -4,6 +4,15 @@
 
 import type { Message } from './db.ts';
 
+/**
+ * Names for a group chat's export: who a member is, and a line about the
+ * group as text. Without it (a 1:1 chat) every received message is the peer's.
+ */
+export interface GroupNames {
+  member(pub: string): string;
+  sys(m: Message): string;
+}
+
 const two = (n: number) => String(n).padStart(2, '0');
 
 /** `2026-11-17 14:08` in local time. */
@@ -28,15 +37,25 @@ export function chatToText(
   peerName: string,
   myName: string,
   exportedAt = Date.now(),
+  group?: GroupNames,
 ): string {
-  const lines = [`cha7 chat with ${peerName}`, `Exported ${stamp(exportedAt)}`, ''];
+  const lines = [group ? `cha7 group chat ${peerName}` : `cha7 chat with ${peerName}`, `Exported ${stamp(exportedAt)}`, ''];
   for (const m of messages) {
-    const who = m.out ? myName : peerName;
+    if (m.sys) {
+      lines.push(`[${stamp(m.ts)}] * ${group ? group.sys(m) : 'Group updated'}`);
+      continue;
+    }
+    const who = m.out ? myName : group && m.from ? group.member(m.from) : peerName;
     const edited = m.edited && !m.deleted ? ' (edited)' : '';
     lines.push(`[${stamp(m.ts)}] ${who}${edited}: ${body(m)}`);
     if (m.reply) lines.push(`  ↳ ${m.reply.snippet}`);
-    if (!m.deleted && (m.reactMe || m.reactThem)) {
-      const r = [m.reactThem ? `${peerName} ${m.reactThem}` : '', m.reactMe ? `${myName} ${m.reactMe}` : ''].filter(Boolean);
+    const others = Object.entries(m.reacts ?? {});
+    if (!m.deleted && (m.reactMe || m.reactThem || others.length)) {
+      const r = [
+        m.reactThem ? `${peerName} ${m.reactThem}` : '',
+        ...others.map(([pub, e]) => `${group ? group.member(pub) : peerName} ${e}`),
+        m.reactMe ? `${myName} ${m.reactMe}` : '',
+      ].filter(Boolean);
       lines.push(`  (reactions: ${r.join(', ')})`);
     }
   }
@@ -49,26 +68,37 @@ export function chatToJson(
   peerName: string,
   myName: string,
   exportedAt = Date.now(),
+  group?: GroupNames,
 ): string {
   return `${JSON.stringify(
     {
       app: 'cha7',
       exportedAt: new Date(exportedAt).toISOString(),
-      chat: { peer: peerName, me: myName },
-      messages: messages.map((m) => ({
+      chat: group ? { group: peerName, me: myName } : { peer: peerName, me: myName },
+      messages: messages.map((m) => m.sys
+        ? { id: m.id, at: new Date(m.ts).toISOString(), kind: 'system', text: group ? group.sys(m) : 'Group updated' }
+        : {
         id: m.id,
         at: new Date(m.ts).toISOString(),
         from: m.out ? 'me' : 'them',
+        // A group chat: who of the members wrote it.
+        ...(group && !m.out && m.from ? { sender: group.member(m.from) } : {}),
         kind: m.kind ?? 'text',
         text: m.text,
         ...(m.edited ? { editedAt: new Date(m.edited).toISOString() } : {}),
         ...(m.deleted ? { deleted: true } : {}),
         ...(m.media ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size, ...(m.media.kind === 'file' ? { name: m.media.fname ?? 'file' } : {}) } } : {}),
         ...(m.reply ? { replyTo: { id: m.reply.id, kind: m.reply.kind, snippet: m.reply.snippet } } : {}),
-        ...(!m.deleted && (m.reactMe || m.reactThem)
-          ? { reactions: { ...(m.reactMe ? { me: m.reactMe } : {}), ...(m.reactThem ? { them: m.reactThem } : {}) } }
+        ...(!m.deleted && (m.reactMe || m.reactThem || Object.keys(m.reacts ?? {}).length)
+          ? {
+              reactions: {
+                ...(m.reactMe ? { me: m.reactMe } : {}),
+                ...(m.reactThem ? { them: m.reactThem } : {}),
+                ...(group && m.reacts ? { members: Object.fromEntries(Object.entries(m.reacts).map(([pub, e]) => [group.member(pub), e])) } : {}),
+              },
+            }
           : {}),
-      })),
+      }),
     },
     null,
     2,

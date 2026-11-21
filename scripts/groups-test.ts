@@ -1,0 +1,511 @@
+// Unit test for group chats: the signed group state (shared/src/groups.ts),
+// the group fields of payloads and mentions (shared/src/payload.ts), the
+// reader list and "everyone has it" rule of a shared upload (shared/src/blob.ts),
+// the outbox keys and per-member state of a group message (web/src/lib/outbox.ts,
+// groups.ts), and what received group payloads write (web/src/lib/batch.ts).
+// Run: node scripts/groups-test.ts
+//
+// (group-test.ts is something else: it tests how bubbles are grouped into runs.)
+
+import { ed25519 } from '@noble/curves/ed25519.js';
+import {
+  MAX_BLOB_READERS, MAX_GROUP_MEMBERS, MAX_MENTIONS, CONFIG_RANGES, DEFAULT_CONFIG, parseConfig, parseClientFrame,
+  blobPutSigningBytes, blobSharePutSigningBytes, chunkMaskAdd, chunkMaskAll, parseReaders, readersDone,
+  decodePayload, encodePayload, groupSigningBytes, judgeGroupState, parseGroupState, validMentions, toB64url, fromB64url, randomBytes,
+  type GroupState, type Payload, type UnsignedGroupState,
+} from '../shared/src/index.ts';
+import { batchNeeds, emptyState, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
+import type { Contact, Message } from '../web/src/lib/db.ts';
+import type { Incoming } from '../web/src/lib/inbox.ts';
+import { countQueued, groupKey, groupKeyPrefix, messageKey, parseOutboxKey, receiptKey, replacesQueued } from '../web/src/lib/outbox.ts';
+import {
+  activeMembers, groupStatus, groupTally, insertMention, isGroupId, memberColour, memberReceipt, mentionMatches, mentionParts, mentionQuery,
+  mentionsIn, sysId, sysLines, sysText, unreached, MEMBER_COLOURS,
+} from '../web/src/lib/groups.ts';
+import { cleanGroups, cleanMessages, unsentFailed } from '../web/src/lib/backup.ts';
+
+let failures = 0;
+const check = (name: string, ok: boolean, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  (${detail})`}`);
+  if (!ok) failures++;
+};
+
+// ---------- people with real keys ----------
+const person = () => {
+  const seed = ed25519.utils.randomSecretKey();
+  const pub = toB64url(ed25519.getPublicKey(seed));
+  return { pub, sign: (s: UnsignedGroupState): GroupState => ({ ...s, sig: toB64url(ed25519.sign(groupSigningBytes(s), seed)) }) };
+};
+const sigOk = (signer: string, s: GroupState) => {
+  try {
+    return ed25519.verify(fromB64url(s.sig)!, groupSigningBytes(s), fromB64url(signer)!);
+  } catch {
+    return false;
+  }
+};
+const A = person(); // the owner
+const B = person(); // me, in most checks
+const C = person();
+const D = person();
+const X = person(); // not in the group
+const GID = toB64url(randomBytes(16));
+const v1 = A.sign({ id: GID, name: 'Trip', members: [A.pub, B.pub, C.pub], owner: A.pub, ver: 1 });
+const held = (s: GroupState, out = false) => ({ owner: s.owner, ver: s.ver, members: s.members, out });
+
+// ---------- signed state: shape ----------
+check('a signed state parses', parseGroupState(v1)?.sig === v1.sig);
+check('a group id is 22 characters, a key is not one', isGroupId(GID) && !isGroupId(A.pub));
+check('no members is refused', parseGroupState({ ...v1, members: [] }) === null);
+check(`more than ${MAX_GROUP_MEMBERS} members is refused`, parseGroupState({ ...v1, members: Array.from({ length: MAX_GROUP_MEMBERS + 1 }, () => person().pub).concat() }) === null);
+check('the same member twice is refused', parseGroupState({ ...v1, members: [A.pub, B.pub, B.pub] }) === null);
+check('an owner who is no member is refused', parseGroupState({ ...v1, owner: X.pub }) === null);
+check('an empty name is refused', parseGroupState({ ...v1, name: '' }) === null);
+check('a name that is not clean is refused', parseGroupState({ ...v1, name: ' Trip​ ' }) === null);
+check('version 0 is refused', parseGroupState({ ...v1, ver: 0 }) === null);
+check('a bad member key is refused', parseGroupState({ ...v1, members: [A.pub, 'short'] }) === null);
+check('a bad group id is refused', parseGroupState({ ...v1, id: A.pub }) === null);
+check('a missing signature is refused', parseGroupState({ ...v1, sig: undefined }) === null);
+check('the signature covers every field', sigOk(A.pub, v1) && !sigOk(A.pub, { ...v1, name: 'Trap' }) && !sigOk(A.pub, { ...v1, ver: 2 }) && !sigOk(A.pub, { ...v1, members: [A.pub, B.pub, C.pub, X.pub] }) && !sigOk(A.pub, { ...v1, owner: B.pub }));
+check('the max group size setting: default 3, from 3 to 10', DEFAULT_CONFIG.maxGroupSize === 3 && CONFIG_RANGES.maxGroupSize.join() === '3,10' && parseConfig({ maxGroupSize: 99 }).maxGroupSize === 10 && parseConfig({ maxGroupSize: 1 }).maxGroupSize === 3);
+check('a shared file can have every other member as reader', MAX_BLOB_READERS === MAX_GROUP_MEMBERS - 1);
+
+// ---------- signed state: accept / reject ----------
+const judge = (o: Partial<Parameters<typeof judgeGroupState>[0]> & { next: GroupState }) => judgeGroupState({ me: B.pub, from: A.pub, sigOk, ...o });
+check('first state: from its owner, signed by them, I am a member', judge({ next: v1 }).ok === true);
+{
+  const r = judge({ next: v1, from: C.pub });
+  check('first state from someone who is not the owner is refused', !r.ok && r.why === 'sender');
+}
+{
+  const forged = { ...A.sign({ ...v1 }), sig: C.sign({ ...v1 }).sig }; // names A as owner, signed by C
+  const r = judge({ next: forged });
+  check('first state with a wrong signer is refused', !r.ok && r.why === 'signer');
+}
+{
+  const r = judgeGroupState({ me: X.pub, from: A.pub, sigOk, next: v1 });
+  check('first state of a group I am not in is refused', !r.ok && r.why === 'notmember');
+}
+{
+  // C makes a group that names C as owner and sends it: fine as a group. But C can't take over A's.
+  const steal = C.sign({ ...v1, owner: C.pub, ver: 2 });
+  const r = judge({ have: held(v1), next: steal, from: C.pub });
+  check('a member cannot take a group over with their own signature', !r.ok);
+}
+const v2 = A.sign({ ...v1, name: 'Trip 2', ver: 2 });
+check('a higher version signed by the owner is taken', judge({ have: held(v1), next: v2 }).ok === true);
+{
+  const r = judge({ have: held(v2), next: v1 });
+  check('a lower version is refused', !r.ok && r.why === 'old');
+  const same = judge({ have: held(v2), next: v2 });
+  check('the same version again is refused', !same.ok && same.why === 'old');
+}
+{
+  const byC = C.sign({ ...v1, name: 'Mine now', ver: 5 });
+  const r = judge({ have: held(v1), next: byC, from: C.pub });
+  check('a higher version signed by a member who is not the owner is refused', !r.ok);
+  const relayed = judge({ have: held(v1), next: v2, from: C.pub });
+  check('the owner\'s state passed on by another member is refused', !relayed.ok && relayed.why === 'sender');
+  const tampered = judge({ have: held(v1), next: { ...v2, members: [A.pub, B.pub] } });
+  check('a state changed after signing is refused', !tampered.ok && tampered.why === 'signer');
+}
+{
+  const kicked = A.sign({ ...v1, members: [A.pub, C.pub], ver: 2 });
+  const r = judge({ have: held(v1), next: kicked });
+  check('a state without me is taken and says I am out', r.ok && r.out === true);
+  const unknown = judge({ next: kicked });
+  check('...but not for a group I never held', !unknown.ok && unknown.why === 'notmember');
+}
+// Handing the group over: signed by the old owner, naming the new one.
+const v3 = A.sign({ ...v2, owner: C.pub, ver: 3 });
+check('a handover signed by the old owner is taken', judge({ have: held(v2), next: v3 }).ok === true);
+const v4 = C.sign({ ...v3, name: 'By C', ver: 4 });
+check('the new owner\'s next state is taken', judge({ have: held(v3), next: v4, from: C.pub }).ok === true);
+{
+  const r = judge({ have: held(v3), next: A.sign({ ...v3, name: 'Still A?', ver: 4 }) });
+  check('the old owner can no longer change the group', !r.ok);
+}
+{
+  const missed = judge({ have: held(v2), next: v4, from: C.pub });
+  check('a new owner\'s state without the handover is refused by a member who missed it', !missed.ok);
+  check('...and taken when the handover comes along', judge({ have: held(v2), next: v4, via: v3, from: C.pub }).ok === true);
+  const fakeVia = C.sign({ ...v2, owner: C.pub, ver: 3 });
+  check('...but not with a handover the old owner did not sign', !judge({ have: held(v2), next: v4, via: fakeVia, from: C.pub }).ok);
+}
+{
+  // I was removed; the owner adds me again later.
+  const out = A.sign({ ...v1, members: [A.pub, C.pub], ver: 2 });
+  const back = A.sign({ ...v1, ver: 3 });
+  const r = judge({ have: held(out, true), next: back });
+  check('added again by the owner: taken, and I am in', r.ok && r.out === false);
+  // The group changed hands while I was out: its new owner (a member when I left) adds me.
+  const byC = C.sign({ ...v1, owner: C.pub, ver: 9 });
+  check('added again by a new owner who was a member when I left', judge({ have: held(out, true), next: byC, from: C.pub }).ok === true);
+  const byX = X.sign({ id: GID, name: 'Trip', members: [X.pub, B.pub], owner: X.pub, ver: 9 });
+  check('a stranger cannot bring me back into a group under their name', !judge({ have: held(out, true), next: byX, from: X.pub }).ok);
+}
+
+// ---------- payloads: group fields and mentions ----------
+const round = (p: unknown) => decodePayload(new TextEncoder().encode(JSON.stringify(p)));
+const tx = (more: object) => round({ t: 'text', text: 'hi', name: 'N', ...more });
+check('a text with a group id round-trips', (tx({ g: GID }) as { g?: string } | null)?.g === GID);
+check('a text without a group id has none', tx({}) !== null && !('g' in (tx({}) as object)));
+check('a malformed group id is refused', tx({ g: 'nope' }) === null && tx({ g: A.pub }) === null && tx({ g: 5 }) === null);
+check('mentions in a group message round-trip', JSON.stringify((tx({ g: GID, mentions: [B.pub, C.pub] }) as { mentions?: string[] }).mentions) === JSON.stringify([B.pub, C.pub]));
+check('mentions outside a group are refused', tx({ mentions: [B.pub] }) === null);
+check('a mention that is no key is refused', tx({ g: GID, mentions: ['@bob'] }) === null);
+check('the same person mentioned twice is refused', tx({ g: GID, mentions: [B.pub, B.pub] }) === null);
+check('an empty mention list is refused', tx({ g: GID, mentions: [] }) === null);
+check(`more than ${MAX_MENTIONS} mentions are refused`, tx({ g: GID, mentions: Array.from({ length: MAX_MENTIONS + 1 }, () => person().pub) }) === null);
+check('only members count as mentioned', validMentions([B.pub, X.pub, C.pub], v1.members).join() === [B.pub, C.pub].join() && validMentions(undefined, v1.members).length === 0);
+const blob = { id: 'b'.repeat(22), key: 'k'.repeat(43), nb: 'n'.repeat(22), n: 1, size: 100 };
+const media = (more: object, b: object = blob) => round({ t: 'media', kind: 'image', name: 'N', blob: b, mime: 'image/jpeg', ...more });
+check('group media says whose inbox holds the file', (media({ g: GID }, { ...blob, at: A.pub }) as { blob: { at?: string } }).blob.at === A.pub);
+check('1:1 media has no such field', !('at' in (media({}) as { blob: object }).blob));
+check('a malformed blob owner is refused', media({ g: GID }, { ...blob, at: 'me' }) === null);
+for (const t of ['edit', 'delete', 'react', 'receipt'] as const) {
+  const base = t === 'edit' ? { t, id: 'i'.repeat(22), text: 'x' } : t === 'delete' ? { t, id: 'i'.repeat(22) } : t === 'react' ? { t, id: 'i'.repeat(22), e: '👍' } : { t, kind: 'read', ids: ['i'.repeat(22)] };
+  check(`${t}: group id round-trips, a malformed one is refused`, (round({ ...base, g: GID }) as { g?: string } | null)?.g === GID && round({ ...base, g: 'x' }) === null && round(base) !== null);
+}
+check('a group state payload round-trips', (round({ t: 'gstate', state: v1, names: { [A.pub]: ' Ann ' } }) as { names?: Record<string, string> } | null)?.names?.[A.pub] === 'Ann');
+check('a group state payload with a malformed state is refused', round({ t: 'gstate', state: { ...v1, members: [] } }) === null && round({ t: 'gstate', state: v1, via: { ...v3, sig: 'x' } }) === null);
+check('names for more people than a group can have are refused', round({ t: 'gstate', state: v1, names: Object.fromEntries(Array.from({ length: MAX_GROUP_MEMBERS + 1 }, () => [person().pub, 'n'])) }) === null);
+check('leaving a group round-trips', (round({ t: 'gleave', g: GID }) as { g?: string } | null)?.g === GID && round({ t: 'gleave', g: A.pub }) === null);
+check('sync: a group id is a chat like a key', round({ t: 'sync', op: 'read', peer: GID }) !== null && round({ t: 'sync', op: 'read', peer: 'x' }) === null);
+check('sync: a sent group message keeps its mentions', ((round({ t: 'sync', op: 'msg', peer: GID, msg: { id: 'i'.repeat(22), ts: 1, kind: 'text', text: 'x', mentions: [C.pub] } }) as { msg?: { mentions?: string[] } } | null)?.msg?.mentions ?? []).join() === C.pub);
+check('sync: mentions in a 1:1 copy are refused', round({ t: 'sync', op: 'msg', peer: A.pub, msg: { id: 'i'.repeat(22), ts: 1, kind: 'text', text: 'x', mentions: [C.pub] } }) === null);
+check('sync: a group is no contact', round({ t: 'sync', op: 'contact', peer: GID, status: 'accepted', name: '', alias: '' }) === null);
+check('a full group state with names and a handover fits one envelope', encodePayload({
+  t: 'gstate',
+  state: { ...v1, members: Array.from({ length: MAX_GROUP_MEMBERS }, () => person().pub) },
+  via: { ...v1, members: Array.from({ length: MAX_GROUP_MEMBERS }, () => person().pub) },
+  names: Object.fromEntries(Array.from({ length: MAX_GROUP_MEMBERS }, () => [person().pub, 'ñ'.repeat(32)])),
+} as Payload).length < 8000);
+
+// ---------- inbox frames: members of my groups ----------
+{
+  const f = parseClientFrame(JSON.stringify({ t: 'contacts', accepted: [A.pub], blocked: [], group: [C.pub] }));
+  check('the contact list can name group members', f?.t === 'contacts' && f.group?.join() === C.pub);
+  const old = parseClientFrame(JSON.stringify({ t: 'contacts', accepted: [A.pub], blocked: [] }));
+  check('...and need not', old?.t === 'contacts' && old.group === undefined);
+  check('a malformed group member list is refused', parseClientFrame(JSON.stringify({ t: 'contacts', accepted: [], blocked: [], group: ['x'] })) === null);
+  const one = parseClientFrame(JSON.stringify({ t: 'contact', pub: C.pub, state: 'group' }));
+  check('one person can be set to "group"', one?.t === 'contact' && one.state === 'group');
+}
+
+// ---------- shared upload: readers and when everyone has the file ----------
+check('no readers header: a plain upload', parseReaders(null, A.pub) === undefined);
+check('readers parse', parseReaders(`${B.pub},${C.pub}`, A.pub)?.join() === [B.pub, C.pub].join());
+check('an empty readers header is malformed', parseReaders('', A.pub) === null);
+check('the owner is no reader of their own file', parseReaders(`${B.pub},${A.pub}`, A.pub) === null);
+check('the same reader twice is malformed', parseReaders(`${B.pub},${B.pub}`, A.pub) === null);
+check('a reader that is no key is malformed', parseReaders(`${B.pub},x`, A.pub) === null);
+check(`more than ${MAX_BLOB_READERS} readers is malformed`, parseReaders(Array.from({ length: MAX_BLOB_READERS + 1 }, () => person().pub).join(','), A.pub) === null);
+check(`${MAX_BLOB_READERS} readers are fine`, parseReaders(Array.from({ length: MAX_BLOB_READERS }, () => person().pub).join(','), A.pub)?.length === MAX_BLOB_READERS);
+{
+  const b = (x: Uint8Array) => Buffer.from(x).toString('hex');
+  const plain = b(blobPutSigningBytes(A.pub, blob.id, 0, 1, 5, 'h'));
+  const shared = b(blobSharePutSigningBytes(A.pub, blob.id, 0, 1, 5, 'h', [B.pub]));
+  check('a shared upload is signed differently from a plain one', plain !== shared);
+  check('the readers are inside the signature', shared !== b(blobSharePutSigningBytes(A.pub, blob.id, 0, 1, 5, 'h', [B.pub, C.pub])) && shared !== b(blobSharePutSigningBytes(A.pub, blob.id, 0, 1, 5, 'h', [C.pub])));
+}
+check('chunk masks: all of 3 chunks', chunkMaskAll(3) === 0b111 && chunkMaskAll(7) === 127);
+check('a chunk given twice counts once', chunkMaskAdd(chunkMaskAdd(0, 1), 1) === 0b10);
+check('not done while a reader misses a chunk', !readersDone([0b111, 0b101], 3));
+check('not done while a reader has nothing', !readersDone([0b111, 0], 3));
+check('done once every reader has every chunk', readersDone([0b111, 0b111], 3));
+check('a one-chunk file: one fetch each', readersDone([1, 1, 1], 1) && !readersDone([1, 0, 1], 1));
+
+// ---------- outbox: one job per member ----------
+{
+  const id = 'm'.repeat(22);
+  const k = parseOutboxKey(groupKey(GID, id, B.pub));
+  check('a member\'s copy round-trips: sent to that member\'s inbox', k?.type === 'gmessage' && k.peer === B.pub && k.gid === GID && k.id === id);
+  check('each member has their own job', groupKey(GID, id, B.pub) !== groupKey(GID, id, C.pub));
+  check('all jobs of one message share a prefix', [B.pub, C.pub].every((p) => groupKey(GID, id, p).startsWith(groupKeyPrefix(GID, id))) && !groupKey(GID, 'n'.repeat(22), B.pub).startsWith(groupKeyPrefix(GID, id)));
+  check('a group job without a member is rejected', parseOutboxKey(`g ${GID} ${id}`) === null);
+  check('a group message counts once as queued, however many members wait', countQueued([groupKey(GID, id, B.pub), groupKey(GID, id, C.pub), messageKey(A.pub, 'x'), receiptKey(B.pub, 'read', ['y'], GID)]) === 2);
+  const r = parseOutboxKey(receiptKey(B.pub, 'read', ['a', 'b'], GID));
+  check('a group receipt goes to the sender and names the group', r?.type === 'receipt' && r.peer === B.pub && r.g === GID && r.ids.join() === 'a,b');
+  const plain = parseOutboxKey(receiptKey(B.pub, 'read', ['a']));
+  check('a 1:1 receipt names no group', plain?.type === 'receipt' && plain.g === undefined);
+  check('a reaction replaces one for the same message in the same group only', replacesQueued({ t: 'react', id, e: '👍', g: GID }, { t: 'react', id, e: '❤️', g: GID }) && !replacesQueued({ t: 'react', id, e: '👍', g: GID }, { t: 'react', id, e: '❤️' }));
+}
+{
+  const s = (st: 'sending' | 'sent' | 'failed', d?: number, r?: number) => ({ st, ...(d ? { d } : {}), ...(r ? { r } : {}) });
+  check('sending while any copy waits', groupStatus({ b: s('sent'), c: s('sending') }) === 'sending');
+  check('sent once every copy left', groupStatus({ b: s('sent'), c: s('sent') }) === 'sent');
+  check('delivered only when every member has it', groupStatus({ b: s('sent', 5), c: s('sent') }) === 'sent' && groupStatus({ b: s('sent', 5), c: s('sent', 6) }) === 'delivered');
+  check('read only when every member read it', groupStatus({ b: s('sent', 5, 7), c: s('sent', 6) }) === 'delivered' && groupStatus({ b: s('sent', 5, 7), c: s('sent', 6, 8) }) === 'read');
+  check('failed only if no copy went out', groupStatus({ b: s('failed'), c: s('failed') }) === 'failed' && groupStatus({ b: s('failed'), c: s('sent') }) === 'sent');
+  check('a member it could not reach does not hold the ticks back, and is named', groupStatus({ b: s('failed'), c: s('sent', 5, 6) }) === 'read' && unreached({ b: s('failed'), c: s('sent') }).join() === 'b');
+  check('nobody else in the group: sent', groupStatus({}) === 'sent');
+  check('the tally counts delivered and read', groupTally({ b: s('sent', 5, 7), c: s('sent', 6), d: s('sent') }, true) === 'Delivered 2/3 · Read 1/3');
+  check('read receipts off: the tally shows delivered only', groupTally({ b: s('sent', 5, 7), c: s('sent') }, false) === 'Delivered 1/2');
+  const mem = { b: s('sent'), c: s('failed') };
+  const d1 = memberReceipt(mem, 'b', 'delivered', 10)!;
+  check('a delivered receipt notes the time for that member', d1.b.d === 10 && d1.c === mem.c);
+  check('a second delivered receipt changes nothing', memberReceipt(d1, 'b', 'delivered', 99) === d1);
+  const r1 = memberReceipt(d1, 'b', 'read', 20)!;
+  check('a read receipt keeps the delivered time', r1.b.d === 10 && r1.b.r === 20);
+  check('delivered after read changes nothing', memberReceipt(r1, 'b', 'delivered', 30) === r1);
+  check('a read receipt alone counts as delivered too', memberReceipt(mem, 'b', 'read', 20)!.b.d === 20);
+  check('a receipt from someone it did not go to is ignored', memberReceipt(mem, 'x', 'read', 20) === mem);
+  check('a receipt proves a copy arrived, even one thought failed', memberReceipt(mem, 'c', 'delivered', 5)!.c.st === 'sent');
+}
+
+// ---------- members, names, lines ----------
+check('members who said they left are not written to', activeMembers({ members: ['a', 'b', 'c'], gone: ['b'] }).join() === 'a,c');
+check('a member keeps one colour', memberColour(A.pub) === memberColour(A.pub) && memberColour(A.pub) >= 0 && memberColour(A.pub) < MEMBER_COLOURS);
+{
+  const name = (p: string) => ({ [A.pub]: 'Ann', [B.pub]: 'Bo', [C.pub]: 'Cy', [D.pub]: 'Di' })[p] ?? '?';
+  const lines = (old: Parameters<typeof sysLines>[0], next: GroupState, me = B.pub) => sysLines(old, next, me).map((l) => sysText(l, name, me));
+  const before = { name: v1.name, members: v1.members, owner: v1.owner };
+  check('a new group: who created it', lines(undefined, v1).join('|') === 'Ann created the group');
+  check('joining an older group: who added me', lines(undefined, v2).join('|') === 'Ann added you');
+  check('a rename', lines(before, v2).join('|') === 'Ann named the group “Trip 2”');
+  check('a member added', lines(before, A.sign({ ...v1, members: [...v1.members, D.pub], ver: 2 })).join('|') === 'Ann added Di');
+  check('a member removed', lines(before, A.sign({ ...v1, members: [A.pub, B.pub], ver: 2 })).join('|') === 'Ann removed Cy');
+  check('me removed', lines(before, A.sign({ ...v1, members: [A.pub, C.pub], ver: 2 })).join('|') === 'You were removed');
+  check('someone who left is not "removed" again', lines({ ...before, gone: [C.pub] }, A.sign({ ...v1, members: [A.pub, B.pub], ver: 2 })).length === 0);
+  check('a new owner', lines(before, A.sign({ ...v1, owner: C.pub, ver: 2 })).join('|') === 'Cy is now the owner');
+  check('me as new owner', lines(before, A.sign({ ...v1, owner: B.pub, ver: 2 })).join('|') === 'You are now the owner');
+  check('leaving', sysText({ t: 'leave', who: C.pub }, name, B.pub) === 'Cy left' && sysText({ t: 'leave', who: B.pub }, name, B.pub) === 'You left');
+  check('a line\'s row id is a message id, the same every time', /^[A-Za-z0-9_-]{22}$/.test(sysId(3, '0')) && sysId(3, '0') === sysId(3, '0') && sysId(3, '0') !== sysId(3, '1') && sysId(3, '0') !== sysId(4, '0'));
+}
+
+// ---------- @mentions ----------
+check('"@" at the start opens the list', mentionQuery('@', 1)?.q === '' && mentionQuery('@an', 3)?.q === 'an');
+check('"@" after a space opens the list', mentionQuery('hi @a', 5)?.start === 3);
+check('an "@" inside a word (an e-mail address) does not', mentionQuery('me@site', 7) === null);
+check('a line break ends it', mentionQuery('@ann\nmore', 9) === null);
+check('only up to the cursor counts', mentionQuery('@ann and more', 4)?.q === 'ann');
+{
+  const r = insertMention('hi @an there', 3, 6, 'Ann Lee');
+  check('picking a member writes "@Name " and puts the cursor behind it', r.text === 'hi @Ann Lee  there' && r.caret === 12);
+  const ms = [{ pub: 'a', name: 'Ann' }, { pub: 'j', name: 'Joanna' }, { pub: 'b', name: 'Bo' }];
+  check('matches: names starting with it first, then containing it', mentionMatches(ms, 'an').map((m) => m.pub).join() === 'a,j' && mentionMatches(ms, '').length === 3);
+  const people = [{ pub: 'a', names: ['Ann', 'Annie'] }, { pub: 'l', names: ['Ann Lee'] }, { pub: 'b', names: ['Bo'] }];
+  check('a text names the members whose "@Name" is in it (the longest name wins)', mentionsIn('hey @Bo, and @Ann Lee!', people).join() === 'l,b' && mentionsIn('(@Annie) "@Ann"', people).join() === 'a');
+  check('"@Bobby" does not mention Bo', mentionsIn('hey @Bobby', people).length === 0);
+  check('an e-mail address mentions nobody', mentionsIn('write to x@Bo', people).length === 0);
+  check('no "@": nobody', mentionsIn('hey Bo', people).length === 0);
+  const parts = mentionParts('hi @Ann Lee and @Ann.', ['Ann', 'Ann Lee']);
+  check('highlight: the longest name wins', parts.filter((p) => p.mention).map((p) => p.text).join('|') === '@Ann Lee|@Ann' && parts.map((p) => p.text).join('') === 'hi @Ann Lee and @Ann.');
+  check('highlight: nothing to mark leaves the text whole', mentionParts('plain @nobody', ['Ann']).length === 1);
+}
+
+// ---------- received group payloads (batch.ts) ----------
+const NOW = 1_800_000_000_000;
+class Db {
+  contacts = new Map<string, Contact>();
+  messages = new Map<string, Message>();
+  seen = new Set<string>();
+  ctx: BatchCtx;
+  constructor(me: string) {
+    this.ctx = { me, now: NOW, active: null, hidden: false, autoOk: () => true, invitesKey: 'inv', groupSigOk: sigOk };
+  }
+  of(peer: string): Message[] {
+    return [...this.messages.values()].filter((m) => m.peer === peer).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
+  }
+  load(needs: BatchNeeds, all = false): BatchState {
+    const s = emptyState();
+    for (const c of this.contacts.values()) s.contacts.set(c.pub, structuredClone(c));
+    const hold = (m: Message | undefined) => m && s.messages.set(rowKey(m.peer, m.id), structuredClone(m));
+    for (const [peer, id] of needs.seen) if (this.seen.has(rowKey(peer, id))) s.seen.add(rowKey(peer, id));
+    for (const [peer, id] of needs.rows) hold(this.messages.get(rowKey(peer, id)));
+    for (const peer of needs.last) hold(this.of(peer).at(-1));
+    for (const peer of needs.unread) for (const m of this.of(peer)) if (!m.out && m.status === 'received') hold(m);
+    for (const peer of needs.files) s.files.set(peer, this.of(peer).filter((m) => m.media).map((m) => m.media!.id));
+    if (all) for (const m of this.messages.values()) hold(m);
+    return s;
+  }
+  write(w: BatchWrites): void {
+    for (const peer of w.cleared) for (const m of this.of(peer)) this.messages.delete(rowKey(m.peer, m.id));
+    for (const m of w.rows) this.messages.set(rowKey(m.peer, m.id), structuredClone(m));
+    for (const s of w.seen) this.seen.add(rowKey(s.peer, s.id));
+    for (const pub of w.gone) this.contacts.delete(pub);
+    for (const c of w.contacts) this.contacts.set(c.pub, structuredClone(c));
+  }
+  run(items: Incoming[]): BatchPlan {
+    const needs = batchNeeds(items, this.ctx);
+    const plan = planBatch(this.load(needs), items, this.ctx);
+    // The same must come out with every row at hand: the needs cover every lookup.
+    const full = planBatch(this.load(needs, true), items, this.ctx);
+    const canon = (p: BatchPlan) => JSON.stringify([p.writes.rows.map((r) => JSON.stringify(r)).sort(), p.writes.contacts.map((r) => JSON.stringify(r)).sort(), p.effects]);
+    if (canon(plan) !== canon(full)) check('the needs cover every lookup of the plan', false, JSON.stringify(items.map((m) => m.payload?.t)));
+    this.write(plan.writes);
+    return plan;
+  }
+}
+let n = 0;
+const mid = () => `e${String(++n).padStart(21, '0')}`;
+const env = (from: string, payload: Payload, more: Partial<Incoming> = {}): Incoming => ({ id: mid(), from, ts: NOW - 60_000, at: NOW - 60_000, payload, ...more });
+const person2 = (pub: string, status: Contact['status'], name: string): Contact => ({ pub, name, alias: '', status, added: 1, lastTs: 0, lastText: '', lastOut: false, unread: 0 });
+const eff = <T extends Effect['t']>(p: BatchPlan, t: T) => p.effects.filter((e) => e.t === t) as Extract<Effect, { t: T }>[];
+/** B's device: A is a contact, C is not. */
+const mine = () => {
+  const d = new Db(B.pub);
+  d.contacts.set(A.pub, person2(A.pub, 'accepted', 'Ann'));
+  return d;
+};
+
+{
+  const d = mine();
+  const p = d.run([env(A.pub, { t: 'gstate', state: v1, names: { [C.pub]: 'Cy' } })]);
+  const g = d.contacts.get(GID);
+  check('a state from a contact who owns the group makes the group chat', g?.group?.ver === 1 && g.name === 'Trip' && g.status === 'accepted' && g.group.members.length === 3);
+  check('the owner\'s names fill in members who are no contacts', g?.group?.names?.[C.pub] === 'Cy');
+  check('the chat gets a line', d.of(GID).length === 1 && d.of(GID)[0].sys?.t === 'create');
+  check('my inbox is told about the members', eff(p, 'members')[0]?.pubs.sort().join() === [A.pub, C.pub].sort().join());
+  // The same state again (another envelope): nothing changes.
+  const before = JSON.stringify([...d.messages.values()]);
+  d.run([env(A.pub, { t: 'gstate', state: v1 })]);
+  check('the same version again changes nothing', JSON.stringify([...d.messages.values()]) === before);
+
+  // A message from C, who is not my contact.
+  const m = env(C.pub, { t: 'text', text: 'hello @Bo', name: 'Cyrus', g: GID, mentions: [B.pub, X.pub] });
+  d.ctx.hidden = true;
+  d.contacts.set(GID, { ...d.contacts.get(GID)!, muted: true });
+  const p2 = d.run([m]);
+  d.ctx.hidden = false;
+  const row = d.messages.get(rowKey(GID, m.id));
+  check('a member\'s message is stored in the group chat, with its sender', row?.from === C.pub && row.peer === GID && row.status === 'received');
+  check('no contact is made for a member who is none', !d.contacts.has(C.pub));
+  check('mentions keep only members', row?.mentions?.join() === B.pub);
+  const g2 = d.contacts.get(GID)!;
+  check('the chat counts it unread, and the mention of me', g2.unread === 1 && g2.group?.mentions === 1);
+  check('the list line names the sender by the name they gave themselves', g2.lastText === 'Cyrus: hello @Bo' && g2.group?.names?.[C.pub] === 'Cyrus');
+  check('the receipt goes to the sender and names the group', eff(p2, 'receipt')[0]?.peer === C.pub && eff(p2, 'receipt')[0]?.g === GID);
+  check('a mention of me notifies even though the group is muted', eff(p2, 'notify').length === 1 && eff(p2, 'notify')[0].pub === GID);
+  const quiet = env(C.pub, { t: 'text', text: 'no mention', name: 'Cyrus', g: GID });
+  d.ctx.hidden = true;
+  check('a muted group is quiet otherwise', eff(d.run([quiet]), 'notify').length === 0);
+  d.ctx.hidden = false;
+
+  // Not from a member, not my group, an id used before.
+  const fromX = env(X.pub, { t: 'text', text: 'let me in', name: 'X', g: GID });
+  d.run([fromX]);
+  check('a message from someone who is no member is dropped', !d.messages.has(rowKey(GID, fromX.id)) && !d.contacts.has(X.pub));
+  const other = env(C.pub, { t: 'text', text: 'x', name: 'C', g: toB64url(randomBytes(16)) });
+  d.run([other]);
+  check('a message for a group I do not hold is dropped', d.messages.size === d.of(GID).length);
+  const clash = env(A.pub, { t: 'text', text: 'overwrite', name: 'A', g: GID }, { id: m.id });
+  d.run([clash]);
+  check('a message under an id the chat already has is not written over', d.messages.get(rowKey(GID, m.id))?.text === 'hello @Bo');
+
+  // Edit and delete: only by whoever wrote it.
+  d.run([env(A.pub, { t: 'edit', id: m.id, text: 'hacked', g: GID })]);
+  check('another member cannot edit it', d.messages.get(rowKey(GID, m.id))?.text === 'hello @Bo');
+  d.run([env(C.pub, { t: 'edit', id: m.id, text: 'hello all', g: GID })]);
+  check('its author can', d.messages.get(rowKey(GID, m.id))?.text === 'hello all');
+  d.run([env(A.pub, { t: 'react', id: m.id, e: '👍', g: GID }), env(C.pub, { t: 'react', id: m.id, e: '❤️', g: GID })]);
+  check('each member has their own reaction', JSON.stringify(d.messages.get(rowKey(GID, m.id))?.reacts) === JSON.stringify({ [A.pub]: '👍', [C.pub]: '❤️' }));
+  d.run([env(A.pub, { t: 'react', id: m.id, e: '', g: GID })]);
+  check('and takes only their own back', JSON.stringify(d.messages.get(rowKey(GID, m.id))?.reacts) === JSON.stringify({ [C.pub]: '❤️' }));
+  d.run([env(A.pub, { t: 'delete', id: m.id, g: GID })]);
+  check('another member cannot delete it', !d.messages.get(rowKey(GID, m.id))?.deleted);
+  d.run([env(C.pub, { t: 'delete', id: m.id, g: GID })]);
+  check('its author can, and the reactions go with it', d.messages.get(rowKey(GID, m.id))?.deleted === true && !d.messages.get(rowKey(GID, m.id))?.reacts);
+
+  // Receipts for a message of mine, per member.
+  const out: Message = { peer: GID, id: 'o'.repeat(22), out: true, kind: 'text', text: 'mine', ts: NOW - 5000, status: 'sent', mem: { [A.pub]: { st: 'sent' }, [C.pub]: { st: 'sent' } } };
+  d.messages.set(rowKey(GID, out.id), out);
+  d.run([env(A.pub, { t: 'receipt', kind: 'read', ids: [out.id], g: GID }, { at: NOW - 1000 })]);
+  let o = d.messages.get(rowKey(GID, out.id))!;
+  check('one member\'s receipt is noted with its time; the message is not "read" yet', o.mem?.[A.pub].r === NOW - 1000 && o.status === 'sent');
+  d.run([env(C.pub, { t: 'receipt', kind: 'delivered', ids: [out.id], g: GID })]);
+  o = d.messages.get(rowKey(GID, out.id))!;
+  check('delivered once every member has it', o.status === 'delivered');
+  d.run([env(C.pub, { t: 'receipt', kind: 'read', ids: [out.id], g: GID })]);
+  check('read once every member read it', d.messages.get(rowKey(GID, out.id))?.status === 'read');
+  d.run([env(X.pub, { t: 'receipt', kind: 'read', ids: [out.id], g: GID })]);
+  check('a receipt from a non-member changes nothing', !d.messages.get(rowKey(GID, out.id))?.mem?.[X.pub]);
+
+  // A member leaves; then the owner's next version.
+  const p3 = d.run([env(C.pub, { t: 'gleave', g: GID })]);
+  check('a member who left is no longer written to', activeMembers(d.contacts.get(GID)!.group!).join() === [A.pub, B.pub].join() && d.of(GID).some((x) => x.sys?.t === 'leave' && x.sys.who === C.pub));
+  check('only the owner publishes the state without them', eff(p3, 'gdrop').length === 0);
+  const late = env(C.pub, { t: 'text', text: 'after leaving', name: 'C', g: GID });
+  d.run([late]);
+  check('a message from someone who left is dropped', !d.messages.has(rowKey(GID, late.id)));
+  d.run([env(A.pub, { t: 'gleave', g: GID })]);
+  check('the owner cannot just leave', activeMembers(d.contacts.get(GID)!.group!).includes(A.pub));
+
+  // Removed by the owner.
+  const p4 = d.run([env(A.pub, { t: 'gstate', state: A.sign({ ...v1, members: [A.pub], ver: 2 }) })]);
+  const gone = d.contacts.get(GID)!;
+  check('removed: the chat stays, read-only, with a line', gone.group?.out === 'removed' && d.of(GID).some((x) => x.sys?.t === 'remove' && x.sys.who === B.pub));
+  check('my inbox is told: the members may be strangers again', eff(p4, 'members').length === 1);
+  const after = env(A.pub, { t: 'text', text: 'you there?', name: 'A', g: GID });
+  d.run([after]);
+  check('nothing arrives in a group I am out of', !d.messages.has(rowKey(GID, after.id)));
+}
+{
+  // Who may put me in a group.
+  const d = mine();
+  const byC = C.sign({ id: toB64url(randomBytes(16)), name: 'Spam', members: [C.pub, B.pub, A.pub], owner: C.pub, ver: 1 });
+  d.run([env(C.pub, { t: 'gstate', state: byC })]);
+  check('someone who is no contact of mine cannot put me in a group', !d.contacts.has(byC.id));
+  d.contacts.set(C.pub, person2(C.pub, 'blocked', 'Cy'));
+  d.run([env(C.pub, { t: 'gstate', state: byC })]);
+  check('nor can someone I blocked', !d.contacts.has(byC.id));
+  d.run([env(C.pub, { t: 'gstate', state: v1 })]);
+  check('a state passed on by a non-owner is not taken', !d.contacts.has(GID));
+  const forged = { ...v1, sig: C.sign({ ...v1 }).sig };
+  d.run([env(A.pub, { t: 'gstate', state: forged })]);
+  check('a state with a wrong signature is not taken', !d.contacts.has(GID));
+  // In the group, a blocked member's messages are dropped.
+  d.run([env(A.pub, { t: 'gstate', state: v1 })]);
+  const blocked = env(C.pub, { t: 'text', text: 'hi', name: 'C', g: GID });
+  d.run([blocked]);
+  check('block wins in a group too', d.contacts.has(GID) && !d.messages.has(rowKey(GID, blocked.id)));
+}
+{
+  // The owner's own devices, and what my other device did.
+  const d = new Db(A.pub);
+  d.run([env(A.pub, { t: 'gstate', state: v1 })]);
+  check('a state I signed on another device of mine is taken here', d.contacts.get(GID)?.group?.owner === A.pub);
+  const p = d.run([env(C.pub, { t: 'gleave', g: GID })]);
+  check('a member left my group: I publish the next version', eff(p, 'gdrop')[0]?.who === C.pub && eff(p, 'gdrop')[0]?.g === GID);
+  const sent: Payload = { t: 'sync', op: 'msg', peer: GID, msg: { id: 's'.repeat(22), ts: NOW - 100, kind: 'text', text: 'from my phone', mentions: [B.pub, X.pub] } };
+  d.run([env(A.pub, sent)]);
+  const row = d.messages.get(rowKey(GID, 's'.repeat(22)));
+  check('my own group message from another device: stored with who it went to', row?.out === true && Object.keys(row.mem ?? {}).join() === B.pub && row.mentions?.join() === B.pub);
+  d.run([env(B.pub, { t: 'receipt', kind: 'read', ids: ['s'.repeat(22)], g: GID })]);
+  check('...so receipts count on this device too', d.messages.get(rowKey(GID, 's'.repeat(22)))?.status === 'read');
+  d.run([env(A.pub, { t: 'sync', op: 'msg', peer: toB64url(randomBytes(16)), msg: { id: 't'.repeat(22), ts: 1, kind: 'text', text: 'x' } })]);
+  check('a synced message for a group this device does not hold makes no chat', d.contacts.size === 1);
+  d.run([env(A.pub, { t: 'gleave', g: GID })]);
+  check('I left on another device of mine: this one shows "You left"', d.contacts.get(GID)?.group?.out === 'left');
+  const p2 = d.run([env(A.pub, { t: 'sync', op: 'remove', peer: GID })]);
+  check('the chat removed on another device of mine goes here too', !d.contacts.has(GID) && d.of(GID).length === 0 && eff(p2, 'members').length === 1);
+}
+
+// ---------- backups and device links ----------
+{
+  const row: Contact = {
+    pub: GID, name: ' Trip ', alias: '', status: 'accepted', added: 1, lastTs: 5, lastText: 'x', lastOut: false, unread: 2,
+    group: { members: v1.members, owner: v1.owner, ver: 1, sig: v1.sig, names: { [C.pub]: ' Cy​', [X.pub]: 'Former', bad: 'x' }, gone: [C.pub, X.pub], out: 'left', mentions: 1 },
+  };
+  const [g] = cleanGroups([row]);
+  check('a group row comes back cleaned (a former member keeps a name, junk keys go)', g?.pub === GID && g.name === 'Trip' && g.group?.names?.[C.pub] === 'Cy' && g.group?.names?.[X.pub] === 'Former' && !('bad' in (g.group?.names ?? {})) && g.group?.gone?.join() === C.pub && g.group?.out === 'left');
+  check('rows that are no group, or whose state is malformed, are dropped', cleanGroups([{ ...row, group: undefined }, { ...row, group: { ...row.group!, members: [] } }, { ...row, pub: A.pub }, null, 5]).length === 0);
+  check('no group list at all: none', cleanGroups(undefined).length === 0);
+  const msgs = [
+    { peer: GID, id: 'a'.repeat(22), out: false, text: 'hi', ts: 1, status: 'seen', from: C.pub, mentions: [B.pub, 'junk'], reacts: { [A.pub]: '👍', [C.pub]: 'x' } },
+    { peer: GID, id: 'b'.repeat(22), out: true, text: 'mine', ts: 2, status: 'sending', mem: { [A.pub]: { st: 'sent', d: 5 }, [C.pub]: { st: 'sending' }, junk: { st: 'sent' } } },
+    { peer: GID, id: 'c'.repeat(22), out: false, text: '', ts: 3, status: 'seen', sys: { t: 'add', who: C.pub, by: 'junk' } },
+    { peer: toB64url(randomBytes(16)), id: 'd'.repeat(22), out: false, text: 'orphan', ts: 4, status: 'seen' },
+    { peer: A.pub, id: 'e'.repeat(22), out: false, text: '1:1', ts: 5, status: 'seen', from: C.pub, mem: {} },
+  ] as unknown as Message[];
+  const clean = cleanMessages(msgs, [g]);
+  check('group messages come with their group; one without its group is dropped', clean.length === 4 && !clean.some((m) => m.text === 'orphan'));
+  check('the group parts of a row are cleaned', clean[0].from === C.pub && clean[0].mentions?.join() === B.pub && JSON.stringify(clean[0].reacts) === JSON.stringify({ [A.pub]: '👍' }) && Object.keys(clean[1].mem ?? {}).length === 2 && clean[2].sys?.who === C.pub && clean[2].sys?.by === undefined);
+  check('a 1:1 row carries no group parts', clean[3].from === undefined && clean[3].mem === undefined);
+  check('without the groups, no group message comes back', cleanMessages(msgs).length === 1);
+  const failed = unsentFailed(clean[1]);
+  check('a group message still on its way comes back with the unsent copies failed', failed.mem?.[C.pub].st === 'failed' && failed.mem?.[A.pub].st === 'sent' && failed.status === 'sent');
+}
+
+console.log(failures === 0 ? '\nAll group chat checks passed.' : `\n${failures} failed.`);
+process.exit(failures ? 1 : 0);

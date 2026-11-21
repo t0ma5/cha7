@@ -6,6 +6,7 @@ import { fromUtf8, utf8 } from './bytes.ts';
 import { BLOB_ID_RE, MAX_CHUNKS, MAX_MEDIA_BYTES } from './blob.ts';
 import { HANDOFF_EPOCH, XKEY_RE } from './rkey.ts';
 import { FILE_MIME, cleanFileName } from './filename.ts';
+import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, parseGroupState, type GroupState } from './groups.ts';
 
 /** A quoted message (reply). The snippet travels along, so it shows even if the original is gone. */
 export interface Quote {
@@ -33,9 +34,13 @@ export interface TextPayload {
   reply?: Quote;
   /** Forwarded from another chat (shown as "Forwarded"; who wrote it is not sent). */
   fwd?: true;
+  /** Group chat this message belongs to (its id). The same payload goes to every member, each in their own envelope. */
+  g?: string;
+  /** Group messages: members named with @ (their keys). The receiving app keeps only members of the group. */
+  mentions?: string[];
 }
 
-/** Encrypted file stored in the recipient's inbox, in chunks. The key travels only here (E2EE). */
+/** Encrypted file stored in an inbox, in chunks (the recipient's; for group media the sender's own, see `at`). The key travels only here (E2EE). */
 export interface BlobRef {
   id: string;
   /** XChaCha20-Poly1305 key, 32 bytes base64url. */
@@ -46,6 +51,11 @@ export interface BlobRef {
   n: number;
   /** Plaintext size in bytes. */
   size: number;
+  /**
+   * Whose inbox holds the chunks, when it isn't the recipient's: group media
+   * is uploaded once to the sender's own inbox and every member reads it there.
+   */
+  at?: string;
 }
 
 export interface MediaPayload {
@@ -67,13 +77,16 @@ export interface MediaPayload {
   caption?: string;
   reply?: Quote;
   fwd?: true;
+  g?: string;
+  mentions?: string[];
 }
 
-/** Change the text of one of my earlier messages (or its caption). */
+/** Change the text of one of my earlier messages (or its caption). `g`: in this group chat. */
 export interface EditPayload {
   t: 'edit';
   id: string;
   text: string;
+  g?: string;
 }
 
 /** The six reactions, in the order the menu shows them. */
@@ -85,6 +98,7 @@ export interface ReactPayload {
   t: 'react';
   id: string;
   e: Reaction | '';
+  g?: string;
 }
 
 const isReaction = (x: unknown): x is Reaction | '' => x === '' || (REACTIONS as readonly unknown[]).includes(x);
@@ -93,16 +107,38 @@ const isReaction = (x: unknown): x is Reaction | '' => x === '' || (REACTIONS as
 export interface DeletePayload {
   t: 'delete';
   id: string;
+  g?: string;
+}
+
+/**
+ * The state of a group chat (shared/src/groups.ts), from its owner to every
+ * member, and to members just removed so their app learns it. `via`: the
+ * state that made the sender owner, for a member who missed it. `names`: what
+ * the members call themselves, as far as the owner knows (a hint for members
+ * who aren't each other's contacts; not signed, never trusted over a contact's name).
+ */
+export interface GroupStatePayload {
+  t: 'gstate';
+  state: GroupState;
+  via?: GroupState;
+  names?: Record<string, string>;
+}
+
+/** A member tells every other member (and their own devices) that they left the group. */
+export interface GroupLeavePayload {
+  t: 'gleave';
+  g: string;
 }
 
 /**
  * Self-sync between my own devices (sent to my own inbox, from my own key).
  * Keeps sent messages, edits, deletes, read state and contacts in step.
+ * `peer` is the chat: a contact's key, or a group id.
  */
 export type SyncPayload =
   | {
       t: 'sync'; op: 'msg'; peer: string;
-      msg: { id: string; ts: number; kind: 'text' | MediaKind; text: string; reply?: Quote; fwd?: true; media?: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd'> };
+      msg: { id: string; ts: number; kind: 'text' | MediaKind; text: string; reply?: Quote; fwd?: true; mentions?: string[]; media?: SyncMedia };
     }
   | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string }
   | { t: 'sync'; op: 'delete'; peer: string; id: string }
@@ -115,11 +151,15 @@ export type SyncPayload =
   /** The file of this message is on the server again: download it now. */
   | { t: 'sync'; op: 'ready'; peer: string; id: string };
 
-/** Ticks: the recipient tells the sender which message ids arrived / were read. */
+/** The media part of a synced message: the payload without what the message row carries itself. */
+export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions'>;
+
+/** Ticks: the recipient tells the sender which message ids arrived / were read. `g`: messages of this group chat. */
 export interface ReceiptPayload {
   t: 'receipt';
   kind: 'delivered' | 'read';
   ids: string[];
+  g?: string;
 }
 
 /** First words of a new member to whoever invited them: "add me back". */
@@ -160,10 +200,10 @@ export type KeysPayload = { t: 'keys'; op: 'ask'; hx: string } | { t: 'keys'; op
 
 export type Payload =
   | TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload
-  | KeysPayload;
+  | KeysPayload | GroupStatePayload | GroupLeavePayload;
 
 /** Every payload type this app knows (anything else decrypts as "from a newer cha7"). */
-export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys'];
+export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave'];
 
 /** A data-channel SDP with a dozen candidates is about 2 KB, a call's (Opus only) about 3 KB; this leaves room and still fits one envelope. */
 export const MAX_SDP_CHARS = 8000;
@@ -218,7 +258,38 @@ function parseBlob(x: unknown): BlobRef | null {
   if (typeof b.nb !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(b.nb)) return null;
   if (!Number.isInteger(b.n) || (b.n as number) < 1 || (b.n as number) > MAX_CHUNKS) return null;
   if (!Number.isInteger(b.size) || (b.size as number) < 1 || (b.size as number) > MAX_MEDIA_BYTES) return null;
-  return { id: b.id, key: b.key, nb: b.nb, n: b.n as number, size: b.size as number };
+  if (b.at !== undefined && (typeof b.at !== 'string' || !PUBKEY_RE.test(b.at))) return null;
+  return { id: b.id, key: b.key, nb: b.nb, n: b.n as number, size: b.size as number, ...(b.at !== undefined ? { at: b.at as string } : {}) };
+}
+
+/** The optional group id of a payload: {} without one, null if malformed. */
+function parseG(x: unknown): { g?: string } | null {
+  if (x === undefined) return {};
+  return typeof x === 'string' && GROUP_ID_RE.test(x) ? { g: x } : null;
+}
+
+/** Mentions: only in a group message, a few different keys. {} without any, null if malformed. */
+function parseMentions(x: unknown, inGroup: boolean): { mentions?: string[] } | null {
+  if (x === undefined) return {};
+  if (!inGroup || !Array.isArray(x) || x.length === 0 || x.length > MAX_MENTIONS) return null;
+  for (const p of x) if (typeof p !== 'string' || !PUBKEY_RE.test(p)) return null;
+  if (new Set(x).size !== x.length) return null;
+  return { mentions: [...(x as string[])] };
+}
+
+/** Names that come with a group state: member key -> cleaned name. null if malformed. */
+function parseNames(x: unknown): Record<string, string> | undefined | null {
+  if (x === undefined) return undefined;
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) return null;
+  const entries = Object.entries(x as Record<string, unknown>);
+  if (entries.length > MAX_GROUP_MEMBERS) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (!PUBKEY_RE.test(k) || typeof v !== 'string' || v.length > MAX_NAME_CHARS * 4) return null;
+    const name = cleanName(v);
+    if (name) out[k] = name;
+  }
+  return out;
 }
 
 export function decodePayload(bytes: Uint8Array): Payload | null {
@@ -237,7 +308,10 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (o.name.length > MAX_NAME_CHARS * 4) return null;
     const reply = parseQuote(o.reply);
     if (reply === null) return null;
-    return { t: 'text', text: o.text, name: cleanName(o.name), ...(reply ? { reply } : {}), ...(o.fwd === true ? { fwd: true as const } : {}) };
+    const g = parseG(o.g);
+    const mentions = g && parseMentions(o.mentions, !!g.g);
+    if (!g || !mentions) return null;
+    return { t: 'text', text: o.text, name: cleanName(o.name), ...(reply ? { reply } : {}), ...(o.fwd === true ? { fwd: true as const } : {}), ...g, ...mentions };
   }
   if (o.t === 'media') {
     if (!isMediaKind(o.kind)) return null;
@@ -260,6 +334,9 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (o.caption !== undefined && (typeof o.caption !== 'string' || utf8(o.caption).length > MAX_CAPTION_BYTES)) return null;
     const reply = parseQuote(o.reply);
     if (reply === null) return null;
+    const g = parseG(o.g);
+    const mentions = g && parseMentions(o.mentions, !!g.g);
+    if (!g || !mentions) return null;
     return {
       t: 'media', kind: o.kind, name: cleanName(o.name), blob, mime: o.mime,
       ...(o.w !== undefined ? { w: o.w as number } : {}),
@@ -270,20 +347,35 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
       ...(o.caption ? { caption: o.caption as string } : {}),
       ...(reply ? { reply } : {}),
       ...(o.fwd === true ? { fwd: true as const } : {}),
+      ...g,
+      ...mentions,
     };
   }
   if (o.t === 'edit') {
     if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
     if (typeof o.text !== 'string' || utf8(o.text).length > MAX_TEXT_BYTES) return null;
-    return { t: 'edit', id: o.id, text: o.text };
+    const g = parseG(o.g);
+    return g && { t: 'edit', id: o.id, text: o.text, ...g };
   }
   if (o.t === 'delete') {
     if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
-    return { t: 'delete', id: o.id };
+    const g = parseG(o.g);
+    return g && { t: 'delete', id: o.id, ...g };
   }
   if (o.t === 'react') {
     if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || !isReaction(o.e)) return null;
-    return { t: 'react', id: o.id, e: o.e };
+    const g = parseG(o.g);
+    return g && { t: 'react', id: o.id, e: o.e, ...g };
+  }
+  if (o.t === 'gstate') {
+    const state = parseGroupState(o.state);
+    const via = o.via === undefined ? undefined : parseGroupState(o.via);
+    const names = parseNames(o.names);
+    if (!state || via === null || names === null) return null;
+    return { t: 'gstate', state, ...(via ? { via } : {}), ...(names ? { names } : {}) };
+  }
+  if (o.t === 'gleave') {
+    return typeof o.g === 'string' && GROUP_ID_RE.test(o.g) ? { t: 'gleave', g: o.g } : null;
   }
   if (o.t === 'sync') return parseSync(o);
   if (o.t === 'p2p') {
@@ -311,14 +403,17 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (o.kind !== 'delivered' && o.kind !== 'read') return null;
     if (!Array.isArray(o.ids) || o.ids.length === 0 || o.ids.length > MAX_RECEIPT_IDS) return null;
     for (const id of o.ids) if (typeof id !== 'string' || !MSG_ID_RE.test(id)) return null;
-    return { t: 'receipt', kind: o.kind, ids: o.ids as string[] };
+    const g = parseG(o.g);
+    return g && { t: 'receipt', kind: o.kind, ids: o.ids as string[], ...g };
   }
   return null;
 }
 
 function parseSync(o: Record<string, unknown>): SyncPayload | null {
-  if (typeof o.peer !== 'string' || !PUBKEY_RE.test(o.peer)) return null;
+  // The chat: a contact's key, or a group id.
+  if (typeof o.peer !== 'string' || !(PUBKEY_RE.test(o.peer) || GROUP_ID_RE.test(o.peer))) return null;
   const peer = o.peer;
+  const inGroup = GROUP_ID_RE.test(peer);
   switch (o.op) {
     case 'msg': {
       const m = o.msg as Record<string, unknown> | undefined;
@@ -329,17 +424,19 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (typeof m.text !== 'string' || utf8(m.text).length > MAX_TEXT_BYTES) return null;
       const reply = parseQuote(m.reply);
       if (reply === null) return null;
-      let media: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd'> | undefined;
+      const mentions = parseMentions(m.mentions, inGroup);
+      if (!mentions) return null;
+      let media: SyncMedia | undefined;
       if (m.kind !== 'text') {
         // Reuse the media validator with dummy name fields.
         const mp = decodePayload(utf8(JSON.stringify({ ...(m.media as object), t: 'media', kind: m.kind, name: '' })));
         if (!mp || mp.t !== 'media') return null;
-        const { t: _t, name: _n, caption: _c, reply: _r, fwd: _f, ...rest } = mp;
+        const { t: _t, name: _n, caption: _c, reply: _r, fwd: _f, g: _g, mentions: _m, ...rest } = mp;
         media = rest;
       }
       return {
         t: 'sync', op: 'msg', peer,
-        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...(media ? { media } : {}) },
+        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...mentions, ...(media ? { media } : {}) },
       };
     }
     case 'edit':
@@ -355,6 +452,7 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
     case 'read':
       return { t: 'sync', op: 'read', peer };
     case 'contact':
+      if (inGroup) return null; // a group is no contact
       if (o.status !== 'accepted' && o.status !== 'blocked') return null;
       if (typeof o.name !== 'string' || typeof o.alias !== 'string') return null;
       return { t: 'sync', op: 'contact', peer, status: o.status, name: cleanName(o.name), alias: cleanName(o.alias) };

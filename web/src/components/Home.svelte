@@ -14,6 +14,7 @@
   import ChatView from './ChatView.svelte';
   import CallScreen from './CallScreen.svelte';
   import AddContact from './AddContact.svelte';
+  import NewGroup from './NewGroup.svelte';
   import Icon from './Icon.svelte';
   import Devices from './Devices.svelte';
   import { applyUpdate, update } from '../lib/update.svelte.ts';
@@ -47,7 +48,7 @@
   // svelte-ignore state_referenced_locally
   const chats = new Chats(initial);
 
-  type View = 'list' | 'chat' | 'add' | 'me';
+  type View = 'list' | 'chat' | 'add' | 'group' | 'me';
   // svelte-ignore state_referenced_locally
   let view = $state<View>(contactLink ? 'add' : 'list');
   // svelte-ignore state_referenced_locally
@@ -142,6 +143,17 @@
       fields: [
         { key: 'maxFileMB', label: 'File sharing limit (photo, audio, files)', unit: 'MB', hint: 'The largest one file can be, in chats. P2P chat has its own limit.' },
         { key: 'strangerFileMB', label: 'File space for a stranger (message request)', unit: 'MB', hint: '0 = strangers can send no files.' },
+      ],
+    },
+    {
+      title: 'Groups',
+      fields: [
+        {
+          key: 'maxGroupSize',
+          label: 'Max group size',
+          unit: 'members',
+          hint: 'Members of one group chat, owner included. Each group message is sent once per member, so bigger groups cost that many times more requests. Groups that are already bigger keep working.',
+        },
       ],
     },
     {
@@ -422,7 +434,7 @@
 
   /** Switch screens. Leaving a chat by any route closes it, so new messages
    *  are not marked read while the user looks at something else. */
-  function show(v: 'list' | 'add' | 'me') {
+  function show(v: 'list' | 'add' | 'group' | 'me') {
     if (chats.active) chats.close();
     view = v;
   }
@@ -487,6 +499,7 @@
       <div class="status {chats.status}" aria-live="polite"><span class="dot"></span>{chats.status}</div>
       <div class="side-actions">
         <button type="button" class="icon-btn" aria-label="Add contact" title="Add contact" aria-pressed={view === 'add'} onclick={() => show('add')}><Icon name="add-user" /></button>
+        <button type="button" class="icon-btn" aria-label="New group" title="New group" aria-pressed={view === 'group'} onclick={() => show('group')}><Icon name="group" /></button>
         <button type="button" class="icon-btn" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="gear" /></button>
       </div>
     </header>
@@ -579,6 +592,13 @@
   {:else if view === 'add'}
     <header class="pane-head"><h1>Add contact</h1></header>
     <AddContact {chats} initial={contactLink} onAdded={openChat} onCancel={() => (view = 'list')} />
+    <!-- Phones have no "New group" button of their own in the tab bar: it is here, next to adding a contact. -->
+    <div class="newgroup">
+      <button type="button" class="ghost" onclick={() => show('group')}><Icon name="group" /> New group</button>
+    </div>
+  {:else if view === 'group'}
+    <header class="pane-head"><h1>New group</h1></header>
+    <NewGroup {chats} onCreated={openChat} onCancel={() => (view = 'list')} />
   {:else if view === 'me'}
     <div class="scroll col">
       <header class="pane-head">
@@ -923,7 +943,7 @@
       <span class="ti"><Icon name="chats" />{#if chats.unreadTotal}<span class="count">{chats.unreadTotal}</span>{/if}</span>
       Chats
     </button>
-    <button type="button" aria-pressed={view === 'add'} onclick={() => show('add')}><span class="ti"><Icon name="add-user" /></span>Add</button>
+    <button type="button" aria-pressed={view === 'add' || view === 'group'} onclick={() => show('add')}><span class="ti"><Icon name="add-user" /></span>Add</button>
     <button type="button" aria-pressed={view === 'me'} onclick={() => show('me')}><span class="ti"><Icon name="gear" /></span>Settings</button>
   </nav>
 </div>
@@ -1066,6 +1086,9 @@
   }
   .pane-head {
     padding: 4px 0 2px;
+  }
+  .newgroup {
+    margin-top: 10px;
   }
   .pane-head h1 {
     font-size: 1.5rem;

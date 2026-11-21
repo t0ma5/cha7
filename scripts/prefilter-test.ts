@@ -1,7 +1,7 @@
 // Unit test for shared/src/prefilter.ts: junk is refused before any Durable
 // Object, well-formed requests pass. Run: node scripts/prefilter-test.ts
 
-import { MEMBER_HEADER, H_FROM, H_SIG, H_TS, H_NONCE, prefilterApi, prefilterInbox, type InboxRoute } from '../shared/src/index.ts';
+import { MEMBER_HEADER, H_FROM, H_SIG, H_TS, H_NONCE, H_READERS, prefilterApi, prefilterInbox, type InboxRoute } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -44,6 +44,18 @@ check('blob PUT: well-formed passes', prefilterInbox(blob, req(`/inbox/${pub}/bl
 check('blob PUT: no signature -> 400', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0?n=1`, { method: 'PUT', headers: { ...putH, [H_SIG]: '' }, body: 'x' }), now) === 400);
 check('blob GET: no nonce -> 401', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0`, { headers: { [H_TS]: String(now), [H_SIG]: sig } }), now) === 401);
 check('blob GET: well-formed passes', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0`, { headers: { [H_TS]: String(now), [H_SIG]: sig, [H_NONCE]: id22 } }), now) === null);
+// Group media: a shared upload names its readers; a reader's download says who they are.
+const reader = 'Zqfe_1cXrlbplbPKGt7Ib1mhE8ocdp9cNhCztgIm6TA';
+const blobPut = (h: Record<string, string>) => prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0?n=1`, { method: 'PUT', headers: { ...putH, ...h }, body: 'x' }), now);
+check('blob PUT with readers passes', blobPut({ [H_READERS]: `${reader},${pub}` }) === null);
+check('blob PUT with an empty readers header -> 400', blobPut({ [H_READERS]: '' }) === 400);
+check('blob PUT with junk in the readers header -> 400', blobPut({ [H_READERS]: 'a b;c' }) === 400);
+check('blob PUT with an over-long readers header -> 400', blobPut({ [H_READERS]: 'a'.repeat(1000) }) === 400);
+const getH = { [H_TS]: String(now), [H_SIG]: sig, [H_NONCE]: id22 };
+const blobGet = (h: Record<string, string>) => prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0`, { headers: { ...getH, ...h } }), now);
+check('blob GET by a reader with a certificate passes', blobGet({ [H_FROM]: reader, [MEMBER_HEADER]: 'c'.repeat(43) }) === null);
+check('blob GET by a reader without a certificate -> 403', blobGet({ [H_FROM]: reader }) === 403);
+check('blob GET with a malformed reader key -> 400', blobGet({ [H_FROM]: 'me', [MEMBER_HEADER]: 'c'.repeat(43) }) === 400);
 check('blob DELETE -> 405', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0`, { method: 'DELETE' }), now) === 405);
 
 const key: InboxRoute = { inbox: pub, action: 'key' };

@@ -8,7 +8,7 @@
 // list, limits); this only refuses what they would refuse anyway, with the
 // same status codes. Returns null to pass the request on.
 
-import { H_FROM, H_NONCE, H_SIG, H_TS, MAX_CHUNK_BODY } from './blob.ts';
+import { H_FROM, H_NONCE, H_READERS, H_SIG, H_TS, MAX_CHUNK_BODY, MAX_READERS_HEADER } from './blob.ts';
 import { LINK_ID_RE, LINK_PART_BYTES, MAX_LINK_PARTS, DEVICE_RE } from './devices.ts';
 import { MEMBER_HEADER } from './membership.ts';
 import { AUTH_SKEW_MS, MAX_BATCH_BODY_BYTES, NONCE16_RE, PUBKEY_RE, SIG_RE, type ApiAction, type InboxRoute } from './protocol.ts';
@@ -68,6 +68,9 @@ export function prefilterInbox(route: InboxRoute, req: Request, now = Date.now()
     if (!lengthOk(req, MAX_CHUNK_BODY)) return 413;
     if (!PUBKEY_RE.test(req.headers.get(H_FROM) ?? '') || !SIG_RE.test(req.headers.get(H_SIG) ?? '')) return 400;
     if (!/^\d{1,2}$/.test(url.searchParams.get('n') ?? '')) return 400;
+    // A shared upload (group media) names its readers: keys and commas only.
+    const readers = req.headers.get(H_READERS);
+    if (readers !== null && (readers.length === 0 || readers.length > MAX_READERS_HEADER || !/^[A-Za-z0-9_,-]+$/.test(readers))) return 400;
     const ts = freshTs(req.headers.get(H_TS), now);
     if (ts === 'bad') return 400;
     if (ts === 'stale') return 401;
@@ -77,6 +80,12 @@ export function prefilterInbox(route: InboxRoute, req: Request, now = Date.now()
   if (req.method === 'GET') {
     if (!NONCE16_RE.test(req.headers.get(H_NONCE) ?? '') || !SIG_RE.test(req.headers.get(H_SIG) ?? '')) return 401;
     if (freshTs(req.headers.get(H_TS), now) !== 'ok') return 401;
+    // A reader of a shared file (group media) says who they are and shows their membership.
+    const from = req.headers.get(H_FROM);
+    if (from !== null) {
+      if (!PUBKEY_RE.test(from)) return 400;
+      if (!CERT_RE.test(req.headers.get(MEMBER_HEADER) ?? '')) return 403;
+    }
     return null;
   }
   return 405;

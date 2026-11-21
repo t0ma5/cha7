@@ -1,5 +1,5 @@
 // Passphrase-encrypted backup: identity, the chain of rotating keys, contacts
-// (with block list) and, optionally, chat history.
+// (with block list), group chats and, optionally, chat history.
 //
 // The chain (see e2e.ts) is in the file as it was when the backup was made:
 // a restore works out today's keys from it. So the file, with its passphrase,
@@ -11,9 +11,9 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { FILE_MIME, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, parseGroupState, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
-import type { Contact, Message } from './db.ts';
+import type { Contact, GroupInfo, MemberState, Message, SysLine } from './db.ts';
 import type { Chain } from './e2e.ts';
 import { packChain, unpackChain } from './keys.ts';
 
@@ -44,6 +44,8 @@ interface Payload {
   created: number;
   /** Since Phase 5. Without them a restore would forget who is blocked. */
   contacts?: Contact[];
+  /** Group chats (their rows, with the signed state). Optional: files from before group chats have none. */
+  groups?: Contact[];
   messages?: Message[];
   /** Proofs of invites I made that weren't answered yet (so their "hello" is still recognised). */
   invites?: Record<string, number>;
@@ -55,6 +57,7 @@ export interface Restored {
   identity: StoredIdentity;
   chain: Chain;
   contacts: Contact[];
+  groups: Contact[];
   messages: Message[];
   invites: Record<string, number>;
   labels: Record<string, string>;
@@ -128,7 +131,9 @@ export async function createBackup(
     cert: id.cert,
     admin: id.admin,
     created: id.created,
-    contacts: extra.contacts,
+    // `extra.contacts` is the whole chat list: people and group chats go in apart.
+    contacts: extra.contacts.filter((c) => !c.group),
+    groups: extra.contacts.filter((c) => !!c.group),
     messages: extra.messages,
     invites: extra.invites,
     labels: extra.labels,
@@ -190,7 +195,8 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
       backedUpAt: Date.now(),
     },
     contacts: cleanContacts(p.contacts),
-    messages: cleanMessages(p.messages),
+    groups: cleanGroups(p.groups),
+    messages: cleanMessages(p.messages, cleanGroups(p.groups)),
     invites: validInvites(p.invites),
     labels: validLabels(p.labels),
   };
@@ -210,6 +216,96 @@ export function cleanContacts(list: unknown): Contact[] {
 
 const isReaction = (x: unknown): boolean => (REACTIONS as readonly unknown[]).includes(x);
 
+/**
+ * Group chats from a backup or a device link: only rows whose state is
+ * well-formed (shared/src/groups.ts: sizes, no duplicates, an owner who is a
+ * member, a clean name), with names cleaned and everything else reduced to
+ * what a group row may hold. The signatures are not checked again here: the
+ * file is my own, like the contact list in it.
+ */
+export function cleanGroups(list: unknown): Contact[] {
+  if (!Array.isArray(list)) return [];
+  const out: Contact[] = [];
+  const seen = new Set<string>();
+  for (const c of (list as Contact[]).slice(0, 2000)) {
+    if (typeof c !== 'object' || c === null || typeof c.group !== 'object' || c.group === null) continue;
+    const g = c.group as GroupInfo;
+    const state = parseGroupState({ id: c.pub, name: typeof c.name === 'string' ? cleanName(c.name) : '', members: g.members, owner: g.owner, ver: g.ver, sig: g.sig });
+    if (!state || seen.has(state.id)) continue;
+    seen.add(state.id);
+    const names: Record<string, string> = {};
+    if (typeof g.names === 'object' && g.names !== null) {
+      // Current and former members (former ones name the "removed" / "left" lines).
+      for (const [p, n] of Object.entries(g.names as Record<string, unknown>).slice(0, 4 * MAX_GROUP_MEMBERS)) {
+        if (PUBKEY_RE.test(p) && typeof n === 'string' && cleanName(n)) names[p] = cleanName(n);
+      }
+    }
+    const gone = Array.isArray(g.gone) ? state.members.filter((p) => g.gone!.includes(p) && p !== state.owner) : [];
+    const via = g.via === undefined ? null : parseGroupState(g.via);
+    const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : 0);
+    out.push({
+      pub: state.id, name: state.name, alias: typeof c.alias === 'string' ? cleanName(c.alias) : '', status: 'accepted',
+      added: num(c.added), lastTs: num(c.lastTs), lastText: typeof c.lastText === 'string' ? c.lastText.slice(0, 200) : '',
+      lastOut: c.lastOut === true, unread: Math.floor(num(c.unread)),
+      ...(c.pinned === true ? { pinned: true } : {}),
+      ...(c.muted === true ? { muted: true } : {}),
+      group: {
+        members: state.members, owner: state.owner, ver: state.ver, sig: state.sig,
+        ...(gone.length ? { gone } : {}),
+        ...(g.out === 'left' || g.out === 'removed' ? { out: g.out } : {}),
+        ...(Object.keys(names).length ? { names } : {}),
+        ...(num(g.mentions) ? { mentions: Math.floor(num(g.mentions)) } : {}),
+        ...(via && via.id === state.id ? { via } : {}),
+      },
+    });
+  }
+  return out;
+}
+
+const SYS_KINDS = ['create', 'add', 'remove', 'leave', 'rename', 'owner'];
+
+/** The group-chat parts of a message row, reduced to what they may hold (anything malformed is left out). */
+function cleanGroupParts(m: Message): Pick<Message, 'from' | 'mentions' | 'mem' | 'reacts' | 'sys'> {
+  const out: Pick<Message, 'from' | 'mentions' | 'mem' | 'reacts' | 'sys'> = {};
+  if (typeof m.from === 'string' && KEY_RE.test(m.from)) out.from = m.from;
+  if (Array.isArray(m.mentions)) {
+    const list = [...new Set(m.mentions.filter((p) => typeof p === 'string' && KEY_RE.test(p)))].slice(0, MAX_MENTIONS);
+    if (list.length) out.mentions = list;
+  }
+  if (typeof m.mem === 'object' && m.mem !== null) {
+    const mem: Record<string, MemberState> = {};
+    for (const [k, v] of Object.entries(m.mem).slice(0, MAX_GROUP_MEMBERS)) {
+      if (!KEY_RE.test(k) || typeof v !== 'object' || v === null) continue;
+      if (v.st !== 'sending' && v.st !== 'sent' && v.st !== 'failed') continue;
+      mem[k] = { st: v.st, ...(typeof v.d === 'number' ? { d: v.d } : {}), ...(typeof v.r === 'number' ? { r: v.r } : {}) };
+    }
+    out.mem = mem;
+  }
+  if (typeof m.reacts === 'object' && m.reacts !== null && !m.deleted) {
+    const reacts: Record<string, string> = {};
+    for (const [k, v] of Object.entries(m.reacts).slice(0, MAX_GROUP_MEMBERS)) if (KEY_RE.test(k) && isReaction(v)) reacts[k] = v;
+    if (Object.keys(reacts).length) out.reacts = reacts;
+  }
+  if (typeof m.sys === 'object' && m.sys !== null && SYS_KINDS.includes(m.sys.t)) {
+    const s = m.sys;
+    const sys: SysLine = { t: s.t };
+    if (typeof s.who === 'string' && KEY_RE.test(s.who)) sys.who = s.who;
+    if (typeof s.by === 'string' && KEY_RE.test(s.by)) sys.by = s.by;
+    if (typeof s.name === 'string') sys.name = cleanName(s.name);
+    out.sys = sys;
+  }
+  return out;
+}
+
+/** A message that was still on its way when the backup or link was made comes back as failed, with a retry button. */
+export function unsentFailed(m: Message): Message {
+  if (!m.out || m.status !== 'sending') return m;
+  if (!m.mem) return { ...m, status: 'failed' };
+  // A group message: the copies that hadn't gone out. (The ones that had keep their state.)
+  const mem = Object.fromEntries(Object.entries(m.mem).map(([k, v]) => [k, v.st === 'sending' ? { ...v, st: 'failed' as const } : v]));
+  return { ...m, mem, status: Object.values(mem).some((v) => v.st === 'sent') ? 'sent' : 'failed' };
+}
+
 /** A shared file from a backup or a device link keeps the rules of a received
  *  one: no type a browser could act on, a clean name, nothing to show. */
 function cleanFileMeta(media: NonNullable<Message['media']>): NonNullable<Message['media']> {
@@ -220,14 +316,18 @@ function cleanFileMeta(media: NonNullable<Message['media']>): NonNullable<Messag
 /** Messages from a backup or a device link: valid ones only, canonical peer
  *  keys, reactions only if they are one of the six (anything else is
  *  dropped from the message, as is a reaction on a deleted one), and shared
- *  files only as files to save. */
-export function cleanMessages(list: unknown): Message[] {
+ *  files only as files to save. `groups`: the group chats that came along;
+ *  a message of a group chat is kept only if its group did (and only there
+ *  do the group parts of a row stay). */
+export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] {
   if (!Array.isArray(list)) return [];
-  return (list as Message[]).filter(validMessage).map((m) => {
+  const gids = new Set(groups.map((g) => g.pub));
+  return (list as Message[]).filter((m) => validMessage(m) && (KEY_RE.test(m.peer) || gids.has(m.peer))).map((m) => {
     // `rcv` (when this device got it) is the other device's own clock: not carried over.
-    const { reactMe, reactThem, rcv: _rcv, ...rest } = m;
+    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, ...rest } = m;
     return {
       ...rest,
+      ...(gids.has(m.peer) ? cleanGroupParts(m) : {}),
       ...(rest.media && typeof rest.media === 'object' && rest.media.kind === 'file' ? { media: cleanFileMeta(rest.media) } : {}),
       peer: canonB64url(m.peer, 32) ?? m.peer,
       ...(isReaction(reactMe) && !m.deleted ? { reactMe } : {}),
@@ -246,7 +346,8 @@ export function validContact(c: Contact): boolean {
 
 export function validMessage(m: Message): boolean {
   return (
-    typeof m === 'object' && m !== null && KEY_RE.test(m.peer) && ID_RE.test(m.id) &&
+    // `peer`: a contact's key, or a group chat's id.
+    typeof m === 'object' && m !== null && (KEY_RE.test(m.peer) || ID_RE.test(m.peer)) && ID_RE.test(m.id) &&
     typeof m.text === 'string' && typeof m.ts === 'number' && typeof m.out === 'boolean'
   );
 }

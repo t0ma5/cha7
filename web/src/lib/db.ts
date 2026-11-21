@@ -1,6 +1,6 @@
 // IndexedDB: key-value store (identity), contacts, messages, seen ids, media.
 
-import type { BlobRef, MediaKind, Quote } from '@cha7/shared';
+import type { BlobRef, GroupState, MediaKind, Quote } from '@cha7/shared';
 import { linkify } from './text.ts';
 import { diag, diagClear } from './diag.ts';
 import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
@@ -10,7 +10,46 @@ const VERSION = 4;
 
 export type ContactStatus = 'accepted' | 'blocked' | 'request';
 
+/**
+ * What a group chat's row holds on top of a contact's (see lib/groups.ts).
+ * The row's `pub` is the group id, `name` the group's name, `status` 'accepted'.
+ */
+export interface GroupInfo {
+  /** The signed member list (account keys, owner included). */
+  members: string[];
+  owner: string;
+  ver: number;
+  /** The owner's signature over this version (shared/src/groups.ts). */
+  sig: string;
+  /** Members who said they left since this version (the owner's next version drops them). */
+  gone?: string[];
+  /** I am no longer in it: the chat is read-only. */
+  out?: 'left' | 'removed';
+  /** Names the members gave themselves (from their messages, or the owner): for members who aren't my contacts. */
+  names?: Record<string, string>;
+  /** Unread messages that mention me. */
+  mentions?: number;
+  /** The state that made the current owner the owner; an owner sends it along with later states. */
+  via?: GroupState;
+}
+
+/** How far a group message of mine got with one member. `d` / `r`: when they got / read it. */
+export interface MemberState {
+  st: 'sending' | 'sent' | 'failed';
+  d?: number;
+  r?: number;
+}
+
+/** A line in a group chat about the group itself (nobody wrote it). `who`: whom it is about; `by`: who did it. */
+export interface SysLine {
+  t: 'create' | 'add' | 'remove' | 'leave' | 'rename' | 'owner';
+  who?: string;
+  by?: string;
+  name?: string;
+}
+
 export interface Contact {
+  /** A contact's account key; for a group chat, the group id. */
   pub: string;
   /** Name the contact gave themselves (untrusted, cleaned). */
   name: string;
@@ -27,6 +66,8 @@ export interface Contact {
   pinned?: boolean;
   /** Muted chats make no notifications and don't count in the badge. */
   muted?: boolean;
+  /** Set on a group chat. */
+  group?: GroupInfo;
 }
 
 /**
@@ -56,9 +97,20 @@ export interface MediaMeta extends BlobRef {
 }
 
 export interface Message {
+  /** The chat: a contact's key, or a group id. */
   peer: string;
   id: string;
   out: boolean;
+  /** Group chat: who sent it (received messages only). */
+  from?: string;
+  /** Group chat: the members this message mentions with @. */
+  mentions?: string[];
+  /** Group chat, my message: how far it got, per member it went to. `status` is the summary (groupStatus). */
+  mem?: Record<string, MemberState>;
+  /** Group chat: the other members' reactions (key -> one of REACTIONS). */
+  reacts?: Record<string, string>;
+  /** Group chat: a line about the group itself, not a message. */
+  sys?: SysLine;
   /** Text, or the caption of a photo/audio/file. */
   text: string;
   kind?: 'text' | MediaKind;
@@ -303,7 +355,7 @@ export const listAllMessages = () => run<Message[]>('messages', 'readonly', (s) 
 
 /** Does this message match a (lower-case) search? Its text or caption, or a shared file's name. */
 export function searchHit(m: Message, q: string): boolean {
-  if (m.deleted) return false;
+  if (m.deleted || m.sys) return false;
   if (m.text && m.text.toLowerCase().includes(q)) return true;
   return m.media?.kind === 'file' && !!m.media.fname && m.media.fname.toLowerCase().includes(q);
 }
@@ -497,10 +549,11 @@ const peerRows = (peer: string) => IDBKeyRange.bound([peer, ''], [peer, '￿']);
 
 /**
  * Marks every unread received message with `peer` as seen, across the whole
- * history (not just the loaded window). Returns their ids for read receipts.
+ * history (not just the loaded window). Returns their ids for read receipts
+ * (with the sender, in a group chat).
  */
-export async function markAllSeen(peer: string): Promise<string[]> {
-  const ids: string[] = [];
+export async function markAllSeen(peer: string): Promise<{ id: string; from?: string }[]> {
+  const ids: { id: string; from?: string }[] = [];
   await walk(
     'messages',
     'byPeerTs',
@@ -510,7 +563,7 @@ export async function markAllSeen(peer: string): Promise<string[]> {
       const m = v as Message;
       if (!m.out && m.status === 'received') {
         cur.update({ ...m, status: 'seen' });
-        ids.push(m.id);
+        ids.push(m.from ? { id: m.id, from: m.from } : { id: m.id });
       }
       return true;
     },

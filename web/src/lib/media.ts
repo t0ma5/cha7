@@ -1,6 +1,8 @@
 // Media: shrink images, wrap other files, encrypt files in chunks, upload to the recipient's
 // inbox, download and decrypt from my own inbox. A fresh random key per file;
 // the key travels only inside the end-to-end encrypted message.
+// Group media is uploaded once, to my own inbox, with the other members as
+// readers; they download it from there (`BlobRef.at` says whose inbox).
 
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import {
@@ -9,8 +11,11 @@ import {
   FILE_MIME,
   H_FROM,
   H_NONCE,
+  H_READERS,
   H_SIG,
   H_TS,
+  MAX_BLOB_READERS,
+  blobSharePutSigningBytes,
   IMAGE_MIMES,
   MAX_MEDIA_BYTES,
   MEMBER_HEADER,
@@ -174,8 +179,14 @@ export function encryptChunks(ref: BlobRef, bytes: Uint8Array): Uint8Array[] {
   return chunks;
 }
 
-/** Uploads every chunk to the recipient's inbox. Idempotent: safe to retry. */
-export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunks: Uint8Array[]): Promise<void> {
+/**
+ * Uploads every chunk to the recipient's inbox. Idempotent: safe to retry.
+ * `readers` (only to my own inbox): a shared upload, which these members may
+ * download from there (group media: one upload for the whole group).
+ */
+export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunks: Uint8Array[], readers?: string[]): Promise<void> {
+  const share = readers?.length ? readers : null;
+  if (share && (to !== me.pub || share.length > MAX_BLOB_READERS)) throw new SendError('Too many people for one file.', false);
   for (let i = 0; i < chunks.length; i++) {
     const body = chunks[i];
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body as Uint8Array<ArrayBuffer>)));
@@ -188,8 +199,9 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
           'Content-Type': 'application/octet-stream',
           [H_FROM]: me.pub,
           [H_TS]: String(ts),
-          [H_SIG]: me.sign(blobPutSigningBytes(to, ref.id, i, ref.n, ts, hash)),
+          [H_SIG]: me.sign(share ? blobSharePutSigningBytes(to, ref.id, i, ref.n, ts, hash, share) : blobPutSigningBytes(to, ref.id, i, ref.n, ts, hash)),
           [MEMBER_HEADER]: me.cert,
+          ...(share ? { [H_READERS]: share.join(',') } : {}),
         },
         body: body as Uint8Array<ArrayBuffer>,
       });
@@ -198,15 +210,22 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
     }
     if (res.status === 202) continue;
     throw new SendError(
-      res.status === 429 ? 'Their inbox is full for now; will retry.' : `Upload failed (${res.status}).`,
+      res.status === 429 ? (to === me.pub ? 'Your file space on the server is full for now; will retry.' : 'Their inbox is full for now; will retry.') : `Upload failed (${res.status}).`,
       res.status >= 500 || res.status === 429,
       res.status,
     );
   }
 }
 
-/** Downloads and decrypts a file from my own inbox. Throws if anything is off. */
-export async function downloadFile(me: Identity, ref: BlobRef): Promise<Uint8Array> {
+/** Thrown by downloadFile when the server no longer has the file (404). */
+export class GoneError extends Error {}
+
+/**
+ * Downloads and decrypts a file. Throws if anything is off. `at`: the inbox
+ * that holds it; mine by default, another member's for group media (then the
+ * request says who I am and shows my membership: I am one of its readers).
+ */
+export async function downloadFile(me: Identity, ref: BlobRef, at: string = me.pub): Promise<Uint8Array> {
   const key = fromB64url(ref.key);
   const prefix = fromB64url(ref.nb);
   if (!key || key.length !== 32 || !prefix || prefix.length !== 16) throw new Error('Bad media key.');
@@ -215,10 +234,13 @@ export async function downloadFile(me: Identity, ref: BlobRef): Promise<Uint8Arr
   for (let i = 0; i < ref.n; i++) {
     const ts = Date.now();
     const nonce = toB64url(randomBytes(16));
-    const res = await fetch(`/inbox/${me.pub}/blob/${ref.id}/${i}`, {
-      headers: { [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: me.sign(blobGetSigningBytes(me.pub, ref.id, i, ts, nonce)) },
+    const res = await fetch(`/inbox/${at}/blob/${ref.id}/${i}`, {
+      headers: {
+        [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: me.sign(blobGetSigningBytes(at, ref.id, i, ts, nonce)),
+        ...(at !== me.pub ? { [H_FROM]: me.pub, [MEMBER_HEADER]: me.cert } : {}),
+      },
     });
-    if (res.status === 404) throw new Error('This file is no longer on the server.');
+    if (res.status === 404) throw new GoneError('This file is no longer on the server.');
     if (!res.ok) throw new Error(`Download failed (${res.status}).`);
     const ct = new Uint8Array(await res.arrayBuffer());
     const part = xchacha20poly1305(key, chunkNonce(prefix, i), blobAD(ref.id, i, ref.n)).decrypt(ct);

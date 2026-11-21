@@ -15,6 +15,55 @@ signed envelopes along and deletes them once they're delivered.
 **Messaging**
 - 1:1 chats with delivered / read ticks, quote replies, edit (15 min), delete
   for me or for everyone (2 days), multi-select copy and delete, undo.
+- **Group chats** (phase 1): a chat for 3 to 10 people (how many is the
+  admin's *Max group size*, 3 unless raised). Text, photos, audio, files,
+  replies, edits, deletes, reactions, forwards and receipts work as in a 1:1
+  chat. There is no group on the server: every message is sealed once per
+  member with the same encryption as any chat and sent to each member's
+  inbox, so the server can't tell a group message from a 1:1 one (see
+  "Group chats" under Encryption and protocol).
+  - *Creating one:* **New group** (the two-people icon next to Add contact;
+    on phones under Add). A name and at least two of your contacts: a group
+    needs 3 people. The Create button stays off, with the reason, under 3
+    people or over the limit. Only accepted contacts can be picked. Any
+    member of cha7 can create groups.
+  - *The owner* (who created it) can rename the group, add contacts (up to
+    the limit), remove members, and make another member the owner. Nobody
+    else can change the group. The owner must hand it to another member
+    before leaving.
+  - *Leaving, being removed:* **Leave group** tells every member; a removed
+    member just stops getting copies. Either way the chat stays on that
+    person's devices, read-only, with "You left" / "You were removed" where
+    the message box was. A group that drops below 3 people keeps working.
+  - *In the chat:* the sender's name above each run of someone's bubbles
+    (your name for a contact, else the name they gave themselves), each
+    member in their own colour. Lines in the chat say who created the group,
+    who joined, left or was removed, a new name, a new owner. Header tools:
+    Search, Media, Calendar (no P2P chat or calls in a group). Tap the name
+    for the group info page: name, members (owner marked), Add members /
+    Remove / Make owner (owner only, with a confirm), Message or Add contact
+    per member, mute, pin, export, clear history, Leave group, delete chat.
+  - *Members who aren't your contacts* show under the name they gave
+    themselves and are no strangers while you share a group: no message
+    request, no stranger limits. Block still wins: a blocked member's
+    messages are dropped, in groups too.
+  - *Ticks and receipts:* per member. One tick once every copy left, two
+    when every member has it, green when every member read it (each
+    person's own read-receipts setting applies, as in 1:1). The message
+    menu on my messages shows "Delivered 2/3 · Read 1/3" and each member
+    with the time. A copy that can't be sent is retried by itself for that
+    member alone; the bubble says "Not delivered to NAME · retry" only for
+    members it couldn't reach.
+  - *@mentions:* typing `@` in a group's message box lists the members
+    (arrows, Enter or a tap picks one). The text gets `@Name` and the
+    message carries who is meant. Mentions are highlighted; a mention of you
+    notifies even when the group is muted, and the chat list shows an **@**
+    badge until you read it.
+  - *Photos, audio and files* in a group are uploaded once (see Media),
+    not once per member.
+  - Search, the media gallery, the calendar, export (.txt / .json with each
+    sender's name), backups and device links cover group chats. WhatsApp /
+    Telegram import stays for 1:1 chats (Telegram groups are refused).
 - **Reactions:** 👍 ❤️ 😅 🙏 👀 🥲 (only these, in this order), from the top
   row of the message menu; double-tap a bubble on a touch screen for ❤️. One
   reaction per person per message; the same one again takes it back. Shown as
@@ -283,13 +332,17 @@ signed envelopes along and deletes them once they're delivered.
     acceptance, days undelivered messages and files are kept (up to 30);
   - *Files:* file sharing limit (photo, audio, files: the largest one file
     can be, up to 10 MB), file space for strangers;
+  - *Groups:* max group size (members of one group chat, owner included: 3
+    by default, 3 to 10). The apps check it when a group is created or
+    members are added (the server can't see groups); groups that are
+    already bigger keep working;
   - *Members and invites:* pause new members, members can invite, invite
     validity in days, open invites and new invites per member per day;
   - *Devices:* days after which an unseen device is forgotten.
 
   Stored by the registry and clamped to safe ranges. Saving sends them to
   every member's inbox (one request each, see "Telling every inbox" below);
-  inboxes also get them with their daily membership checks. Apps learn the file limit from the inbox's
+  inboxes also get them with their daily membership checks. Apps learn the file limit and the max group size from the inbox's
   hello.
 
 ## How it works
@@ -429,15 +482,69 @@ signed envelopes along and deletes them once they're delivered.
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
   `delete`, `react`, `receipt`, `sync` (to my own devices), `hello`
   (onboarding), `p2p` (setting up a P2P chat or a voice call), `keys` (a
-  device of mine asks my other devices for the chain of rotating keys).
+  device of mine asks my other devices for the chain of rotating keys),
+  `gstate` and `gleave` (group chats, below).
   Every one of them, the envelopes from me to me included (sync copies, Saved
   Messages), is sealed the same way, so all of them are forward secret. A
   file's key is random per file and travels only inside the `media` payload,
   so files are covered too (their chunks are deleted from the server once
   delivered, or with the retention).
+- **Group chats** (code: `shared/src/groups.ts`, `web/src/lib/groups.ts`,
+  the group parts of `web/src/lib/batch.ts` and `chats.svelte.ts`).
+  - *Pairwise fan-out, no sender keys.* A group message is the same payload
+    sealed once per member (today's v3 envelopes: one-time key, rotating
+    key, forward secret) and POSTed to each member's inbox, plus one `sync`
+    copy for my own devices. The payloads `text`, `media`, `edit`, `delete`,
+    `react` and `receipt` carry `g`, the group id (16 random bytes,
+    base64url: 22 characters, so it never looks like a 43-character key).
+    A receipt goes only to the message's sender. Removing a member is real:
+    they get no more copies, and there is no shared key they could still
+    hold.
+  - *Group state.* `{id, name, members[], owner, ver, sig}`: `members` are
+    account keys (1 to 10, no duplicates, the owner among them), `ver`
+    rises by one with every change, `sig` is the owner's Ed25519 signature
+    over canonical, length-prefixed bytes with its own context
+    (`cha7-group-v1 | id | ver | owner | name | member count | members…`).
+    It travels as `{t: 'gstate', state, via?, names?}` from the owner to
+    every member, and to a member just removed so their app learns it.
+    `names` are the names members gave themselves, as far as the owner
+    knows: an unsigned hint for members who aren't each other's contacts.
+  - *When a state is taken* (`judgeGroupState`, checked again by every
+    device, also for my own other devices): for a group the device holds,
+    only a higher `ver`, signed by the owner it knows and sent by that
+    owner. A first state: signed by the `owner` it names, sent by that
+    owner, I must be in `members`, and the owner must be an accepted
+    contact of mine (so nobody can put a stranger in a group to write
+    around message requests). Handing the group over is a state signed by
+    the old owner that names the new one; the new owner sends it along as
+    `via` with later states, so a member who missed it can still follow one
+    change of owner. Someone out of the group can be added again by the
+    owner they knew, or by a new owner who was a member when they left.
+    Everything else (wrong signer, lower or equal version, a state passed
+    on by someone else, bad sizes) is dropped silently.
+  - *Leaving.* `{t: 'gleave', g}` from the leaving member to every other
+    member and to their own devices. The others stop writing to them at
+    once; the owner's app then publishes the next version without them. An
+    owner's `gleave` is ignored (hand the group over first).
+  - *What counts in a group chat.* A payload with `g` only from a current
+    member of a group this device is in (not blocked by me, and not after
+    they left); an edit or delete only from whoever wrote the message; a
+    message id the chat already has is never written over. Receipts are
+    noted per member with their time.
+  - *@mentions.* `text` and `media` in a group may carry `mentions`: up to
+    10 different account keys. The receiving app keeps only members of the
+    group. Outside a group the field is refused.
+  - *Size.* The protocol allows 10 members; the admin's *Max group size*
+    (3 to 10) is checked by the app that creates a group or adds members.
+    Receiving apps accept any valid state up to 10.
+  - *My other devices.* What I do to a group reaches them as the same
+    `gstate` / `gleave` sent to my own inbox, and is taken by the same
+    rules. Sent messages, reads, edits, deletes and reactions use `sync`
+    with the group id as `peer`.
 - **Media payload:** `{t: 'media', kind: 'image' | 'audio' | 'file', name,
-  blob: {id, key, nb, n, size}, mime, w?, h?, dur?, thumb?, fname?, caption?,
-  reply?, fwd?}`. The receiving app checks all of it and drops what doesn't
+  blob: {id, key, nb, n, size, at?}, mime, w?, h?, dur?, thumb?, fname?, caption?,
+  reply?, fwd?, g?, mentions?}`. `blob.at` (group media only) is the account
+  key of the inbox that holds the chunks: the sender's own (see Media). The receiving app checks all of it and drops what doesn't
   fit: `mime` from a fixed list per kind (`image/webp | jpeg | png`; the
   audio types the app plays; exactly `application/octet-stream` for `file`,
   whatever the file really is, so its real type is never sent or trusted);
@@ -599,7 +706,7 @@ signed envelopes along and deletes them once they're delivered.
     sent before that. With the account key alone: nothing.
 - **Separate signing contexts** for every purpose (WebSocket auth, envelopes,
   rotating keys and their lookup, admin actions, joins, file upload and
-  download, device links).
+  download, shared file upload, group states, device links).
 - **WebSocket auth:** `GET /inbox/<pub>/ws?ts&n&s&d`; `s` signs
   `cha7-auth-v1 | inbox | Origin | ts | n`; `n` single-use, `ts` within 2 min,
   allowed origins only, device id `d` required. Only the canonical spelling
@@ -607,9 +714,13 @@ signed envelopes along and deletes them once they're delivered.
 - **Safety number:** SHA-512 of both keys → 60 digits, the same on both sides.
 - **Backup** (format version 2): scrypt (N=2^17) + XChaCha20-Poly1305 with
   the file header as associated data; contains the account key, the chain of
-  rotating keys as it was that day, contacts and blocks, your open invites
-  (so the invitee's "hello" is still recognised after a restore), history
-  optional. A restore works out today's keys from the chain in the file,
+  rotating keys as it was that day, contacts and blocks, group chats (an
+  optional `groups` field: each group's signed state, its names and whether
+  you are out of it; a file without it restores with no groups), your open
+  invites (so the invitee's "hello" is still recognised after a restore),
+  history optional (group messages come back only together with their
+  group). Group rows and the group parts of messages are checked and
+  cleaned like contacts and messages are. A restore works out today's keys from the chain in the file,
   however old it is.
 - **Not provided:** a new key agreed with the other side for every message
   and recovery after a theft (a full Double Ratchet: all devices of an
@@ -690,13 +801,20 @@ signed envelopes along and deletes them once they're delivered.
   can't read (an outdated cached app) is still there for a retry. Re-sending a part (a retry or a
   replayed request) never extends the drop's 10 minutes. Contacts and
   messages from a link are checked and their keys and names cleaned exactly
-  like a backup's.
+  like a backup's; group chats travel the same way (the optional `groups`
+  field, cleaned like a backup's).
 - **Contacts on the server:** the inbox knows each sender's state (accepted,
   blocked, stranger) to drop blocked senders and cap strangers (my own key,
   the notes chat, is never in that list). The full list
   each app sends on connect only fills in unknown entries; changes travel as
   single `contact` frames, so a stale device can't undo a newer block or
-  unblock.
+  unblock. A fourth state, `group`, is for members of my group chats who
+  aren't my contacts: the inbox treats them like accepted (no stranger
+  message or file limits). The app sends it in the list on connect (`group`)
+  and as `contact` frames when a group's members change; `group` never
+  replaces `accepted` or `blocked` on the server, and when no shared group
+  is left the app sets the person back to stranger. The server learns from
+  it that two members share some group, not which or with whom else.
 - **Web Push:** one endpoint per device, only real push services allowed.
   Real messages that had to be stored wake devices that are closed, away, or
   didn't ack a live delivery (at most once every 15 s). The push has no
@@ -789,8 +907,29 @@ signed envelopes along and deletes them once they're delivered.
   (signed `GET`); the key travels only inside the encrypted `media` message.
   Chunks are deleted once every device has the file, on block, or after 30
   days.
-- **Quotas per inbox:** 50 MB per contact, 2 MB per stranger (one photo),
-  200 MB in total, 120 chunks a minute per sender. Image and audio types are
+- **Group media: one upload for everyone.** A photo, audio or file sent to
+  a group is encrypted the same way and uploaded **once**, to the sender's
+  **own** inbox, with the list of readers (the other members; at most 9):
+  the same `PUT`, with a `Cha7-Readers` header that is inside the signature
+  (context `cha7-blobshare-v1`), accepted only from the inbox's owner. The
+  `media` message says where the file is (`blob.at` = the sender's key) and
+  each member downloads it there with a `GET` signed by their own key the
+  same way the owner signs (`Cha7-From` names them; membership certificate
+  and the registry's member check as for a send). Anyone not on the list,
+  or no longer a member, gets 404. The inbox notes per reader which chunks
+  it handed out (one row written per reader and chunk) and deletes the file
+  10 minutes after every reader was given every chunk and the sender's own
+  devices have it (the 10 minutes let a lost answer be asked for again, and
+  a reader's second device that is online get it too); otherwise with the
+  retention. It counts against the **sender's** inbox: 200 MB in total, 120
+  uploaded chunks a minute, and 120 downloaded chunks a minute per reader. A reader's device that comes
+  later uses "Get it from my other devices" as for any file. 1:1 media is
+  unchanged (uploaded to the recipient's inbox). Same size limit, same
+  type rules.
+- **Quotas per inbox:** 50 MB per contact (and per member of one of my
+  groups), 2 MB per stranger (one photo),
+  200 MB in total (the owner's own uploads, copies for their devices and
+  group media, may use all of it), 120 chunks a minute per sender. Image and audio types are
   allow-listed (no HTML or SVG); anything else is a file that is only saved.
   The server stores encrypted chunks and never learns which kind it holds.
   The size limit (admin setting *File sharing limit (photo, audio, files)*,
@@ -822,6 +961,12 @@ signed envelopes along and deletes them once they're delivered.
   to join, link to the source.
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
+- **Group chats in the app:** **New group** sits next to Add contact (wide
+  screens: the two-people icon in the top bar; phones: a button on the Add
+  screen). Groups are in the chat list like chats, with a group icon as
+  avatar, "Name: text" as the last line, and an **@** badge for unread
+  mentions. The create screen is a name and a checkbox per contact. The
+  group info page is the chat info page of a group (see Features).
 - **Chat header:** tap the contact's name for the chat info page (a full
   page over the chat, like "Shared in this chat"; back arrow or Esc closes
   it): 'Rename "NAME" on this device' (NAME is the name they gave themselves;
@@ -832,7 +977,8 @@ signed envelopes along and deletes them once they're delivered.
   this chat"), **P2P Chat** (the "P2P Cha7" page; not in Saved Messages;
   green while a P2P chat is open or asked for), **P2P Call** (starts a voice
   call at once; accepted contacts only, not in Saved Messages, browsers with
-  a microphone API; green during a call) and **Calendar**. Wide screens show
+  a microphone API; green during a call) and **Calendar**. A group chat has
+  Search, Media and Calendar only. Wide screens show
   them as icons with those names as tooltips; phones (under 880 px) show one
   ⋯ button that opens a list with icon and name each (a tap elsewhere or Esc
   closes it). The search bar and the date picker close when you tap the
@@ -870,7 +1016,9 @@ signed envelopes along and deletes them once they're delivered.
   links in messages (no underline), read ticks, active tabs, selections and
   the online dot. Exactly **one blue**, `#6c8feb` (`--blue`), appears only in
   the logo and its palette (an avatar colour, a landing icon). Highlighted
-  backgrounds are neutral greys, never a second tone. Icons are Font Awesome Free, generated into
+  backgrounds are neutral greys, never a second tone. One exception: in a
+  group chat each member's name has one of eight fixed text colours
+  (`memberColour` in `web/src/lib/groups.ts`), to tell senders apart. Icons are Font Awesome Free, generated into
   `web/src/lib/fa.ts` by `scripts/icons-fa.py` (SVG paths, CSP-safe).
 
 ## Client storage and reliability
@@ -913,6 +1061,22 @@ signed envelopes along and deletes them once they're delivered.
   sending to everyone else goes on. Only "no network" stops the whole flush.
   A queued reaction is replaced by a newer one for the same message, so a
   backlog never holds two (see Reactions).
+- **A group message is one outbox job per member** (`g <group> <id>
+  <member>`), each sealed for that member when it leaves and retried by
+  itself under the rules above (429 / 503 / 5xx pause that member's inbox,
+  507 "inbox full", a removed account). The row keeps per member whether the
+  copy is waiting, sent or failed and when they got and read it; the one
+  status the bubble shows is worked out from that. The file of a group
+  message is uploaded with the first copy; if my own inbox says "later",
+  all of that message's copies wait. "N waiting to send" counts a group
+  message once.
+- **Group chats are stored like chats:** a group's row lives in the contact
+  list under its id, with the signed state, the names members gave
+  themselves (former members' too, at most 40, so "Ann removed Cat" still
+  says Cat), who left, and whether I am out; its messages under that id,
+  each with its sender. So received group messages go through the same one
+  transaction per batch, and lists, search, gallery and export need nothing
+  of their own.
 - **Reconnects** back off from 1 s to 30 s. After about 2 minutes of connects
   that never got through (server down, or the inbox paused at its daily read
   limit, which closes with code 1013), they slow to every 5–10 minutes, so a
@@ -1071,6 +1235,28 @@ Fixed costs come on top: each app open or reconnect is 1 Workers + 1 DO
 request and a handful of rows; photos and audio cost a request and a few
 rows per 1.5 MB chunk each way.
 
+**Group chats cost per member.** There is no fan-out on the server: the
+sender's app makes one request per other member, so a message to a group of
+*M* people costs about **(M − 1) × the 1:1 cost above** (≈ (M − 1) Workers +
+1.2 × (M − 1) DO requests, rows as in the table per receiving inbox), not
+yet measured with `scripts/load.ts`. Receipts come on top as in 1:1: each
+of the M − 1 readers sends "delivered" and later "read" to the sender
+(batched for 3 s, riding with replies), so a busy group of 10 can cost
+around 9 sends + up to 18 receipts per message: about 25 times a 1:1
+message. That is why *Max group size* starts at 3 and stops at 10; at 3 a
+group message costs about 2 sends + up to 4 receipts. Every request goes to
+a different inbox, so no inbox's daily read cap is strained more than by
+1:1 traffic, and the 50-subrequests limit is never in play (no request
+fans out). A group state change (`gstate`) and a leave are one envelope per
+member, like a message. Group media is cheaper than M − 1 uploads: one
+upload (1 request per 1.5 MB chunk) to the sender's inbox, then one
+download request per chunk and reader, each reading 2 to 3 rows and writing
+one (the reader's chunk mark) in the **sender's** inbox; a membership check
+with the registry at most once per reader, inbox and day. The contact list
+an app sends on connect also names group-only members: one row read each.
+
+Group messages have not been measured under load yet.
+
 ```bash
 BASE=http://127.0.0.1:8790 WORKER_LOG=<path to wrangler dev log> node scripts/load.ts 25 online   # or: offline
 ```
@@ -1181,6 +1367,58 @@ rows per request; measure before and after any server change.
     minute.
   - Messages are only in memory, but not hidden from the device: a
     screenshot, or anyone looking at the open screen, still sees them.
+- **Group chats** (phase 1):
+  - **Every device must run the updated app.** One from before group chats
+    doesn't know `gstate`: it shows "A message came from a newer cha7.
+    Reload…" and group messages are dropped there (it has no group to put
+    them in). No compatibility layer is built.
+  - **The server sees more metadata, not content:** a group message is
+    M − 1 envelopes leaving one member for M − 1 inboxes at the same moment,
+    and group media names its readers to the sender's inbox. Whoever
+    watches the traffic can guess who is in a group together. Names,
+    texts, the group's name and its state stay encrypted.
+  - **You can only be added by someone you accepted as a contact.** If the
+    owner picked you but you never accepted them, your app drops the group
+    silently: the owner sees you as a member who never gets anything. Add
+    each other first.
+  - **A member of one of your groups is no stranger to your inbox.** They
+    can also write to you 1:1 without the stranger limits (it still shows
+    as a message request). Block stops both.
+  - **Blocking a member** drops their messages for you, in the group too;
+    they still get yours (they are a member, and you write to the group).
+  - **No history for new members**, no group calls, no P2P chat in a group,
+    no admins besides the one owner, no invite links for groups.
+  - **Cost grows with the group** (see the Free plan section): the reason
+    for the admin's limit.
+  - **Changes by the owner from two devices at the same moment** can get
+    the same version number; members take the first that arrives and drop
+    the other. The owner's next change wins everywhere.
+  - **Two changes of owner in a row** that a member misses both of (offline
+    past the retention) leave that member with an old state until an owner
+    they know of acts again; `via` bridges one step only.
+  - **A racing change and a leave:** if the owner changes the group at the
+    moment a member leaves, that member may be listed again until the
+    owner's app publishes the next version without them (it does so by
+    itself when it sees the leave). The leaver's app may then show "You were
+    removed" after "You left".
+  - **Mentions are fixed when sent:** editing a message doesn't change who
+    is mentioned. A mention is found by the `@Name` in the text: if you
+    know a member under another name than the sender wrote, the mention
+    still counts (badge, notification) but isn't highlighted.
+  - **Receipts are per message and member**, never shown to other members:
+    only the sender sees who read what. With your own read receipts off you
+    see "delivered" only, as in 1:1.
+  - **Group media waits for every reader.** A member who never loads a file
+    (auto-download off, an account that was removed, a member removed from
+    the group right after) keeps it in the sender's inbox until the
+    retention; it counts toward the sender's 200 MB meanwhile. A reader's
+    second device that opens cha7 after the file was let go shows "No
+    longer on the server" and gets it with "Get it from my other devices".
+  - **Deleting a group chat** while you are in it leaves the group first.
+    The owner can't delete the chat before handing the group over (or
+    removing everyone else).
+  - **Messages written just before leaving** and still unsent to a member
+    go out before the leave; one that can't be delivered stays "sending".
 - **Voice calls** (phase 1):
   - Both must have cha7 open. Nothing wakes a closed app for a call: no
     push is sent for it, and Brave on Android has no push at all. A call to
@@ -1281,7 +1519,8 @@ Done from this list:
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (127 checks). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
-| `scripts/*-test.ts` | Unit tests: rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
+| `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
+| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, backups), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
@@ -1304,7 +1543,7 @@ BASE=http://127.0.0.1:8790 npm run smoke
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
-  `test:group`, `test:swipe`, `test:export`, `test:link`, `test:import`.
+  `test:group`, `test:groups`, `test:swipe`, `test:export`, `test:link`, `test:import`.
 
 ## Deploy
 

@@ -21,6 +21,14 @@ import {
   cleanName,
   randomBytes,
   toB64url,
+  groupSigningBytes,
+  validMentions,
+  MAX_CONTACTS,
+  MAX_GROUP_MEMBERS,
+  MIN_GROUP_CREATE,
+  type ContactState,
+  type GroupState,
+  type UnsignedGroupState,
   type ClientFrame,
   type DeviceInfo,
   type P2pPayload,
@@ -54,18 +62,22 @@ import {
   putMedia,
   putMessage,
   type Contact,
+  type GroupInfo,
   type MediaMeta,
+  type MemberState,
   type Message,
+  type SysLine,
 } from './db.ts';
 import { MY_INVITES_KEY, turnServers } from './api.ts';
-import type { Identity, StoredIdentity } from './identity.ts';
+import { verify, type Identity, type StoredIdentity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
-import { RANK, batchNeeds, blankContact, displayName, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
+import { RANK, batchNeeds, blankContact, chatLine, displayName, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
 import { diag } from './diag.ts';
-import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
+import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
+import { activeMembers, applyState, groupStatus, isGroupId, memberName, otherMembers, ownName, sysPreview, sysRow } from './groups.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
-import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
+import { countQueued, ctrlKey, groupKey, groupKeyPrefix, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
 import { cleanLinks, plainText } from './text.ts';
 import { pushSupported, pushWanted, subscribePush } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
@@ -108,6 +120,8 @@ export type PushTestAnswer = Extract<ServerFrame, { t: 'pushtest' }>;
 const BLUR_PHOTOS_KEY = 'blurPhotos';
 /** P2P chat through the TURN relay only, so the contact never learns my IP. */
 const P2P_RELAY_ONLY_KEY = 'p2pRelayOnly';
+/** The admin's "Max group size", as the inbox last said it (kept for a start without a connection). */
+const MAX_GROUP_KEY = 'maxGroup';
 /** Set once the server said this account was removed: no more connects or sends. */
 const REMOVED_KEY = 'accountRemoved';
 /** Shown while this device has the account but not its rotating keys yet (another device of mine hands them over). */
@@ -219,6 +233,10 @@ export class Chats {
         this.devices = h.devices;
         if (typeof h.maxFile === 'number' && h.maxFile > 0) this.maxFile = Math.min(MAX_MEDIA_BYTES, h.maxFile);
         if (typeof h.keep === 'number' && h.keep > 0) this.retention = Math.min(RETENTION_MS, h.keep);
+        if (typeof h.maxGroup === 'number' && h.maxGroup >= MIN_GROUP_CREATE) {
+          this.maxGroup = Math.min(MAX_GROUP_MEMBERS, Math.floor(h.maxGroup));
+          void kvSet(MAX_GROUP_KEY, this.maxGroup).catch(() => {});
+        }
         this.vapid = h.vapid;
         this.otherDevices = h.devices.some((d) => d.id !== this.deviceId);
         void kvSet('otherDevices', this.otherDevices);
@@ -237,7 +255,14 @@ export class Chats {
   }
   get unreadTotal(): number {
     // A muted chat still shows its own badge; it just doesn't nag from outside.
-    return this.contacts.reduce((n, c) => n + (c.status === 'blocked' || c.muted ? 0 : c.unread), 0);
+    // (A muted group still counts the messages that mention me.)
+    return this.contacts.reduce((n, c) => n + (c.status === 'blocked' ? 0 : c.muted ? (c.group?.mentions ?? 0) : c.unread), 0);
+  }
+  /** People I can start a chat or a group with: accepted contacts (no groups, not my notes), by name. */
+  get people(): Contact[] {
+    return this.contacts
+      .filter((c) => !c.group && c.status === 'accepted' && c.pub !== this.me.pub)
+      .sort((a, b) => displayName(a).localeCompare(displayName(b)));
   }
   get activeContact(): Contact | undefined {
     return this.contacts.find((c) => c.pub === this.active);
@@ -282,6 +307,8 @@ export class Chats {
     }
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
     this.readReceipts = (await kvGet<boolean>(READ_RECEIPTS_KEY)) !== false;
+    const mg = await kvGet<number>(MAX_GROUP_KEY);
+    if (typeof mg === 'number' && mg >= MIN_GROUP_CREATE && mg <= MAX_GROUP_MEMBERS) this.maxGroup = mg;
     this.blurPhotos = (await kvGet<boolean>(BLUR_PHOTOS_KEY)) === true;
     this.p2p.relayOnly = (await kvGet<boolean>(P2P_RELAY_ONLY_KEY)) === true;
     const ad = await kvGet<AutoDownload>(AUTO_DOWNLOAD_KEY);
@@ -349,6 +376,8 @@ export class Chats {
   maxFile = $state(MAX_MEDIA_BYTES);
   /** How long the server keeps undelivered messages and files, in ms (admin setting, from the inbox's hello). */
   retention = $state(RETENTION_MS);
+  /** Most members a group chat may have, owner included (admin setting "Max group size", from the inbox's hello). */
+  maxGroup = $state(MIN_GROUP_CREATE);
 
   /** Background pop-ups are on: keep the socket while the page is hidden. */
   keepAliveHidden = false;
@@ -412,16 +441,72 @@ export class Chats {
 
   private async contactsFrame(): Promise<ClientFrame | null> {
     const all = await listContacts();
-    // My own "Saved Messages" entry is no contact: the server never hears of it.
-    const listed = all.filter((c) => c.status !== 'request' && c.pub !== this.me.pub);
+    // My own "Saved Messages" entry is no contact, and neither is a group chat: the server never hears of them.
+    const people = all.filter((c) => !c.group && c.pub !== this.me.pub);
+    const listed = people.filter((c) => c.status !== 'request');
+    // Members of my groups who aren't contacts: no strangers to my inbox (see ContactState `group`).
+    const known = new Set(listed.map((c) => c.pub));
+    const group = new Set<string>();
+    for (const c of all) {
+      if (!c.group || c.group.out) continue;
+      for (const p of c.group.members) if (p !== this.me.pub && !known.has(p)) group.add(p);
+    }
     // A device that never had contacts (e.g. right after a restore without
     // them) must not wipe the server's accept/block list.
-    if (listed.length === 0 && !(await kvGet<boolean>('contactsEverSet'))) return null;
+    if (listed.length === 0 && group.size === 0 && !(await kvGet<boolean>('contactsEverSet'))) return null;
+    const room = Math.max(0, MAX_CONTACTS - listed.length);
     return {
       t: 'contacts',
-      accepted: all.filter((c) => c.status === 'accepted' && c.pub !== this.me.pub).map((c) => c.pub),
-      blocked: all.filter((c) => c.status === 'blocked' && c.pub !== this.me.pub).map((c) => c.pub),
+      accepted: listed.filter((c) => c.status === 'accepted').map((c) => c.pub),
+      blocked: listed.filter((c) => c.status === 'blocked').map((c) => c.pub),
+      ...(group.size && room ? { group: [...group].slice(0, room) } : {}),
     };
+  }
+
+  /**
+   * How my inbox should treat `pub`: as my contact list says, else `group` if
+   * they are in a group chat I am in, else a stranger (null). From the list
+   * on screen, which mirrors the database.
+   */
+  private serverState(pub: string): ContactState | null {
+    const c = this.contacts.find((x) => x.pub === pub && !x.group);
+    if (c?.status === 'accepted' || c?.status === 'blocked') return c.status;
+    return this.contacts.some((x) => x.group && !x.group.out && x.group.members.includes(pub)) ? 'group' : null;
+  }
+
+  /**
+   * The members of a group changed (or I left one): tell my inbox about those
+   * who are no contacts of mine. `group` while we share a group, back to
+   * stranger when the last one is gone. Contacts keep their own state.
+   */
+  private tellMembers(pubs: string[]): void {
+    for (const pub of new Set(pubs)) {
+      if (pub === this.me.pub) continue;
+      const s = this.serverState(pub);
+      if (s === 'group' || s === null) this.inbox.sendFrame({ t: 'contact', pub, state: s });
+    }
+  }
+
+  isGroup(pub: string | null | undefined): boolean {
+    return isGroupId(pub);
+  }
+
+  /** A person's name in a group chat: mine for a contact, else the name they gave themselves. */
+  memberName(pub: string, gid?: string | null): string {
+    if (pub === this.me.pub) return this.me.name;
+    const g = gid ? this.contacts.find((x) => x.pub === gid)?.group : undefined;
+    return memberName(pub, this.contacts.find((x) => x.pub === pub && !x.group), g);
+  }
+
+  /** The name a member gave themselves, if known (an @mention is written with it). */
+  memberOwnName(pub: string, gid: string): string {
+    if (pub === this.me.pub) return this.me.name;
+    return ownName(pub, this.contacts.find((x) => x.pub === pub && !x.group), this.contacts.find((x) => x.pub === gid)?.group);
+  }
+
+  /** The chat-list line for a chat's newest message (in a group: "Name: text"). */
+  private lineFor(m: Message, c: Contact): string {
+    return chatLine(m, c, (pub) => this.contacts.find((x) => x.pub === pub && !x.group));
   }
 
   private async save(c: Contact): Promise<void> {
@@ -510,6 +595,7 @@ export class Chats {
       hidden: document.hidden,
       autoOk: (media) => this.autoOk(media),
       invitesKey: MY_INVITES_KEY,
+      groupSigOk: (signer, s) => verify(signer, s.sig, groupSigningBytes(s)),
     };
     const plan = await batchTx(batchNeeds(items, ctx), (state) => planBatch(state, items, ctx));
     try {
@@ -550,9 +636,11 @@ export class Chats {
     for (const e of plan.effects) {
       try {
         if (e.t === 'receipt') {
-          this.noteReceipt(e.peer, e.kind, e.id);
+          this.noteReceipt(e.peer, e.kind, e.id, e.g);
           receipts = true;
-        } else if (e.t === 'notify') this.onNotify?.(e.title, e.body, e.pub);
+        } else if (e.t === 'members') this.tellMembers(e.pubs);
+        else if (e.t === 'gdrop') this.later(() => this.dropLeft(e.g, e.who));
+        else if (e.t === 'notify') this.onNotify?.(e.title, e.body, e.pub);
         else if (e.t === 'fetch') void this.fetchMedia(e.msg);
         else if (e.t === 'frame') this.inbox.sendFrame(e.frame);
         else if (e.t === 'dropUrl') this.dropUrl(e.id);
@@ -666,7 +754,7 @@ export class Chats {
       this.dropUrl(m.media.id);
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
-    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, ...rest } = m;
+    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, ...rest } = m;
     await this.store({ ...rest, text: '', deleted: true });
   }
 
@@ -676,7 +764,7 @@ export class Chats {
     if (!c) return;
     const all = await listMessages(peer, 1);
     const last = all[all.length - 1];
-    await this.save({ ...c, lastText: last ? preview(last).slice(0, 120) : '', lastOut: last?.out ?? false });
+    await this.save({ ...c, lastText: last ? this.lineFor(last, c) : '', lastOut: last?.out ?? false });
   }
 
   async setP2pRelayOnly(on: boolean): Promise<void> {
@@ -693,17 +781,22 @@ export class Chats {
     await kvSet(READ_RECEIPTS_KEY, on);
   }
 
-  private queueReceipt(peer: string, kind: 'delivered' | 'read', id: string): void {
-    this.noteReceipt(peer, kind, id);
+  private queueReceipt(peer: string, kind: 'delivered' | 'read', id: string, g?: string): void {
+    this.noteReceipt(peer, kind, id, g);
     this.receiptsNoted();
   }
 
-  /** Adds a receipt to the waiting ones. `receiptsNoted` must follow (once for a whole batch). */
-  private noteReceipt(peer: string, kind: 'delivered' | 'read', id: string): void {
+  /**
+   * Adds a receipt to the waiting ones. `receiptsNoted` must follow (once for
+   * a whole batch). `g`: the message is in this group chat; its receipts are
+   * batched apart from the 1:1 ones for the same person ("<peer> <group>").
+   */
+  private noteReceipt(peer: string, kind: 'delivered' | 'read', id: string, g?: string): void {
     // Read receipts off: a message seen as it arrives still says "delivered".
     if (kind === 'read' && !this.readReceipts) kind = 'delivered';
-    let p = this.pending.get(peer);
-    if (!p) this.pending.set(peer, (p = { delivered: new Set(), read: new Set() }));
+    const key = g ? `${peer} ${g}` : peer;
+    let p = this.pending.get(key);
+    if (!p) this.pending.set(key, (p = { delivered: new Set(), read: new Set() }));
     p[kind].add(id);
     if (kind === 'read') p.delivered.delete(id);
   }
@@ -730,8 +823,9 @@ export class Chats {
     if (!Array.isArray(rows)) return;
     for (const r of rows) {
       if (!Array.isArray(r) || typeof r[0] !== 'string' || !Array.isArray(r[1]) || !Array.isArray(r[2])) continue;
-      for (const id of r[1]) if (typeof id === 'string') this.queueReceipt(r[0], 'delivered', id);
-      for (const id of r[2]) if (typeof id === 'string') this.queueReceipt(r[0], 'read', id);
+      const [peer, g] = r[0].split(' ');
+      for (const id of r[1]) if (typeof id === 'string') this.queueReceipt(peer, 'delivered', id, g);
+      for (const id of r[2]) if (typeof id === 'string') this.queueReceipt(peer, 'read', id, g);
     }
   }
 
@@ -750,15 +844,17 @@ export class Chats {
    * same POST as the reply (one request for both).
    */
   private async queueReceipts(only?: string): Promise<void> {
-    const batch = [...this.pending].filter(([peer]) => !only || peer === only);
+    // Keys are "<peer>" or "<peer> <group>": both go to that person's inbox.
+    const batch = [...this.pending].filter(([key]) => !only || key.split(' ')[0] === only);
     if (!batch.length) return;
-    for (const [peer] of batch) this.pending.delete(peer);
-    for (const [peer, p] of batch) {
+    for (const [key] of batch) this.pending.delete(key);
+    for (const [key, p] of batch) {
+      const [peer, g] = key.split(' ');
       for (const kind of ['delivered', 'read'] as const) {
         const ids = [...p[kind]];
         for (let i = 0; i < ids.length; i += MAX_RECEIPT_IDS) {
           const chunk = ids.slice(i, i + MAX_RECEIPT_IDS);
-          await this.mutateOutbox((k) => [...k, receiptKey(peer, kind, chunk)]);
+          await this.mutateOutbox((k) => [...k, receiptKey(peer, kind, chunk, g)]);
         }
       }
     }
@@ -769,21 +865,26 @@ export class Chats {
   private async readAll(pub: string): Promise<void> {
     const c = await getContact(pub);
     if (!c || document.hidden) return;
-    if (c.unread) {
-      await this.save({ ...c, unread: 0 });
+    if (c.unread || c.group?.mentions) {
+      await this.save({ ...c, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
       await this.syncOut({ t: 'sync', op: 'read', peer: pub });
     }
     if (c.status !== 'accepted') return;
     // Unread rows can be older than the loaded page: mark them in the database.
-    const ids = c.unread || this.messages.some((m) => !m.out && m.status === 'received') ? await markAllSeen(pub) : [];
-    if (!ids.length) return;
-    const set = new Set(ids);
+    const rows = c.unread || this.messages.some((m) => !m.out && m.status === 'received') ? await markAllSeen(pub) : [];
+    if (!rows.length) return;
+    const set = new Set(rows.map((r) => r.id));
     for (let i = 0; i < this.messages.length; i++) {
       if (set.has(this.messages[i].id)) this.messages[i] = { ...this.messages[i], status: 'seen' };
     }
     // Read receipts off: they already got "delivered" when it arrived.
     if (!this.readReceipts) return;
-    for (const id of ids) this.queueReceipt(pub, 'read', id);
+    if (c.group) {
+      // In a group each receipt goes to whoever wrote the message. Out of the group: nobody is told.
+      if (!c.group.out) for (const r of rows) if (r.from) this.queueReceipt(r.from, 'read', r.id, pub);
+      return;
+    }
+    for (const r of rows) this.queueReceipt(pub, 'read', r.id);
   }
 
   // ---------- Media ----------
@@ -804,18 +905,32 @@ export class Chats {
     if (!ref || ref.have || this.downloading.has(ref.id)) return;
     this.downloading.add(ref.id);
     try {
-      const bytes = await downloadFile(this.me, ref);
+      // Group media lives in its sender's inbox (`at`); everything else in mine.
+      let own = !ref.at || ref.at === this.me.pub;
+      let bytes: Uint8Array;
+      try {
+        bytes = await downloadFile(this.me, ref, own ? this.me.pub : ref.at);
+      } catch (e) {
+        // Gone from the sender's inbox, and I asked my other devices for it: one of them put its copy in my own inbox.
+        if (own || !(e instanceof GoneError) || !ref.asked) throw e;
+        bytes = await downloadFile(this.me, ref);
+        own = true;
+      }
+      // Only my own inbox counts my devices (a file in someone else's is let go by its reader list).
+      const done = () => {
+        if (own) this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+      };
       // A file is stored without a type the browser could act on: it is only ever saved.
       await putMedia(ref.id, new Blob([bytes as Uint8Array<ArrayBuffer>], { type: ref.kind === 'file' ? FILE_MIME : ref.mime }));
       const now = await getMessage(msg.peer, msg.id);
       if (!now || now.deleted || !now.media) {
         // The row was deleted (or cleared) while the download ran: keep nothing.
         await deleteMedia(ref.id);
-        this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+        done();
         return;
       }
       await this.store({ ...now, media: { ...now.media, have: true, error: undefined, asked: undefined } });
-      this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+      done();
     } catch (err) {
       const now = await getMessage(msg.peer, msg.id);
       if (now?.media && !now.deleted) {
@@ -985,8 +1100,8 @@ export class Chats {
       }
     }
     await deleteMessages(pub);
-    // Queued sends to them, and queued sync copies of those sends for my other devices.
-    const drop = new Set((await this.outbox()).filter((k) => k.startsWith(`${pub} `)));
+    // Queued sends to them (a group: every member's copy), and queued sync copies of those sends for my other devices.
+    const drop = new Set((await this.outbox()).filter((k) => k.startsWith(`${pub} `) || k.startsWith(`g ${pub} `)));
     for (const k of await this.outbox()) {
       const parts = k.split(' ');
       if (parts[0] !== 'ctrl' || parts[1] !== this.me.pub) continue;
@@ -1000,7 +1115,7 @@ export class Chats {
     if (drop.size) await this.mutateOutbox((k) => k.filter((x) => !drop.has(x)));
     void kvDel(`scroll:${pub}`);
     const c = await getContact(pub);
-    if (c) await this.save({ ...c, lastText: '', lastTs: 0, lastOut: false, unread: 0 });
+    if (c) await this.save({ ...c, lastText: '', lastTs: 0, lastOut: false, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
     if (this.active === pub) {
       this.messages = [];
       this.hasOlder = false;
@@ -1011,6 +1126,7 @@ export class Chats {
   /** Deletes the chat history and the contact. A blocked contact stays blocked. */
   async remove(pub: string): Promise<void> {
     if (this.isNotes(pub)) return this.clearHistory(pub); // the notes chat stays
+    if (isGroupId(pub)) return this.removeGroup(pub);
     this.dropP2p(pub);
     for (const m of await listMessages(pub, 100_000)) {
       if (m.media) {
@@ -1026,11 +1142,178 @@ export class Chats {
       await deleteContact(pub);
       this.contacts = this.contacts.filter((x) => x.pub !== pub);
       this.inbox.sendFrame({ t: 'contact', pub, state: null });
+      // No contact any more, but still in a group chat with me: no stranger to my inbox.
+      if (this.serverState(pub) === 'group') this.inbox.sendFrame({ t: 'contact', pub, state: 'group' });
     }
     await this.syncOut({ t: 'sync', op: 'remove', peer: pub });
     void kvDel(`draft:${pub}`);
     void kvDel(`scroll:${pub}`);
     if (this.active === pub) this.close();
+  }
+
+  // ---------- Group chats ----------
+  // A group has no server side: its state is signed by the owner and sent to
+  // every member as a `gstate` payload (shared/src/groups.ts), and a message
+  // is one sealed envelope per member. What the owner does here is applied on
+  // this device at once and reaches my other devices as the same `gstate`
+  // (sent to my own inbox), so they take it by the same rules as everyone.
+
+  private signState(s: UnsignedGroupState): GroupState {
+    return { ...s, sig: this.me.sign(groupSigningBytes(s)) };
+  }
+
+  /** What the members call themselves, as far as this device knows (sent along with a state as a hint). */
+  private groupNames(members: string[], g: GroupInfo | undefined): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const p of members) {
+      const n = p === this.me.pub ? this.me.name : ownName(p, this.contacts.find((x) => x.pub === p && !x.group), g);
+      if (n) out[p] = cleanName(n);
+    }
+    return out;
+  }
+
+  /** Only accepted contacts can be put in a group. */
+  private pickable(pubs: string[]): string[] {
+    const ok = new Set(this.people.map((c) => c.pub));
+    const list = [...new Set(pubs)];
+    if (list.some((p) => !ok.has(p))) throw new Error('Only your contacts can be added to a group.');
+    return list;
+  }
+
+  /** A state I signed: applied here, sent to `to` (members, and whoever was just removed) and to my other devices. */
+  private async publishState(next: GroupState, to: string[], before: Contact | undefined): Promise<void> {
+    const me = this.me.pub;
+    const now = Date.now();
+    const g = before?.group;
+    const names = this.groupNames(next.members, g);
+    const { contact, lines } = applyState(before, next, { me, now, out: !next.members.includes(me), names });
+    await this.save(contact);
+    for (let i = 0; i < lines.length; i++) await this.store(sysRow(next.id, next.ver, String(i), lines[i], now));
+    // The state that made me owner goes along, for a member who missed it.
+    const via = g?.via && g.via.owner === me && g.owner === me ? g.via : undefined;
+    const payload: Payload = { t: 'gstate', state: next, names, ...(via ? { via } : {}) };
+    for (const p of new Set(to)) if (p !== me) await this.queueControl(p, payload, false);
+    if (this.multi) await this.queueControl(me, payload, false);
+    this.tellMembers([...(g?.members ?? []), ...next.members]);
+    await this.flushOutbox();
+  }
+
+  /**
+   * Creates a group with these contacts. At least 3 people (me and two
+   * contacts), at most the admin's "Max group size". Returns the group's id.
+   */
+  async createGroup(name: string, picks: string[]): Promise<string> {
+    const nm = cleanName(name);
+    if (!nm) throw new Error('Give the group a name.');
+    const members = [this.me.pub, ...this.pickable(picks)];
+    if (members.length < MIN_GROUP_CREATE) throw new Error('A group needs at least 3 people: you and two contacts.');
+    if (members.length > this.maxGroup) throw new Error(`A group can have at most ${this.maxGroup} people here.`);
+    if (this.inbox.ended) throw new Error('Account removed, sorry.');
+    const id = toB64url(randomBytes(16));
+    await this.publishState(this.signState({ id, name: nm, members, owner: this.me.pub, ver: 1 }), members, undefined);
+    return id;
+  }
+
+  /** The group's row, if I am its owner and still in it. */
+  private async owned(gid: string): Promise<Contact & { group: GroupInfo }> {
+    const c = await getContact(gid);
+    if (!c?.group || c.group.out) throw new Error('You are not in this group.');
+    if (c.group.owner !== this.me.pub) throw new Error('Only the owner can change the group.');
+    return c as Contact & { group: GroupInfo };
+  }
+
+  /** The next version of a group I own. Members who said they left are dropped from it on the way. */
+  private async change(c: Contact & { group: GroupInfo }, to: { name?: string; members?: string[]; owner?: string }, also: string[] = []): Promise<void> {
+    const members = to.members ?? activeMembers(c.group);
+    const next = this.signState({ id: c.pub, name: to.name ?? c.name, members, owner: to.owner ?? c.group.owner, ver: c.group.ver + 1 });
+    await this.publishState(next, [...members, ...also], c);
+  }
+
+  async renameGroup(gid: string, name: string): Promise<void> {
+    const c = await this.owned(gid);
+    const nm = cleanName(name);
+    if (!nm) throw new Error('Give the group a name.');
+    if (nm !== c.name) await this.change(c, { name: nm });
+  }
+
+  /** Owner: adds contacts, up to the admin's "Max group size" (the app checks: the server can't see groups). */
+  async addMembers(gid: string, picks: string[]): Promise<void> {
+    const c = await this.owned(gid);
+    const now = activeMembers(c.group);
+    const add = this.pickable(picks).filter((p) => !now.includes(p));
+    if (!add.length) return;
+    if (now.length + add.length > this.maxGroup) throw new Error(`A group can have at most ${this.maxGroup} people here.`);
+    await this.change(c, { members: [...now, ...add] });
+  }
+
+  /** Owner: removes a member. They get the new state too (so their app says "You were removed"), and nothing after it. */
+  async removeMember(gid: string, pub: string): Promise<void> {
+    const c = await this.owned(gid);
+    if (pub === this.me.pub) throw new Error('To go yourself, leave the group.');
+    const now = activeMembers(c.group);
+    if (!now.includes(pub)) return;
+    await this.change(c, { members: now.filter((p) => p !== pub) }, [pub]);
+  }
+
+  /** Owner: makes another member the owner. Signed by me; from then on only they can change the group. */
+  async transferGroup(gid: string, pub: string): Promise<void> {
+    const c = await this.owned(gid);
+    if (pub === this.me.pub || !activeMembers(c.group).includes(pub)) throw new Error('Pick another member of the group.');
+    await this.change(c, { owner: pub });
+  }
+
+  /** A member left a group I own: the next version of its state drops them for everyone. */
+  private async dropLeft(gid: string, who: string): Promise<void> {
+    const c = await getContact(gid);
+    if (!c?.group || c.group.out || c.group.owner !== this.me.pub || !c.group.members.includes(who)) return;
+    const members = activeMembers(c.group).filter((p) => p !== who);
+    await this.change(c as Contact & { group: GroupInfo }, { members });
+  }
+
+  /**
+   * Leaves a group: every member is told, and my copies stop. The chat stays,
+   * read-only ("You left"). The owner must make someone else the owner first
+   * (unless nobody else is left).
+   */
+  async leaveGroup(gid: string): Promise<void> {
+    const c = await getContact(gid);
+    const g = c?.group;
+    if (!c || !g || g.out) return;
+    const me = this.me.pub;
+    const others = otherMembers(g, me);
+    if (g.owner === me && others.length) throw new Error('You own this group. Make another member the owner first, then leave.');
+    const now = Date.now();
+    const line: SysLine = { t: 'leave', who: me };
+    const { mentions: _mn, ...rest } = g;
+    await this.save({ ...c, group: { ...rest, out: 'left' }, lastTs: Math.max(c.lastTs, now), lastText: sysPreview(line), lastOut: false });
+    await this.store(sysRow(gid, g.ver, `L${me.slice(0, 11)}`, line, now));
+    // Queued behind what I already wrote to the group: those copies still go out first (same inbox, same order).
+    const payload: Payload = { t: 'gleave', g: gid };
+    for (const p of others) await this.queueControl(p, payload, false);
+    if (this.multi) await this.queueControl(me, payload, false);
+    this.tellMembers(g.members);
+    await this.flushOutbox();
+  }
+
+  /** Deletes a group chat from this device (and my others). Still in it: leaves first. */
+  private async removeGroup(gid: string): Promise<void> {
+    const c = await getContact(gid);
+    if (!c?.group) return;
+    if (!c.group.out) await this.leaveGroup(gid);
+    for (const m of await listMessages(gid, 100_000)) {
+      if (m.media) {
+        await deleteMedia(m.media.id);
+        this.dropUrl(m.media.id);
+      }
+    }
+    await deleteMessages(gid);
+    await deleteContact(gid);
+    this.contacts = this.contacts.filter((x) => x.pub !== gid);
+    this.tellMembers(c.group.members);
+    await this.syncOut({ t: 'sync', op: 'remove', peer: gid });
+    void kvDel(`draft:${gid}`);
+    void kvDel(`scroll:${gid}`);
+    if (this.active === gid) this.close();
   }
 
   // ---------- Chat view ----------
@@ -1090,7 +1373,7 @@ export class Chats {
   quoteOf(m: Message): Quote {
     return {
       id: m.id,
-      author: m.out ? this.me.pub : m.peer,
+      author: m.out ? this.me.pub : (m.from ?? m.peer),
       kind: m.kind ?? 'text',
       // A file is quoted by its name (the icon says it's a file).
       snippet: (m.kind === 'file' && !m.deleted ? (m.media?.fname ?? 'File') : preview(m)).slice(0, MAX_SNIPPET_CHARS),
@@ -1205,13 +1488,25 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const limit = m.media ? MAX_CAPTION_BYTES : MAX_TEXT_BYTES;
     if (utf8(t).length > limit) throw new Error(m.media ? 'Caption is over 2 KB.' : 'Message is over 10 KB.');
     if (!t && !m.media) throw new Error('Message is empty.');
-    const updated = { ...m, text: t, edited: Date.now() };
+    // The stored row, not the one on screen: it may know more (a group message's per-member state).
+    const cur = (await getMessage(m.peer, m.id)) ?? m;
+    const updated = { ...cur, text: t, edited: Date.now() };
     await this.store(updated);
     await this.refreshLast(m.peer);
     // Not sent yet: the queued message simply goes out with the new text.
     await this.syncOut({ t: 'sync', op: 'edit', peer: m.peer, id: m.id, text: t });
+    if (isGroupId(m.peer)) {
+      // To every member who has it; the copies still waiting go out with the new text. (Mentions stay as sent.)
+      for (const p of this.reached(cur)) await this.queueControl(p, { t: 'edit', id: m.id, text: t, g: m.peer }, false);
+      return this.flushOutbox();
+    }
     if (m.status === 'sending' || m.status === 'failed' || this.isNotes(m.peer)) return;
     await this.queueControl(m.peer, { t: 'edit', id: m.id, text: t });
+  }
+
+  /** The members a group message of mine was sent to (not the ones it still waits for, or couldn't reach). */
+  private reached(m: Message): string[] {
+    return Object.entries(m.mem ?? {}).filter(([, s]) => s.st === 'sent').map(([p]) => p);
   }
 
   /**
@@ -1223,6 +1518,15 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const cur = (await getMessage(m.peer, m.id)) ?? m;
     const next: Reaction | '' = cur.reactMe === e ? '' : e;
     await this.setReaction(m.peer, m.id, 'reactMe', next);
+    if (isGroupId(m.peer)) {
+      const c = await getContact(m.peer);
+      await this.syncOut({ t: 'sync', op: 'react', peer: m.peer, id: m.id, e: next });
+      if (!c?.group || c.group.out) return; // out of the group: only here
+      // Someone's message: to every member. Mine: to those who have it (the rest get it right behind their copy).
+      const to = cur.out ? this.reached(cur) : otherMembers(c.group, this.me.pub);
+      for (const p of to) await this.queueControl(p, { t: 'react', id: m.id, e: next, g: m.peer }, false);
+      return this.flushOutbox();
+    }
     // My own message that hasn't gone out yet (sending or failed): nobody has
     // it, so a reaction now would point at nothing and be dropped. It is sent
     // right after the message itself (see prepareOutbox), also after a retry.
@@ -1301,11 +1605,28 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       this.dropUrl(m.media.id);
     }
     await deleteMessage(m.peer, m.id);
-    await this.dropFromOutbox(messageKey(m.peer, m.id));
+    if (isGroupId(m.peer)) await this.dropGroupJobs(m.peer, m.id);
+    else await this.dropFromOutbox(messageKey(m.peer, m.id));
+  }
+
+  /** Drops every member's waiting copy of one group message. */
+  private async dropGroupJobs(gid: string, id: string): Promise<void> {
+    const prefix = groupKeyPrefix(gid, id);
+    await this.mutateOutbox((k) => k.filter((x) => !x.startsWith(prefix)));
   }
 
   async deleteForEveryone(m: Message): Promise<void> {
     if (!this.canDeleteForAll(m)) throw new Error('Messages can only be deleted for everyone within 2 days.');
+    if (isGroupId(m.peer)) {
+      const cur = (await getMessage(m.peer, m.id)) ?? m;
+      await this.wipeMessage(cur);
+      await this.refreshLast(m.peer);
+      // Copies that didn't go out yet never will; whoever has it is asked to remove it.
+      await this.dropGroupJobs(m.peer, m.id);
+      for (const p of this.reached(cur)) await this.queueControl(p, { t: 'delete', id: m.id, g: m.peer }, false);
+      await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id });
+      return this.flushOutbox();
+    }
     const unsent = m.status === 'sending' || m.status === 'failed';
     await this.wipeMessage(m);
     await this.refreshLast(m.peer);
@@ -1362,6 +1683,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   private async uploadSelfCopy(p: Payload): Promise<void> {
     if (p.t !== 'sync' || p.op !== 'msg' || !p.msg.media) return;
     const ref = p.msg.media.blob;
+    // Group media is in my own inbox already (uploaded once for everyone, this device counted as done).
+    if (ref.at === this.me.pub) return;
     const data = await getMedia(ref.id);
     if (!data || this.inbox.ended) return;
     await uploadChunks(this.me, this.me.pub, ref, encryptChunks(ref, new Uint8Array(await data.arrayBuffer())));
@@ -1372,6 +1695,12 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   /** Makes sure the contact is accepted (replying accepts a request). */
   private async ready(pub: string): Promise<Contact> {
+    if (isGroupId(pub)) {
+      const g = await getContact(pub);
+      if (!g?.group) throw new Error('This group is no longer on this device.');
+      if (g.group.out) throw new Error(g.group.out === 'left' ? 'You left this group.' : 'You were removed from this group.');
+      return g;
+    }
     let c = await getContact(pub);
     if (c?.status === 'blocked') throw new Error('Unblock this contact to send messages.');
     if (!c || c.status !== 'accepted') {
@@ -1385,10 +1714,21 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const notes = this.isNotes(msg.peer);
     // A note is done at once: nothing is sent, my other devices get the sync copy.
     if (notes) msg = { ...msg, status: 'sent', ...(msg.media ? { media: { ...msg.media, uploaded: true } } : {}) };
-    await this.store(msg);
-    if (!notes) {
-      await this.queueReceipts(msg.peer); // ride along with this message
-      await this.mutateOutbox((k) => [...k, messageKey(msg.peer, msg.id)]);
+    if (c.group) {
+      // A group message: one copy per member, each its own job in the outbox
+      // (sealed for that member, retried by itself). Nobody else in the group: done at once.
+      const to = otherMembers(c.group, this.me.pub);
+      const mem: Record<string, MemberState> = Object.fromEntries(to.map((p) => [p, { st: 'sending' as const }]));
+      msg = { ...msg, mem, status: groupStatus(mem), ...(msg.media && !to.length ? { media: { ...msg.media, uploaded: true } } : {}) };
+      await this.store(msg);
+      for (const p of to) await this.queueReceipts(p); // ride along with this message
+      await this.mutateOutbox((k) => [...k, ...to.map((p) => groupKey(msg.peer, msg.id, p))]);
+    } else {
+      await this.store(msg);
+      if (!notes) {
+        await this.queueReceipts(msg.peer); // ride along with this message
+        await this.mutateOutbox((k) => [...k, messageKey(msg.peer, msg.id)]);
+      }
     }
     if (this.multi) {
       const md = msg.media;
@@ -1400,10 +1740,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
             id: msg.id, ts: msg.ts, kind: msg.kind ?? 'text', text: msg.text,
             ...(msg.fwd ? { fwd: true as const } : {}),
             ...(msg.reply ? { reply: msg.reply } : {}),
+            ...(msg.mentions?.length ? { mentions: msg.mentions } : {}),
             ...(md
               ? {
                   media: {
-                    kind: md.kind, mime: md.mime, blob: { id: md.id, key: md.key, nb: md.nb, n: md.n, size: md.size },
+                    kind: md.kind, mime: md.mime, blob: { id: md.id, key: md.key, nb: md.nb, n: md.n, size: md.size, ...(md.at ? { at: md.at } : {}) },
                     ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}),
                     ...(md.thumb ? { thumb: md.thumb } : {}), ...(md.fname ? { fname: md.fname } : {}),
                   },
@@ -1414,7 +1755,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         false,
       );
     }
-    await this.save({ ...c, lastTs: msg.ts, lastText: preview(msg).slice(0, 120), lastOut: true });
+    // Re-read: the row on hand may be older than a group change that came in meanwhile.
+    const row = (c.group ? await getContact(c.pub) : null) ?? c;
+    await this.save({ ...row, lastTs: msg.ts, lastText: preview(msg).slice(0, 120), lastOut: true });
     await this.flushOutbox();
   }
 
@@ -1423,18 +1766,21 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     await this.queueControl(pub, { t: 'hello', name: this.me.name, inv: proof });
   }
 
-  async send(pub: string, text: string, reply?: Quote, fwd = false): Promise<void> {
+  /** `mentions` (group chats): the members the text names with @; only members of the group are kept. */
+  async send(pub: string, text: string, reply?: Quote, fwd = false, mentions?: string[]): Promise<void> {
     text = cleanLinks(text); // no trackers or AMP wrappers in links (see text.ts)
     if (utf8(text).length > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
     const c = await this.ready(pub);
+    const named = c.group ? validMentions(mentions, c.group.members) : [];
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text, ts: Date.now(), status: 'sending',
       ...(reply ? { reply } : {}),
       ...(fwd ? { fwd: true } : {}),
+      ...(named.length ? { mentions: named } : {}),
     });
   }
 
-  async sendMedia(pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false): Promise<void> {
+  async sendMedia(pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false, mentions?: string[]): Promise<void> {
     caption = cleanLinks(caption);
     // Checked here: an over-long caption would be refused by the other app after "sent".
     if (utf8(caption).length > MAX_CAPTION_BYTES) throw new Error('Caption is over 2 KB.');
@@ -1443,14 +1789,19 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const c = await this.ready(pub);
     const ref = newBlobRef(a.data.size);
     await putMedia(ref.id, a.data);
+    // In a group the file is uploaded once, to my own inbox, and every member reads it there.
+    const shared = !!c.group && otherMembers(c.group, this.me.pub).length > 0;
+    const named = c.group ? validMentions(mentions, c.group.members) : [];
     const media: MediaMeta = {
       ...ref, kind: a.kind, mime: a.mime, have: true, uploaded: false,
+      ...(shared ? { at: this.me.pub } : {}),
       ...(a.w ? { w: a.w } : {}), ...(a.h ? { h: a.h } : {}), ...(a.dur ? { dur: a.dur } : {}),
       ...(a.thumb ? { thumb: a.thumb } : {}), ...(a.fname ? { fname: a.fname } : {}),
     };
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: a.kind, text: caption.trim(), media,
       ts: Date.now(), status: 'sending', ...(reply ? { reply } : {}), ...(fwd ? { fwd: true } : {}),
+      ...(named.length ? { mentions: named } : {}),
     });
   }
 
@@ -1482,6 +1833,17 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   async retry(msg: Message): Promise<void> {
+    if (isGroupId(msg.peer)) {
+      // Only the members it couldn't reach are tried again.
+      const cur = (await getMessage(msg.peer, msg.id)) ?? msg;
+      const again = Object.entries(cur.mem ?? {}).filter(([, s]) => s.st === 'failed').map(([p]) => p);
+      if (!again.length) return;
+      const mem = { ...cur.mem };
+      for (const p of again) mem[p] = { ...mem[p], st: 'sending' };
+      await this.store({ ...cur, mem, status: groupStatus(mem) });
+      await this.mutateOutbox((k) => [...k, ...again.map((p) => groupKey(msg.peer, msg.id, p))]);
+      return this.flushOutbox();
+    }
     await this.setStatus(msg, 'sending');
     const key = messageKey(msg.peer, msg.id);
     await this.mutateOutbox((k) => (k.includes(key) ? k : [...k, key]));
@@ -1492,14 +1854,22 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   private async payloadFor(msg: Message): Promise<Payload> {
     const reply = msg.reply ? { reply: msg.reply } : {};
     const fwd = msg.fwd ? { fwd: true as const } : {};
-    if (!msg.media) return { t: 'text', text: msg.text, name: this.me.name, ...reply, ...fwd };
+    // A group message says which group it is in; the same payload goes to every member.
+    const grp = isGroupId(msg.peer) ? { g: msg.peer, ...(msg.mentions?.length ? { mentions: msg.mentions } : {}) } : {};
+    if (!msg.media) return { t: 'text', text: msg.text, name: this.me.name, ...reply, ...fwd, ...grp };
     const m = msg.media;
-    const ref = { id: m.id, key: m.key, nb: m.nb, n: m.n, size: m.size };
+    const ref = { id: m.id, key: m.key, nb: m.nb, n: m.n, size: m.size, ...(m.at ? { at: m.at } : {}) };
     if (!m.uploaded) {
       if (this.inbox.ended) throw new SendError('Account removed, sorry.', false, 403);
       const data = await getMedia(m.id);
       if (!data) throw new SendError('The file is no longer on this device.', false);
-      await uploadChunks(this.me, msg.peer, ref, encryptChunks(ref, new Uint8Array(await data.arrayBuffer())));
+      const chunks = encryptChunks(ref, new Uint8Array(await data.arrayBuffer()));
+      if (m.at === this.me.pub) {
+        // Group media: once, to my own inbox, readable by everyone the message goes to.
+        await uploadChunks(this.me, this.me.pub, ref, chunks, Object.keys(msg.mem ?? {}));
+        // This device has the file: only my other devices and the readers hold the server copy.
+        this.inbox.sendFrame({ t: 'blobdone', id: m.id });
+      } else await uploadChunks(this.me, msg.peer, ref, chunks);
       const now = (await getMessage(msg.peer, msg.id)) ?? msg;
       if (now.media) await this.store({ ...now, media: { ...now.media, uploaded: true } });
     }
@@ -1507,8 +1877,18 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       t: 'media', kind: m.kind, name: this.me.name, blob: ref, mime: m.mime,
       ...(m.w ? { w: m.w } : {}), ...(m.h ? { h: m.h } : {}), ...(m.dur ? { dur: m.dur } : {}),
       ...(m.thumb ? { thumb: m.thumb } : {}), ...(m.fname ? { fname: m.fname } : {}),
-      ...(msg.text ? { caption: msg.text } : {}), ...reply, ...fwd,
+      ...(msg.text ? { caption: msg.text } : {}), ...reply, ...fwd, ...grp,
     };
+  }
+
+  /** Notes how one member's copy of a group message of mine went, and works out the message's status again. */
+  private async setMember(gid: string, id: string, member: string, st: 'sent' | 'failed'): Promise<Message | undefined> {
+    const now = await getMessage(gid, id);
+    if (!now?.mem?.[member]) return now;
+    const mem = { ...now.mem, [member]: { ...now.mem[member], st } };
+    const next = { ...now, mem, status: groupStatus(mem) };
+    await this.store(next);
+    return next;
   }
 
   /**
@@ -1532,10 +1912,35 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       this.errorPeer = peer;
       this.error = err.message || 'Send failed.';
     };
+    if (entry.type === 'gmessage') {
+      // One member's copy of a group message.
+      const { gid, id } = entry;
+      const msg = await getMessage(gid, id);
+      if (!msg || msg.deleted || msg.mem?.[peer]?.st !== 'sending') {
+        await drop();
+        return null;
+      }
+      return {
+        peer,
+        out: { id, ts: msg.ts, payload: await this.payloadFor(msg), push: true },
+        done: async () => {
+          const now = await this.setMember(gid, id, peer, 'sent');
+          await drop();
+          // A reaction I put on it while this copy was waiting goes out behind it.
+          if (now?.reactMe && !now.deleted) await this.queueControl(peer, { t: 'react', id, e: now.reactMe as Reaction, g: gid });
+        },
+        failed: async (err) => {
+          await this.setMember(gid, id, peer, 'failed');
+          await drop();
+          this.errorPeer = gid;
+          this.error = `Not delivered to ${this.memberName(peer, gid)}. ${err.message || 'Send failed.'}`;
+        },
+      };
+    }
     if (entry.type === 'receipt') {
       return {
         peer,
-        out: { id: toB64url(randomBytes(16)), ts: Date.now(), payload: { t: 'receipt', kind: entry.kind, ids: entry.ids } },
+        out: { id: toB64url(randomBytes(16)), ts: Date.now(), payload: { t: 'receipt', kind: entry.kind, ids: entry.ids, ...(entry.g ? { g: entry.g } : {}) } },
         done: drop,
         failed: drop, // refused for good (bad peer etc.): nothing to retry
       };
@@ -1551,6 +1956,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       if (pl.t === 'sync' && pl.op === 'msg' && (await this.outbox()).includes(messageKey(pl.peer, pl.msg.id))) {
         return null; // the message itself hasn't gone out yet: keep its copy waiting
       }
+      if (pl.t === 'sync' && pl.op === 'msg' && pl.msg.media && isGroupId(pl.peer)) {
+        // A group message's file is uploaded with its first copy: my devices' copy waits for that.
+        const row = await getMessage(pl.peer, pl.msg.id);
+        if (row?.media && !row.media.uploaded && !row.deleted && row.status === 'sending') return null;
+      }
       await this.uploadSelfCopy(pl);
       const finish = async () => {
         await kvDel(`ctrl:${id}`);
@@ -1562,7 +1972,12 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         done: finish,
         failed: async (err) => {
           await finish();
-          report(err);
+          // Something for a group (an edit, a reaction, its state): the error belongs to that chat.
+          const g = pl.t === 'gstate' ? pl.state.id : 'g' in pl ? pl.g : undefined;
+          if (g) {
+            this.errorPeer = g;
+            this.error = `${this.memberName(peer, g)}: ${err.message || 'Send failed.'}`;
+          } else report(err);
         },
       };
     }
@@ -1612,6 +2027,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         // down, 503 daily limit, any 5xx): skip them, keep sending to others.
         // Only "no network" (status 0) stops the whole flush.
         const busy = new Set<string>();
+        // Group messages whose file couldn't be uploaded right now: their other members' copies wait too.
+        const stuck = new Set<string>();
         type Prepared = NonNullable<Awaited<ReturnType<Chats['prepareOutbox']>>>;
         let run: Prepared[] = [];
         /** false = no network: stop, try again when back online. */
@@ -1644,8 +2061,10 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           return true;
         };
         for (const key of await this.outbox()) {
-          const peer = parseOutboxKey(key)?.peer;
+          const parsed = parseOutboxKey(key);
+          const peer = parsed?.peer;
           if (peer && busy.has(peer)) continue;
+          if (parsed?.type === 'gmessage' && stuck.has(`${parsed.gid} ${parsed.id}`)) continue;
           // A different inbox, or a full batch: send what we have first (keeps order per inbox).
           if (run.length && (peer !== run[0].peer || run.length >= MAX_BATCH)) {
             if (!(await send())) return;
@@ -1661,14 +2080,16 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
               if (m?.type === 'message') {
                 const msg = await getMessage(m.peer, m.id);
                 if (msg) await this.setStatus(msg, 'failed');
-              }
+              } else if (m?.type === 'gmessage') await this.setMember(m.gid, m.id, m.peer, 'failed');
               await this.dropFromOutbox(key);
-              this.errorPeer = m?.peer ?? null;
+              this.errorPeer = m?.type === 'gmessage' ? m.gid : (m?.peer ?? null);
               this.error = e.message;
               continue;
             }
             if (e instanceof SendError && e.retryable && e.status > 0 && peer) {
-              busy.add(peer);
+              // A group message's upload goes to my own inbox: it is that, not the member's inbox, that said "later".
+              if (parsed?.type === 'gmessage') stuck.add(`${parsed.gid} ${parsed.id}`);
+              else busy.add(peer);
               continue;
             }
             return;

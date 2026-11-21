@@ -1,6 +1,6 @@
 // Unit test for web/src/lib/outbox.ts. Run: node scripts/outbox-test.ts
 
-import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from '../web/src/lib/outbox.ts';
+import { countQueued, ctrlKey, groupKey, messageKey, parseOutboxKey, receiptKey, replacesQueued } from '../web/src/lib/outbox.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -40,6 +40,16 @@ check('only messages count as queued', countQueued([
   messageKey(peer, 'three'),
 ]) === 2);
 check('an empty outbox has no queued messages', countQueued([]) === 0);
+
+// A group message: one job per member (see also scripts/groups-test.ts).
+const gid = 'G'.repeat(22);
+const other = 'XyZ-d_EfGhIjKlMnOpQrStUvWxYz0123456789-_xyz';
+const gk = parseOutboxKey(groupKey(gid, id, peer));
+check('a group copy round-trips, addressed to its member', gk?.type === 'gmessage' && gk.peer === peer && gk.gid === gid && gk.id === id);
+check('two members, two jobs, one queued message', countQueued([groupKey(gid, id, peer), groupKey(gid, id, other)]) === 1);
+const gr = parseOutboxKey(receiptKey(peer, 'delivered', ['one'], gid));
+check('a receipt for a group message keeps its group', gr?.type === 'receipt' && gr.g === gid && gr.ids.join() === 'one');
+check('a receipt without a group has none', r?.type === 'receipt' && r.g === undefined);
 
 // A newer reaction replaces an unsent older one for the same message (the caller matches the inbox).
 check('react replaces react for the same message', replacesQueued({ t: 'react', id, e: '👍' }, { t: 'react', id, e: '❤️' }));

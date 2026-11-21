@@ -13,6 +13,14 @@
 // socket, and a member who wants to write gets the current one (GET .../key).
 // The inbox can't make or change one (each is signed by the owner's key); it
 // only refuses envelopes sealed to a key that is too old to be used.
+//
+// Group chats are invisible here: a group message is one ordinary envelope per
+// member. Two things exist for them. A sender may be listed as `group` (a
+// member of a group the owner is in, not a contact): treated like `accepted`.
+// And the owner may upload a file to this inbox with a list of readers (group
+// media, uploaded once): each reader downloads it with a GET signed by their
+// own key, and it is deleted a little after every reader was given every
+// chunk and the owner's devices have it (or with the retention).
 
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -28,8 +36,15 @@ import {
   PUSH_MIN_GAP_MS,
   H_FROM,
   H_NONCE,
+  H_READERS,
   H_SIG,
   H_TS,
+  SHARE_GRACE_MS,
+  blobSharePutSigningBytes,
+  chunkMaskAdd,
+  chunkMaskAll,
+  parseReaders,
+  readersDone,
   MAX_BLOB_BYTES_PER_SENDER,
   MAX_BLOB_BYTES_TOTAL,
   MAX_CHUNKS,
@@ -62,6 +77,7 @@ import {
   epochOf,
   rkeyGetSigningBytes,
   rkeySigningBytes,
+  type ContactState,
   type Envelope,
   type Rkey,
   type RkeyState,
@@ -85,7 +101,7 @@ interface Attachment {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 /** Small tables that are rewritten without a rowid (v8). Same columns as in ensureSchema. */
 const SMALL_TABLES: [string, string][] = [
   ['meta', 'k TEXT PRIMARY KEY, v TEXT NOT NULL'],
@@ -198,19 +214,21 @@ export class InboxDO extends DurableObject<Env> {
       // First wake after an upgrade (or never activated): look once.
       this.hasSchema =
         this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
-      if (this.hasSchema) this.ensureSchema();
+      if (this.hasSchema) this.ensureSchema(v);
     }
     // Keepalive pings are answered without waking the DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
-  private ensureSchema(): void {
+  private ensureSchema(from = 0): void {
     this.hasSchema = true;
     // v10: the persisted counts could drift upward (acks right after a wake
     // weren't subtracted) and now mean "not received by any device": forget
     // them, they are rebuilt on demand.
-    this.ctx.storage.kv.delete('n');
-    for (const [k] of this.ctx.storage.kv.list({ prefix: 'c:' })) this.ctx.storage.kv.delete(k);
+    if (from < 10) {
+      this.ctx.storage.kv.delete('n');
+      for (const [k] of this.ctx.storage.kv.list({ prefix: 'c:' })) this.ctx.storage.kv.delete(k);
+    }
     // v8: the small tables without a hidden rowid (one write per change, not two). Data copied.
     for (const [name, cols] of SMALL_TABLES) {
       const def = this.sql
@@ -257,6 +275,9 @@ export class InboxDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS acks (seq INTEGER NOT NULL, device TEXT NOT NULL, PRIMARY KEY (seq, device)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS blob_done (id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (id, device)) WITHOUT ROWID;
+      -- v11: readers of a file the owner uploaded here for a group (shared upload), and
+      -- which of its chunks each was given (bits). No rows: a file only the owner reads.
+      CREATE TABLE IF NOT EXISTS blob_share (id TEXT NOT NULL, reader TEXT NOT NULL, got INTEGER NOT NULL, PRIMARY KEY (id, reader)) WITHOUT ROWID;
       -- One Web Push endpoint per device.
       CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
       -- v9: devices forgotten by another device of the owner. They are turned away
@@ -363,9 +384,20 @@ export class InboxDO extends DurableObject<Env> {
     this.alarmSet = true;
   }
 
+  /** Makes sure the alarm runs by `at` (an alarm already set for later is moved up). */
+  private async alarmBy(at: number): Promise<void> {
+    const cur = await this.ctx.storage.getAlarm();
+    if (cur === null || cur > at) await this.ctx.storage.setAlarm(at);
+    this.alarmSet = true;
+  }
+
   // ---------- Media chunks ----------
 
-  /** PUT: a member uploads one encrypted chunk for this inbox's owner. */
+  /**
+   * PUT: a member uploads one encrypted chunk for this inbox's owner. With a
+   * readers header (only the owner, to their own inbox): a shared upload, the
+   * file of a group message, which those readers may download from here.
+   */
   private async handleBlobPut(req: Request, url: URL, inbox: string, id: string, idx: number): Promise<Response> {
     const from = req.headers.get(H_FROM) ?? '';
     const tsRaw = req.headers.get(H_TS) ?? '';
@@ -383,7 +415,11 @@ export class InboxDO extends DurableObject<Env> {
     if (body === null) return text(413);
     if (body.length < 17) return text(400);
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
-    if (!(await verifyEd25519(from, sig, blobPutSigningBytes(inbox, id, idx, total, ts, hash)))) return text(401);
+    // Readers: at most MAX_BLOB_READERS different keys, and only on the owner's own upload.
+    const readers = parseReaders(req.headers.get(H_READERS), inbox);
+    if (readers === null || (readers && from !== inbox)) return text(400);
+    const signed = readers ? blobSharePutSigningBytes(inbox, id, idx, total, ts, hash, readers) : blobPutSigningBytes(inbox, id, idx, total, ts, hash);
+    if (!(await verifyEd25519(from, sig, signed))) return text(401);
     if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
     if (this.owner() !== inbox) return text(202); // inactive inbox: write nothing
     // Removed or deleted: dropped with the usual answer, so an ex-member can't
@@ -391,12 +427,14 @@ export class InboxDO extends DurableObject<Env> {
     if (!(await this.memberOk(from))) return text(202);
     if (!this.rateOk(`blob:${from}`, BLOB_RATE_PER_MINUTE)) return text(429);
     // Same answer as a stored chunk: blocked senders learn nothing.
-    // Same answer as a stored chunk: blocked senders learn nothing.
     const state = from === inbox ? 'accepted' : this.contactState(from);
     if (state === 'blocked') return text(202);
     // Strangers (message requests) get a small file budget, enough for a photo,
     // so nobody can fill this inbox's file quota with files nobody asked for.
-    const senderCap = state === 'accepted' ? MAX_BLOB_BYTES_PER_SENDER : this.cfg().strangerFileMB * MB;
+    // A member of one of the owner's groups is no stranger. The owner's own
+    // uploads (copies for their devices, group media) may use the whole inbox.
+    const senderCap =
+      from === inbox ? MAX_BLOB_BYTES_TOTAL : state === 'accepted' || state === 'group' ? MAX_BLOB_BYTES_PER_SENDER : this.cfg().strangerFileMB * MB;
     if (senderCap === 0) return text(202); // strangers may send no files at all
     const existing = this.sql
       .exec<{ sender: string; total: number }>('SELECT sender, total FROM blobs WHERE id = ? LIMIT 1', id)
@@ -415,11 +453,19 @@ export class InboxDO extends DurableObject<Env> {
       id, idx, from, total, body.length, now, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
     );
     if (put.rowsWritten) this.blobBytes += body.length;
+    // The readers are taken from the first chunk stored (every chunk carries the same signed list).
+    if (readers && !existing) {
+      for (const r of readers) this.sql.exec('INSERT OR IGNORE INTO blob_share (id, reader, got) VALUES (?, ?, 0)', id, r);
+    }
     await this.ensureAlarm(now + this.retention());
     return text(202);
   }
 
-  /** GET: the owner downloads one chunk. */
+  /**
+   * GET: the owner downloads one chunk. With a From header that isn't the
+   * owner: a reader of a shared file (group media) does, signed with their
+   * own key the same way.
+   */
   private async handleBlobGet(req: Request, inbox: string, id: string, idx: number): Promise<Response> {
     const tsRaw = req.headers.get(H_TS) ?? '';
     const nonce = req.headers.get(H_NONCE) ?? '';
@@ -427,6 +473,8 @@ export class InboxDO extends DurableObject<Env> {
     if (!/^\d{1,16}$/.test(tsRaw) || !NONCE16_RE.test(nonce) || !SIG_RE.test(sig)) return text(401);
     const ts = Number(tsRaw);
     if (Math.abs(Date.now() - ts) > AUTH_SKEW_MS) return text(401);
+    const from = req.headers.get(H_FROM);
+    if (from !== null && from !== inbox) return this.readerGet(req, inbox, from, id, idx, ts, nonce, sig);
     if (!(await verifyEd25519(inbox, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401);
     if (this.owner() !== inbox) return text(401);
     const row = this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM blobs WHERE id = ? AND idx = ?', id, idx).toArray()[0];
@@ -435,6 +483,65 @@ export class InboxDO extends DurableObject<Env> {
       status: 200,
       headers: { ...SAFE_HEADERS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' },
     });
+  }
+
+  /**
+   * A reader downloads one chunk of a file the owner shared with them. 404
+   * for everything that isn't theirs to read (no such file, not a reader, no
+   * longer a member): nobody learns from the answer what this inbox holds.
+   * Costs a few rows read and, the first time a chunk is given, one written.
+   */
+  private async readerGet(
+    req: Request, inbox: string, from: string, id: string, idx: number, ts: number, nonce: string, sig: string,
+  ): Promise<Response> {
+    if (!PUBKEY_RE.test(from)) return text(400);
+    if (!(await verifyEd25519(from, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401);
+    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
+    if (this.owner() !== inbox) return text(404);
+    // The reader list first (one row): only a real reader can make this inbox ask the registry about them.
+    const share = this.sql.exec<{ got: number }>('SELECT got FROM blob_share WHERE id = ? AND reader = ?', id, from).toArray()[0];
+    if (!share) return text(404);
+    if (!(await this.memberOk(from))) return text(404);
+    if (!this.rateOk(`bget:${from}`, BLOB_RATE_PER_MINUTE)) return text(429);
+    const row = this.sql
+      .exec<{ data: ArrayBuffer; total: number }>('SELECT data, total FROM blobs WHERE id = ? AND idx = ?', id, idx)
+      .toArray()[0];
+    if (!row) return text(404);
+    const got = chunkMaskAdd(share.got, idx);
+    if (got !== share.got) {
+      this.sql.exec('UPDATE blob_share SET got = ? WHERE id = ? AND reader = ?', got, id, from);
+      // This reader now has every chunk: maybe the last one the file waited for.
+      if (got === chunkMaskAll(row.total)) await this.shareSettle(id, row.total);
+    }
+    return new Response(row.data, {
+      status: 200,
+      headers: { ...SAFE_HEADERS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' },
+    });
+  }
+
+  /** Shared files that everyone has, by id: when to delete them (KV "bdrop"). */
+  private drops(): Record<string, number> {
+    return this.ctx.storage.kv.get<Record<string, number>>('bdrop') ?? {};
+  }
+
+  /**
+   * A shared file is let go once every reader was given every chunk and the
+   * owner's devices have it: not at once, but SHARE_GRACE_MS later (the alarm
+   * deletes it), so an answer lost on the way can still be asked for again.
+   */
+  private async shareSettle(id: string, total?: number): Promise<void> {
+    total ??= this.sql.exec<{ total: number }>('SELECT total FROM blobs WHERE id = ? LIMIT 1', id).toArray()[0]?.total;
+    if (total === undefined) return;
+    const masks = this.sql.exec<{ got: number }>('SELECT got FROM blob_share WHERE id = ?', id).toArray().map((r) => r.got);
+    if (!masks.length || !readersDone(masks, total)) return;
+    const have = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM blob_done b JOIN devices d ON d.id = b.device WHERE b.id = ?', id).one().n;
+    if (have < Math.max(1, this.deviceCount())) return;
+    const drops = this.drops();
+    if (drops[id]) return;
+    const at = Date.now() + SHARE_GRACE_MS;
+    drops[id] = at;
+    this.ctx.storage.kv.put('bdrop', drops);
+    await this.alarmBy(at);
   }
 
   /** RPC from the registry when an invite (or the bootstrap) is redeemed. */
@@ -588,6 +695,7 @@ export class InboxDO extends DurableObject<Env> {
       .map((r) => ({ id: r.id, added: r.added, seen: r.seen, push: r.push === 1 }));
     return {
       t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '', maxFile: this.cfg().maxFileMB * MB, keep: this.retention(),
+      maxGroup: this.cfg().maxGroupSize,
       rk: this.rkState(Date.now()),
     };
   }
@@ -796,15 +904,20 @@ export class InboxDO extends DurableObject<Env> {
     return this.lastSeq;
   }
 
-  /** One device has a file: delete its chunks once every device has it. */
-  private blobDoneOne(device: string, id: string): void {
+  /**
+   * One device has a file: delete its chunks once every device has it. A
+   * shared file (group media) also waits for its readers (see shareSettle).
+   */
+  private async blobDoneOne(device: string, id: string): Promise<void> {
     if (!this.deviceIds().has(device)) return;
     const devs = this.deviceCount();
-    let done = devs <= 1;
+    const shared = this.sql.exec('SELECT 1 FROM blob_share WHERE id = ? LIMIT 1', id).toArray().length > 0;
+    let done = devs <= 1 && !shared;
     if (!done) {
       this.sql.exec('INSERT OR IGNORE INTO blob_done (id, device) VALUES (?, ?)', id, device);
       done = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM blob_done WHERE id = ?', id).one().n >= devs;
     }
+    if (done && shared) return this.shareSettle(id);
     if (done) {
       this.sql.exec('DELETE FROM blobs WHERE id = ?', id);
       this.sql.exec('DELETE FROM blob_done WHERE id = ?', id);
@@ -819,11 +932,42 @@ export class InboxDO extends DurableObject<Env> {
       DELETE FROM msgs WHERE (SELECT COUNT(*) FROM acks a JOIN devices d ON d.id = a.device
         WHERE a.seq = msgs.seq) >= (SELECT COUNT(*) FROM devices)`);
     this.sql.exec('DELETE FROM acks WHERE NOT EXISTS (SELECT 1 FROM msgs m WHERE m.seq = acks.seq)');
+    // Not shared files: those also wait for their readers (settleShared, then the grace time).
     this.sql.exec(`
       DELETE FROM blobs WHERE (SELECT COUNT(*) FROM blob_done b JOIN devices d ON d.id = b.device
-        WHERE b.id = blobs.id) >= (SELECT COUNT(*) FROM devices)`);
+        WHERE b.id = blobs.id) >= (SELECT COUNT(*) FROM devices)
+        AND NOT EXISTS (SELECT 1 FROM blob_share s WHERE s.id = blobs.id)`);
     this.sql.exec('DELETE FROM blob_done WHERE NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.id = blob_done.id)');
     this.invalidate();
+  }
+
+  /**
+   * Shared files, on the alarm: the ones whose grace time is over go; reader
+   * lists of files that are gone go; and the rest are looked at again (a
+   * forgotten device may have been the last thing one waited for). Returns
+   * when the next one is due, or null.
+   */
+  private async sweepShared(now: number): Promise<number | null> {
+    const drops = this.drops();
+    let changed = false;
+    for (const [id, at] of Object.entries(drops)) {
+      if (at > now) continue;
+      this.sql.exec('DELETE FROM blobs WHERE id = ?', id);
+      this.sql.exec('DELETE FROM blob_done WHERE id = ?', id);
+      delete drops[id];
+      changed = true;
+    }
+    if (changed) {
+      if (Object.keys(drops).length) this.ctx.storage.kv.put('bdrop', drops);
+      else this.ctx.storage.kv.delete('bdrop');
+      this.blobBytes = undefined;
+    }
+    this.sql.exec('DELETE FROM blob_share WHERE NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.id = blob_share.id)');
+    for (const r of this.sql.exec<{ id: string }>('SELECT DISTINCT id FROM blob_share').toArray()) {
+      if (!drops[r.id]) await this.shareSettle(r.id);
+    }
+    const left = Object.values(this.drops());
+    return left.length ? Math.min(...left) : null;
   }
 
   private dropDevice(id: string): void {
@@ -997,7 +1141,7 @@ export class InboxDO extends DurableObject<Env> {
       return;
     }
     if (frame.t === 'blobdone') {
-      if (this.sql.exec('SELECT 1 FROM blobs WHERE id = ? LIMIT 1', frame.id).toArray().length) this.blobDoneOne(device, frame.id);
+      if (this.sql.exec('SELECT 1 FROM blobs WHERE id = ? LIMIT 1', frame.id).toArray().length) await this.blobDoneOne(device, frame.id);
       return;
     }
     if (frame.t === 'push') {
@@ -1080,6 +1224,8 @@ export class InboxDO extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         for (const p of frame.accepted) if (!this.contactState(p)) this.setContact(p, 'accepted');
         for (const p of frame.blocked) if (!this.contactState(p)) this.setContact(p, 'blocked');
+        // Members of the owner's groups who aren't contacts (setContact never puts `group` over another state).
+        for (const p of frame.group ?? []) this.setContact(p, 'group');
       });
       return;
     }
@@ -1092,9 +1238,13 @@ export class InboxDO extends DurableObject<Env> {
     this.setContact(frame.pub, frame.state);
   }
 
-  private setContact(pub: string, state: 'accepted' | 'blocked' | null): void {
+  private setContact(pub: string, state: ContactState | null): void {
     if (state === null) {
       this.sql.exec('DELETE FROM contacts WHERE pub = ?', pub);
+    } else if (state === 'group') {
+      // A member of one of the owner's groups: only for someone not listed yet.
+      // It never replaces `accepted` or `blocked` (block always wins), whichever device sent it.
+      if (!this.sql.exec("INSERT INTO contacts (pub, state) VALUES (?, 'group') ON CONFLICT(pub) DO NOTHING", pub).rowsWritten) return;
     } else {
       // Every connect re-sends the list: write only what actually changed.
       const w = this.sql.exec(
@@ -1119,7 +1269,8 @@ export class InboxDO extends DurableObject<Env> {
   private admit(from: string): boolean {
     if (from === this.owner()) return true;
     const row = this.sql.exec<{ state: string }>('SELECT state FROM contacts WHERE pub = ?', from).toArray()[0];
-    if (row?.state === 'accepted') return true;
+    // `group`: a member of a group the owner is in, treated like a contact.
+    if (row?.state === 'accepted' || row?.state === 'group') return true;
     if (row?.state === 'blocked') return false;
     const n = this.sql.exec<{ n: number }>('SELECT n FROM strangers WHERE sender = ?', from).toArray()[0]?.n;
     if (n === undefined) {
@@ -1267,10 +1418,11 @@ export class InboxDO extends DurableObject<Env> {
     );
   }
 
-  /** My own devices or an accepted contact (no writes, unlike `admit`). */
+  /** My own devices, an accepted contact or a member of one of my groups (no writes, unlike `admit`). */
   private trusted(from: string): boolean {
     if (from === this.owner()) return true;
-    return this.sql.exec<{ state: string }>('SELECT state FROM contacts WHERE pub = ?', from).toArray()[0]?.state === 'accepted';
+    const state = this.sql.exec<{ state: string }>('SELECT state FROM contacts WHERE pub = ?', from).toArray()[0]?.state;
+    return state === 'accepted' || state === 'group';
   }
 
   /** Every device that needs it is connected: deliver first, store only if acks don't come. */
@@ -1399,8 +1551,9 @@ export class InboxDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM blobs WHERE created < ?', now - keep);
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
     this.sql.exec('DELETE FROM gone WHERE at < ?', now - GONE_KEEP_DAYS * DAY_MS);
+    const shareNext = await this.sweepShared(now);
     this.invalidate();
-    const next = this.sql
+    const stored = this.sql
       .exec<{ t: number | null }>(
         `SELECT MIN(t) AS t FROM (
            SELECT MIN(seq) / 1000 + ? AS t FROM msgs
@@ -1410,6 +1563,7 @@ export class InboxDO extends DurableObject<Env> {
         keep,
       )
       .one().t;
+    const next = stored === null ? shareNext : shareNext === null ? stored : Math.min(stored, shareNext);
     this.alarmSet = next !== null;
     if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, now + 60_000));
   }

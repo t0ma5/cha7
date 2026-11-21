@@ -167,6 +167,8 @@ export type ServerFrame =
       vapid: string;
       maxFile?: number;
       keep?: number;
+      /** Most members a group chat may have, owner included (admin setting). */
+      maxGroup?: number;
       rk?: RkeyState | null;
     }
   /** Answer to an `rkeys` frame: 200 stored, 409 refused (keys are there already, or differ); `rk` as in hello, after the change. */
@@ -181,8 +183,13 @@ export type ServerFrame =
    */
   | { t: 'pushtest'; s: number; results: { device: string; host: string; status: number }[] };
 
-/** How the inbox treats a sender. Anyone not listed is a stranger (request). */
-export type ContactState = 'accepted' | 'blocked';
+/**
+ * How the inbox treats a sender. Anyone not listed is a stranger (request).
+ * `group`: not a contact of the owner, but a member of a group chat the owner
+ * is in: treated like `accepted` (no stranger limits). A `group` entry never
+ * replaces `accepted` or `blocked`.
+ */
+export type ContactState = 'accepted' | 'blocked' | 'group';
 
 /**
  * Client -> server.
@@ -203,7 +210,7 @@ export type ClientFrame =
   | { t: 'unlink'; id: string }
   /** Send a test push to every device of this account with push set up (a few seconds later). */
   | { t: 'pushtest' }
-  | { t: 'contacts'; accepted: string[]; blocked: string[] }
+  | { t: 'contacts'; accepted: string[]; blocked: string[]; group?: string[] }
   | { t: 'contact'; pub: string; state: ContactState | null }
   /** An envelope from me to me (sync for my other devices), over the socket
    *  that is already open instead of a separate HTTP request. */
@@ -274,8 +281,9 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   if (o.t === 'contacts') {
     const accepted = pubList(o.accepted, MAX_CONTACTS);
     const blocked = pubList(o.blocked, MAX_CONTACTS);
-    if (!accepted || !blocked || accepted.length + blocked.length > MAX_CONTACTS) return null;
-    return { t: 'contacts', accepted, blocked };
+    const group = o.group === undefined ? [] : pubList(o.group, MAX_CONTACTS);
+    if (!accepted || !blocked || !group || accepted.length + blocked.length + group.length > MAX_CONTACTS) return null;
+    return { t: 'contacts', accepted, blocked, ...(group.length ? { group } : {}) };
   }
   if (o.t === 'away' || o.t === 'here' || o.t === 'pushtest') return { t: o.t };
   if (o.t === 'self') {
@@ -290,7 +298,7 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   }
   if (o.t === 'contact') {
     if (typeof o.pub !== 'string' || !PUBKEY_RE.test(o.pub)) return null;
-    if (o.state !== 'accepted' && o.state !== 'blocked' && o.state !== null) return null;
+    if (o.state !== 'accepted' && o.state !== 'blocked' && o.state !== 'group' && o.state !== null) return null;
     return { t: 'contact', pub: o.pub, state: o.state };
   }
   return null;

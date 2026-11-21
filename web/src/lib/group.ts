@@ -8,12 +8,15 @@
 /** Messages further apart than this start a new visual block. */
 export const GROUP_WINDOW_MS = 3 * 60_000;
 
-export type Groupable = { out: boolean; ts: number; deleted?: boolean };
+/** `from`: in a group chat, who sent a received message. `sys`: a line about the group, never part of a run. */
+export type Groupable = { out: boolean; ts: number; deleted?: boolean; from?: string; sys?: unknown };
 
 /** True when `b` visually continues the run started by `a`. */
 export function sameRun(a: Groupable | undefined, b: Groupable | undefined): boolean {
   if (!a || !b) return false;
   if (a.out !== b.out || a.deleted || b.deleted) return false;
+  // In a group chat a run is one member's messages; a line about the group breaks it.
+  if (a.sys || b.sys || (a.from ?? '') !== (b.from ?? '')) return false;
   const gap = b.ts - a.ts;
   if (gap < 0 || gap > GROUP_WINDOW_MS) return false;
   // A date separator always starts a new block, even at 23:59 -> 00:01.

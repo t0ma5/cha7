@@ -38,6 +38,8 @@ interface Bundle {
   /** The chain of rotating keys: oldest kept epoch and its chain key. */
   fs: { e: number; ck: string };
   contacts: Contact[];
+  /** Group chats (their rows, with the signed state). Optional: a bundle may have none. */
+  groups?: Contact[];
   messages: Message[];
 }
 
@@ -62,6 +64,7 @@ export interface LinkResult {
   identity: StoredIdentity;
   chain: Chain;
   contacts: Contact[];
+  groups: Contact[];
   messages: Message[];
 }
 
@@ -173,7 +176,11 @@ export async function createLink(
   const all = messages.map((m) =>
     m.media ? { ...m, media: { ...m.media, have: false, uploaded: true, error: 'Not on this device' } } : m,
   );
-  const base: Omit<Bundle, 'messages'> = { v: BUNDLE_VERSION, identity: { ...rest, seed: toB64url(seed) }, fs: packChain(chain), contacts };
+  // `contacts` is the whole chat list: people and group chats go in apart.
+  const base: Omit<Bundle, 'messages'> = {
+    v: BUNDLE_VERSION, identity: { ...rest, seed: toB64url(seed) }, fs: packChain(chain),
+    contacts: contacts.filter((c) => !c.group), groups: contacts.filter((c) => !!c.group),
+  };
   const { packed, kept } = await packBundle(base, all, LINK_BUDGET);
   const id = toB64url(randomBytes(16));
   const qrSecret = toB64url(randomBytes(32));
@@ -386,6 +393,7 @@ export async function fetchLink(id: string, qrSecret: string, code: string, stor
     identity: { ...b.identity, seed, v: 1 },
     chain,
     contacts: Array.isArray(b.contacts) ? b.contacts : [],
+    groups: Array.isArray(b.groups) ? b.groups : [],
     messages: Array.isArray(b.messages) ? b.messages : [],
   };
 }

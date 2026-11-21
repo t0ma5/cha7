@@ -27,7 +27,7 @@ class Db {
   seen = new Set<string>();
   media = new Set<string>();
   kv = new Map<string, unknown>();
-  ctx: BatchCtx = { me: ME, now: NOW, active: null, hidden: false, autoOk: () => true, invitesKey: INVITES };
+  ctx: BatchCtx = { me: ME, now: NOW, active: null, hidden: false, autoOk: () => true, invitesKey: INVITES, groupSigOk: () => false };
 
   of(peer: string): Message[] {
     return [...this.messages.values()].filter((m) => m.peer === peer).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));

@@ -47,5 +47,10 @@ const holed = [at(0), at(1, false, true), at(2)];
 check('a deleted hole starts a run', runStart(holed, 1) && runStart(holed, 2));
 check('a deleted hole ends a run', runEnd(holed, 0) && runEnd(holed, 1));
 
+// Group chats: a run is one member's messages, and a line about the group breaks it.
+const by = (min: number, from: string) => ({ out: false, ts: base + min * 60_000, from });
+check('two members in a row are two runs', !sameRun(by(0, 'ann'), by(1, 'bo')) && sameRun(by(0, 'ann'), by(1, 'ann')));
+check('a line about the group is never part of a run', !sameRun(by(0, 'ann'), { ...by(1, 'ann'), sys: { t: 'leave' } }));
+
 console.log(failures === 0 ? '\nAll group checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

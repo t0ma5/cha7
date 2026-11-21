@@ -19,6 +19,7 @@
     "test:swipe": "node scripts/swipe-test.ts",
     "test:text": "node scripts/text-test.ts",
     "test:group": "node scripts/group-test.ts",
+    "test:groups": "node scripts/groups-test.ts",
     "test:export": "node scripts/export-test.ts",
     "test:invite": "node scripts/invite-test.ts",
     "test:outbox": "node scripts/outbox-test.ts",

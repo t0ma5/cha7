@@ -92,6 +92,25 @@ check('json has no blob key', !JSON.stringify(parsed).includes('"blob"'));
   check('json: none on deleted or unreacted rows', rj[2].reactions === undefined && rj[3].reactions === undefined);
 }
 
+// A group chat: each message under its sender's name, lines about the group as text.
+{
+  const names = { member: (p: string) => ({ ann: 'Ann', bo: 'Bo' })[p] ?? '?', sys: () => 'Ann added Bo' };
+  const group: Message[] = [
+    msg({ id: 's', sys: { t: 'add', who: 'bo', by: 'ann' }, ts: t0 }),
+    msg({ id: 'g1', from: 'ann', text: 'hi all', ts: t0 + 1000, reacts: { bo: '👍' }, reactMe: '❤️' }),
+    msg({ id: 'g2', from: 'bo', text: 'hey', ts: t0 + 2000 }),
+    msg({ id: 'g3', out: true, text: 'me too', ts: t0 + 3000, status: 'sent' }),
+  ];
+  const txt = chatToText(group, 'Trip', 'Me', exportedAt, names);
+  check('group text export: a header for a group', txt.startsWith('cha7 group chat Trip\n'));
+  check('group text export: each sender by name', txt.includes('] Ann: hi all') && txt.includes('] Bo: hey') && txt.includes('] Me: me too'));
+  check('group text export: a line about the group', txt.includes('] * Ann added Bo'));
+  check('group text export: members\' reactions by name', txt.includes('(reactions: Bo 👍, Me ❤️)'));
+  const json = JSON.parse(chatToJson(group, 'Trip', 'Me', exportedAt, names)) as { chat: { group?: string }; messages: { kind: string; sender?: string; text: string; reactions?: { members?: Record<string, string> } }[] };
+  check('group json export: the group, senders and system lines', json.chat.group === 'Trip' && json.messages[0].kind === 'system' && json.messages[0].text === 'Ann added Bo' && json.messages[1].sender === 'Ann' && json.messages[3].sender === undefined);
+  check('group json export: members\' reactions', json.messages[1].reactions?.members?.Bo === '👍');
+}
+
 check('export name is safe', exportName('Alice', 'txt', new Date(2026, 10, 17)) === 'cha7-Alice-2026-11-17.txt');
 check('export name strips path characters', exportName('a/b:c*?', 'json', new Date(2026, 0, 2)) === 'cha7-a-b-c-2026-01-02.json');
 check('export name falls back to chat', exportName('///', 'txt', new Date(2026, 0, 2)) === 'cha7-chat-2026-01-02.txt');
