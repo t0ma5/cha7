@@ -83,9 +83,9 @@
         Relay only (hide my IP address)
       </label>
       <p class="muted small">
-        On: every P2P chat goes through Cloudflare's relay (TURN), so contacts never see your IP address. A little
-        slower, and no P2P chat starts while the relay is unavailable. Turning it on ends an open P2P chat. For all
-        your contacts; kept on this device (also in Settings › Privacy).
+        On: every P2P chat and call goes through Cloudflare's relay (TURN), so contacts never see your IP address. A
+        little slower, and none starts while the relay is unavailable. Turning it on ends an open P2P chat or call.
+        For all your contacts; kept on this device (also in Settings › Privacy).
       </p>
     </section>
 
@@ -95,7 +95,8 @@
         <li><strong>Direct.</strong> Your two browsers talk straight to each other (WebRTC data channel), encrypted end to end (DTLS). The cha7 server doesn't carry the chat.</li>
         <li><strong>Setting up.</strong> Two encrypted, signed cha7 messages (an offer and an answer) carry the connection details. They prove the other side is really {name}, so nobody in between can listen in.</li>
         <li><strong>Finding a path.</strong> A STUN server (Cloudflare) helps both sides find a direct path. When the networks block that (strict mobile or company networks), a TURN relay (Cloudflare) passes the encrypted traffic along. It can't read it.</li>
-        <li><strong>Not saved.</strong> Messages live in memory only: nothing is stored on the server or on your devices, synced, backed up or exported. Text only.</li>
+        <li><strong>Not saved.</strong> Messages live in memory only: nothing is stored on the server or on your devices, synced, backed up or exported.</li>
+        <li><strong>Photos, voice notes, files.</strong> Up to 25 MB each, straight to {name}. Photos are shrunk and lose their location data; other files go as they are and can only be saved, not opened here.</li>
         <li><strong>Ends</strong> when either of you taps End, closes cha7, or leaves it in the background for more than a minute.</li>
         <li><strong>Both online.</strong> The other side must have cha7 open to see the request (no notification), and has a minute to join.</li>
       </ul>

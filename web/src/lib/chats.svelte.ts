@@ -20,6 +20,7 @@ import {
   toB64url,
   type ClientFrame,
   type DeviceInfo,
+  type P2pPayload,
   type Payload,
   type Reaction,
   type Quote,
@@ -64,6 +65,7 @@ import { countQueued, ctrlKey, messageKey, parseOutboxKey, receiptKey, replacesQ
 import { cleanLinks, plainText } from './text.ts';
 import { pushSupported, pushWanted, subscribePush } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
+import { Calls, callSupported } from './call.svelte.ts';
 
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
 const RECEIPT_DELAY_MS = 3000;
@@ -134,6 +136,8 @@ export class Chats {
 
   /** Set by the UI: called for a new message while the tab is hidden. */
   onNotify: ((title: string, body: string, pub: string) => void) | null = null;
+  /** Set by the UI: called when a call starts ringing while the tab is hidden. */
+  onCallNotify: ((name: string, pub: string) => void) | null = null;
 
   private inbox: Inbox;
   /**
@@ -142,6 +146,8 @@ export class Chats {
    * later), and with no copy for my other devices.
    */
   readonly p2p: P2p;
+  /** Voice calls: set up over the same signaling as P2P chats, same rules (see lib/call.svelte.ts). */
+  readonly calls: Calls;
   /** Receipts waiting to be sent, batched per peer. */
   private pending = new Map<string, { delivered: Set<string>; read: Set<string> }>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -157,18 +163,24 @@ export class Chats {
   private downloading = new Set<string>();
 
   constructor(private me: Identity) {
-    this.p2p = new P2p(
-      me.pub,
-      (peer, payload) => this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), payload),
-      (fresh) => turnServers(me, fresh),
-    );
+    const signal = (peer: string, payload: P2pPayload) => this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), payload);
+    const relays = (fresh: boolean) => turnServers(me, fresh);
+    this.p2p = new P2p(me.pub, signal, relays);
+    this.calls = new Calls(me.pub, signal, relays, () => this.p2p.relayOnly);
+    this.calls.onRing = (peer) => {
+      const c = this.contacts.find((x) => x.pub === peer);
+      if (c && typeof document !== 'undefined' && document.hidden) this.onCallNotify?.(displayName(c), peer);
+    };
     this.inbox = new Inbox(me, {
       keepAliveHidden: () => this.keepAliveHidden,
       onStatus: (s) => {
         this.status = s;
         // Remembered: after a reload the app doesn't connect or send again (each try costs requests).
         if (s === 'removed') void kvSet(REMOVED_KEY, true);
-        if (s === 'removed' || s === 'forgotten') this.p2p.end();
+        if (s === 'removed' || s === 'forgotten') {
+          this.p2p.end();
+          this.calls.end();
+        }
         if (s === 'forgotten') void this.wipeForgotten();
         if (s === 'online') {
           void this.flushOutbox();
@@ -309,6 +321,7 @@ export class Chats {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.p2p.dispose();
+    this.calls.dispose();
     this.inbox.stop();
   }
   /** Largest photo/audio the server accepts (admin setting, from the inbox's hello). */
@@ -522,7 +535,12 @@ export class Chats {
         else if (e.t === 'fetch') void this.fetchMedia(e.msg);
         else if (e.t === 'frame') this.inbox.sendFrame(e.frame);
         else if (e.t === 'dropUrl') this.dropUrl(e.id);
-        else if (e.t === 'p2p') this.p2p.onSignal(e.from, e.payload);
+        else if (e.t === 'p2p') {
+          // P2P chat and voice calls share the payload: each takes its own kinds, and
+          // decline / end go to both (the session id tells whose it is).
+          this.p2p.onSignal(e.from, e.payload);
+          this.calls.onSignal(e.from, e.payload);
+        }
         else if (e.t === 'share') this.later(() => this.shareFile(e.peer, e.id));
         else this.later(() => this.syncContact(e.pub));
       } catch {
@@ -643,6 +661,8 @@ export class Chats {
   async setP2pRelayOnly(on: boolean): Promise<void> {
     // An open (or opening) P2P chat was set up the old way: turning it on ends it.
     if (on && !this.p2p.relayOnly && this.p2p.session) this.p2p.end();
+    // A call too: it may be running straight between the two devices.
+    if (on && !this.p2p.relayOnly) this.calls.end();
     this.p2p.relayOnly = on;
     await kvSet(P2P_RELAY_ONLY_KEY, on);
   }
@@ -883,11 +903,18 @@ export class Chats {
     return !!c && c.status === 'accepted' && !this.isNotes(c.pub) && this.status !== 'removed' && p2pSupported();
   }
 
-  /** Blocked or removed: an open P2P chat with them ends, a waiting request goes. */
+  /** May this contact be called? As for a P2P chat, and the browser must have a microphone API. */
+  canCall(c: Contact | undefined): boolean {
+    return this.canP2p(c) && callSupported();
+  }
+
+  /** Blocked or removed: an open P2P chat or call with them ends, a waiting request goes. */
   private dropP2p(pub: string): void {
     if (this.p2p.session?.peer === pub) this.p2p.end();
     this.p2p.dropOffer(pub);
     delete this.p2p.notes[pub];
+    if (this.calls.call?.peer === pub) this.calls.end();
+    delete this.calls.notes[pub];
   }
 
   async unblock(pub: string): Promise<void> {

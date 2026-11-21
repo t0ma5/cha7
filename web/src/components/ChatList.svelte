@@ -74,6 +74,10 @@
             <span class="last">
               {#if c.status === 'blocked'}
                 Blocked
+              {:else if chats.calls.call?.peer === c.pub}
+                <span class="you">{chats.calls.call.state === 'ringing' ? 'Is calling' : 'Call'}</span>
+              {:else if chats.calls.notes[c.pub]?.kind === 'missed'}
+                <span class="you">Missed call</span>
               {:else if chats.p2p.invites[c.pub]}
                 <span class="you">Wants a P2P chat</span>
               {:else if chats.p2p.session?.peer === c.pub}

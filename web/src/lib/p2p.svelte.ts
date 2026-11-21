@@ -1,6 +1,7 @@
 // P2P chat: an optional second chat with a contact that runs straight between
 // the two browsers over a WebRTC data channel. Nothing here touches IndexedDB:
-// the session and its messages live in memory and are dropped when it ends.
+// the session, its messages and its files live in memory and are dropped when
+// it ends.
 //
 // Setting up takes two sealed, signed envelopes over the normal send path
 // (offer, answer; the whole SDP at once, no trickle ICE). The DTLS fingerprint
@@ -10,13 +11,46 @@
 // back to the cha7 server.
 
 import { MAX_SDP_CHARS, MSG_ID_RE, P2P_SIGNAL_TTL_MS, randomBytes, toB64url, type P2pPayload } from '@cha7/shared';
-import { encodeFrame, parseFrame } from './p2pwire.ts';
+import {
+  FileAssembler,
+  P2P_CHUNK_BYTES,
+  P2P_FILE_MIME,
+  P2P_MAX_FILE_BYTES,
+  cleanFileName,
+  encodeFrame,
+  parseFrame,
+  type P2pFileHead,
+  type P2pFileKind,
+} from './p2pwire.ts';
+import { CONNECT_MS, gathered, newPeer, outgoingSdp, rtcSupported, waitRelays } from './rtc.ts';
+import { audioDuration, isImageFile, normalizeAudioMime, prepareImage } from './media.ts';
+
+/** A photo, audio or other file in a P2P chat. Held in memory as an object URL, never stored. */
+export interface P2pFile {
+  kind: P2pFileKind;
+  mime: string;
+  size: number;
+  name: string;
+  w?: number;
+  h?: number;
+  dur?: number;
+  /** Bytes sent or received so far. */
+  done: number;
+  /** The whole file (mine: at once; theirs: when the last byte is in). */
+  url: string | null;
+  /** The transfer broke off. */
+  failed?: true;
+  /** Dropped to free memory (many big files in one chat). */
+  gone?: true;
+}
 
 export interface P2pMessage {
   id: string;
   out: boolean;
+  /** '' for a file. */
   text: string;
   ts: number;
+  file?: P2pFile;
 }
 
 /** calling: my offer is out, nobody joined yet. connecting: both sides are finding a path. */
@@ -24,20 +58,15 @@ export type P2pState = 'calling' | 'connecting' | 'connected';
 /** Why the last P2P chat with someone ended (shown once in the normal chat, never stored). */
 export type P2pNote = 'ended' | 'declined' | 'noanswer' | 'failed' | 'nosend' | 'norelay';
 
-/** Finds a direct path. TURN servers (a relay, when there is none) are added per chat; see `relays`. */
-const STUN: RTCIceServer = { urls: 'stun:stun.cloudflare.com:3478' };
-/** Wait this long for all ICE candidates, then send what there is (relay candidates take a moment). */
-const GATHER_MS = 6_000;
-/** Longest wait for TURN credentials before going on with STUN only. */
-const RELAYS_WAIT_MS = 3_000;
-/** Relay only needs the credentials: wait longer for them. */
-const RELAYS_WAIT_ONLY_MS = 10_000;
-/** From "both sides have the SDP" to an open channel. */
-const CONNECT_MS = 20_000;
 /** Hidden for longer than this ends the chat (phones freeze background pages anyway). */
 const HIDDEN_MS = 60_000;
 /** Messages kept in memory; older ones fall off. */
 const MAX_MESSAGES = 2_000;
+/** Files kept in memory, both ways together; past this the oldest are let go ("no longer here"). */
+const MAX_HELD_BYTES = 250 * 1024 * 1024;
+/** Sending a file: stop handing bytes to the channel above this much waiting, go on below the low mark. */
+const SEND_HIGH_BYTES = 1024 * 1024;
+const SEND_LOW_BYTES = 256 * 1024;
 
 interface Live {
   peer: string;
@@ -48,9 +77,54 @@ interface Live {
   timer: ReturnType<typeof setTimeout> | null;
   /** Message ids already shown (a repeated frame is ignored). */
   ids: Set<string>;
+  /** The file arriving now, and its message on screen. Binary frames go here. */
+  incoming: { asm: FileAssembler; msg: P2pMessage } | null;
+  /** My files go out one after another. */
+  sending: Promise<void>;
 }
 
-export const p2pSupported = (): boolean => typeof RTCPeerConnection === 'function';
+export const p2pSupported = rtcSupported;
+
+/** Resolves when the channel has sent most of what was waiting (or closed, or a second passed: then the caller looks again). */
+function drained(dc: RTCDataChannel): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      dc.removeEventListener('bufferedamountlow', done);
+      dc.removeEventListener('close', done);
+      resolve();
+    };
+    const timer = setTimeout(done, 1000);
+    dc.addEventListener('bufferedamountlow', done);
+    dc.addEventListener('close', done);
+  });
+}
+
+/**
+ * What goes over the channel for a picked file. Photos are shrunk and
+ * re-encoded (which drops metadata like GPS); audio of a known type goes as
+ * it is; anything else, a picture the browser can't read included, goes as a
+ * plain file that is only ever saved, never shown.
+ */
+async function prepareFile(file: Blob, name: string, dur?: number): Promise<{ head: Omit<P2pFileHead, 't' | 'id'>; data: Blob }> {
+  if (file.size === 0) throw new Error('That file is empty.');
+  if (file instanceof File ? isImageFile(file) : file.type.startsWith('image/')) {
+    try {
+      const img = await prepareImage(file);
+      const ext = img.mime === 'image/jpeg' ? 'jpg' : img.mime.slice(6);
+      return { head: { kind: 'image', mime: img.mime, size: img.data.size, name: `photo.${ext}`, w: img.w, h: img.h }, data: img.data };
+    } catch {
+      // not a picture this browser can read: as a plain file below
+    }
+  }
+  if (file.size > P2P_MAX_FILE_BYTES) throw new Error('File is over 25 MB.');
+  const audio = normalizeAudioMime(file.type);
+  if (audio) {
+    const secs = dur ?? (await audioDuration(file));
+    return { head: { kind: 'audio', mime: audio, size: file.size, name: cleanFileName(name || 'audio'), dur: secs }, data: file };
+  }
+  return { head: { kind: 'file', mime: P2P_FILE_MIME, size: file.size, name: cleanFileName(name) }, data: file };
+}
 
 export class P2p {
   /** The one open (or opening) P2P chat, or null. */
@@ -129,7 +203,7 @@ export class P2p {
     this.wire(s, s.pc.createDataChannel('cha7'));
     try {
       await s.pc.setLocalDescription(await s.pc.createOffer());
-      const sdp = this.outgoing(await this.gathered(s.pc));
+      const sdp = this.outgoing(await gathered(s.pc));
       if (this.cur !== s) return;
       if (sdp === null) return this.finish(s, 'norelay'); // relay only, but no relay address came
       if (sdp.length > MAX_SDP_CHARS) throw new Error('sdp too big'); // the other side would drop it
@@ -161,7 +235,7 @@ export class P2p {
     try {
       await s.pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
       await s.pc.setLocalDescription(await s.pc.createAnswer());
-      const sdp = this.outgoing(await this.gathered(s.pc));
+      const sdp = this.outgoing(await gathered(s.pc));
       if (this.cur !== s) return;
       if (sdp === null) return this.finish(s, 'norelay');
       if (sdp.length > MAX_SDP_CHARS) throw new Error('sdp too big');
@@ -171,46 +245,12 @@ export class P2p {
     }
   }
 
-  /**
-   * The relay servers, or none after RELAYS_WAIT_MS: a slow credential fetch
-   * must not leave Start or Join hanging with nothing on screen.
-   */
   private iceServers(): Promise<RTCIceServer[]> {
-    // Relay only can't go on without them: wait longer, and ask again even if
-    // the last answer was empty (a hiccup shouldn't block it for minutes).
-    const only = this.relayOnly;
-    return Promise.race([
-      this.relays(only).catch(() => []),
-      new Promise<RTCIceServer[]>((r) => setTimeout(() => r([]), only ? RELAYS_WAIT_ONLY_MS : RELAYS_WAIT_MS)),
-    ]);
+    return waitRelays(this.relays, this.relayOnly);
   }
 
-  /**
-   * The SDP to send. Relay only: the browser should offer relay candidates
-   * only, but this doesn't depend on it: every other candidate line is
-   * dropped, the related address of relay candidates (raddr, which can be my
-   * public IP) is blanked, and so is the connection address. null if no relay
-   * candidate is left: then nothing goes out.
-   */
   private outgoing(sdp: string): string | null {
-    if (!this.relayOnly) return sdp;
-    let relays = 0;
-    const lines = sdp.split(/\r?\n/).filter((l) => l !== '');
-    const out: string[] = [];
-    for (const l of lines) {
-      if (/^a=candidate:/.test(l)) {
-        if (!/ typ relay( |$)/.test(l)) continue;
-        relays++;
-        out.push(l.replace(/ raddr \S+ rport \d+/, ' raddr 0.0.0.0 rport 0'));
-      } else if (/^c=IN IP[46] /.test(l)) {
-        out.push(l.startsWith('c=IN IP6') ? 'c=IN IP6 ::' : 'c=IN IP4 0.0.0.0');
-      } else if (/^a=rtcp:/.test(l)) {
-        out.push(l.replace(/ IN IP[46] \S+$/, ' IN IP4 0.0.0.0'));
-      } else {
-        out.push(l);
-      }
-    }
-    return relays ? out.join('\r\n') + '\r\n' : null;
+    return outgoingSdp(sdp, this.relayOnly);
   }
 
   /** A chat is open or opening (a method, so a check after an await isn't narrowed away). */
@@ -226,43 +266,23 @@ export class P2p {
   }
 
   private open(peer: string, sid: string, offerer: boolean, relays: RTCIceServer[]): Live {
-    // Relay only: no STUN, and the browser offers relay candidates only.
-    const pc = new RTCPeerConnection(
-      this.relayOnly ? { iceServers: relays, iceTransportPolicy: 'relay' } : { iceServers: [STUN, ...relays] },
-    );
-    const s: Live = { peer, sid, offerer, pc, dc: null, timer: null, ids: new Set() };
+    const pc = newPeer(this.relayOnly, relays);
+    const s: Live = { peer, sid, offerer, pc, dc: null, timer: null, ids: new Set(), incoming: null, sending: Promise.resolve() };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed') this.finish(s, this.session?.state === 'connected' ? 'ended' : 'failed');
     };
     this.cur = s;
     this.seen.add(sid);
-    this.messages = [];
+    this.clearMessages();
     delete this.notes[peer];
     this.session = { peer, sid, state: offerer ? 'calling' : 'connecting' };
     return s;
   }
 
-  /** The local SDP once ICE gathering is done (or after a few seconds, with the candidates found so far). */
-  private gathered(pc: RTCPeerConnection): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const done = () => {
-        clearTimeout(timer);
-        pc.removeEventListener('icegatheringstatechange', check);
-        const sdp = pc.localDescription?.sdp;
-        if (sdp) resolve(sdp);
-        else reject(new Error('no sdp'));
-      };
-      const check = () => {
-        if (pc.iceGatheringState === 'complete') done();
-      };
-      const timer = setTimeout(done, GATHER_MS);
-      pc.addEventListener('icegatheringstatechange', check);
-      check();
-    });
-  }
-
   private wire(s: Live, dc: RTCDataChannel): void {
     s.dc = dc;
+    dc.binaryType = 'arraybuffer'; // file bytes (Firefox would hand over Blobs)
+    dc.bufferedAmountLowThreshold = SEND_LOW_BYTES;
     const opened = () => {
       if (this.cur !== s || !this.session) return;
       if (s.timer) clearTimeout(s.timer);
@@ -279,6 +299,8 @@ export class P2p {
 
   /** A fresh P2P payload from an accepted contact (the caller checked both). */
   onSignal(from: string, p: P2pPayload): void {
+    // Voice calls have their own kinds (see call.svelte.ts); decline / end come to both.
+    if (p.kind === 'call' || p.kind === 'callanswer' || p.kind === 'taken') return;
     const s = this.cur;
     if (p.kind === 'offer') {
       if (this.seen.has(p.sid) || !p2pSupported()) return;
@@ -337,11 +359,13 @@ export class P2p {
 
   private onFrame(s: Live, data: unknown): void {
     if (this.cur !== s) return;
+    if (typeof data !== 'string') return this.onBytes(s, data);
     const f = parseFrame(data);
     if (!f) return;
     if (f.t === 'end') return this.finish(s, 'ended');
     if (s.ids.has(f.id)) return;
     s.ids.add(f.id);
+    if (f.t === 'file') return this.onFileHead(s, f);
     // My clock for the time shown: theirs is only a claim.
     this.push({ id: f.id, out: false, text: f.text, ts: Date.now() });
   }
@@ -357,10 +381,121 @@ export class P2p {
     this.push(m);
   }
 
-  private push(m: P2pMessage): void {
-    if (!MSG_ID_RE.test(m.id)) return;
+  /** Adds a message and hands back the one in the list (reactive: later changes to it show). */
+  private push(m: P2pMessage): P2pMessage | null {
+    if (!MSG_ID_RE.test(m.id)) return null;
     this.messages.push(m);
-    if (this.messages.length > MAX_MESSAGES) this.messages.splice(0, this.messages.length - MAX_MESSAGES);
+    if (this.messages.length > MAX_MESSAGES) {
+      for (const old of this.messages.splice(0, this.messages.length - MAX_MESSAGES)) this.letGo(old);
+    }
+    return this.messages[this.messages.length - 1] ?? null;
+  }
+
+  // ---------- Files ----------
+
+  /**
+   * Sends a photo, an audio file or any other file (see `prepareFile`). It
+   * shows at once and goes out after the files already on their way. Throws
+   * with a reason the user can read. `dur`: seconds, for a voice note.
+   */
+  async sendFile(file: Blob, name = '', dur?: number): Promise<void> {
+    const s = this.cur;
+    const open = () => this.cur === s && s?.dc?.readyState === 'open';
+    if (!s || !open()) throw new Error('Not connected.');
+    const { head, data } = await prepareFile(file, name || (file instanceof File ? file.name : ''), dur);
+    if (!open()) throw new Error('Not connected.');
+    const id = toB64url(randomBytes(16));
+    const frame = encodeFrame({ t: 'file', id, ...head });
+    if (!frame) throw new Error("That file can't be sent.");
+    this.makeRoom(head.size);
+    // Mine shows from my own copy; the type is one of the fixed ones, never the file's own claim.
+    const url = URL.createObjectURL(new Blob([data], { type: head.mime }));
+    const m = this.push({ id, out: true, text: '', ts: Date.now(), file: { ...head, done: 0, url } });
+    if (!m?.file) return URL.revokeObjectURL(url);
+    const f = m.file;
+    s.sending = s.sending
+      .then(() => this.pump(s, frame, data, f))
+      .catch(() => false)
+      .then((whole) => {
+        if (!whole) f.failed = true;
+      });
+  }
+
+  /** Header, then the bytes in 16 KB frames, never more than about 1 MB waiting in the channel. true: all handed over. */
+  private async pump(s: Live, head: string, data: Blob, f: P2pFile): Promise<boolean> {
+    const dc = s.dc;
+    const open = () => this.cur === s && dc?.readyState === 'open';
+    const bytes = new Uint8Array(await data.arrayBuffer());
+    if (!dc || !open()) return false;
+    dc.send(head);
+    for (let at = 0; at < bytes.length; at += P2P_CHUNK_BYTES) {
+      while (open() && dc.bufferedAmount > SEND_HIGH_BYTES) await drained(dc);
+      if (!open()) return false;
+      dc.send(bytes.subarray(at, at + P2P_CHUNK_BYTES));
+      f.done = Math.min(bytes.length, at + P2P_CHUNK_BYTES);
+    }
+    return true;
+  }
+
+  /** A file starts coming in. One that was still coming is broken off: its bytes can't be told apart any more. */
+  private onFileHead(s: Live, head: P2pFileHead): void {
+    this.failIncoming(s);
+    this.makeRoom(head.size);
+    let asm: FileAssembler;
+    try {
+      asm = new FileAssembler(head);
+    } catch {
+      return; // no memory for it: its bytes are ignored
+    }
+    const { t: _t, id, ...meta } = head;
+    const msg = this.push({ id, out: false, text: '', ts: Date.now(), file: { ...meta, done: 0, url: null } });
+    if (msg) s.incoming = { asm, msg };
+  }
+
+  private onBytes(s: Live, data: unknown): void {
+    const inc = s.incoming;
+    const f = inc?.msg.file;
+    if (!inc || !f || !(data instanceof ArrayBuffer)) return;
+    const r = inc.asm.add(data);
+    if (r === 'bad') return this.failIncoming(s);
+    f.done = inc.asm.got;
+    if (r !== 'done') return;
+    s.incoming = null;
+    // The checked type from the header (a fixed list), never one sniffed from the bytes.
+    if (!f.gone) f.url = URL.createObjectURL(new Blob([inc.asm.bytes], { type: f.mime }));
+  }
+
+  private failIncoming(s: Live): void {
+    const f = s.incoming?.msg.file;
+    if (f) f.failed = true;
+    s.incoming = null;
+  }
+
+  /** Frees the memory of a message's file (the row stays, marked as gone). */
+  private letGo(m: P2pMessage): void {
+    const f = m.file;
+    if (!f || f.gone) return;
+    if (f.url) URL.revokeObjectURL(f.url);
+    f.url = null;
+    f.gone = true;
+  }
+
+  /** Before another `size` bytes are held: lets the oldest files go until all fit under MAX_HELD_BYTES. */
+  private makeRoom(size: number): void {
+    const held = (m: P2pMessage) => (m.file && !m.file.gone && !m.file.failed ? m.file.size : 0);
+    let total = size + this.messages.reduce((n, m) => n + held(m), 0);
+    for (const m of this.messages) {
+      if (total <= MAX_HELD_BYTES) return;
+      if (m.file && m.file.done < m.file.size) continue; // still on its way
+      total -= held(m);
+      this.letGo(m);
+    }
+  }
+
+  /** Drops every message and gives back the memory of every file. */
+  private clearMessages(): void {
+    for (const m of this.messages) this.letGo(m);
+    this.messages = [];
   }
 
   // ---------- Ending ----------
@@ -403,7 +538,8 @@ export class P2p {
       }
     }
     setTimeout(() => pc.close(), 300);
-    this.messages = [];
+    s.incoming = null;
+    this.clearMessages();
     this.session = null;
     if (note) this.notes[s.peer] = note;
   }

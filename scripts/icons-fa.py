@@ -62,6 +62,11 @@ ICONS = {
     'play': ('solid', 'play'),
     'pause': ('solid', 'pause'),
     'p2p': ('solid', 'arrow-right-arrow-left'),
+    'phone': ('solid', 'phone'),
+    'phone-off': ('solid', 'phone-slash'),
+    'mic-off': ('solid', 'microphone-slash'),
+    'speaker': ('solid', 'volume-high'),
+    'file': ('solid', 'file'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')

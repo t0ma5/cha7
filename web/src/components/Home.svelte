@@ -12,6 +12,7 @@
   import LinkCard from './LinkCard.svelte';
   import ChatList from './ChatList.svelte';
   import ChatView from './ChatView.svelte';
+  import CallScreen from './CallScreen.svelte';
   import AddContact from './AddContact.svelte';
   import Icon from './Icon.svelte';
   import Devices from './Devices.svelte';
@@ -342,6 +343,11 @@
     void showNotification(title, text, pub, openChat);
   };
 
+  // A call ringing while the tab is hidden: a pop-up, if pop-ups are on.
+  chats.onCallNotify = (name, pub) => {
+    if (notify.enabled) void showNotification(name, 'Incoming call', pub, openChat);
+  };
+
   onMount(() => {
     addEventListener('popstate', onPop);
     chats.start();
@@ -447,6 +453,8 @@
     }
   }
 </script>
+
+<CallScreen {chats} />
 
 <div class="shell" class:pane-open={view !== 'list'} class:in-chat={view === 'chat'}>
   <aside class="side">
@@ -677,12 +685,12 @@
           </p>
           <label class="check">
             <input type="checkbox" checked={chats.p2p.relayOnly} onchange={(e) => void chats.setP2pRelayOnly(e.currentTarget.checked)} />
-            P2P chat: relay only
+            P2P chat and calls: relay only
           </label>
           <p class="muted small">
-            On: P2P chats always go through Cloudflare's relay, so contacts never see your IP address. A little
-            slower, and no P2P chat starts while the relay is unavailable. Turning it on ends an open P2P chat. Kept on
-            this device.
+            On: P2P chats and calls always go through Cloudflare's relay, so contacts never see your IP address. A
+            little slower, and none starts while the relay is unavailable. Turning it on ends an open P2P chat or
+            call. Kept on this device.
           </p>
         </section>
         <section class="panel">
@@ -869,7 +877,8 @@
     height: 100%;
     display: flex;
     flex-direction: column;
-    padding-top: env(safe-area-inset-top);
+    /* --callbar: room for the bar of a running call (see CallScreen). */
+    padding-top: calc(env(safe-area-inset-top) + var(--callbar, 0px));
   }
   .side,
   .pane {

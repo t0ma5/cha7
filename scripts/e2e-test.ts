@@ -133,6 +133,69 @@ check('payload over 14 KB after escaping refused by seal', threw);
     JSON.stringify({ t: 'end', pad: 'x'.repeat(P2P_MAX_FRAME_CHARS) }),
   ];
   check('p2p frame: malformed and oversize frames ignored', bad.every((x) => parseFrame(x) === null));
+
+  // Voice calls: same payload type, their own kinds.
+  const asdp = 'v=0\r\no=- 46117317 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 AB:CD\r\n';
+  const call = decodePayload(enc({ t: 'p2p', kind: 'call', sid, sdp: asdp }));
+  check('call accepted, SDP untouched', call?.t === 'p2p' && call.kind === 'call' && call.sdp === asdp && call.sid === sid);
+  check('call answer accepted', (decodePayload(enc({ t: 'p2p', kind: 'callanswer', sid, sdp: asdp })) as { kind?: string })?.kind === 'callanswer');
+  const taken = decodePayload(enc({ t: 'p2p', kind: 'taken', sid, sdp: asdp }));
+  check('"taken" accepted, and carries no SDP', taken?.t === 'p2p' && taken.kind === 'taken' && !('sdp' in taken));
+  check('call without an audio line refused', decodePayload(enc({ t: 'p2p', kind: 'call', sid, sdp })) === null && decodePayload(enc({ t: 'p2p', kind: 'callanswer', sid, sdp })) === null);
+  check('call with video refused', decodePayload(enc({ t: 'p2p', kind: 'call', sid, sdp: `${asdp}m=video 9 UDP/TLS/RTP/SAVPF 96\r\n` })) === null);
+  check('call without SDP or session id refused', decodePayload(enc({ t: 'p2p', kind: 'call', sid })) === null && decodePayload(enc({ t: 'p2p', kind: 'call', sdp: asdp })) === null && decodePayload(enc({ t: 'p2p', kind: 'taken' })) === null);
+  check('call SDP over the cap refused', decodePayload(enc({ t: 'p2p', kind: 'call', sid, sdp: asdp + 'a=x:' + 'y'.repeat(MAX_SDP_CHARS) + '\r\n' })) === null);
+  check('call kinds a newer app might add are refused', ['callvideo', 'ring', 'answered'].every((kind) => decodePayload(enc({ t: 'p2p', kind, sid, sdp: asdp })) === null));
+  check('a P2P chat offer may carry audio (kinds, not SDP, tell them apart)', decodePayload(enc({ t: 'p2p', kind: 'offer', sid, sdp: asdp }))?.t === 'p2p');
+
+  // P2P chat files: the header frame, the name, putting the bytes together.
+  const { cleanFileName, FileAssembler, P2P_MAX_FILE_BYTES, P2P_CHUNK_BYTES, P2P_FILE_MIME } = await import('../web/src/lib/p2pwire.ts');
+  const head = { t: 'file' as const, id, kind: 'image' as const, mime: 'image/webp', size: 1234, name: 'photo.webp', w: 800, h: 600 };
+  const fh = parseFrame(encodeFrame(head));
+  check('p2p file header round-trips', fh?.t === 'file' && fh.id === id && fh.kind === 'image' && fh.mime === 'image/webp' && fh.size === 1234 && fh.name === 'photo.webp' && fh.w === 800 && fh.h === 600);
+  const ah = parseFrame(encodeFrame({ t: 'file', id, kind: 'audio', mime: 'audio/webm', size: 9, name: 'Voice message', dur: 12 }));
+  check('p2p audio header keeps its length', ah?.t === 'file' && ah.kind === 'audio' && ah.dur === 12 && !('w' in ah));
+  check('p2p file at the 25 MB cap accepted, one byte over refused', encodeFrame({ ...head, size: P2P_MAX_FILE_BYTES }) !== null && encodeFrame({ ...head, size: P2P_MAX_FILE_BYTES + 1 }) === null);
+  const file = (o: object) => parseFrame(JSON.stringify({ t: 'file', id, kind: 'file', mime: P2P_FILE_MIME, size: 10, name: 'a.zip', ...o }));
+  check('p2p plain file accepted', file({})?.t === 'file');
+  check('p2p file: empty, fractional, negative or huge size refused', [0, 1.5, -1, P2P_MAX_FILE_BYTES + 1, '10', null].every((size) => file({ size }) === null));
+  check('p2p file: unknown kind or missing id refused', file({ kind: 'video' }) === null && file({ id: 'x' }) === null && file({ id: undefined }) === null);
+  check('p2p file: type must fit the kind', [
+    { kind: 'image', mime: 'image/svg+xml' }, { kind: 'image', mime: 'text/html' }, { kind: 'image', mime: 'audio/webm' }, { kind: 'image', mime: P2P_FILE_MIME },
+    { kind: 'audio', mime: 'image/png' }, { kind: 'audio', mime: 'video/mp4' }, { kind: 'audio', mime: 'audio/webm;codecs=opus' },
+    { kind: 'file', mime: 'text/html' }, { kind: 'file', mime: 'image/png' }, { kind: 'file', mime: 5 }, { kind: 'file', mime: undefined },
+  ].every((o) => file(o) === null));
+  check('p2p file: every allowed image and audio type accepted', ['image/webp', 'image/jpeg', 'image/png'].every((mime) => file({ kind: 'image', mime }) !== null) && ['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/x-m4a'].every((mime) => file({ kind: 'audio', mime }) !== null));
+  check('p2p file: picture size only on images, length only on audio, both in range', file({ w: 5 }) === null && file({ dur: 5 }) === null && file({ kind: 'image', mime: 'image/png', dur: 5 }) === null && file({ kind: 'image', mime: 'image/png', w: 0 }) === null && file({ kind: 'image', mime: 'image/png', w: 20001 }) === null && file({ kind: 'audio', mime: 'audio/ogg', dur: -1 }) === null && file({ kind: 'audio', mime: 'audio/ogg', w: 5 }) === null);
+  check('p2p file: name must be text of a sane length', file({ name: 5 }) === null && file({ name: undefined }) === null && file({ name: 'x'.repeat(1001) }) === null);
+  const named = (name: string) => (file({ name }) as { name?: string } | null)?.name;
+  check('p2p file name: folders dropped', named('C:\\Users\\me\\secret\\a.txt') === 'a.txt' && named('../../etc/passwd') === 'passwd' && named('/tmp/x.bin') === 'x.bin');
+  check('p2p file name: control and invisible characters dropped', named('a\u0000b\nc\u202egnp.exe') === 'abcgnp.exe' && named('a\u200bb.txt') === 'ab.txt');
+  check('p2p file name: characters Windows refuses replaced, leading dots dropped', named('a<b>:"|?*.txt') === 'a_b______.txt' && named('..hidden') === 'hidden');
+  check('p2p file name: empty becomes "file"', named('') === 'file' && named('   ') === 'file' && named('...') === 'file' && named('dir/') === 'file');
+  const long = named('é'.repeat(300) + '.tar');
+  check('p2p file name: cut to 120 characters, extension kept', !!long && [...long].length === 120 && long.endsWith('.tar') && cleanFileName('x'.repeat(500)).length === 120);
+  check('p2p file name: clean names untouched', named('Отчёт 2026 (final).pdf') === 'Отчёт 2026 (final).pdf');
+
+  const asm = new FileAssembler({ t: 'file', id, kind: 'file', mime: P2P_FILE_MIME, size: P2P_CHUNK_BYTES + 3, name: 'a' });
+  const chunk = (n: number, v: number) => new Uint8Array(n).fill(v).buffer;
+  check('p2p file bytes: filled in order, done at the announced size', asm.add(chunk(P2P_CHUNK_BYTES, 1)) === 'more' && asm.got === P2P_CHUNK_BYTES && asm.add(chunk(3, 2)) === 'done' && asm.bytes[0] === 1 && asm.bytes[P2P_CHUNK_BYTES] === 2 && asm.bytes.length === P2P_CHUNK_BYTES + 3);
+  check('p2p file bytes: more than announced refused', asm.add(chunk(1, 3)) === 'bad' && new FileAssembler({ ...asm.head, size: 5 }).add(chunk(6, 0)) === 'bad');
+  check('p2p file bytes: empty or over-size frame refused', new FileAssembler({ ...asm.head, size: 99999 }).add(chunk(0, 0)) === 'bad' && new FileAssembler({ ...asm.head, size: 99999 }).add(chunk(P2P_CHUNK_BYTES + 1, 0)) === 'bad');
+
+  // Relay only: what leaves in the SDP (P2P chat and calls).
+  const { outgoingSdp } = await import('../web/src/lib/rtc.ts');
+  const cands = [
+    'v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'm=audio 50000 UDP/TLS/RTP/SAVPF 111', 'c=IN IP4 203.0.113.7', 'a=rtcp:9 IN IP4 203.0.113.7',
+    'a=candidate:1 1 udp 2122260223 192.168.1.5 50000 typ host generation 0',
+    'a=candidate:2 1 udp 1686052607 203.0.113.7 50001 typ srflx raddr 192.168.1.5 rport 50000',
+    'a=candidate:3 1 udp 41885439 198.51.100.9 60000 typ relay raddr 203.0.113.7 rport 50001',
+    'a=fingerprint:sha-256 AB:CD',
+  ].join('\r\n') + '\r\n';
+  const relayed = outgoingSdp(cands, true) ?? '';
+  check('relay only off: SDP untouched', outgoingSdp(cands, false) === cands);
+  check('relay only: my addresses never leave', !relayed.includes('203.0.113.7') && !relayed.includes('192.168.1.5') && relayed.includes('198.51.100.9') && relayed.includes('raddr 0.0.0.0 rport 0') && relayed.includes('a=fingerprint:sha-256 AB:CD'));
+  check('relay only: no relay candidate, nothing goes out', outgoingSdp(cands.replace(/a=candidate:3[^\n]*\n/, ''), true) === null);
 }
 
 // Canonical keys and unknown payload types (audit #4, #1).

@@ -150,6 +150,23 @@
     if (n === 'norelay') return "Relay only is on, but the relay isn't available right now, so the P2P chat didn't start.";
     return 'P2P chat ended.';
   });
+  // ---------- Voice calls (see lib/call.svelte.ts; the call itself is on screen in CallScreen) ----------
+  /** A call with this contact is ringing, being set up or running. */
+  const callHere = $derived(!!c && chats.calls.call?.peer === c.pub);
+  /** How the last call with this contact ended: a line in this chat, never a stored message. */
+  const callNote = $derived.by(() => {
+    const n = c ? chats.calls.notes[c.pub] : undefined;
+    if (!n) return '';
+    if (n.kind === 'missed') return 'Missed call';
+    if (n.kind === 'declined') return 'Call declined';
+    if (n.kind === 'noanswer') return 'No answer';
+    if (n.kind === 'ended') return `Call ended · ${fmtDur(n.secs)}`;
+    if (n.kind === 'lost') return `Call lost · ${fmtDur(n.secs)}`;
+    if (n.kind === 'failed') return "Couldn't connect the call. Try again.";
+    if (n.kind === 'nosend') return "Couldn't start the call. Check your connection.";
+    if (n.kind === 'norelay') return "Relay only is on, but the relay isn't available right now, so the call didn't start.";
+    return 'No microphone, or it is blocked. Allow it for this site in the browser settings.';
+  });
   /** The "P2P Cha7" page (header button): start/join, how it works, relay only. */
   let p2pInfo = $state(false);
   /** The P2P panel covers the chat; "back" shows the normal chat while it stays connected. */
@@ -1402,6 +1419,9 @@
         </button>
         <button type="button" class="icon-btn" aria-label="Search this chat" aria-pressed={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
         <button type="button" class="icon-btn" aria-label="Jump to date" title="Jump to date" aria-pressed={picker !== null} onclick={() => pickDate()}><Icon name="calendar" /></button>
+        {#if !notes && chats.canCall(c)}
+          <button type="button" class="icon-btn" class:p2pon={callHere} aria-label="Call" title="Call" onclick={() => ((menu = false), void chats.calls.start(c.pub))}><Icon name="phone" /></button>
+        {/if}
         {#if !notes}
           <button type="button" class="icon-btn" class:p2pon={p2pHere || p2pInvite} aria-label="P2P Cha7" title="P2P Cha7" onclick={() => ((p2pInfo = true), (menu = false))}><Icon name="p2p" /></button>
         {/if}
@@ -1568,6 +1588,12 @@
       <div class="note" role="status">
         <span>{p2pNote}</span>
         <button type="button" class="x" aria-label="Dismiss" onclick={() => delete chats.p2p.notes[c.pub]}><Icon name="close" /></button>
+      </div>
+    {/if}
+    {#if callNote}
+      <div class="note" role="status">
+        <span><Icon name="phone" /> {callNote}</span>
+        <button type="button" class="x" aria-label="Dismiss" onclick={() => delete chats.calls.notes[c.pub]}><Icon name="close" /></button>
       </div>
     {/if}
 
@@ -2005,7 +2031,7 @@
     align-items: center;
     gap: 8px;
   }
-  /* The P2P button lights up while a P2P chat is open or asked for. */
+  /* The P2P button lights up while a P2P chat is open or asked for; the phone while a call is on. */
   .p2pon {
     color: var(--green);
   }

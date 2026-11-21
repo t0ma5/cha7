@@ -120,24 +120,32 @@ export interface HelloPayload {
 }
 
 /**
- * Setting up (or calling off) a P2P chat: a WebRTC data channel straight
- * between two browsers. Travels like any message (sealed, signed), so the
- * DTLS fingerprint inside the SDP is authenticated end to end. Never stored
- * as a message, never receipted, never synced to my other devices.
- * `offer` / `answer` carry the whole SDP with its ICE candidates (no trickle).
+ * Setting up (or calling off) a P2P chat or a voice call: a WebRTC connection
+ * straight between two browsers. Travels like any message (sealed, signed),
+ * so the DTLS fingerprint inside the SDP is authenticated end to end. Never
+ * stored as a message, never receipted, never synced to my other devices.
+ *   offer / answer       P2P chat (a data channel)
+ *   call / callanswer    voice call (audio, plus a small data channel for "end")
+ *   decline / end        either one; the session id says which
+ *   taken                the call was answered: the contact's other devices stop ringing
+ * The four with `sdp` carry the whole SDP with its ICE candidates (no trickle).
+ * An app that doesn't know a kind drops it (decodePayload returns null).
  */
 export type P2pPayload =
-  | { t: 'p2p'; kind: 'offer' | 'answer'; sid: string; sdp: string }
-  | { t: 'p2p'; kind: 'decline' | 'end'; sid: string };
+  | { t: 'p2p'; kind: 'offer' | 'answer' | 'call' | 'callanswer'; sid: string; sdp: string }
+  | { t: 'p2p'; kind: 'decline' | 'end' | 'taken'; sid: string };
 
 export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload;
 
-/** A data-channel SDP with a dozen candidates is about 2 KB; this leaves room and still fits one envelope. */
+/** A data-channel SDP with a dozen candidates is about 2 KB, a call's (Opus only) about 3 KB; this leaves room and still fits one envelope. */
 export const MAX_SDP_CHARS = 8000;
 /** A P2P offer, answer or end older than this is ignored (it sat on the server for a device that was away). */
 export const P2P_SIGNAL_TTL_MS = 60_000;
 /** SDP is lines of printable ASCII. Anything else is not from a browser. */
 const SDP_RE = /^v=0\r?\n[\x20-\x7e\r\n]+$/;
+/** Media lines of a call's SDP. */
+const SDP_AUDIO_RE = /\nm=audio /;
+const SDP_VIDEO_RE = /\nm=video /;
 
 export const MAX_RECEIPT_IDS = 100;
 export const MAX_SNIPPET_CHARS = 200;
@@ -246,9 +254,11 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
   if (o.t === 'sync') return parseSync(o);
   if (o.t === 'p2p') {
     if (typeof o.sid !== 'string' || !MSG_ID_RE.test(o.sid)) return null;
-    if (o.kind === 'decline' || o.kind === 'end') return { t: 'p2p', kind: o.kind, sid: o.sid };
-    if (o.kind !== 'offer' && o.kind !== 'answer') return null;
+    if (o.kind === 'decline' || o.kind === 'end' || o.kind === 'taken') return { t: 'p2p', kind: o.kind, sid: o.sid };
+    if (o.kind !== 'offer' && o.kind !== 'answer' && o.kind !== 'call' && o.kind !== 'callanswer') return null;
     if (typeof o.sdp !== 'string' || o.sdp.length > MAX_SDP_CHARS || !SDP_RE.test(o.sdp)) return null;
+    // A call is audio only: one without an audio line, or with video, is not one this app made.
+    if ((o.kind === 'call' || o.kind === 'callanswer') && (!SDP_AUDIO_RE.test(o.sdp) || SDP_VIDEO_RE.test(o.sdp))) return null;
     return { t: 'p2p', kind: o.kind, sid: o.sid, sdp: o.sdp };
   }
   if (o.t === 'hello') {

@@ -56,7 +56,8 @@ signed envelopes along and deletes them once they're delivered.
   header, right of the calendar, opens the "P2P Cha7" page: start or join,
   how it works, and the relay-only option): a second, separate chat with an accepted contact that runs straight
   between the two browsers over a WebRTC data channel, while both have cha7
-  open. Text only (formatting and links as in the normal chat). Nothing in
+  open. Text (formatting and links as in the normal chat), photos, voice
+  notes and files. Nothing in
   it is stored on the server or on the device, synced to my other devices,
   backed up or exported; it lives in memory and is gone when it ends.
   - *Before it opens*, both sides are told: "You'll both see each other's IP
@@ -88,6 +89,53 @@ signed envelopes along and deletes them once they're delivered.
     answer is remembered for 15 minutes). If nothing
     connects within 20 seconds: "Couldn't connect the P2P chat. Try again,
     or keep using the normal chat." Nothing falls back to the cha7 server.
+  - *Photos, voice notes and files* (the plus button and the microphone in
+    the P2P message box; several files can be picked at once): up to 25 MB
+    each, sent over the same channel, one after another, with the progress
+    shown on both sides ("Sending 45%", "Receiving 45%"). Photos are shrunk
+    to 1600 px and re-encoded as in the normal chat (which drops location
+    and other metadata); they show as a thumbnail (blurred if "Blur photos"
+    is on) and open in the photo viewer. Audio (the same types as in the
+    normal chat) and recorded voice notes get a player. Anything else, a
+    picture the browser can't read included, goes as it is and shows as a
+    row with its name, size and **Save**: it is never opened or shown by the
+    app. File names are cleaned (no folders, no invisible characters, at
+    most 120 characters). All of it is held in memory only and freed when
+    the chat ends; past 250 MB held in one chat, the oldest files are let go
+    ("no longer kept").
+- **Voice calls** (phase 1: both people have cha7 open; the phone button in
+  the chat header, left of the P2P button): a call with an accepted contact,
+  audio straight between the two browsers (WebRTC, Opus), set up and
+  connected exactly like a P2P chat (same signaling, STUN, TURN relay and
+  "relay only" setting). Nothing about a call is stored.
+  - *Calling:* the browser asks for the microphone, then "Calling NAME…"
+    with a quiet ringing tone and End. No answer within 40 seconds: "No
+    answer".
+  - *Being called:* a full-screen card over whatever is open, "NAME is
+    calling", with **Accept** (green) and Decline, a ring tone (made in the
+    browser, no sound file) and vibration on phones, for 30 seconds; then
+    it is a "Missed call". The microphone is asked for only on Accept; if it
+    is blocked the card says so and stays. With several devices open, all
+    ring; the first to accept gets the call and the others stop. If both
+    call each other at once, one call connects. A call that comes while
+    another is on is declined and noted as missed.
+  - *In a call:* the name, the state (connecting, the running time,
+    reconnecting), **Mute**, **Speaker** (only in browsers that can choose
+    the sound output and with more than one to choose from; it steps
+    through them) and **End**. The back arrow (or Esc) folds the call to a
+    green bar above the app (name, time, Mute, End), so chats, a P2P chat
+    included, can be used meanwhile.
+  - *It ends* when either side presses End, closes or reloads the app,
+    blocks or deletes the contact, or the connection is lost for more than
+    20 seconds. Unlike a P2P chat it does not end because the app is in
+    the background (see Known limits for phones). One call at a time:
+    calling someone else during a call says "You're already in a call. End
+    it first."
+  - *Afterwards* a line shows in the normal chat, on screen only, not a
+    message: "Missed call", "Call declined", "No answer", "Call ended ·
+    3:12", "Call lost · 3:12" ("Missed call" in the chat list too).
+  - While the tab is hidden, an incoming call also shows a pop-up
+    ("Incoming call") if pop-ups are on in Settings.
 - Message requests: strangers can send up to 10 messages until accepted;
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out
@@ -347,7 +395,7 @@ signed envelopes along and deletes them once they're delivered.
   length-prefixed bytes of every field (context `cha7-msg-v1`).
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
   `delete`, `react`, `receipt`, `sync` (to my own devices), `hello`
-  (onboarding), `p2p` (setting up a P2P chat).
+  (onboarding), `p2p` (setting up a P2P chat or a voice call).
 - **P2P chat.** Setting up is two envelopes: `{t: 'p2p', kind: 'offer' |
   'answer', sid, sdp}` (`sid`: 16 random bytes, base64url; `sdp`: the whole
   WebRTC session description with its ICE candidates, printable ASCII, at
@@ -366,6 +414,45 @@ signed envelopes along and deletes them once they're delivered.
   to 10 KB, as in normal messages) and `{t: 'end'}`, at most 32 KB each;
   anything malformed is ignored (`web/src/lib/p2pwire.ts`). The session
   itself is `web/src/lib/p2p.svelte.ts`.
+- **P2P files.** A file is a header frame `{t: 'file', id, kind: 'image' |
+  'audio' | 'file', mime, size, name, w?, h?, dur?}` followed by its bytes
+  as binary frames of up to 16 KB. Each side sends one file at a time, so
+  binary frames always belong to the last header (text frames may come in
+  between). The sender keeps at most about 1 MB waiting in the channel
+  (`bufferedAmount`, `bufferedAmountLowThreshold`). The header is checked
+  strictly on both sides: `size` 1 to 25 MB; `mime` from a fixed list per
+  kind (`image/webp | jpeg | png`; the audio types of normal messages;
+  `application/octet-stream` for `file`, whatever the file really is);
+  `w`/`h` only on images, `dur` only on audio; the name cleaned. The
+  receiver sets the announced size aside once and fills it; a frame that is
+  empty, over 16 KB or past the size, or a new header before the last byte,
+  drops that file ("Not received"). Only images and audio of the listed
+  types are ever shown or played; a `file` is only offered for saving. The
+  bytes need no encryption of their own: the channel is the end-to-end
+  encrypted one above.
+- **Voice calls.** Two more kinds of the same payload: `{t: 'p2p', kind:
+  'call' | 'callanswer', sid, sdp}` (the SDP must have an audio line and no
+  video line; Opus only where the browser lets the app choose, which keeps
+  it near 3,000 characters), plus `{t: 'p2p', kind: 'taken', sid}`, sent by
+  the caller on the first answer so the contact's other devices stop
+  ringing. `decline` and `end` are shared with P2P chat: the session id says
+  which session is meant. All the rules above hold: sealed and signed, sent
+  at once and never through the outbox, no push, no receipt, no `sync` copy,
+  accepted contacts only, ignored when older than 60 s, nothing written,
+  whole SDP with no trickle ICE, relay-only filtering. The audio is
+  DTLS-SRTP: its keys come from a DTLS handshake between the two browsers,
+  and each side checks the other's certificate against the fingerprint in
+  the SDP. That SDP arrived inside an envelope signed by the contact's key,
+  so nobody in between (the cha7 server, the TURN relay) can put itself in
+  the middle or read the audio: it is end-to-end encrypted as it is, and
+  cha7 adds no second layer inside it. A small data channel in the same
+  connection carries `{t: 'end'}`, so hanging up arrives at once even when
+  the server can't be reached. States: caller `calling` (40 s) →
+  `connecting` (20 s) → `connected` ⇄ `reconnecting` (20 s); the called side
+  `ringing` (30 s) → `connecting` → the same. If both call at once, the
+  call of the lower public key stands and the other side answers it. The
+  call itself is `web/src/lib/call.svelte.ts`; what both share is
+  `web/src/lib/rtc.ts`.
 - **Separate signing contexts** for every purpose (WebSocket auth, envelopes,
   admin actions, joins, file upload and download, device links).
 - **WebSocket auth:** `GET /inbox/<pub>/ws?ts&n&s&d`; `s` signs
@@ -574,7 +661,10 @@ signed envelopes along and deletes them once they're delivered.
   (.txt, .json), clear history · block · delete chat (button groups in the
   same segmented style as the gallery tabs), and the safety number. The
   arrow-right-arrow-left button (not in Saved Messages; green while a P2P chat is
-  open or asked for) opens the "P2P Cha7" page, also a full page. The search
+  open or asked for) opens the "P2P Cha7" page, also a full page. The phone
+  button left of it (accepted contacts only, not in Saved Messages, and only
+  in browsers with a microphone API; green during a call with this contact)
+  starts a voice call at once. The search
   bar and the date picker close when you tap the messages or the message
   box.
   The image button opens photos, audio & links; the calendar button opens a
@@ -871,6 +961,45 @@ rows per request; measure before and after any server change.
     minute.
   - Messages are only in memory, but not hidden from the device: a
     screenshot, or anyone looking at the open screen, still sees them.
+- **Voice calls** (phase 1):
+  - Both must have cha7 open. Nothing wakes a closed app for a call: no
+    push is sent for it, and Brave on Android has no push at all. A call to
+    someone whose app is closed rings nowhere; the caller sees "No answer",
+    and the other side sees nothing later (the call is dropped as too old
+    when the app opens). An app that is open but hidden counts as away
+    unless pop-ups are on (Settings): it may get the call only when it is
+    shown again, and rings then if that is within a minute.
+  - In the background: a call goes on while the browser keeps the page
+    running. Computers do. iPhone and Android may stop the microphone or
+    freeze the page soon after the app leaves the screen or the phone
+    locks, which cuts the call ("Call lost" on the other side after 20 s).
+    Keep cha7 on screen during a call on a phone.
+  - IP addresses, the relay and its cost: as for P2P chat (above). Audio
+    is about 30 kbit/s each way, so an hour relayed is under 30 MB.
+    Turning "relay only" on ends a running call.
+  - The ring tone needs one tap or click on the page since it was opened
+    (browser rule for sound); before that a call shows silently. Vibration
+    is Android only.
+  - A lost connection is not rebuilt: the browser tries the paths it
+    already has for 20 seconds (a short Wi-Fi drop), but a change of
+    network (Wi-Fi to mobile data) usually ends the call. Call again.
+  - With several devices, one that taps Accept in the same moment as
+    another waits 20 s and then says it couldn't connect. A Decline on one
+    device stops the ringing on all.
+  - If both call each other at once and the microphone is then refused on
+    the side whose call stands, the other side waits out its 40 seconds.
+  - Speaker: phones mostly don't let a web page choose between earpiece
+    and loudspeaker; the button then doesn't show and the system decides.
+  - An app from before voice calls drops the `call` payload silently (it
+    knows the `p2p` type but not the kind): nothing rings there and the
+    caller sees "No answer". One from before P2P chat shows "A message came
+    from a newer cha7. Reload…", as for a P2P chat.
+  - No video, no group calls, no call history.
+- **P2P files:** both sides hold every file of the open chat in memory (a
+  25 MB file takes about twice that for a moment on arrival); a phone short
+  of memory may close the page, which ends the chat. A file that is cut off
+  (chat ended, connection lost) is not resumed: send it again. Other files
+  are sent unchanged, metadata included; only photos are cleaned.
 - **A device link on the clipboard:** the app empties the clipboard after a
   pasted device link, but not the system's clipboard history (Windows,
   Android keyboards) or a synced clipboard that already took a copy. The link
@@ -896,9 +1025,22 @@ rows per request; measure before and after any server change.
   devices and carried in backups and device links, and old envelopes still
   readable during the change-over. Nothing visible changes for people.
 
+- **Voice calls, phase 2: ringing when the app is closed.** A Web Push
+  message with an encrypted payload (RFC 8291; today's push is a contentless
+  wake-up) that carries only "Incoming call", no name and no key: the
+  service worker shows it, a tap opens the app, and the call is answered
+  there if it is still ringing (the call payload then has to wait longer
+  than today's 60 s, and the caller has to ring longer). Not for Brave on
+  Android (no push), and iPhone only with the app on the Home Screen.
+- **Voice calls, phase 3: video.** A camera track in the same connection
+  (new call kinds, so older apps refuse it cleanly), camera on/off and
+  front/back, `camera=(self)` in the Permissions-Policy.
+
 Done from this list:
 
-- **P2P chat** (text only, nothing saved): built; see Features.
+- **P2P chat** (nothing saved): built; see Features. Photos, voice notes and
+  files in it: built.
+- **Voice calls, phase 1** (both apps open): built; see Features.
 - **TURN relay for P2P chat**: built. STUN tries a direct path first; when
   none exists, Cloudflare Realtime TURN relays the encrypted traffic, with
   short-lived credentials the Worker hands to members (`/api/turn`). Needs
@@ -914,9 +1056,10 @@ Done from this list:
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (106 checks). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
-| `scripts/*-test.ts` | Unit tests: crypto and payloads (P2P signaling and frames too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
+| `scripts/*-test.ts` | Unit tests: crypto and payloads (P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
+| `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
 
 ## Development
 
