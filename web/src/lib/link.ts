@@ -28,6 +28,7 @@ import type { Identity, StoredIdentity } from './identity.ts';
 import { kvDel, kvGet, kvSet, type Contact, type Message } from './db.ts';
 import type { Chain } from './e2e.ts';
 import { packChain, unpackChain } from './keys.ts';
+import { carryOnce } from './once.ts';
 
 /** v2: carries the chain of rotating keys (e2e.ts), so the new device reads and rotates like the old one. v1 is refused. */
 const BUNDLE_VERSION = 2;
@@ -173,7 +174,8 @@ export async function createLink(
 ): Promise<{ link: string; code: string; exp: number; left: number }> {
   const { pub: _p, sign: _s, xSecret: _x, seed, ...rest } = me;
   // Media files stay on this device; the new one shows them as unavailable.
-  const all = messages.map((m) =>
+  // A view-once message goes along without any content (only what it was).
+  const all = messages.map(carryOnce).map((m) =>
     m.media ? { ...m, media: { ...m.media, have: false, uploaded: true, error: 'Not on this device' } } : m,
   );
   // `contacts` is the whole chat list: people and group chats go in apart.

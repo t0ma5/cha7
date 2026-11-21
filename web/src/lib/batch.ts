@@ -15,6 +15,12 @@
 // group's id and its messages under that id as `peer`, so the same rules and
 // the same transaction serve them. A payload with `g` belongs to that group;
 // it counts only from a member of a group this device is in.
+//
+// Out of a group (I left, or was removed) is final here: its messages,
+// reactions, edits, deletes, receipts, leaves and states are dropped, and so
+// are the copies of what another device of mine did in it. One thing still
+// gets through: a state that adds me again. It is not taken; it is kept as an
+// invitation on the chat's row (`group.invite`) until I tap Join or Ignore.
 
 import {
   AUTH_SKEW_MS,
@@ -26,6 +32,7 @@ import {
   judgeGroupState,
   validMentions,
   type ClientFrame,
+  type GroupJoinPayload,
   type GroupState,
   type GroupStatePayload,
   type HelloPayload,
@@ -33,12 +40,17 @@ import {
   type P2pPayload,
   type Payload,
   type Reaction,
+  type ReceiptKind,
   type SyncPayload,
 } from '@cha7/shared';
-import type { Contact, GroupInfo, MediaMeta, Message, SysLine } from './db.ts';
+import type { Contact, GroupInfo, GroupInvite, MediaMeta, Message, SysLine } from './db.ts';
 import type { Incoming } from './inbox.ts';
 import { plainText } from './text.ts';
-import { activeMembers, applyState, groupStatus, isGroupId, memberName, memberReceipt, otherMembers, sysPreview, sysRow } from './groups.ts';
+import {
+  acceptInvite, applyState, earlyJoin, groupStatus, isGroupId, joinTag, listedMembers, memberJoined, memberName, memberReceipt, otherMembers,
+  sysPreview, sysRow,
+} from './groups.ts';
+import { ONCE_PREVIEW, onceKindOf, onceScrub } from './once.ts';
 
 /** Outgoing statuses in order: a receipt only ever moves a message forward. */
 export const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
@@ -49,9 +61,11 @@ export const displayName = (c: Pick<Contact, 'alias' | 'name' | 'pub'>) =>
   c.alias || c.name || `${c.pub.slice(0, 6)}…${c.pub.slice(-4)}`;
 
 /** One-line summary for the chat list, notifications and quotes (formatting markers taken out). */
-export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys'>): string {
+export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys' | 'once'>): string {
   if (m.sys) return sysPreview(m.sys);
   if (m.deleted) return 'Message deleted';
+  // View once: never its text, its caption or a file's name.
+  if (m.once) return ONCE_PREVIEW;
   if (m.kind === 'image') return m.text ? `Photo: ${plainText(m.text)}` : 'Photo';
   if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
   if (m.kind === 'file') return m.media?.fname ? `File: ${m.media.fname}` : 'File';
@@ -219,9 +233,9 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       if (p.op === 'msg') row(p.peer, p.msg.id);
       else if (p.op === 'read') unread.add(p.peer);
       else if (p.op === 'remove') files.add(p.peer);
-      else if (p.op !== 'contact') row(p.peer, p.id);
+      else if (p.op !== 'contact' && p.op !== 'gignore') row(p.peer, p.id);
       if (p.op === 'edit' || p.op === 'delete') last.add(p.peer);
-      if (p.op === 'delete' || p.op === 'remove') media = true;
+      if (p.op === 'delete' || p.op === 'remove' || p.op === 'opened') media = true;
     } else if (m.from === ctx.me) continue;
     else if (p.t === 'edit' || p.t === 'delete') {
       row(p.g ?? m.from, p.id);
@@ -319,10 +333,12 @@ class Planner {
       this.markSeen(m);
       return false;
     }
-    if (p.t === 'gstate' || p.t === 'gleave') {
-      // A group's state from its owner, or a member leaving. Also from my own
-      // key: what I did to a group on another device of mine arrives this way.
+    if (p.t === 'gstate' || p.t === 'gleave' || p.t === 'gjoin') {
+      // A group's state from its owner, a member leaving, or an added member
+      // saying yes. Also from my own key: what I did to a group on another
+      // device of mine arrives this way.
       if (p.t === 'gstate') this.gstate(m, p);
+      else if (p.t === 'gjoin') this.gjoin(m, p);
       else this.gleave(m, p.g);
       this.markSeen(m);
       return false;
@@ -377,6 +393,8 @@ class Planner {
         ? { kind: 'text' as const, text: p.text }
         : { kind: p.kind, text: p.caption ?? '', media: metaFrom(p) }),
       ...(p.reply ? { reply: p.reply } : {}),
+      // View once: kept closed until it is opened (lib/once.ts).
+      ...(p.once ? { once: { st: 'closed' as const, k: onceKindOf(p.t === 'text' ? 'text' : p.kind, p.t === 'media' ? p.fname : undefined) } } : {}),
     };
     c.lastTs = Math.max(c.lastTs, arrived);
     c.lastText = preview(msg).slice(0, 120);
@@ -394,11 +412,15 @@ class Planner {
     }
   }
 
-  /** Is `from` someone whose group payloads count here: a member (not blocked by me) of a group I am in? */
+  /**
+   * Is `from` someone whose group payloads count here: on the list (not
+   * blocked by me) of a group I am in? Never for a group I am out of: leaving
+   * is final. (Someone still pending counts: writing to the group is a "yes".)
+   */
   private member(gid: string, from: string): { c: Contact; g: GroupInfo } | null {
     const c = this.s.contacts.get(gid);
     const g = c?.group;
-    if (!c || !g || g.out || !activeMembers(g).includes(from)) return null;
+    if (!c || !g || g.out || !listedMembers(g).includes(from)) return null;
     if (this.s.contacts.get(from)?.status === 'blocked') return null; // block always wins
     return { c, g };
   }
@@ -415,9 +437,11 @@ class Planner {
     if (!hit) return;
     // An id this chat already has (someone else's message, or mine) is never written over.
     if (this.row(gid, m.id)) return;
-    const { c: known, g } = hit;
     const viewing = this.active === gid && !hidden;
     const arrived = Math.min(m.at, now);
+    // Their "yes" didn't get here (or comes later): a message says the same.
+    const known = hit.g.pending?.includes(m.from) ? this.joined(hit.c, m.from, arrived - 1) : hit.c;
+    const g = known.group!;
     const mentions = validMentions(p.mentions, g.members);
     const msg: Message = {
       peer: gid, id: m.id, out: false, from: m.from, ts: arrived, sts: m.ts, rcv: now,
@@ -428,6 +452,7 @@ class Planner {
         : { kind: p.kind, text: p.caption ?? '', media: metaFrom(p) }),
       ...(p.reply ? { reply: p.reply } : {}),
       ...(mentions.length ? { mentions } : {}),
+      ...(p.once ? { once: { st: 'closed' as const, k: onceKindOf(p.t === 'text' ? 'text' : p.kind, p.t === 'media' ? p.fname : undefined) } } : {}),
     };
     const mine = mentions.includes(me);
     // The name they give themselves: shown where they are no contact of mine.
@@ -477,25 +502,140 @@ class Planner {
     if (c && !c.group) return;
     const g = c?.group;
     if (m.from !== me && this.s.contacts.get(m.from)?.status === 'blocked') return;
+    const at = Math.min(m.at, now);
+    // Out of it: nothing a state says is taken. (One that adds me again asks first.)
+    if (c && g?.out) return this.gstateOut(m, p, c, g, at);
     const v = judgeGroupState({
-      have: g ? { owner: g.owner, ver: g.ver, members: g.members, out: !!g.out } : undefined,
+      have: g ? { owner: g.owner, ver: g.ver, members: g.members } : undefined,
       next, via: p.via, me, from: m.from, sigOk: this.ctx.groupSigOk,
     });
     if (!v.ok) return;
-    // Into a group (a new one, or back into one I was out of) only by someone I
-    // accepted as a contact: otherwise anyone who knows my key could put me in a
-    // group and write to me around the message-request limits.
-    if (!v.out && (!g || g.out) && m.from !== me && this.s.contacts.get(m.from)?.status !== 'accepted') return;
-    const before = g && !g.out ? g.members : [];
-    const at = Math.min(m.at, now);
-    const { contact, lines } = applyState(c, next, { me, now: at, out: v.out, names: p.names });
+    if (!g && m.from !== me) {
+      // Into a group only by someone I accepted as a contact: otherwise anyone
+      // who knows my key could put me in a group and write to me around the
+      // message-request limits.
+      if (this.s.contacts.get(m.from)?.status !== 'accepted') return;
+      // A group that already existed (not its first version): I am asked first.
+      // Only a group made with me in it is joined at once.
+      if (next.ver > 1) return this.invite(m, p, undefined, at);
+    }
+    const before = g ? g.members : [];
+    const { contact, lines } = applyState(c, next, { me, now: at, out: v.out, names: p.names, pending: p.pending });
     this.save(contact);
     lines.forEach((line, i) => this.store(sysRow(next.id, next.ver, String(i), line, at)));
     // People who became (or stopped being) members of a group of mine: my inbox treats them differently now.
     this.effects.push({ t: 'members', pubs: [...new Set([...before, ...next.members])].filter((x) => x !== me) });
-    if ((!g || g.out) && !v.out && hidden && m.from !== me) {
+    if (!g && !v.out && hidden && m.from !== me) {
       this.effects.push({ t: 'notify', title: displayName(contact), body: 'You were added to a group', pub: next.id });
     }
+  }
+
+  /**
+   * A state for a group I am out of (I left, was removed, or was invited and
+   * haven't answered). The chat doesn't change: no line, no new name, no
+   * member list. Only two things can happen, both to the invitation:
+   * - a valid state that has me as a member becomes the invitation (the
+   *   newest one replaces an older one), from an accepted contact only, and
+   *   not one I already ignored;
+   * - a later state by whoever invited me that no longer has me takes the
+   *   invitation back.
+   * "Valid" is judgeGroupState, against the state I held when I went out, or
+   * against the invitation's own state (so the inviter's next version counts).
+   */
+  private gstateOut(m: Incoming, p: GroupStatePayload, c: Contact, g: GroupInfo, at: number): void {
+    const { me } = this.ctx;
+    if (m.from === me) return; // I can't own a group I am out of
+    const next = p.state;
+    const inv = g.invite;
+    const judge = (have: { owner: string; ver: number; members: string[]; out?: boolean }) =>
+      judgeGroupState({ have, next, via: p.via, me, from: m.from, sigOk: this.ctx.groupSigOk }).ok;
+    const onInvite = !!inv && judge({ owner: inv.state.owner, ver: inv.state.ver, members: inv.state.members });
+    if (!next.members.includes(me)) {
+      if (onInvite) this.uninvite(c, g);
+      return;
+    }
+    // An invited row holds nothing but its invitation: only that chain counts.
+    const onHeld = g.out !== 'invited' && judge({ owner: g.owner, ver: g.ver, members: g.members, out: true });
+    if (!onInvite && !onHeld) return;
+    if (next.ver <= Math.max(g.declined ?? 0, inv?.state.ver ?? 0)) return;
+    if (this.s.contacts.get(m.from)?.status !== 'accepted') return;
+    this.invite(m, p, c, at);
+  }
+
+  /** Keeps a checked state that adds me as an invitation: on the group's row if I was in it before, else on a new row that is nothing but the invitation. */
+  private invite(m: Incoming, p: GroupStatePayload, c: Contact | undefined, at: number): void {
+    const next = p.state;
+    const invite: GroupInvite = { state: next, by: m.from, at, ...(p.names ? { names: p.names } : {}), ...(p.pending ? { pending: p.pending } : {}) };
+    const back = !!c?.group && c.group.out !== 'invited';
+    const row: Contact = back
+      ? { ...c!, group: { ...c!.group!, invite } }
+      : {
+          ...(c ?? { ...blankContact(next.id, next.name, 'accepted', at), lastTs: at }),
+          name: next.name,
+          group: { members: next.members, owner: next.owner, ver: next.ver, sig: next.sig, out: 'invited', invite },
+        };
+    this.save(row);
+    if (this.ctx.hidden && !row.muted) {
+      const who = memberName(m.from, this.s.contacts.get(m.from), { names: p.names });
+      this.effects.push({ t: 'notify', title: next.name, body: `${who} added you${back ? ' back' : ''}. Join?`, pub: next.id });
+    }
+  }
+
+  /** An invitation is gone (taken back, or ignored on another device of mine). A row that was only the invitation goes with it. */
+  private uninvite(c: Contact, g: GroupInfo, declined?: number): void {
+    if (g.out === 'invited') {
+      this.s.contacts.delete(c.pub);
+      this.contacts.delete(c.pub);
+      this.gone.add(c.pub);
+      if (this.active === c.pub) {
+        this.closed = c.pub;
+        this.active = null;
+      }
+      return;
+    }
+    const { invite: _i, ...rest } = g;
+    this.save({ ...c, group: { ...rest, ...(declined ? { declined: Math.max(rest.declined ?? 0, declined) } : {}) } });
+  }
+
+  /** A member is no longer pending: the row says so and the chat gets "X joined". Returns the row as it is now. */
+  private joined(c: Contact, who: string, at: number): Contact {
+    const next = memberJoined(c, who);
+    if (next === c) return c;
+    const line: SysLine = { t: 'join', who };
+    const row = { ...next, lastTs: Math.max(next.lastTs, at), lastText: sysPreview(line), lastOut: false };
+    this.save(row);
+    this.store(sysRow(c.pub, c.group!.ver, joinTag(who), line, at));
+    return row;
+  }
+
+  /**
+   * "Yes" to being added (`gjoin`). From a member who was pending: they are
+   * in, and the chat says so. From my own key: another device of mine tapped
+   * Join, so the invitation this device holds is accepted here too. From
+   * someone the list doesn't name yet: remembered for the state that adds them.
+   */
+  private gjoin(m: Incoming, p: GroupJoinPayload): void {
+    const { me, now } = this.ctx;
+    const c = this.s.contacts.get(p.g);
+    const g = c?.group;
+    if (!c || !g) return;
+    const at = Math.min(m.at, now);
+    if (m.from === me) {
+      const done = acceptInvite(c, { me, now: at });
+      if (!done) return;
+      this.save(done.contact);
+      for (const line of done.lines) this.store(sysRow(c.pub, done.contact.group!.ver, joinTag(me), line, at));
+      this.effects.push({ t: 'members', pubs: done.contact.group!.members.filter((x) => x !== me) });
+      return;
+    }
+    if (g.out) return; // out of it: final
+    if (this.s.contacts.get(m.from)?.status === 'blocked') return;
+    if (!g.members.includes(m.from)) {
+      const row = earlyJoin(c, m.from);
+      if (row !== c) this.save(row);
+      return;
+    }
+    if (!g.gone?.includes(m.from)) this.joined(c, m.from, at);
   }
 
   /** A member says they left (`gleave`), or another device of mine left for me. */
@@ -504,7 +644,7 @@ class Planner {
     const c = this.s.contacts.get(gid);
     const g = c?.group;
     const who = m.from;
-    if (!c || !g || g.out || !activeMembers(g).includes(who)) return;
+    if (!c || !g || g.out || !listedMembers(g).includes(who)) return;
     // An owner hands the group over before leaving; only my own device may say I (the owner, alone) left.
     if (who === g.owner && who !== me) return;
     const at = Math.min(m.at, now);
@@ -535,6 +675,8 @@ class Planner {
     const realAge = at - orig.ts;
     if (p.t === 'edit') {
       const max = EDIT_WINDOW_MS + WINDOW_SLACK_MS;
+      // A view-once message is never edited: what was sent is what is shown, once.
+      if (orig.once) return;
       if (age > max || realAge > max || (!p.text && !orig.media)) return;
       this.store({ ...orig, text: p.text, edited: this.ctx.now });
     } else {
@@ -553,8 +695,22 @@ class Planner {
       this.effects.push({ t: 'dropUrl', id: m.media.id });
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
-    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, ...rest } = m;
+    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, once: _o, ...rest } = m;
     this.store({ ...rest, text: '', deleted: true });
+  }
+
+  /**
+   * A view-once message is done with on this device (opened on another
+   * device of mine): its content goes, the row stays as "Opened".
+   */
+  private consume(m: Message): void {
+    if (m.media) {
+      this.files.add(m.media.id);
+      // Never loaded here: this device won't ask for it any more.
+      if (!m.media.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: m.media.id } });
+      this.effects.push({ t: 'dropUrl', id: m.media.id });
+    }
+    this.store(onceScrub(m, 'opened', this.ctx.now));
   }
 
   /**
@@ -584,13 +740,22 @@ class Planner {
    * group (`g`) each member's receipt is noted with its time, and the
    * message's one status is worked out from all of them.
    */
-  private receipt(peer: string, kind: 'delivered' | 'read', ids: string[], g: string | undefined, at: number): void {
+  private receipt(peer: string, kind: ReceiptKind, ids: string[], g: string | undefined, at: number): void {
+    // Out of the group: its receipts are dropped like everything else.
+    if (g && this.s.contacts.get(g)?.group?.out !== undefined) return;
     for (const id of ids) {
       const msg = this.row(g ?? peer, id);
       if (!msg || !msg.out) continue;
+      // "Opened" is only ever said of a view-once message of mine.
+      if (kind === 'opened' && msg.once?.st !== 'out') continue;
       if (g) {
         const mem = memberReceipt(msg.mem, peer, kind, at);
         if (mem && mem !== msg.mem) this.store({ ...msg, mem, status: groupStatus(mem) });
+        continue;
+      }
+      if (kind === 'opened') {
+        // Opened means it arrived; whether it shows as "read" stays with the read receipt.
+        if (!msg.once!.at) this.store({ ...msg, once: { ...msg.once!, at }, status: RANK[msg.status] >= RANK.delivered ? msg.status : 'delivered' });
         continue;
       }
       if (RANK[msg.status] >= RANK[kind]) continue;
@@ -643,6 +808,19 @@ class Planner {
     // A group chat: only one this device holds (its state comes as `gstate`, never through sync).
     const grp = isGroupId(peer) ? this.s.contacts.get(peer) : undefined;
     if (isGroupId(peer) && !grp?.group && p.op !== 'remove') return;
+    if (p.op === 'gignore') {
+      // Another device of mine ignored the invitation: it goes here too (unless a newer one came since).
+      const g = grp?.group;
+      if (grp && g?.out && g.invite && g.invite.state.ver <= p.ver) this.uninvite(grp, g, p.ver);
+      return;
+    }
+    // Out of the group: nothing is added to the chat or changed in it, also not by a copy from another device of mine.
+    if (grp?.group?.out && (p.op === 'msg' || p.op === 'edit' || p.op === 'react')) return;
+    if (p.op === 'opened') {
+      const m = this.row(peer, p.id);
+      if (m && !m.out && !m.deleted && m.once?.st === 'closed') this.consume(m);
+      return;
+    }
     if (p.op === 'want') {
       this.effects.push({ t: 'share', peer, id: p.id });
       return;
@@ -692,7 +870,11 @@ class Planner {
         ...(p.msg.media
           ? { media: { ...metaFrom({ ...p.msg.media, t: 'media', name: '' } as MediaPayload), uploaded: true } }
           : {}),
+        // A view-once message I sent: the copy has no content, only what it was.
+        ...(p.msg.once ? { once: { st: 'out' as const, k: p.msg.once } } : {}),
       };
+      // Its file lies in my own inbox for the group's readers: this device will never fetch it.
+      if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob } });
       this.store(msg);
       this.save({ ...c, lastTs: Math.max(c.lastTs, msg.ts), lastText: preview(msg).slice(0, 120), lastOut: true });
       if (msg.media && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
@@ -700,8 +882,10 @@ class Planner {
     }
     const orig = this.row(peer, p.id);
     if (!orig || !orig.out || orig.sys) return;
-    if (p.op === 'edit') this.store({ ...orig, text: p.text, edited: now });
-    else this.wipe(orig);
+    if (p.op === 'edit') {
+      if (orig.once) return; // never edited
+      this.store({ ...orig, text: p.text, edited: now });
+    } else this.wipe(orig);
     this.refreshLast(peer);
   }
 

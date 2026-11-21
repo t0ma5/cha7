@@ -35,6 +35,30 @@ signed envelopes along and deletes them once they're delivered.
     member just stops getting copies. Either way the chat stays on that
     person's devices, read-only, with "You left" / "You were removed" where
     the message box was. A group that drops below 3 people keeps working.
+  - *Leaving is final on your side.* Once you are out (you left, or were
+    removed), your app drops everything that still arrives for that group:
+    messages, photos, reactions, edits, deletes, receipts, renames, member
+    changes. No new line appears in the chat and its name and member list
+    stay as they were. Nothing of it can pull you back in.
+  - *Being added needs your yes.* A group that is **made with you in it**
+    (by a contact you accepted) is joined at once, as before. Being added to
+    a group that already exists, or **added back** to one you left or were
+    removed from, is not: your app does not rejoin. The chat shows a card,
+    "NAME added you back to GROUP" (or "added you to"), with **Join** and
+    **Ignore**, and the chat list shows it under *Requests*. Until you tap
+    Join, the group's messages are dropped and no receipts go out, exactly
+    as while you were out. **Join** makes you a member by the state you were
+    shown and tells the members. **Ignore** removes the card and tells
+    nobody (your other devices follow); only a later change of the group
+    that still lists you asks again. The owner can take an invitation back
+    by removing you again: the card then goes away. What was sent while you
+    were out, or before you joined, never arrives.
+  - *What the others see.* Someone the owner adds later is "invited": on the
+    member list (marked *invited*, counted toward the size limit), but
+    nobody writes to them and the chat says "Ann invited Cat". Only when
+    their app says yes does the chat say "Cat joined" and do messages go to
+    them. Someone who never answers stays invited until the owner removes
+    them.
   - *In the chat:* the sender's name above each run of someone's bubbles
     (your name for a contact, else the name they gave themselves), each
     member in their own colour. Lines in the chat say who created the group,
@@ -78,6 +102,44 @@ signed envelopes along and deletes them once they're delivered.
   newest one for a message replaces the unsent older one (also the copy for
   my devices), so tapping through the row offline sends one message, not six.
   In the menu, Left / Right move along the reaction row and Up / Down leave it.
+- **View once:** a text, photo, voice note, audio or file that the other
+  side can open **one time**. In 1:1 chats and group chats; not in Saved
+  Messages, not in a P2P chat, and never for a forward.
+  - *Sending:* the eye button next to Attach switches it on for the **next**
+    message (it turns green with a small "1", and the message box says
+    "View once message"); it also sits in the photo / file preview and in
+    the recording bar. It switches itself off after that one message, and
+    when you change chats.
+  - *Receiving:* the message is a closed bubble that says what it is and
+    nothing else: "Message · view once", "Photo · view once", "Voice message
+    · view once", "Audio · view once", "File · view once". No preview text
+    in the chat list or a notification ("View once message"), no thumbnail,
+    no file name. A tap opens it over the chat: a text is shown, a photo is
+    shown (no save button), audio plays in a small player and the overlay
+    closes when it ends, a file has one **Save**. The moment it opens, the
+    content is deleted from this device (the text from the message, the
+    file from storage); what the overlay shows lives in memory and is gone
+    when it closes. The bubble then says "Opened".
+  - *What can't be done with it:* forward, copy, edit, save (except a file's
+    one Save), find it with search, see it in "Shared in this chat", export
+    it (a view-once message exports as `[view once]`). A reply quotes it as
+    "View once message". Reactions and delete (for me, for everyone) work.
+  - *Several devices:* opening it on one of your devices deletes the copy on
+    your others, which then show "Opened" too.
+  - *The sender* never sees it again either: their own bubble says "Photo ·
+    view once" from the start, and their app deletes the content once the
+    message has left. Their other devices only ever learn that a view-once
+    message was sent and what kind. When the other side opens it the bubble
+    says "Opened" (in a group "Photo · view once · Opened 2/4", and the
+    message menu names who). "Opened" is told **whatever the read-receipts
+    settings are**: it is the one thing that says the single view was used.
+    It says nothing about "read": the ticks still follow Read receipts.
+  - *Expiry:* a view-once message nobody opened within **14 days** is
+    deleted from the receiving device and shows "Expired".
+  - *What it can't do:* the app deletes it after one view, but it can't
+    stop a screenshot, a screen recording or another camera, and it only
+    binds apps that play by the rules (see Known limits). The app says so
+    the first time the button is used.
 - **Formatting:** `*bold*`, `_italic_`, `~strike~` and `` `code` `` like
   WhatsApp / Telegram. Only the app draws it (`formatText` in
   `web/src/lib/text.ts`); the text sent is what was typed. Markers must touch
@@ -212,7 +274,8 @@ signed envelopes along and deletes them once they're delivered.
   - *The picker* lists contacts, Saved Messages and the group chats I am in
     (no blocked contacts, no groups I left or was removed from). Tick **up to
     3 chats** (then the other boxes are off and it says "Up to 3 chats"),
-    then **Forward**.
+    then **Forward**. A view-once message can't be forwarded (in a selection
+    it counts as skipped).
   - *Several messages:* with messages selected, the top bar has **Forward**
     left of Copy and Delete. It opens the same picker and sends every
     selected message, in the order they stand in the chat, to each ticked
@@ -275,7 +338,8 @@ signed envelopes along and deletes them once they're delivered.
   top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.
 - **Read receipts** (Settings › General › Privacy): on by default. Off, like
   WhatsApp: contacts see "delivered", never "read", and you don't see their
-  "read" either. Kept on this device. It saves little Cloudflare usage (a
+  "read" either. Kept on this device. (That a view-once message was opened
+  is told either way: see View once.) It saves little Cloudflare usage (a
   "delivered" receipt still goes out, and receipts are batched and ride along
   with replies); it's a privacy setting.
 - Arrow Up in an empty message box opens your last message for editing (while
@@ -291,6 +355,7 @@ signed envelopes along and deletes them once they're delivered.
   messages (then a long-press picks or unpicks one). Keyboard users Tab to a
   ⋮ that shows just outside the focused bubble. Edit comes first on my
   messages, Reply first on theirs; then Copy text, Forward, Select, Delete.
+  A view-once message has no Edit, Copy text or Forward.
   - *Closing it:* a click or tap anywhere outside the menu (the messages, the
     header, the message box), Esc, or scrolling the message list, however it
     was opened. A click inside the menu doesn't close it. The click that
@@ -511,10 +576,12 @@ signed envelopes along and deletes them once they're delivered.
   of every field (context `cha7-msg-v1`): this, as before, is what proves who
   sent it. Versions 1 and 2 are refused everywhere.
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
-  `delete`, `react`, `receipt`, `sync` (to my own devices), `hello`
+  `delete`, `react`, `receipt` (`delivered`, `read`, or `opened` for a
+  view-once message), `sync` (to my own devices), `hello`
   (onboarding), `p2p` (setting up a P2P chat or a voice call), `keys` (a
   device of mine asks my other devices for the chain of rotating keys),
-  `gstate` and `gleave` (group chats, below).
+  `gstate`, `gleave` and `gjoin` (group chats, below). `text` and `media`
+  may carry `once: true` (View once, below).
   Every one of them, the envelopes from me to me included (sync copies, Saved
   Messages), is sealed the same way, so all of them are forward secret. A
   file's key is random per file and travels only inside the `media` payload,
@@ -536,10 +603,13 @@ signed envelopes along and deletes them once they're delivered.
     rises by one with every change, `sig` is the owner's Ed25519 signature
     over canonical, length-prefixed bytes with its own context
     (`cha7-group-v1 | id | ver | owner | name | member count | members…`).
-    It travels as `{t: 'gstate', state, via?, names?}` from the owner to
-    every member, and to a member just removed so their app learns it.
-    `names` are the names members gave themselves, as far as the owner
+    It travels as `{t: 'gstate', state, via?, names?, pending?}` from the
+    owner to every member, and to a member just removed so their app learns
+    it. `names` are the names members gave themselves, as far as the owner
     knows: an unsigned hint for members who aren't each other's contacts.
+    `pending` lists the members who were added and haven't said yes yet
+    (members of that state, never its owner; anything else is refused): a
+    hint for someone who comes into the group and can't know it otherwise.
   - *When a state is taken* (`judgeGroupState`, checked again by every
     device, also for my own other devices): for a group the device holds,
     only a higher `ver`, signed by the owner it knows and sent by that
@@ -549,16 +619,55 @@ signed envelopes along and deletes them once they're delivered.
     around message requests). Handing the group over is a state signed by
     the old owner that names the new one; the new owner sends it along as
     `via` with later states, so a member who missed it can still follow one
-    change of owner. Someone out of the group can be added again by the
-    owner they knew, or by a new owner who was a member when they left.
-    Everything else (wrong signer, lower or equal version, a state passed
-    on by someone else, bad sizes) is dropped silently.
+    change of owner. Everything else (wrong signer, lower or equal version,
+    a state passed on by someone else, bad sizes) is dropped silently.
+  - *Taken at once, or only asked.* A first state with `ver` 1 (the group
+    was just made, with me in it) is taken at once. Every other state that
+    would bring me into a group is **not taken**: a first state with a
+    higher `ver` (I am added to a group that exists), and any state that
+    lists me while I am out of the group. It is checked like any state
+    (for someone out: signed and sent by the owner they knew, or by a new
+    owner who was a member when they went out; and only from an accepted
+    contact) and then kept on the chat's row as an invitation
+    (`group.invite`: the state, who sent it, the names and `pending` that
+    came along). The newest valid one replaces an older one. Nothing else
+    about the chat changes.
+  - *Out is final.* For a group a device is out of (left, removed, or
+    invited and not answered) `planBatch` drops every payload with that
+    `g` (`text`, `media`, `edit`, `delete`, `react`, `receipt`), every
+    `gleave` and `gjoin`, and every `gstate`, with two exceptions that only
+    touch the invitation: a valid state that lists me becomes (or replaces)
+    it, and a later state by whoever invited me that no longer lists me
+    removes it. `sync` copies of messages, edits and reactions for that
+    group from my own devices are dropped too. No row, no contact entry, no
+    receipt, no download and no notification comes of any of it; only the
+    replay markers are written. The state held when the device went out
+    stays as it was, which is also what a later invitation is checked
+    against.
+  - *Joining.* **Join** applies the invitation's state (`acceptInvite`) and
+    sends `{t: 'gjoin', g, ver}` to every other member of that state and to
+    my own devices (`ver`: the version taken). **Ignore** sends nothing to
+    the group; my own devices get `{t: 'sync', op: 'gignore', peer: <group
+    id>, ver}`, drop the invitation they hold up to that version and
+    remember it (`group.declined`), so the same state sent again doesn't
+    ask again.
+  - *Pending members.* For the members, someone a state adds after the
+    group was made is `pending` (kept per device next to the signed list,
+    like `gone`): on the list, but no message, reaction or leave is sent to
+    them (`activeMembers` leaves them out; `listedMembers` and the next
+    state keep them). Their `gjoin` ends that and writes "X joined". Two
+    orderings are covered: a `gjoin` that arrives **before** the state that
+    adds its sender is remembered (`group.early`, at most 10, from anyone:
+    it only ever says that person consents) and counts when the state
+    comes; a `gjoin` that never arrives is made up for by that member's
+    first group message, which is taken and counts as their yes. A device
+    that comes into a group takes `pending` from the owner's hint.
   - *Leaving.* `{t: 'gleave', g}` from the leaving member to every other
     member and to their own devices. The others stop writing to them at
     once; the owner's app then publishes the next version without them. An
     owner's `gleave` is ignored (hand the group over first).
-  - *What counts in a group chat.* A payload with `g` only from a current
-    member of a group this device is in (not blocked by me, and not after
+  - *What counts in a group chat.* A payload with `g` only from someone on
+    the list of a group this device is in (not blocked by me, and not after
     they left); an edit or delete only from whoever wrote the message; a
     message id the chat already has is never written over. Receipts are
     noted per member with their time.
@@ -569,12 +678,69 @@ signed envelopes along and deletes them once they're delivered.
     (3 to 10) is checked by the app that creates a group or adds members.
     Receiving apps accept any valid state up to 10.
   - *My other devices.* What I do to a group reaches them as the same
-    `gstate` / `gleave` sent to my own inbox, and is taken by the same
-    rules. Sent messages, reads, edits, deletes and reactions use `sync`
-    with the group id as `peer`.
+    `gstate` / `gleave` / `gjoin` sent to my own inbox, and is taken by the
+    same rules (a `gjoin` from my own key accepts the invitation that
+    device holds; one that holds none stays out and shows the card the next
+    time a state lists me). Sent messages, reads, edits, deletes and
+    reactions use `sync` with the group id as `peer`.
+- **View once** (code: `web/src/lib/once.ts` for the states, the view-once
+  parts of `web/src/lib/batch.ts` and `chats.svelte.ts`,
+  `web/src/components/OnceView.svelte`). No server part: the server can't
+  tell a view-once message from any other.
+  - *On the wire.* `text` and `media` may carry `once: true`. The receiving
+    app refuses anything else in that field, `once` together with `fwd`,
+    and a view-once `media` with a `thumb` (no preview picture travels).
+    `edit` is refused for a view-once message; `delete` and `react` work.
+  - *Receiving.* The row is stored with its content and `once: {st:
+    'closed', k}` (`k`: text, image, voice, audio or file, for the bubble).
+    Everything that shows a message in one line (chat list, notification,
+    reply quote, export) says "View once message" for it (`preview`).
+    Opening (`Chats.openOnce`): the file is loaded first if it isn't here
+    (the auto-download setting applies as for any file), then the row is
+    rewritten without text, media, "edited" or mentions (`onceScrub`,
+    state `opened`) and the file deleted from the `media` store, **before**
+    anything is shown; the overlay gets the content as an in-memory value
+    and revokes its object URL when it closes. So a reload or a crash
+    during the view can't give a second one.
+  - *Telling the sender.* `{t: 'receipt', kind: 'opened', ids, g?}`, batched
+    and sent like other receipts, to the sender only. It is sent regardless
+    of the read-receipts setting of either side (not to someone I haven't
+    accepted, and not from a group I am out of). The sender's app takes it
+    only for a view-once message of its own, from the chat's peer (in a
+    group: per member, `mem[member].o`), and treats it as "delivered" at
+    most: "read" stays with the `read` receipt and its setting.
+  - *My other devices (receiving side).* Each got its own copy of the
+    message. The device that opens it sends `{t: 'sync', op: 'opened', peer,
+    id}`; the others scrub their row the same way, delete the file and let
+    go of its object URL. One that never loaded the file sends `blobdone`
+    for it, so the copy in my inbox is deleted as for any file every device
+    is done with. Group media lies in the sender's inbox and is let go by
+    its reader list as always (one download per reader account).
+  - *The sender's side.* The row is `once: {st: 'out', k}` and is never
+    shown. Its content stays only as long as something still has to be
+    sent: once every copy has left (1:1: the message is sent; group: no
+    member's copy is waiting or failed) the app scrubs the row and deletes
+    the file (`onceLeft`). A copy that failed keeps the content so Retry
+    works. The `sync` copy for my own devices is `{op: 'msg', msg: {id, ts,
+    kind, text: '', once: k, reply?, mentions?, blob?}}`: no text, no
+    `media` (both refused by the receiving device if present). `blob` is
+    the id of a group file in my own inbox, which my other devices count as
+    done (`blobdone`) without fetching it; without that the shared upload
+    would wait for them until the retention.
+  - *Expiry.* `ONCE_TTL_MS` = 14 days from arrival. A closed message past
+    it shows "Expired" and can't be opened; its content is deleted when the
+    chat is opened, and by a sweep over all chats that runs at most once a
+    day (it walks the whole message store: `listOnceClosed`).
+  - *Backups and device links* never carry view-once content: `carryOnce`
+    strips it when the file or bundle is made, and `cleanMessages` strips it
+    again when one is read (whatever the file says; a row whose `once` part
+    is malformed is dropped). An unopened message comes along as "not on
+    this device" (it can still be opened where it is), an opened or expired
+    one as that, mine as what kind it was. "Get it from my other devices"
+    never serves a view-once file.
 - **Media payload:** `{t: 'media', kind: 'image' | 'audio' | 'file', name,
   blob: {id, key, nb, n, size, at?}, mime, w?, h?, dur?, thumb?, fname?, caption?,
-  reply?, fwd?, g?, mentions?}`. `blob.at` (group media only) is the account
+  reply?, fwd?, g?, mentions?, once?}`. `blob.at` (group media only) is the account
   key of the inbox that holds the chunks: the sender's own (see Media). The receiving app checks all of it and drops what doesn't
   fit: `mime` from a fixed list per kind (`image/webp | jpeg | png`; the
   audio types the app plays; exactly `application/octet-stream` for `file`,
@@ -751,7 +917,9 @@ signed envelopes along and deletes them once they're delivered.
   invites (so the invitee's "hello" is still recognised after a restore),
   history optional (group messages come back only together with their
   group). Group rows and the group parts of messages are checked and
-  cleaned like contacts and messages are. A restore works out today's keys from the chain in the file,
+  cleaned like contacts and messages are (a waiting invitation and who is
+  pending come along). A view-once message is in the file without its
+  content (see View once). A restore works out today's keys from the chain in the file,
   however old it is.
 - **Not provided:** a new key agreed with the other side for every message
   and recovery after a theft (a full Double Ratchet: all devices of an
@@ -833,7 +1001,8 @@ signed envelopes along and deletes them once they're delivered.
   replayed request) never extends the drop's 10 minutes. Contacts and
   messages from a link are checked and their keys and names cleaned exactly
   like a backup's; group chats travel the same way (the optional `groups`
-  field, cleaned like a backup's).
+  field, cleaned like a backup's). View-once messages travel without their
+  content.
 - **Contacts on the server:** the inbox knows each sender's state (accepted,
   blocked, stranger) to drop blocked senders and cap strangers (my own key,
   the notes chat, is never in that list). The full list
@@ -997,7 +1166,10 @@ signed envelopes along and deletes them once they're delivered.
   screen). Groups are in the chat list like chats, with a group icon as
   avatar, "Name: text" as the last line, and an **@** badge for unread
   mentions. The create screen is a name and a checkbox per contact. The
-  group info page is the chat info page of a group (see Features).
+  group info page is the chat info page of a group (see Features). A group
+  that waits for my Join or Ignore is listed under **Requests** (the
+  section message requests are in) with "NAME added you (back)" and counts
+  as one in the unread badge; it shows nothing of the chat.
 - **Chat header:** tap the contact's name for the chat info page (a full
   page over the chat, like "Shared in this chat"; back arrow or Esc closes
   it): 'Rename "NAME" on this device' (NAME is the name they gave themselves;
@@ -1039,8 +1211,11 @@ signed envelopes along and deletes them once they're delivered.
   drop, and paste): a photo, an audio file or any other file, one at a time.
   The preview shows the photo (or the audio's name and player, or a file's
   icon and name)
-  with its size, and a caption field with Cancel (✕) and Send at its right
-  end; Enter sends, Esc cancels. The message box hides meanwhile.
+  with its size, and a caption field with the view-once button, Cancel (✕)
+  and Send at its right end; Enter sends, Esc cancels. The message box hides
+  meanwhile.
+- **View once button** (the eye, right of Attach; not in Saved Messages, not
+  while editing): see Features › View once.
 - **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
   palette matching the logo. Exactly **one green**, `#22b26a` (`--green` in
   `web/src/app.css`), is the app's action colour: buttons (with dark text),
@@ -1104,10 +1279,16 @@ signed envelopes along and deletes them once they're delivered.
 - **Group chats are stored like chats:** a group's row lives in the contact
   list under its id, with the signed state, the names members gave
   themselves (former members' too, at most 40, so "Ann removed Cat" still
-  says Cat), who left, and whether I am out; its messages under that id,
+  says Cat), who left, who was added and hasn't said yes yet, whether I am
+  out, and a waiting invitation; its messages under that id,
   each with its sender. So received group messages go through the same one
   transaction per batch, and lists, search, gallery and export need nothing
   of their own.
+- **A view-once message is a normal row** with a `once` part (`closed`,
+  `opened`, `expired`, `none` for one that came with a backup or link, `out`
+  for mine). While closed it holds its text and file like any message, on
+  the device only; after that the row holds neither. No new store, no
+  schema change.
 - **Reconnects** back off from 1 s to 30 s. After about 2 minutes of connects
   that never got through (server down, or the inbox paused at its daily read
   limit, which closes with code 1013), they slow to every 5–10 minutes, so a
@@ -1278,8 +1459,12 @@ message. That is why *Max group size* starts at 3 and stops at 10; at 3 a
 group message costs about 2 sends + up to 4 receipts. Every request goes to
 a different inbox, so no inbox's daily read cap is strained more than by
 1:1 traffic, and the 50-subrequests limit is never in play (no request
-fans out). A group state change (`gstate`) and a leave are one envelope per
-member, like a message. Group media is cheaper than M − 1 uploads: one
+fans out). A group state change (`gstate`), a leave and a "yes" to being
+added (`gjoin`) are one envelope per member, like a message. Nobody writes
+to a member who was added and hasn't joined, so an unanswered invitation
+costs nothing after the one state. A view-once message costs what any
+message costs; its `opened` receipt is one more receipt (batched with the
+others), and nothing is added on the server. Group media is cheaper than M − 1 uploads: one
 upload (1 request per 1.5 MB chunk) to the sender's inbox, then one
 download request per chunk and reader, each reading 2 to 3 rows and writing
 one (the reader's chunk mark) in the **sender's** inbox; a membership check
@@ -1410,8 +1595,26 @@ rows per request; measure before and after any server change.
     texts, the group's name and its state stay encrypted.
   - **You can only be added by someone you accepted as a contact.** If the
     owner picked you but you never accepted them, your app drops the group
-    silently: the owner sees you as a member who never gets anything. Add
-    each other first.
+    silently: the owner sees you as invited, for good. Add each other
+    first.
+  - **Being added asks first, except for a new group.** A group made with
+    you in it is joined at once; a contact you accepted can still do that
+    with a new group. If you deleted the chat of a group you had left, being
+    added to it again shows the card as "added you" (your device no longer
+    knows it was "back"), still with Join / Ignore.
+  - **What happens while you are out is gone.** Messages sent between your
+    leaving (or the invitation) and your Join are dropped by your app and
+    never fetched later. Senders in the group saw you as invited and did
+    not write to you.
+  - **Ignore is silent.** The owner and the members can't tell an ignored
+    invitation from one not seen yet.
+  - **An invitation is answered per account, shown per device.** A device
+    that was offline past the retention misses the invitation; if another
+    device of yours joined meanwhile, that one stays out until the group
+    changes again (it then shows the card).
+  - **A member who is invited but whose "yes" reaches some members late**
+    is written to by each member from the moment that member's app has the
+    yes (or sees a message from them).
   - **A member of one of your groups is no stranger to your inbox.** They
     can also write to you 1:1 without the stranger limits (it still shows
     as a message request). Block stops both.
@@ -1430,8 +1633,9 @@ rows per request; measure before and after any server change.
   - **A racing change and a leave:** if the owner changes the group at the
     moment a member leaves, that member may be listed again until the
     owner's app publishes the next version without them (it does so by
-    itself when it sees the leave). The leaver's app may then show "You were
-    removed" after "You left".
+    itself when it sees the leave). The leaver's app can't tell that state
+    from being added back, so it may show the Join / Ignore card for a
+    moment; the owner's next version takes it away again.
   - **Mentions are fixed when sent:** editing a message doesn't change who
     is mentioned. A mention is found by the `@Name` in the text: if you
     know a member under another name than the sender wrote, the mention
@@ -1450,6 +1654,40 @@ rows per request; measure before and after any server change.
     removing everyone else).
   - **Messages written just before leaving** and still unsent to a member
     go out before the leave; one that can't be delivered stays "sending".
+- **View once:**
+  - **It is a promise kept by the app, not a lock.** The app deletes the
+    message after one view. It can't stop a screenshot, a screen recording,
+    a photo of the screen, or someone copying a text by hand; and a
+    modified app can keep whatever it was sent (it has the key, like for
+    any message). Send view once to people you'd trust with the message
+    anyway.
+  - **Every device must run the updated app.** One from before view once
+    ignores the flag and shows the message like any other, as often as its
+    owner likes (and a view-once photo without a thumbnail). No
+    compatibility layer is built.
+  - **Deleted from the app, not wiped from the disk:** the browser's
+    storage engine may keep old copies of a deleted row or file for a
+    while, as for any deleted message.
+  - **Before it is opened it is on the device** like any message (text in
+    the database, the file once it is loaded), for up to 14 days. A backup
+    or device link made in that time doesn't include it.
+  - **A file is saved once, and then it is a normal file** outside cha7.
+    A voice note or photo can be recorded off the speaker or the screen.
+  - **Unopened on one device, opened on another:** the copy on the other
+    device goes when that device next gets its messages; a device that is
+    never opened again keeps the closed message until its 14 days are over
+    (it deletes it the next time the app runs).
+  - **The sender keeps the content while a copy is unsent.** A message that
+    failed for someone (in a group: for one member) stays on the sender's
+    device, unseen, so Retry works; delete the message to drop it.
+  - **"Opened" is always told.** With read receipts off, the sender still
+    learns that a view-once message was opened (not for a message request
+    you haven't accepted). Don't open it if they shouldn't know.
+  - **Group media waits for every reader** as for any group file: a member
+    who never opens a view-once photo keeps it in the sender's inbox until
+    the retention (their app deletes its own copy after 14 days).
+  - **Notifications** say "View once message", never more; a mention inside
+    one still notifies.
 - **Voice calls** (phase 1):
   - Both must have cha7 open. Nothing wakes a closed app for a call: no
     push is sent for it, and Brave on Android has no push at all. A call to
@@ -1512,6 +1750,21 @@ rows per request; measure before and after any server change.
 
 ## Roadmap
 
+In order:
+
+- **App lock + panic PIN.** cha7 has no app lock today: anyone holding an
+  unlocked phone or computer can open it. A PIN that encrypts the local data
+  (IndexedDB), asked for when the app opens. A second "panic" PIN wipes this
+  device and forgets it on the server, as Forget device does.
+- **Deniable messages.** Today every envelope carries the sender's Ed25519
+  signature, so a seized device holds proof of who wrote what. Drop the
+  signature inside the envelope: the message key already comes from both
+  account keys, so only the two people can write or read it, and either of
+  them could have made it (Signal-style deniability). The server checks a
+  signature on the request instead, which never reaches the receiver. A
+  protocol change (no backwards compatibility, all apps update).
+- **"Burn keys now."** One button throws away every past daily key at once:
+  messages still waiting on the server can never be opened after that.
 - **Voice calls, phase 2: ringing when the app is closed.** A Web Push
   message with an encrypted payload (RFC 8291; today's push is a contentless
   wake-up) that carries only "Incoming call", no name and no key: the
@@ -1522,6 +1775,13 @@ rows per request; measure before and after any server change.
 - **Voice calls, phase 3: video.** A camera track in the same connection
   (new call kinds, so older apps refuse it cleanly), camera on/off and
   front/back, `camera=(self)` in the Permissions-Policy.
+
+Maybe:
+
+- **Sealed sender (metadata).** Cloudflare and the inbox server see which
+  key sends to which key, and when. Hiding `from` from the server would fix
+  that, but the server uses it today for rate limits, blocks, the stranger
+  cap and membership checks: all of those need new designs first.
 
 Done from this list:
 
@@ -1551,7 +1811,8 @@ Done from this list:
 | `scripts/smoke.ts` | End-to-end test against local dev servers (127 checks). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
 | `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
-| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, backups), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
+| `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
+| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
@@ -1574,7 +1835,7 @@ BASE=http://127.0.0.1:8790 npm run smoke
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
-  `test:group`, `test:groups`, `test:swipe`, `test:export`, `test:link`, `test:import`.
+  `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`.
 
 ## Deploy
 

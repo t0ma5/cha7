@@ -2,7 +2,8 @@
 // the group fields of payloads and mentions (shared/src/payload.ts), the
 // reader list and "everyone has it" rule of a shared upload (shared/src/blob.ts),
 // the outbox keys and per-member state of a group message (web/src/lib/outbox.ts,
-// groups.ts), and what received group payloads write (web/src/lib/batch.ts).
+// groups.ts), and what received group payloads write (web/src/lib/batch.ts):
+// among them that leaving is final, and that being added (back) needs my yes.
 // Run: node scripts/groups-test.ts
 //
 // (group-test.ts is something else: it tests how bubbles are grouped into runs.)
@@ -19,8 +20,8 @@ import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
 import { countQueued, groupKey, groupKeyPrefix, messageKey, parseOutboxKey, receiptKey, replacesQueued } from '../web/src/lib/outbox.ts';
 import {
-  activeMembers, groupStatus, groupTally, insertMention, isGroupId, memberColour, memberReceipt, mentionMatches, mentionParts, mentionQuery,
-  mentionsIn, sysId, sysLines, sysText, unreached, MEMBER_COLOURS,
+  acceptInvite, activeMembers, groupStatus, groupTally, insertMention, isGroupId, listedMembers, memberColour, memberReceipt, mentionMatches, mentionParts, mentionQuery,
+  mentionsIn, otherMembers, sysId, sysLines, sysText, unreached, MEMBER_COLOURS,
 } from '../web/src/lib/groups.ts';
 import { cleanGroups, cleanMessages, unsentFailed } from '../web/src/lib/backup.ts';
 
@@ -263,7 +264,10 @@ check('a member keeps one colour', memberColour(A.pub) === memberColour(A.pub) &
   check('a new group: who created it', lines(undefined, v1).join('|') === 'Ann created the group');
   check('joining an older group: who added me', lines(undefined, v2).join('|') === 'Ann added you');
   check('a rename', lines(before, v2).join('|') === 'Ann named the group “Trip 2”');
-  check('a member added', lines(before, A.sign({ ...v1, members: [...v1.members, D.pub], ver: 2 })).join('|') === 'Ann added Di');
+  check('a member added: they are asked first, so the line says invited', lines(before, A.sign({ ...v1, members: [...v1.members, D.pub], ver: 2 })).join('|') === 'Ann invited Di');
+  check('coming into a group I was out of is my own yes', lines({ ...before, out: true }, v2).join('|') === 'You joined');
+  check('someone joined', sysText({ t: 'join', who: C.pub }, name, B.pub) === 'Cy joined' && sysText({ t: 'invite', who: B.pub, by: A.pub }, name, B.pub) === 'Ann invited you');
+  check('members who have not said yes are on the list, not in the group', listedMembers({ members: ['a', 'b', 'c'], gone: ['b'] }).join() === 'a,c' && activeMembers({ members: ['a', 'b', 'c'], pending: ['c'] }).join() === 'a,b' && otherMembers({ members: ['a', 'b', 'c'], pending: ['c'] }, 'a').join() === 'b');
   check('a member removed', lines(before, A.sign({ ...v1, members: [A.pub, B.pub], ver: 2 })).join('|') === 'Ann removed Cy');
   check('me removed', lines(before, A.sign({ ...v1, members: [A.pub, C.pub], ver: 2 })).join('|') === 'You were removed');
   check('someone who left is not "removed" again', lines({ ...before, gone: [C.pub] }, A.sign({ ...v1, members: [A.pub, B.pub], ver: 2 })).length === 0);
@@ -481,6 +485,196 @@ const mine = () => {
   check('the chat removed on another device of mine goes here too', !d.contacts.has(GID) && d.of(GID).length === 0 && eff(p2, 'members').length === 1);
 }
 
+// ---------- leaving is final; being added (back) needs my yes ----------
+{
+  const snap = (d: Db) => JSON.stringify([d.contacts.get(GID), d.of(GID)]);
+  const d = mine();
+  d.run([env(A.pub, { t: 'gstate', state: v1 })]);
+  const got = env(C.pub, { t: 'text', text: 'before', name: 'Cy', g: GID });
+  d.run([got]);
+  const out: Message = { peer: GID, id: 'o'.repeat(22), out: true, kind: 'text', text: 'mine', ts: NOW - 5000, status: 'sent', mem: { [A.pub]: { st: 'sent' }, [C.pub]: { st: 'sent' } } };
+  d.messages.set(rowKey(GID, out.id), out);
+  // I leave (on another device of mine: the same payload this device would send).
+  d.run([env(B.pub, { t: 'gleave', g: GID })]);
+  check('I left: the chat stays, read-only', d.contacts.get(GID)?.group?.out === 'left');
+  const left = snap(d);
+  const after = env(C.pub, { t: 'text', text: 'after', name: 'Cy', g: GID });
+  const p = d.run([
+    after,
+    env(C.pub, { t: 'media', kind: 'image', name: 'Cy', blob: { id: 'B'.repeat(22), key: 'k'.repeat(43), nb: 'n'.repeat(22), n: 1, size: 10, at: C.pub }, mime: 'image/webp', g: GID }),
+    env(C.pub, { t: 'react', id: got.id, e: '👍', g: GID }),
+    env(C.pub, { t: 'edit', id: got.id, text: 'changed', g: GID }),
+    env(C.pub, { t: 'delete', id: got.id, g: GID }),
+    env(A.pub, { t: 'receipt', kind: 'read', ids: [out.id], g: GID }),
+    env(A.pub, { t: 'gstate', state: A.sign({ ...v1, name: 'New name', members: [A.pub, C.pub], ver: 2 }) }),
+    env(A.pub, { t: 'gstate', state: A.sign({ ...v1, name: 'New name', members: [A.pub, C.pub, D.pub], ver: 3 }) }),
+    env(C.pub, { t: 'gleave', g: GID }),
+    env(C.pub, { t: 'gjoin', g: GID, ver: 3 }),
+    env(B.pub, { t: 'sync', op: 'msg', peer: GID, msg: { id: 's'.repeat(22), ts: NOW - 100, kind: 'text', text: 'from my other device' } }),
+    env(B.pub, { t: 'sync', op: 'edit', peer: GID, id: out.id, text: 'edited elsewhere' }),
+    env(B.pub, { t: 'sync', op: 'react', peer: GID, id: got.id, e: '❤️' }),
+  ]);
+  check('after I left: messages, photos, reactions, edits, deletes and receipts are dropped', snap(d) === left && !d.messages.has(rowKey(GID, after.id)));
+  check('after I left: a rename, a member change, a leave and a join change nothing', d.contacts.get(GID)?.name === 'Trip' && d.contacts.get(GID)?.group?.ver === 1 && d.contacts.get(GID)?.group?.members.length === 3);
+  check('after I left: no receipt is sent, nothing is fetched, no pop-up, my inbox is told nothing', p.effects.length === 0);
+  check('after I left: nothing of it is written at all (only the seen markers)', p.writes.rows.length === 0 && p.writes.contacts.length === 0 && p.writes.seen.length > 0);
+
+  // The owner adds me back.
+  const v4 = A.sign({ ...v1, name: 'Trip again', ver: 4 });
+  d.ctx.hidden = true;
+  const p2 = d.run([env(A.pub, { t: 'gstate', state: v4, names: { [C.pub]: 'Cy' } })]);
+  d.ctx.hidden = false;
+  let g = d.contacts.get(GID)!.group!;
+  check('added back: not taken, kept as an invitation', g.out === 'left' && g.ver === 1 && g.invite?.state.ver === 4 && g.invite.by === A.pub && d.contacts.get(GID)!.name === 'Trip');
+  check('added back: the chat itself is untouched (no line)', JSON.stringify(d.of(GID)) === JSON.stringify(JSON.parse(left)[1]));
+  check('added back: a pop-up asks, my inbox is told nothing yet', eff(p2, 'notify')[0]?.body.includes('added you back') === true && eff(p2, 'members').length === 0);
+  const waiting = env(C.pub, { t: 'text', text: 'welcome back', name: 'Cy', g: GID });
+  const p3 = d.run([waiting, env(A.pub, { t: 'receipt', kind: 'read', ids: [out.id], g: GID })]);
+  check('until Join: messages are still dropped, and no receipt goes out', !d.messages.has(rowKey(GID, waiting.id)) && p3.effects.length === 0 && d.messages.get(rowKey(GID, out.id))?.status === 'sent');
+
+  // Who can't invite me back.
+  {
+    const e = mine();
+    e.run([env(A.pub, { t: 'gstate', state: v1 }), env(B.pub, { t: 'gleave', g: GID })]);
+    e.run([env(C.pub, { t: 'gstate', state: v4 })]);
+    check('an invitation passed on by someone else is not one', !e.contacts.get(GID)?.group?.invite);
+    e.run([env(A.pub, { t: 'gstate', state: { ...v4, sig: C.sign({ ...v4 }).sig } })]);
+    check('nor one with a wrong signature', !e.contacts.get(GID)?.group?.invite);
+    e.run([env(C.pub, { t: 'gstate', state: C.sign({ ...v1, owner: C.pub, ver: 9 }) })]);
+    check('a member when I left can add me back as the new owner, but only if they are my contact', !e.contacts.get(GID)?.group?.invite);
+    e.contacts.set(A.pub, person2(A.pub, 'request', 'Ann'));
+    e.run([env(A.pub, { t: 'gstate', state: v4 })]);
+    check('nor the owner once they are no accepted contact of mine', !e.contacts.get(GID)?.group?.invite);
+    e.contacts.set(A.pub, person2(A.pub, 'blocked', 'Ann'));
+    e.run([env(A.pub, { t: 'gstate', state: A.sign({ ...v4, ver: 5 }) })]);
+    check('nor someone I blocked', !e.contacts.get(GID)?.group?.invite);
+  }
+
+  // Ignore (here: on another device of mine; this one follows).
+  d.run([env(B.pub, { t: 'sync', op: 'gignore', peer: GID, ver: 4 })]);
+  g = d.contacts.get(GID)!.group!;
+  check('Ignore: the card goes, I stay out, the version is remembered', !g.invite && g.out === 'left' && g.declined === 4);
+  const ignored = env(C.pub, { t: 'text', text: 'hello?', name: 'Cy', g: GID });
+  d.run([ignored, env(A.pub, { t: 'gstate', state: v4 })]);
+  check('Ignore keeps dropping, and the same invitation sent again does not ask again', !d.messages.has(rowKey(GID, ignored.id)) && !d.contacts.get(GID)!.group!.invite);
+  const v5 = A.sign({ ...v4, ver: 5 });
+  d.run([env(A.pub, { t: 'gstate', state: v5 })]);
+  check('a later re-add shows the card again', d.contacts.get(GID)!.group!.invite?.state.ver === 5);
+  // The owner takes it back before I answered.
+  d.run([env(A.pub, { t: 'gstate', state: A.sign({ ...v4, members: [A.pub, C.pub], ver: 6 }) })]);
+  check('an invitation taken back goes away, and nothing else changes', !d.contacts.get(GID)!.group!.invite && d.contacts.get(GID)!.group!.ver === 1);
+  // Asked again, and a newer version replaces the waiting one.
+  const v7 = A.sign({ ...v4, ver: 7 });
+  const v8 = A.sign({ ...v4, name: 'Trip 8', members: [A.pub, B.pub, C.pub, D.pub], ver: 8 });
+  d.run([env(A.pub, { t: 'gstate', state: v7 }), env(A.pub, { t: 'gstate', state: v8, pending: [B.pub, D.pub] }), env(A.pub, { t: 'gstate', state: v7 })]);
+  check('the newest invitation is the one that waits', d.contacts.get(GID)!.group!.invite?.state.ver === 8);
+
+  // Join (here: on another device of mine; this one takes the invitation it holds).
+  const p4 = d.run([env(B.pub, { t: 'gjoin', g: GID, ver: 8 })]);
+  g = d.contacts.get(GID)!.group!;
+  check('Join: I take that state and am a member again', !g.out && !g.invite && g.ver === 8 && d.contacts.get(GID)!.name === 'Trip 8' && g.members.includes(B.pub));
+  check('Join: the chat says so, and my inbox learns the members', d.of(GID).some((x) => x.sys?.t === 'join' && x.sys.who === B.pub) && eff(p4, 'members').length === 1);
+  check('Join: who else has not said yes comes from the owner (never me)', g.pending?.join() === D.pub);
+  const back = env(C.pub, { t: 'text', text: 'good to see you', name: 'Cy', g: GID });
+  const p5 = d.run([back, env(A.pub, { t: 'receipt', kind: 'read', ids: [out.id], g: GID })]);
+  check('Join restores: messages arrive and are receipted, receipts count again', d.messages.get(rowKey(GID, back.id))?.text === 'good to see you' && eff(p5, 'receipt').length === 1 && d.messages.get(rowKey(GID, out.id))?.mem?.[A.pub].r !== undefined);
+  check('what was dropped while I was out stays dropped', !d.messages.has(rowKey(GID, after.id)) && !d.messages.has(rowKey(GID, waiting.id)) && !d.messages.has(rowKey(GID, ignored.id)));
+  d.run([env(B.pub, { t: 'gjoin', g: GID, ver: 8 })]);
+  check('a second yes changes nothing', d.of(GID).filter((x) => x.sys?.t === 'join' && x.sys.who === B.pub).length === 1);
+}
+{
+  // Removed by the owner: just as final.
+  const d = mine();
+  d.run([env(A.pub, { t: 'gstate', state: v1 }), env(A.pub, { t: 'gstate', state: A.sign({ ...v1, members: [A.pub, C.pub], ver: 2 }) })]);
+  check('removed: the state that removes me is the last one taken', d.contacts.get(GID)?.group?.out === 'removed' && d.contacts.get(GID)?.group?.ver === 2);
+  const before = JSON.stringify([d.contacts.get(GID), d.of(GID)]);
+  const late = env(A.pub, { t: 'text', text: 'still there?', name: 'Ann', g: GID });
+  d.run([late, env(A.pub, { t: 'gstate', state: A.sign({ ...v1, name: 'Renamed', members: [A.pub, C.pub], ver: 3 }) })]);
+  check('removed: later messages and renames are dropped', JSON.stringify([d.contacts.get(GID), d.of(GID)]) === before);
+  d.run([env(A.pub, { t: 'gstate', state: A.sign({ ...v1, name: 'Renamed', ver: 4 }) })]);
+  const c = d.contacts.get(GID)!;
+  check('removed, then added back: only the card', c.group?.out === 'removed' && c.group.invite?.state.ver === 4 && c.name === 'Trip');
+  const done = acceptInvite(c, { me: B.pub, now: NOW });
+  check('Join takes the invitation\'s state (name, members, version)', done?.contact.name === 'Renamed' && done.contact.group?.ver === 4 && !done.contact.group?.out && !done.contact.group?.invite && done.lines[0]?.t === 'join');
+  check('nothing to accept without an invitation', acceptInvite({ ...c, group: { ...c.group!, invite: undefined } }, { me: B.pub, now: NOW }) === null && acceptInvite(d.contacts.get(A.pub)!, { me: B.pub, now: NOW }) === null);
+}
+{
+  // Added to a group that already existed: asked first. Only a group made with me in it is joined at once.
+  const d = mine();
+  const v2x = A.sign({ ...v1, ver: 2 });
+  d.ctx.hidden = true;
+  const p = d.run([env(A.pub, { t: 'gstate', state: v2x, names: { [C.pub]: 'Cy' }, pending: [B.pub] })]);
+  d.ctx.hidden = false;
+  const c = d.contacts.get(GID);
+  check('added to an existing group: a row that is only the invitation', c?.group?.out === 'invited' && c.group.invite?.state.ver === 2 && d.of(GID).length === 0 && eff(p, 'members').length === 0);
+  check('...with a pop-up that asks (not "back")', eff(p, 'notify')[0]?.body === 'Ann added you. Join?');
+  const early = env(C.pub, { t: 'text', text: 'hi new one', name: 'Cy', g: GID });
+  d.run([early]);
+  check('...and its messages dropped until I join', !d.messages.has(rowKey(GID, early.id)));
+  const d2 = mine();
+  d2.run([env(A.pub, { t: 'gstate', state: v2x })]);
+  d2.run([env(B.pub, { t: 'sync', op: 'gignore', peer: GID, ver: 2 })]);
+  check('Ignore: the row goes with the invitation', !d2.contacts.has(GID));
+  d2.run([env(A.pub, { t: 'gstate', state: A.sign({ ...v1, ver: 3 }) })]);
+  check('a later version asks again', d2.contacts.get(GID)?.group?.out === 'invited');
+  d2.run([env(A.pub, { t: 'gstate', state: A.sign({ ...v1, members: [A.pub, C.pub], ver: 4 }) })]);
+  check('taken back: the row goes', !d2.contacts.has(GID));
+  d.run([env(B.pub, { t: 'gjoin', g: GID, ver: 2 })]);
+  check('Join: the group chat, with a line', d.contacts.get(GID)?.group?.out === undefined && d.contacts.get(GID)?.group?.ver === 2 && d.of(GID).length === 1 && d.of(GID)[0].sys?.t === 'join');
+  const x = mine();
+  x.contacts.set(C.pub, person2(C.pub, 'accepted', 'Cy'));
+  x.run([env(C.pub, { t: 'gstate', state: C.sign({ id: toB64url(randomBytes(16)), name: 'Brand new', members: [C.pub, B.pub, A.pub], owner: C.pub, ver: 1 }) })]);
+  check('a new group from a contact is still joined at once', [...x.contacts.values()].some((y) => y.name === 'Brand new' && !y.group?.out && !y.group?.invite));
+}
+{
+  // The other members: someone added is on the list, in the group only after their yes.
+  const d = new Db(C.pub); // C's device; A (the owner) is a contact
+  d.contacts.set(A.pub, person2(A.pub, 'accepted', 'Ann'));
+  d.run([env(A.pub, { t: 'gstate', state: v1 })]);
+  check('a new group: nobody is pending', !d.contacts.get(GID)?.group?.pending);
+  const add = A.sign({ ...v1, members: [...v1.members, D.pub], ver: 2 });
+  d.run([env(A.pub, { t: 'gstate', state: add })]);
+  let g = d.contacts.get(GID)!.group!;
+  check('someone added later is pending: on the list, not written to', g.pending?.join() === D.pub && !activeMembers(g).includes(D.pub) && listedMembers(g).includes(D.pub) && d.of(GID).some((x) => x.sys?.t === 'invite' && x.sys.who === D.pub));
+  d.run([env(A.pub, { t: 'gstate', state: A.sign({ ...add, name: 'Trip 3', ver: 3 }) })]);
+  check('...and stays pending through the next version', d.contacts.get(GID)!.group!.pending?.join() === D.pub);
+  d.run([env(X.pub, { t: 'gjoin', g: GID, ver: 3 })]);
+  const p = d.run([env(D.pub, { t: 'gjoin', g: GID, ver: 3 })]);
+  g = d.contacts.get(GID)!.group!;
+  check('their yes: in the group, and the chat says "joined"', !g.pending && activeMembers(g).includes(D.pub) && d.of(GID).filter((x) => x.sys?.t === 'join' && x.sys.who === D.pub).length === 1 && p.writes.contacts.length === 1);
+  d.run([env(D.pub, { t: 'gjoin', g: GID, ver: 3 })]);
+  check('a yes twice says it once', d.of(GID).filter((x) => x.sys?.t === 'join').length === 1);
+  check('a yes from a stranger is only remembered (bounded), and names nobody', d.contacts.get(GID)!.group!.early?.join() === X.pub && !d.of(GID).some((x) => x.sys?.who === X.pub));
+
+  // The yes that came before the state that adds them.
+  const e = new Db(C.pub);
+  e.contacts.set(A.pub, person2(A.pub, 'accepted', 'Ann'));
+  e.run([env(A.pub, { t: 'gstate', state: v1 }), env(D.pub, { t: 'gjoin', g: GID, ver: 2 }), env(A.pub, { t: 'gstate', state: add })]);
+  check('a yes that arrived before the state counts', !e.contacts.get(GID)!.group!.pending && !e.contacts.get(GID)!.group!.early && activeMembers(e.contacts.get(GID)!.group!).includes(D.pub));
+
+  // The yes got lost: their first message says the same.
+  const f = new Db(C.pub);
+  f.contacts.set(A.pub, person2(A.pub, 'accepted', 'Ann'));
+  f.run([env(A.pub, { t: 'gstate', state: v1 }), env(A.pub, { t: 'gstate', state: add })]);
+  const first = env(D.pub, { t: 'text', text: 'here I am', name: 'Di', g: GID });
+  f.run([first]);
+  check('a message from a pending member is taken and counts as their yes', f.messages.get(rowKey(GID, first.id))?.text === 'here I am' && !f.contacts.get(GID)!.group!.pending && f.of(GID).some((x) => x.sys?.t === 'join' && x.sys.who === D.pub));
+
+  // The owner's own device.
+  const o = new Db(A.pub);
+  o.run([env(A.pub, { t: 'gstate', state: v1 }), env(A.pub, { t: 'gstate', state: add })]);
+  check('the owner too waits for the yes', o.contacts.get(GID)!.group!.pending?.join() === D.pub);
+  o.run([env(A.pub, { t: 'gstate', state: A.sign({ ...v1, ver: 3 }) })]);
+  check('removing someone still pending takes them off the list', !o.contacts.get(GID)!.group!.pending && o.contacts.get(GID)!.group!.members.length === 3);
+
+  // Payloads.
+  check('a yes round-trips', (round({ t: 'gjoin', g: GID, ver: 3 }) as { ver?: number } | null)?.ver === 3);
+  check('a malformed yes is refused', round({ t: 'gjoin', g: A.pub, ver: 3 }) === null && round({ t: 'gjoin', g: GID }) === null && round({ t: 'gjoin', g: GID, ver: 0 }) === null && round({ t: 'gjoin', g: GID, ver: 1.5 }) === null);
+  check('the owner\'s pending list round-trips', JSON.stringify((round({ t: 'gstate', state: add, pending: [D.pub] }) as { pending?: string[] } | null)?.pending) === JSON.stringify([D.pub]));
+  check('a pending list naming a non-member, the owner, or someone twice is refused', round({ t: 'gstate', state: add, pending: [X.pub] }) === null && round({ t: 'gstate', state: add, pending: [A.pub] }) === null && round({ t: 'gstate', state: add, pending: [D.pub, D.pub] }) === null && round({ t: 'gstate', state: add, pending: 'x' }) === null);
+  check('ignoring an invitation syncs to my devices, for a group only', round({ t: 'sync', op: 'gignore', peer: GID, ver: 4 }) !== null && round({ t: 'sync', op: 'gignore', peer: A.pub, ver: 4 }) === null && round({ t: 'sync', op: 'gignore', peer: GID }) === null);
+}
+
 // ---------- backups and device links ----------
 {
   const row: Contact = {
@@ -491,6 +685,15 @@ const mine = () => {
   check('a group row comes back cleaned (a former member keeps a name, junk keys go)', g?.pub === GID && g.name === 'Trip' && g.group?.names?.[C.pub] === 'Cy' && g.group?.names?.[X.pub] === 'Former' && !('bad' in (g.group?.names ?? {})) && g.group?.gone?.join() === C.pub && g.group?.out === 'left');
   check('rows that are no group, or whose state is malformed, are dropped', cleanGroups([{ ...row, group: undefined }, { ...row, group: { ...row.group!, members: [] } }, { ...row, pub: A.pub }, null, 5]).length === 0);
   check('no group list at all: none', cleanGroups(undefined).length === 0);
+  {
+    const v9 = A.sign({ ...v1, ver: 9 });
+    const [w] = cleanGroups([{ ...row, group: { ...row.group!, invite: { state: v9, by: A.pub, at: 5, names: { [C.pub]: ' Cy ', junk: 'x' }, pending: [C.pub, X.pub] }, declined: 3, pending: [C.pub] } }]);
+    check('a waiting invitation comes along, cleaned', w?.group?.invite?.state.ver === 9 && w.group.invite.by === A.pub && w.group.invite.names?.[C.pub] === 'Cy' && !('junk' in (w.group.invite.names ?? {})) && w.group.invite.pending?.join() === C.pub && w.group.declined === 3 && !w.group.pending);
+    check('an invitation for another group, or a malformed one, is left out', !cleanGroups([{ ...row, group: { ...row.group!, invite: { state: { ...v9, id: toB64url(randomBytes(16)) }, by: A.pub, at: 5 } } }])[0]?.group?.invite && !cleanGroups([{ ...row, group: { ...row.group!, invite: { state: v9, by: 'x', at: 5 } } }])[0]?.group?.invite);
+    check('a row that was only an invitation is nothing without it', cleanGroups([{ ...row, group: { ...row.group!, out: 'invited' } }]).length === 0 && cleanGroups([{ ...row, group: { ...row.group!, out: 'invited', invite: { state: v9, by: A.pub, at: 5 } } }]).length === 1);
+    const [inG] = cleanGroups([{ ...row, group: { members: v1.members, owner: v1.owner, ver: 1, sig: v1.sig, pending: [C.pub, A.pub, X.pub], early: [X.pub, C.pub, 'junk'] } }]);
+    check('who is pending comes along (members only, never the owner)', inG?.group?.pending?.join() === C.pub && inG.group.early?.join() === X.pub);
+  }
   const msgs = [
     { peer: GID, id: 'a'.repeat(22), out: false, text: 'hi', ts: 1, status: 'seen', from: C.pub, mentions: [B.pub, 'junk'], reacts: { [A.pub]: '👍', [C.pub]: 'x' } },
     { peer: GID, id: 'b'.repeat(22), out: true, text: 'mine', ts: 2, status: 'sending', mem: { [A.pub]: { st: 'sent', d: 5 }, [C.pub]: { st: 'sending' }, junk: { st: 'sent' } } },

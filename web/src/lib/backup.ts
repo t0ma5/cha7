@@ -13,9 +13,10 @@ import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, parseGroupState, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
-import type { Contact, GroupInfo, MemberState, Message, SysLine } from './db.ts';
+import type { Contact, GroupInfo, GroupInvite, MemberState, Message, SysLine } from './db.ts';
 import type { Chain } from './e2e.ts';
 import { packChain, unpackChain } from './keys.ts';
+import { carryOnce, cleanOnce } from './once.ts';
 
 const FORMAT = 'cha7-backup';
 /** v2: carries the chain of rotating keys. v1 files (account key only) are refused. */
@@ -134,7 +135,8 @@ export async function createBackup(
     // `extra.contacts` is the whole chat list: people and group chats go in apart.
     contacts: extra.contacts.filter((c) => !c.group),
     groups: extra.contacts.filter((c) => !!c.group),
-    messages: extra.messages,
+    // A view-once message never goes into a backup with its content: only what it was.
+    messages: extra.messages?.map(carryOnce),
     invites: extra.invites,
     labels: extra.labels,
   };
@@ -241,8 +243,14 @@ export function cleanGroups(list: unknown): Contact[] {
       }
     }
     const gone = Array.isArray(g.gone) ? state.members.filter((p) => g.gone!.includes(p) && p !== state.owner) : [];
+    const pending = Array.isArray(g.pending) ? state.members.filter((p) => g.pending!.includes(p) && p !== state.owner) : [];
+    const early = Array.isArray(g.early) ? [...new Set(g.early.filter((p) => typeof p === 'string' && PUBKEY_RE.test(p) && !state.members.includes(p)))].slice(0, 10) : [];
     const via = g.via === undefined ? null : parseGroupState(g.via);
     const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : 0);
+    const outOf = g.out === 'left' || g.out === 'removed' || g.out === 'invited' ? g.out : undefined;
+    const invite = outOf ? cleanInvite(g.invite, state.id) : null;
+    // A row that is only an invitation is nothing without it.
+    if (outOf === 'invited' && !invite) continue;
     out.push({
       pub: state.id, name: state.name, alias: typeof c.alias === 'string' ? cleanName(c.alias) : '', status: 'accepted',
       added: num(c.added), lastTs: num(c.lastTs), lastText: typeof c.lastText === 'string' ? c.lastText.slice(0, 200) : '',
@@ -252,7 +260,11 @@ export function cleanGroups(list: unknown): Contact[] {
       group: {
         members: state.members, owner: state.owner, ver: state.ver, sig: state.sig,
         ...(gone.length ? { gone } : {}),
-        ...(g.out === 'left' || g.out === 'removed' ? { out: g.out } : {}),
+        ...(pending.length && !outOf ? { pending } : {}),
+        ...(early.length && !outOf ? { early } : {}),
+        ...(outOf ? { out: outOf } : {}),
+        ...(invite ? { invite } : {}),
+        ...(outOf && num(g.declined) ? { declined: Math.floor(num(g.declined)) } : {}),
         ...(Object.keys(names).length ? { names } : {}),
         ...(num(g.mentions) ? { mentions: Math.floor(num(g.mentions)) } : {}),
         ...(via && via.id === state.id ? { via } : {}),
@@ -262,7 +274,31 @@ export function cleanGroups(list: unknown): Contact[] {
   return out;
 }
 
-const SYS_KINDS = ['create', 'add', 'remove', 'leave', 'rename', 'owner'];
+/**
+ * A waiting invitation back into a group, from a backup or a device link: its
+ * state well-formed and of this group, the rest reduced to what it may hold.
+ * (Like the group's own state, the signature was checked when it arrived.)
+ */
+function cleanInvite(x: unknown, gid: string): GroupInvite | null {
+  if (typeof x !== 'object' || x === null) return null;
+  const i = x as GroupInvite;
+  const state = parseGroupState(i.state);
+  if (!state || state.id !== gid || typeof i.by !== 'string' || !PUBKEY_RE.test(i.by)) return null;
+  const names: Record<string, string> = {};
+  if (typeof i.names === 'object' && i.names !== null) {
+    for (const [p, n] of Object.entries(i.names as Record<string, unknown>).slice(0, MAX_GROUP_MEMBERS)) {
+      if (PUBKEY_RE.test(p) && typeof n === 'string' && cleanName(n)) names[p] = cleanName(n);
+    }
+  }
+  const pending = Array.isArray(i.pending) ? state.members.filter((p) => i.pending!.includes(p) && p !== state.owner) : [];
+  return {
+    state, by: i.by, at: typeof i.at === 'number' && Number.isFinite(i.at) && i.at > 0 ? i.at : 0,
+    ...(Object.keys(names).length ? { names } : {}),
+    ...(pending.length ? { pending } : {}),
+  };
+}
+
+const SYS_KINDS = ['create', 'add', 'invite', 'join', 'remove', 'leave', 'rename', 'owner'];
 
 /** The group-chat parts of a message row, reduced to what they may hold (anything malformed is left out). */
 function cleanGroupParts(m: Message): Pick<Message, 'from' | 'mentions' | 'mem' | 'reacts' | 'sys'> {
@@ -277,7 +313,7 @@ function cleanGroupParts(m: Message): Pick<Message, 'from' | 'mentions' | 'mem' 
     for (const [k, v] of Object.entries(m.mem).slice(0, MAX_GROUP_MEMBERS)) {
       if (!KEY_RE.test(k) || typeof v !== 'object' || v === null) continue;
       if (v.st !== 'sending' && v.st !== 'sent' && v.st !== 'failed') continue;
-      mem[k] = { st: v.st, ...(typeof v.d === 'number' ? { d: v.d } : {}), ...(typeof v.r === 'number' ? { r: v.r } : {}) };
+      mem[k] = { st: v.st, ...(typeof v.d === 'number' ? { d: v.d } : {}), ...(typeof v.r === 'number' ? { r: v.r } : {}), ...(typeof v.o === 'number' ? { o: v.o } : {}) };
     }
     out.mem = mem;
   }
@@ -300,6 +336,7 @@ function cleanGroupParts(m: Message): Pick<Message, 'from' | 'mentions' | 'mem' 
 /** A message that was still on its way when the backup or link was made comes back as failed, with a retry button. */
 export function unsentFailed(m: Message): Message {
   if (!m.out || m.status !== 'sending') return m;
+  // (A view-once message among them can't be sent again from here: its content didn't come along.)
   if (!m.mem) return { ...m, status: 'failed' };
   // A group message: the copies that hadn't gone out. (The ones that had keep their state.)
   const mem = Object.fromEntries(Object.entries(m.mem).map(([k, v]) => [k, v.st === 'sending' ? { ...v, st: 'failed' as const } : v]));
@@ -318,22 +355,30 @@ function cleanFileMeta(media: NonNullable<Message['media']>): NonNullable<Messag
  *  dropped from the message, as is a reaction on a deleted one), and shared
  *  files only as files to save. `groups`: the group chats that came along;
  *  a message of a group chat is kept only if its group did (and only there
- *  do the group parts of a row stay). */
+ *  do the group parts of a row stay). A view-once message comes back
+ *  without any content, whatever the file says (a row whose `once` part is
+ *  malformed is dropped). */
 export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] {
   if (!Array.isArray(list)) return [];
   const gids = new Set(groups.map((g) => g.pub));
-  return (list as Message[]).filter((m) => validMessage(m) && (KEY_RE.test(m.peer) || gids.has(m.peer))).map((m) => {
+  const out: Message[] = [];
+  for (const m of (list as Message[]).filter((x) => validMessage(x) && (KEY_RE.test(x.peer) || gids.has(x.peer)))) {
     // `rcv` (when this device got it) is the other device's own clock: not carried over.
-    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, ...rest } = m;
-    return {
+    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ...rest } = m;
+    const once = m.once === undefined || m.deleted ? undefined : cleanOnce(m.once, m.out);
+    if (once === null) continue;
+    const row: Message = {
       ...rest,
       ...(gids.has(m.peer) ? cleanGroupParts(m) : {}),
       ...(rest.media && typeof rest.media === 'object' && rest.media.kind === 'file' ? { media: cleanFileMeta(rest.media) } : {}),
       peer: canonB64url(m.peer, 32) ?? m.peer,
       ...(isReaction(reactMe) && !m.deleted ? { reactMe } : {}),
       ...(isReaction(reactThem) && !m.deleted ? { reactThem } : {}),
+      ...(once ? { once } : {}),
     };
-  });
+    out.push(carryOnce(row));
+  }
+  return out;
 }
 
 export function validContact(c: Contact): boolean {

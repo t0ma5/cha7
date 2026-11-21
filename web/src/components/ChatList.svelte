@@ -9,7 +9,9 @@
   const q = $derived(filter.trim().toLowerCase());
   /** Name or last-message text, case-insensitive; empty filter matches everything. */
   const hit = (c: Contact) =>
-    !q || displayName(c).toLowerCase().includes(q) || (c.lastText ?? '').toLowerCase().includes(q);
+    !q || displayName(c).toLowerCase().includes(q) || (c.group?.invite?.state.name ?? '').toLowerCase().includes(q) ||
+    // A group that waits for my answer shows nothing of its chat, so its last line doesn't match either.
+    (!c.group?.invite && (c.lastText ?? '').toLowerCase().includes(q));
   const requestsShown = $derived(chats.requests.filter(hit));
   const chatsShown = $derived(chats.sorted.filter(hit));
 
@@ -40,11 +42,23 @@
 </div>
 
 {#if requestsShown.length}
-  <h3 class="section">Message requests</h3>
+  <h3 class="section">Requests</h3>
   <ul class="list">
     {#each requestsShown as c (c.pub)}
       <li>
         <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
+          {#if c.group?.invite}
+            <!-- A group that waits for my Join or Ignore: someone added me, or added me back. Nothing of it is shown. -->
+            <span class="avatar req" aria-hidden="true"><Icon name="group" /></span>
+            <span class="mid">
+              <span class="name">{c.group.invite.state.name}</span>
+              <span class="last"><span class="you">{chats.memberName(c.group.invite.by, c.pub)} added you{c.group.out === 'invited' ? '' : ' back'}</span></span>
+            </span>
+            <span class="meta">
+              <span class="time">{when(c.group.invite.at)}</span>
+              <span class="badge">1</span>
+            </span>
+          {:else}
           <span class="avatar req" aria-hidden="true">?</span>
           <span class="mid">
             <span class="name">{displayName(c)}</span>
@@ -54,6 +68,7 @@
             <span class="time">{when(c.lastTs)}</span>
             {#if c.unread}<span class="badge">{c.unread}</span>{/if}
           </span>
+          {/if}
         </button>
       </li>
     {/each}

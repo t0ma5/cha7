@@ -23,6 +23,8 @@ export function stamp(ts: number): string {
 
 function body(m: Message): string {
   if (m.deleted) return '[deleted]';
+  // A view-once message is never exported: not its text, caption or file name.
+  if (m.once) return '[view once]';
   if (m.kind === 'image') return m.text ? `[photo] ${m.text}` : '[photo]';
   if (m.kind === 'audio') return m.text ? `[audio] ${m.text}` : '[audio]';
   if (m.kind === 'file') {
@@ -84,10 +86,12 @@ export function chatToJson(
         // A group chat: who of the members wrote it.
         ...(group && !m.out && m.from ? { sender: group.member(m.from) } : {}),
         kind: m.kind ?? 'text',
-        text: m.text,
+        // A view-once message: that it was one, and nothing of what it said.
+        text: m.once ? '' : m.text,
+        ...(m.once ? { viewOnce: true } : {}),
         ...(m.edited ? { editedAt: new Date(m.edited).toISOString() } : {}),
         ...(m.deleted ? { deleted: true } : {}),
-        ...(m.media ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size, ...(m.media.kind === 'file' ? { name: m.media.fname ?? 'file' } : {}) } } : {}),
+        ...(m.media && !m.once ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size, ...(m.media.kind === 'file' ? { name: m.media.fname ?? 'file' } : {}) } } : {}),
         ...(m.reply ? { replyTo: { id: m.reply.id, kind: m.reply.kind, snippet: m.reply.snippet } } : {}),
         ...(!m.deleted && (m.reactMe || m.reactThem || Object.keys(m.reacts ?? {}).length)
           ? {

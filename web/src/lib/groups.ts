@@ -10,17 +10,27 @@
 // signed state and README "Group chats".
 
 import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, type GroupState } from '@cha7/shared';
+import type { ReceiptKind } from '@cha7/shared';
 import type { Contact, GroupInfo, MemberState, Message, MessageStatus, SysLine } from './db.ts';
 
 export const isGroupId = (s: string | null | undefined): s is string => typeof s === 'string' && GROUP_ID_RE.test(s);
 
-/** Members still in the group: the signed list minus those who said they left since. */
-export function activeMembers(g: Pick<GroupInfo, 'members' | 'gone'>): string[] {
+/** Everyone on the group's list: the signed list minus those who said they left since. Some may not have said yes yet. */
+export function listedMembers(g: Pick<GroupInfo, 'members' | 'gone'>): string[] {
   return g.gone?.length ? g.members.filter((p) => !g.gone!.includes(p)) : g.members;
 }
 
+/** Members who are in the group: the list minus those who were added but haven't said yes yet. */
+export function activeMembers(g: Pick<GroupInfo, 'members' | 'gone' | 'pending'>): string[] {
+  const listed = listedMembers(g);
+  return g.pending?.length ? listed.filter((p) => !g.pending!.includes(p)) : listed;
+}
+
 /** Everyone a message of mine goes to. */
-export const otherMembers = (g: Pick<GroupInfo, 'members' | 'gone'>, me: string): string[] => activeMembers(g).filter((p) => p !== me);
+export const otherMembers = (g: Pick<GroupInfo, 'members' | 'gone' | 'pending'>, me: string): string[] => activeMembers(g).filter((p) => p !== me);
+
+/** At most this many early "yes" answers are kept per group. */
+const MAX_EARLY = 10;
 
 // ---------- A message of mine: one job per member ----------
 
@@ -57,13 +67,14 @@ export const unreached = (mem: Record<string, MemberState> | undefined): string[
 
 /** A receipt from one member: only ever forward. Returns the same object if nothing changed. */
 export function memberReceipt(
-  mem: Record<string, MemberState> | undefined, from: string, kind: 'delivered' | 'read', at: number,
+  mem: Record<string, MemberState> | undefined, from: string, kind: ReceiptKind, at: number,
 ): Record<string, MemberState> | undefined {
   const cur = mem?.[from];
   if (!mem || !cur) return mem; // not someone this message went to
-  if (kind === 'delivered' ? cur.d || cur.r : cur.r) return mem;
+  if (kind === 'opened' ? cur.o : kind === 'delivered' ? cur.d || cur.r : cur.r) return mem;
   // A receipt proves it arrived, whatever this device knew about the send.
-  const next: MemberState = { ...cur, st: 'sent', d: cur.d ?? at, ...(kind === 'read' ? { r: at } : {}) };
+  // ("Opened", for a view-once message, says nothing about "read": that follows the read-receipts setting.)
+  const next: MemberState = { ...cur, st: 'sent', d: cur.d ?? at, ...(kind === 'read' ? { r: at } : {}), ...(kind === 'opened' ? { o: at } : {}) };
   return { ...mem, [from]: next };
 }
 
@@ -106,16 +117,22 @@ export interface GroupBefore {
   out?: boolean;
 }
 
-/** The lines a new state adds to the chat: who made the group, joined, was removed, the new name, the new owner. */
+/**
+ * The lines a new state adds to the chat: who made the group, was invited or
+ * removed, the new name, the new owner. (That someone joined is said when
+ * their "yes" arrives, not here.)
+ */
 export function sysLines(old: GroupBefore | undefined, next: GroupState, me: string): SysLine[] {
-  // A group I wasn't in (new to me, or I come back): one line says it.
+  // A group I wasn't in: one line says it. Coming into one I was out of (or was invited to) is my own "yes".
   if (!old || old.out) {
     if (!next.members.includes(me)) return [];
-    return [next.ver === 1 && !old ? { t: 'create', by: next.owner } : { t: 'add', who: me, by: next.owner }];
+    if (old) return [{ t: 'join', who: me }];
+    return [next.ver === 1 ? { t: 'create', by: next.owner } : { t: 'add', who: me, by: next.owner }];
   }
   const lines: SysLine[] = [];
   if (old.name !== next.name) lines.push({ t: 'rename', name: next.name, by: old.owner });
-  for (const p of next.members) if (!old.members.includes(p)) lines.push({ t: 'add', who: p, by: old.owner });
+  // Added after the group was made: they are asked first.
+  for (const p of next.members) if (!old.members.includes(p)) lines.push({ t: 'invite', who: p, by: old.owner });
   // Someone who already said they left got their line then.
   for (const p of old.members) if (!next.members.includes(p) && !old.gone?.includes(p)) lines.push({ t: 'remove', who: p, by: old.owner });
   if (old.owner !== next.owner) lines.push({ t: 'owner', who: next.owner });
@@ -140,6 +157,10 @@ export function sysText(s: SysLine, nameOf: (pub: string) => string, me: string)
       return `${by} created the group`;
     case 'add':
       return s.who === me ? `${by} added you` : `${by} added ${who}`;
+    case 'invite':
+      return s.who === me ? `${by} invited you` : `${by} invited ${who}`;
+    case 'join':
+      return s.who === me ? 'You joined' : `${who} joined`;
     case 'remove':
       return s.who === me ? 'You were removed' : `${by} removed ${who}`;
     case 'leave':
@@ -153,7 +174,10 @@ export function sysText(s: SysLine, nameOf: (pub: string) => string, me: string)
 
 /** A line without names, where there are none to hand (chat list, notifications). */
 export function sysPreview(s: SysLine): string {
-  return { create: 'Group created', add: 'Member added', remove: 'Member removed', leave: 'Member left', rename: 'Group renamed', owner: 'New owner' }[s.t];
+  return {
+    create: 'Group created', add: 'Member added', invite: 'Member invited', join: 'Member joined', remove: 'Member removed',
+    leave: 'Member left', rename: 'Group renamed', owner: 'New owner',
+  }[s.t];
 }
 
 /** The row of a line. */
@@ -161,16 +185,29 @@ export function sysRow(gid: string, ver: number, tag: string, line: SysLine, ts:
   return { peer: gid, id: sysId(ver, tag), out: false, kind: 'text', text: '', sys: line, ts, status: 'seen' };
 }
 
+/** Tag of the line "X joined" (with the group's version it is the row's id: the same on every device). */
+export const joinTag = (who: string): string => `J${who.slice(0, 11)}`;
+
 /**
  * Takes a (checked) state into the chat's row: the new member list, name and
  * owner, and the lines for the chat. `out`: I am not in it any more.
+ * `pending`: who hasn't said yes yet, as the owner tells it (used only when
+ * this device wasn't in the group before; otherwise it knows by itself).
  */
 export function applyState(
   c: Contact | undefined,
   next: GroupState,
-  o: { me: string; now: number; out: boolean; names?: Record<string, string> },
+  o: { me: string; now: number; out: boolean; names?: Record<string, string>; pending?: string[] },
 ): { contact: Contact; lines: SysLine[] } {
   const g = c?.group;
+  // Who is on the list without having said yes: whoever this state adds (after
+  // the group was made), and whoever was already waiting. A "yes" that came
+  // before this state counts.
+  const waits = (p: string) => p !== o.me && p !== next.owner && next.members.includes(p);
+  const pending = g && !g.out
+    ? next.members.filter((p) => waits(p) && (g.pending?.includes(p) || (!g.members.includes(p) && !g.early?.includes(p))))
+    : (o.pending ?? []).filter(waits);
+  const early = (g?.early ?? []).filter((p) => !next.members.includes(p));
   const lines = sysLines(c && g ? { name: c.name, members: g.members, owner: g.owner, gone: g.gone, out: !!g.out } : undefined, next, o.me);
   // Names I already hold win (they came from the members' own messages); the owner's fill the gaps.
   // Former members keep theirs, so "Ann removed Cat" still names Cat (bounded: oldest dropped).
@@ -185,8 +222,10 @@ export function applyState(
   const via = g && g.owner !== next.owner ? next : g?.owner === next.owner ? g.via : undefined;
   const group: GroupInfo = {
     members: next.members, owner: next.owner, ver: next.ver, sig: next.sig,
+    ...(pending.length && !o.out ? { pending } : {}),
+    ...(early.length && !o.out ? { early } : {}),
     ...(Object.keys(names).length ? { names } : {}),
-    // Removed, unless I had left myself.
+    // Removed, unless I had left myself. (A waiting invitation, or an ignored one, ends here either way.)
     ...(o.out ? { out: g?.out === 'left' ? ('left' as const) : ('removed' as const) } : {}),
     ...(g?.mentions && !o.out ? { mentions: g.mentions } : {}),
     ...(via ? { via } : {}),
@@ -200,6 +239,34 @@ export function applyState(
     },
     lines,
   };
+}
+
+/**
+ * My "yes" to a waiting invitation: its state is taken as if it had just
+ * arrived, and the chat says "You joined". null if there is nothing to accept.
+ */
+export function acceptInvite(c: Contact, o: { me: string; now: number }): { contact: Contact; lines: SysLine[] } | null {
+  const g = c.group;
+  const inv = g?.invite;
+  if (!g || !g.out || !inv || !inv.state.members.includes(o.me)) return null;
+  const { invite: _i, declined: _d, ...rest } = g;
+  return applyState({ ...c, group: rest }, inv.state, { me: o.me, now: o.now, out: false, names: inv.names, pending: inv.pending });
+}
+
+/** A member said yes (or wrote to the group, which says the same): no longer pending. Returns the same row if they weren't. */
+export function memberJoined(c: Contact, who: string): Contact {
+  const g = c.group;
+  if (!g?.pending?.includes(who)) return c;
+  const { pending: _p, ...rest } = g;
+  const pending = g.pending.filter((p) => p !== who);
+  return { ...c, group: { ...rest, ...(pending.length ? { pending } : {}) } };
+}
+
+/** A "yes" from someone the list doesn't name (yet): kept, so the state that adds them finds it. */
+export function earlyJoin(c: Contact, who: string): Contact {
+  const g = c.group;
+  if (!g || g.early?.includes(who)) return c;
+  return { ...c, group: { ...g, early: [...(g.early ?? []), who].slice(-MAX_EARLY) } };
 }
 
 /** The state a group row holds, as it was signed. */

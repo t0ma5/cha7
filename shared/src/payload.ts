@@ -6,7 +6,7 @@ import { fromUtf8, utf8 } from './bytes.ts';
 import { BLOB_ID_RE, MAX_CHUNKS, MAX_MEDIA_BYTES } from './blob.ts';
 import { HANDOFF_EPOCH, XKEY_RE } from './rkey.ts';
 import { FILE_MIME, cleanFileName } from './filename.ts';
-import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, parseGroupState, type GroupState } from './groups.ts';
+import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_GROUP_VER, MAX_MENTIONS, parseGroupState, type GroupState } from './groups.ts';
 
 /** A quoted message (reply). The snippet travels along, so it shows even if the original is gone. */
 export interface Quote {
@@ -38,6 +38,8 @@ export interface TextPayload {
   g?: string;
   /** Group messages: members named with @ (their keys). The receiving app keeps only members of the group. */
   mentions?: string[];
+  /** View once: the receiving app shows it one time, then deletes it. Never together with `fwd`. */
+  once?: true;
 }
 
 /** Encrypted file stored in an inbox, in chunks (the recipient's; for group media the sender's own, see `at`). The key travels only here (E2EE). */
@@ -79,7 +81,16 @@ export interface MediaPayload {
   fwd?: true;
   g?: string;
   mentions?: string[];
+  /** View once (see TextPayload). Such a message has no `thumb`, and never `fwd`. */
+  once?: true;
 }
+
+/** What a view-once message is, for its closed bubble ("Photo · view once"): the only thing kept once its content is gone. */
+export type OnceKind = 'text' | 'image' | 'voice' | 'audio' | 'file';
+const ONCE_KINDS: readonly string[] = ['text', 'image', 'voice', 'audio', 'file'];
+/** Does this label kind go with this message kind? (Audio: a voice note, or an audio file.) */
+export const onceFits = (once: unknown, kind: 'text' | MediaKind): once is OnceKind =>
+  typeof once === 'string' && ONCE_KINDS.includes(once) && (kind === 'audio' ? once === 'voice' || once === 'audio' : once === kind);
 
 /** Change the text of one of my earlier messages (or its caption). `g`: in this group chat. */
 export interface EditPayload {
@@ -122,12 +133,25 @@ export interface GroupStatePayload {
   state: GroupState;
   via?: GroupState;
   names?: Record<string, string>;
+  /** Members of `state` who were added but haven't said yes yet (the owner's view; a hint for someone new to the group). */
+  pending?: string[];
 }
 
 /** A member tells every other member (and their own devices) that they left the group. */
 export interface GroupLeavePayload {
   t: 'gleave';
   g: string;
+}
+
+/**
+ * "Yes" to being added to a group: from the added member to every other
+ * member, and to their own devices. `ver`: the version of the state they
+ * took. Until it arrives, the others don't write to them.
+ */
+export interface GroupJoinPayload {
+  t: 'gjoin';
+  g: string;
+  ver: number;
 }
 
 /**
@@ -138,7 +162,15 @@ export interface GroupLeavePayload {
 export type SyncPayload =
   | {
       t: 'sync'; op: 'msg'; peer: string;
-      msg: { id: string; ts: number; kind: 'text' | MediaKind; text: string; reply?: Quote; fwd?: true; mentions?: string[]; media?: SyncMedia };
+      msg: {
+        id: string; ts: number; kind: 'text' | MediaKind; text: string; reply?: Quote; fwd?: true; mentions?: string[]; media?: SyncMedia;
+        /**
+         * A view-once message I sent: the copy carries no content (`text` is
+         * empty, no `media`, no `fwd`), only what kind it was. `blob`: the id of
+         * its file in my own inbox (group media), which this device counts as done.
+         */
+        once?: OnceKind; blob?: string;
+      };
     }
   | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string }
   | { t: 'sync'; op: 'delete'; peer: string; id: string }
@@ -149,15 +181,22 @@ export type SyncPayload =
   /** A device without this message's file asks my other devices to put it on the server again. */
   | { t: 'sync'; op: 'want'; peer: string; id: string }
   /** The file of this message is on the server again: download it now. */
-  | { t: 'sync'; op: 'ready'; peer: string; id: string };
+  | { t: 'sync'; op: 'ready'; peer: string; id: string }
+  /** I opened this view-once message on another device: delete the copy here. */
+  | { t: 'sync'; op: 'opened'; peer: string; id: string }
+  /** I ignored being added to this group (`peer`: its id), up to this version of its state. */
+  | { t: 'sync'; op: 'gignore'; peer: string; ver: number };
 
 /** The media part of a synced message: the payload without what the message row carries itself. */
-export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions'>;
+export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions' | 'once'>;
 
-/** Ticks: the recipient tells the sender which message ids arrived / were read. `g`: messages of this group chat. */
+/** `opened`: a view-once message was opened (sent whatever the read-receipts setting is). */
+export type ReceiptKind = 'delivered' | 'read' | 'opened';
+
+/** Ticks: the recipient tells the sender which message ids arrived / were read / (view once) were opened. `g`: messages of this group chat. */
 export interface ReceiptPayload {
   t: 'receipt';
-  kind: 'delivered' | 'read';
+  kind: ReceiptKind;
   ids: string[];
   g?: string;
 }
@@ -200,10 +239,10 @@ export type KeysPayload = { t: 'keys'; op: 'ask'; hx: string } | { t: 'keys'; op
 
 export type Payload =
   | TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload
-  | KeysPayload | GroupStatePayload | GroupLeavePayload;
+  | KeysPayload | GroupStatePayload | GroupLeavePayload | GroupJoinPayload;
 
 /** Every payload type this app knows (anything else decrypts as "from a newer cha7"). */
-export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave'];
+export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin'];
 
 /** A data-channel SDP with a dozen candidates is about 2 KB, a call's (Opus only) about 3 KB; this leaves room and still fits one envelope. */
 export const MAX_SDP_CHARS = 8000;
@@ -277,6 +316,21 @@ function parseMentions(x: unknown, inGroup: boolean): { mentions?: string[] } | 
   return { mentions: [...(x as string[])] };
 }
 
+/** View once: {} without the flag; null if it is anything but `true`, or comes with `fwd` (a view-once message is never a forward). */
+function parseOnce(x: unknown, fwd: unknown): { once?: true } | null {
+  if (x === undefined) return {};
+  return x === true && fwd === undefined ? { once: true } : null;
+}
+
+/** Members who haven't said yes yet, as a group state's owner tells it: a few different keys. null if malformed. */
+function parsePending(x: unknown): string[] | undefined | null {
+  if (x === undefined) return undefined;
+  if (!Array.isArray(x) || x.length > MAX_GROUP_MEMBERS) return null;
+  for (const p of x) if (typeof p !== 'string' || !PUBKEY_RE.test(p)) return null;
+  if (new Set(x).size !== x.length) return null;
+  return [...(x as string[])];
+}
+
 /** Names that come with a group state: member key -> cleaned name. null if malformed. */
 function parseNames(x: unknown): Record<string, string> | undefined | null {
   if (x === undefined) return undefined;
@@ -310,8 +364,9 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (reply === null) return null;
     const g = parseG(o.g);
     const mentions = g && parseMentions(o.mentions, !!g.g);
-    if (!g || !mentions) return null;
-    return { t: 'text', text: o.text, name: cleanName(o.name), ...(reply ? { reply } : {}), ...(o.fwd === true ? { fwd: true as const } : {}), ...g, ...mentions };
+    const once = parseOnce(o.once, o.fwd);
+    if (!g || !mentions || !once) return null;
+    return { t: 'text', text: o.text, name: cleanName(o.name), ...(reply ? { reply } : {}), ...(o.fwd === true ? { fwd: true as const } : {}), ...g, ...mentions, ...once };
   }
   if (o.t === 'media') {
     if (!isMediaKind(o.kind)) return null;
@@ -336,7 +391,10 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (reply === null) return null;
     const g = parseG(o.g);
     const mentions = g && parseMentions(o.mentions, !!g.g);
-    if (!g || !mentions) return null;
+    const once = parseOnce(o.once, o.fwd);
+    if (!g || !mentions || !once) return null;
+    // View once: no preview picture travels with it.
+    if (once.once && o.thumb !== undefined) return null;
     return {
       t: 'media', kind: o.kind, name: cleanName(o.name), blob, mime: o.mime,
       ...(o.w !== undefined ? { w: o.w as number } : {}),
@@ -349,6 +407,7 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
       ...(o.fwd === true ? { fwd: true as const } : {}),
       ...g,
       ...mentions,
+      ...once,
     };
   }
   if (o.t === 'edit') {
@@ -371,8 +430,16 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     const state = parseGroupState(o.state);
     const via = o.via === undefined ? undefined : parseGroupState(o.via);
     const names = parseNames(o.names);
-    if (!state || via === null || names === null) return null;
-    return { t: 'gstate', state, ...(via ? { via } : {}), ...(names ? { names } : {}) };
+    const pending = parsePending(o.pending);
+    if (!state || via === null || names === null || pending === null) return null;
+    // Only members of this state can be waiting to join it, never its owner.
+    if (pending?.some((p) => !state.members.includes(p) || p === state.owner)) return null;
+    return { t: 'gstate', state, ...(via ? { via } : {}), ...(names ? { names } : {}), ...(pending?.length ? { pending } : {}) };
+  }
+  if (o.t === 'gjoin') {
+    if (typeof o.g !== 'string' || !GROUP_ID_RE.test(o.g)) return null;
+    if (typeof o.ver !== 'number' || !Number.isSafeInteger(o.ver) || o.ver < 1 || o.ver > MAX_GROUP_VER) return null;
+    return { t: 'gjoin', g: o.g, ver: o.ver };
   }
   if (o.t === 'gleave') {
     return typeof o.g === 'string' && GROUP_ID_RE.test(o.g) ? { t: 'gleave', g: o.g } : null;
@@ -400,7 +467,7 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     return { t: 'hello', name: cleanName(o.name), inv: o.inv };
   }
   if (o.t === 'receipt') {
-    if (o.kind !== 'delivered' && o.kind !== 'read') return null;
+    if (o.kind !== 'delivered' && o.kind !== 'read' && o.kind !== 'opened') return null;
     if (!Array.isArray(o.ids) || o.ids.length === 0 || o.ids.length > MAX_RECEIPT_IDS) return null;
     for (const id of o.ids) if (typeof id !== 'string' || !MSG_ID_RE.test(id)) return null;
     const g = parseG(o.g);
@@ -426,12 +493,23 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (reply === null) return null;
       const mentions = parseMentions(m.mentions, inGroup);
       if (!mentions) return null;
+      if (m.once !== undefined) {
+        // A view-once message I sent: what kind it was, and nothing of its content.
+        if (!onceFits(m.once, m.kind) || m.text !== '' || m.media !== undefined || m.fwd !== undefined) return null;
+        if (m.blob !== undefined && (typeof m.blob !== 'string' || !BLOB_ID_RE.test(m.blob) || m.kind === 'text')) return null;
+        return {
+          t: 'sync', op: 'msg', peer,
+          msg: { id: m.id, ts: m.ts, kind: m.kind, text: '', ...(reply ? { reply } : {}), ...mentions, once: m.once, ...(m.blob !== undefined ? { blob: m.blob as string } : {}) },
+        };
+      }
+      if (m.blob !== undefined) return null;
       let media: SyncMedia | undefined;
       if (m.kind !== 'text') {
         // Reuse the media validator with dummy name fields.
         const mp = decodePayload(utf8(JSON.stringify({ ...(m.media as object), t: 'media', kind: m.kind, name: '' })));
         if (!mp || mp.t !== 'media') return null;
-        const { t: _t, name: _n, caption: _c, reply: _r, fwd: _f, g: _g, mentions: _m, ...rest } = mp;
+        if (mp.once) return null; // the copy of a view-once message has no media at all (above)
+        const { t: _t, name: _n, caption: _c, reply: _r, fwd: _f, g: _g, mentions: _m, once: _o, ...rest } = mp;
         media = rest;
       }
       return {
@@ -460,8 +538,12 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       return { t: 'sync', op: 'remove', peer };
     case 'want':
     case 'ready':
+    case 'opened':
       if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
       return { t: 'sync', op: o.op, peer, id: o.id };
+    case 'gignore':
+      if (!inGroup || typeof o.ver !== 'number' || !Number.isSafeInteger(o.ver) || o.ver < 1 || o.ver > MAX_GROUP_VER) return null;
+      return { t: 'sync', op: 'gignore', peer, ver: o.ver };
   }
   return null;
 }

@@ -19,7 +19,8 @@ export const MAX_GROUP_MEMBERS = 10;
 export const MIN_GROUP_CREATE = 3;
 /** Most people one message can mention. */
 export const MAX_MENTIONS = 10;
-const MAX_GROUP_VER = 2 ** 31;
+/** Highest version a group state can have. */
+export const MAX_GROUP_VER = 2 ** 31;
 
 export interface GroupState {
   /** 16 random bytes, base64url. */

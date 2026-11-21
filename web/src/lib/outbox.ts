@@ -1,25 +1,26 @@
 // Outbox entries are plain strings in kv "outbox", flushed oldest first:
 //   "<peer> <id>"              a queued message (text or media)
 //   "ctrl <peer> <id>"         an edit/delete, payload in kv "ctrl:<id>"
-//   "rcpt <peer> <kind> <ids>" a receipt, ids comma-separated (base64url has no commas)
+//   "rcpt <peer> <kind> <ids>" a receipt (delivered, read, or opened for a view-once
+//                              message), ids comma-separated (base64url has no commas)
 //   "rcpt <peer> <kind> <ids> <group>"  a receipt for messages of a group chat
 //   "g <group> <id> <member>"  one member's copy of a group message: a group
 //                              message is one job per member, each retried by itself
 //
 // Kept pure so the encoding can be unit-tested without IndexedDB.
 
-import type { Payload } from '@cha7/shared';
+import type { Payload, ReceiptKind } from '@cha7/shared';
 
 export type OutboxEntry =
   | { type: 'message'; peer: string; id: string }
   | { type: 'ctrl'; peer: string; id: string }
-  | { type: 'receipt'; peer: string; kind: 'delivered' | 'read'; ids: string[]; g?: string }
+  | { type: 'receipt'; peer: string; kind: ReceiptKind; ids: string[]; g?: string }
   /** `peer`: the member this copy goes to (the inbox it is sent to). */
   | { type: 'gmessage'; peer: string; gid: string; id: string };
 
 export const messageKey = (peer: string, id: string): string => `${peer} ${id}`;
 export const ctrlKey = (peer: string, id: string): string => `ctrl ${peer} ${id}`;
-export const receiptKey = (peer: string, kind: 'delivered' | 'read', ids: string[], g?: string): string =>
+export const receiptKey = (peer: string, kind: ReceiptKind, ids: string[], g?: string): string =>
   `rcpt ${peer} ${kind} ${ids.join(',')}${g ? ` ${g}` : ''}`;
 export const groupKey = (gid: string, id: string, member: string): string => `g ${gid} ${id} ${member}`;
 /** Start of every member's key for one group message. */
@@ -31,7 +32,7 @@ export function parseOutboxKey(key: string): OutboxEntry | null {
     return parts[1] && parts[2] ? { type: 'ctrl', peer: parts[1], id: parts[2] } : null;
   }
   if (parts[0] === 'rcpt') {
-    const kind = parts[2] === 'read' ? 'read' : parts[2] === 'delivered' ? 'delivered' : null;
+    const kind = parts[2] === 'read' || parts[2] === 'delivered' || parts[2] === 'opened' ? parts[2] : null;
     const ids = (parts[3] ?? '').split(',').filter(Boolean);
     return parts[1] && kind && ids.length ? { type: 'receipt', peer: parts[1], kind, ids, ...(parts[4] ? { g: parts[4] } : {}) } : null;
   }

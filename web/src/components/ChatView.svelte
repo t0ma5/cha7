@@ -5,14 +5,16 @@
     REACTIONS,
     type Reaction,
   } from '@cha7/shared';
-  import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, type Attachment, type Chats } from '../lib/chats.svelte.ts';
+  import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, type Attachment, type Chats, type OnceContent } from '../lib/chats.svelte.ts';
+  import { ONCE_HINT, canOpenOnce, onceIcon, onceLabel, onceState } from '../lib/once.ts';
+  import OnceView from './OnceView.svelte';
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
   import { kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { cleanLinks, linkify, formatText } from '../lib/text.ts';
   import { runEnd, runStart } from '../lib/group.ts';
   import {
-    activeMembers, groupTally, insertMention, memberColour, mentionMatches, mentionParts, mentionQuery, mentionsIn, sysText, unreached,
+    activeMembers, groupTally, insertMention, listedMembers, memberColour, mentionMatches, mentionParts, mentionQuery, mentionsIn, sysText, unreached,
   } from '../lib/groups.ts';
   import type { MemberState } from '../lib/db.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
@@ -40,9 +42,16 @@
   // ---------- Group chat (lib/groups.ts) ----------
   /** Set when this chat is a group chat. */
   const grp = $derived(c?.group);
-  /** I left the group or was removed: the chat is read-only. */
+  /** I left the group, was removed, or was only invited so far: the chat is read-only and nothing arrives. */
   const gOut = $derived(grp?.out);
+  /** Someone added me (back): waits for my Join or Ignore. */
+  const gInvite = $derived(grp?.invite);
+  /** The members in the group, and everyone on its list (those too who were added and haven't said yes yet). */
   const gMembers = $derived(grp ? activeMembers(grp) : []);
+  const gListed = $derived(grp ? listedMembers(grp) : []);
+  const gOutText = $derived(
+    gOut === 'left' ? 'You left this group.' : gOut === 'removed' ? 'You were removed from this group.' : gOut ? 'You are not in this group.' : '',
+  );
   const iOwn = $derived(!!grp && grp.owner === myPub);
   /** Nothing can be sent or changed here: a blocked contact, or a group I am out of. */
   const frozen = $derived(c?.status === 'blocked' || !!gOut);
@@ -60,8 +69,8 @@
   let gAdd = $state<string[]>([]);
   let confirmLeave = $state(false);
   /** Contacts who could be added, and how many more the admin's "Max group size" allows. */
-  const gAddable = $derived(grp ? chats.people.filter((p) => !gMembers.includes(p.pub)) : []);
-  const gRoom = $derived(Math.max(0, chats.maxGroup - gMembers.length));
+  const gAddable = $derived(grp ? chats.people.filter((p) => !gListed.includes(p.pub)) : []);
+  const gRoom = $derived(Math.max(0, chats.maxGroup - gListed.length));
   async function gDo(fn: () => Promise<unknown>) {
     error = '';
     gBusy = true;
@@ -78,6 +87,8 @@
   function memberLine(s: MemberState): string {
     if (s.st === 'failed') return 'not delivered';
     if (s.st === 'sending') return 'waiting to send';
+    // A view-once message they opened (told whatever the read-receipts settings are).
+    if (s.o) return `opened ${clock(s.o)}`;
     // My read receipts off: theirs aren't shown either.
     if (s.r && chats.readReceipts) return `read ${clock(s.r)}`;
     if (s.d || s.r) return `delivered ${clock((s.d ?? s.r)!)}`;
@@ -137,10 +148,63 @@
   /** A short "done" line (e.g. after forwarding), cleared after a few seconds. */
   let notice = $state('');
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  function say(text: string) {
+  function say(text: string, ms = 3500) {
     notice = text;
     clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => (notice = ''), 3500);
+    noticeTimer = setTimeout(() => (notice = ''), ms);
+  }
+
+  // ---------- View once (lib/once.ts) ----------
+  /** The toggle next to the attach button: the next message sent (text, photo, voice note, file) is view once. */
+  let onceOn = $state(false);
+  /** Not in Saved Messages, and not where nothing can be sent. */
+  const canOnce = $derived(!!c && !notes && !frozen && chats.status !== 'removed');
+  /** The message being opened (its file may still load). */
+  let onceBusy = $state<string | null>(null);
+  /** The one showing: the content is only here, in memory. */
+  let onceShown = $state<{ content: OnceContent; from: string } | null>(null);
+  const ONCE_HINT_KEY = 'onceHintShown';
+
+  function toggleOnce() {
+    onceOn = !onceOn;
+    if (!onceOn) return;
+    // The first time: what it does, and what it can't do.
+    void kvGet<boolean>(ONCE_HINT_KEY).then((seen) => {
+      if (seen) return;
+      say(ONCE_HINT, 9000);
+      void kvSet(ONCE_HINT_KEY, true);
+    });
+  }
+
+  /** Takes the toggle's value for the message being sent and switches it off again. */
+  function takeOnce(): boolean {
+    const on = onceOn && canOnce;
+    onceOn = false;
+    return on;
+  }
+
+  // The toggle belongs to the chat it was switched on in.
+  let onceFor: string | null = null;
+  $effect(() => {
+    const active = chats.active;
+    if (active === onceFor) return;
+    onceFor = active;
+    onceOn = false;
+  });
+
+  async function openOnce(m: Message) {
+    if (onceBusy || selecting) return;
+    menuFor = null;
+    error = '';
+    onceBusy = m.id;
+    try {
+      const content = await chats.openOnce($state.snapshot(m) as Message);
+      onceShown = { content, from: m.from ? chats.memberName(m.from, m.peer) : c ? displayName(c) : '' };
+    } catch (err) {
+      fail(err, 'Could not open it.');
+    } finally {
+      onceBusy = null;
+    }
   }
 
   // ---------- Import (WhatsApp / Telegram) ----------
@@ -770,13 +834,14 @@
   function onKeyWindow(e: KeyboardEvent) {
     const p2pShown = p2pHere && p2pOpen;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-      if (viewer || p2pShown || menu || p2pInfo || gallery) return; // a full page is open: no search underneath
+      if (viewer || onceShown || p2pShown || menu || p2pInfo || gallery) return; // a full page is open: no search underneath
       e.preventDefault();
       openSearch();
       return;
     }
     if (e.key !== 'Escape') return;
-    if (p2pShown) p2pOpen = false; // back to the normal chat; the P2P chat stays connected
+    if (onceShown) onceShown = null; // the view-once message is gone with it
+    else if (p2pShown) p2pOpen = false; // back to the normal chat; the P2P chat stays connected
     else if (viewer) viewer = null;
     else if (picker !== null) picker = null;
     else if (gallery) gallery = false;
@@ -865,12 +930,13 @@
     const text = draft;
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
+    const once = takeOnce();
     draft = '';
     replyTo = null;
     mq = null;
     void kvDel('draft:' + c.pub);
     try {
-      await chats.send(c.pub, text, reply, false, namedIn(text));
+      await chats.send(c.pub, text, reply, false, namedIn(text), once);
     } catch (err) {
       fail(err, 'Send failed.');
     }
@@ -1112,7 +1178,7 @@
 
   async function copyPicked() {
     const text = pickedMessages
-      .filter((m) => !m.deleted && m.text)
+      .filter((m) => !m.deleted && !m.once && m.text)
       .map((m) => m.text)
       .join('\n\n');
     if (!text) {
@@ -1559,11 +1625,12 @@
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     const cap = caption;
+    const once = takeOnce();
     cancelPending();
     replyTo = null;
     stick = true;
     try {
-      await chats.sendMedia(to, a, cap, reply, false, namedIn(cap));
+      await chats.sendMedia(to, a, cap, reply, false, namedIn(cap), once);
     } catch (err) {
       fail(err, 'Send failed.');
     }
@@ -1647,10 +1714,11 @@
     if (out.dur < 1) return; // accidental tap
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
+    const once = takeOnce();
     replyTo = null;
     stick = true;
     try {
-      await chats.sendMedia(to, { kind: 'audio', data: out.data, mime: out.mime, dur: out.dur }, '', reply);
+      await chats.sendMedia(to, { kind: 'audio', data: out.data, mime: out.mime, dur: out.dur }, '', reply, false, undefined, once);
     } catch (err) {
       fail(err, 'Send failed.');
     }
@@ -1705,7 +1773,7 @@
           <span class="name">{#if grp}<Icon name="group" />{/if}<span class="nm">{displayName(c)}</span><Icon name="down" /></span>
           <span class="sub">
             <Icon name="lock" />
-            {#if notes}only on your devices{:else if gOut}{gOut === 'left' ? 'you left' : 'you were removed'}{:else if grp}{gMembers.length} members · encrypted{:else}encrypted{/if}
+            {#if notes}only on your devices{:else if gOut}{gOut === 'left' ? 'you left' : gOut === 'removed' ? 'you were removed' : 'invited'}{:else if grp}{gMembers.length} members · encrypted{:else}encrypted{/if}
           </span>
         </button>
         <!-- Wide screens: the tools side by side. Phones: one ⋯ button with a list (too many icons for the width). -->
@@ -1780,18 +1848,21 @@
             <span class="label"><Icon name="group" /> {c.name}</span>
           {/if}
           {#if gOut}
-            <p class="muted small">{gOut === 'left' ? 'You left this group.' : 'You were removed from this group.'} You can still read what is here; nothing new arrives.</p>
+            <p class="muted small">{gOutText} {gOut === 'invited' ? 'Nothing from it arrives here unless you join.' : 'You can still read what is here; nothing new arrives, whatever happens in the group.'}</p>
           {:else}
             <p class="muted small">Every message goes to each member separately, end-to-end encrypted. Only the owner can rename the group, add or remove members.</p>
           {/if}
         </div>
         <div class="sect">
-          <span class="label"><Icon name="group" /> Members · {gMembers.length} of {chats.maxGroup}</span>
+          <span class="label"><Icon name="group" /> Members · {gListed.length} of {chats.maxGroup}</span>
           <ul class="members">
-            {#each gMembers as p (p)}
+            {#each gListed as p (p)}
+              {@const waits = !gOut && !!grp.pending?.includes(p)}
               <li>
                 <span class="mname mc{memberColour(p)}">{who(p)}</span>
                 {#if p === grp.owner}<span class="owner"><Icon name="crown" /> owner</span>{/if}
+                <!-- Added, but their app hasn't said yes yet: nothing is sent to them. -->
+                {#if waits}<span class="owner">invited</span>{/if}
                 <span class="mbtns">
                   {#if p === myPub}
                     <!-- nothing to do with myself here -->
@@ -1807,7 +1878,7 @@
                       <button type="button" class="ghost small" disabled={gBusy} onclick={() => gDo(() => chats.add(p, chats.memberOwnName(p, c.pub)))}>Add contact</button>
                     {/if}
                     {#if iOwn && !gOut}
-                      <button type="button" class="ghost small" onclick={() => (gConfirm = { pub: p, what: 'owner' })}>Make owner</button>
+                      {#if !waits}<button type="button" class="ghost small" onclick={() => (gConfirm = { pub: p, what: 'owner' })}>Make owner</button>{/if}
                       <button type="button" class="ghost small danger" onclick={() => (gConfirm = { pub: p, what: 'remove' })}>Remove</button>
                     {/if}
                   {/if}
@@ -1838,6 +1909,7 @@
                   Add{gAdd.length ? ` ${gAdd.length}` : ''}
                 </button>
               </div>
+              <p class="muted small">They are asked first: each one is in the group once they tap Join.</p>
               {#if gAdd.length > gRoom}<p class="muted small">Only {gRoom} more can join (at most {chats.maxGroup} people here).</p>{/if}
             {:else}
               <p class="muted small">All your contacts are in this group. Only contacts can be added.</p>
@@ -1993,6 +2065,20 @@
         <button type="button" class="ghost" onclick={() => chats.unblock(c.pub)}>Unblock</button>
       </div>
     {/if}
+    {#if gInvite}
+      <!-- Someone added me (back): nothing of the group is taken until I say yes. -->
+      <div class="p2preq" role="alert">
+        <div class="p2preqtitle"><Icon name="group" /> {chats.memberName(gInvite.by, c.pub)} added you{gOut === 'invited' ? '' : ' back'} to {gInvite.state.name}</div>
+        <p class="small">
+          {gInvite.state.members.length} people. Until you join, nothing from this group arrives here: no messages, no changes.
+          Ignore tells nobody.
+        </p>
+        <div class="p2preqbtns">
+          <button type="button" class="join" disabled={gBusy} onclick={() => gDo(() => chats.joinGroup(c.pub))}>Join</button>
+          <button type="button" class="ghost" disabled={gBusy} onclick={() => gDo(async () => { const gone = gOut === 'invited'; await chats.ignoreInvite(c.pub); if (gone) onBack(); })}>Ignore</button>
+        </div>
+      </div>
+    {/if}
     {#if p2pInvite && chats.canP2p(c)}
       <!-- A request lasts a minute: big and plain, one tap to join (the warning is right here). -->
       <div class="p2preq" role="alert">
@@ -2082,7 +2168,7 @@
             class:hit={searching && hitSet.has(m.id)}
             class:cur={searching && hitId === m.id}
             class:deleted={m.deleted}
-            class:pic={m.media?.kind === 'image' && !m.deleted}
+            class:pic={m.media?.kind === 'image' && !m.deleted && !m.once}
             role="group"
             onpointerdown={(e) => swipeStart(e, m)}
             onpointermove={swipeMove}
@@ -2127,8 +2213,24 @@
                 </button>
               {/if}
               {#if m.fwd}<span class="fwd"><Icon name="forward" /> Forwarded</span>{/if}
+              {#if m.once}
+                <!-- View once: a closed bubble, never the content. A tap opens a received one, one time. -->
+                {@const ost = onceState(m, Date.now())}
+                {#if canOpenOnce(m, Date.now())}
+                  <button type="button" class="once open" disabled={onceBusy !== null} onclick={() => openOnce(m)}>
+                    <Icon name={onceIcon(m.once.k)} />
+                    <span>{onceBusy === m.id ? 'Opening…' : onceLabel(m, Date.now())}</span>
+                  </button>
+                {:else}
+                  <div class="once">
+                    <Icon name={m.out || ost === 'none' ? onceIcon(m.once.k) : 'eye-slash'} />
+                    <span>{onceLabel(m, Date.now())}</span>
+                  </div>
+                {/if}
+              {:else}
               {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => (viewer = { url, mime })} />{/if}
               {#if m.text}<div class="text">{#each formatText(m.text) as p}{#if p.href}<a href={p.href} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.code}<code class="fc">{p.text}</code>{:else if p.b || p.i || p.s}<span class:fb={p.b} class:fi={p.i} class:fs={p.s}>{p.text}</span>{:else if m.mentions?.length}{#each mentionParts(p.text, mentionNames(m)) as q}{#if q.mention}<span class="mention" class:me={m.mentions.includes(myPub)}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}</div>{/if}
+              {/if}
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
             {#if !selecting}
@@ -2200,10 +2302,11 @@
                 {#if !m.deleted && !frozen}
                   <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
                 {/if}
-                {#if !m.deleted && m.text}
+                <!-- A view-once message: no copy, no forward (and no edit: canEdit). -->
+                {#if !m.deleted && m.text && !m.once}
                   <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy text</button>
                 {/if}
-                {#if !m.deleted && (m.text || m.media)}
+                {#if !m.deleted && !m.once && (m.text || m.media)}
                   <button type="button" role="menuitem" onclick={() => openForward([m])}><Icon name="forward" /> Forward</button>
                 {/if}
                 <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
@@ -2321,9 +2424,11 @@
                 void sendPending();
               }
             }} />
+          {@render onceToggle()}
           <button type="button" class="icon-btn" aria-label="Cancel" title="Cancel" onmousedown={(e) => e.preventDefault()} onclick={cancelPending}><Icon name="close" /></button>
           <button type="button" class="icon-btn solid" aria-label="Send" title="Send" onmousedown={(e) => e.preventDefault()} onclick={sendPending}><Icon name="send" /></button>
         </div>
+        {#if onceOn && canOnce}<span class="pinfo oncenote"><Icon name="eye" /> View once: shown one time, then deleted</span>{/if}
       </div>
     {/if}
 
@@ -2356,11 +2461,12 @@
       <p class="note danger ended" role="status"><span>Account removed, sorry.</span></p>
     {:else if gOut}
       <!-- Out of the group: the chat stays to read. -->
-      <p class="note ended" role="status"><span>{gOut === 'left' ? 'You left this group.' : 'You were removed from this group.'}</span></p>
+      <p class="note ended" role="status"><span>{gOutText}</span></p>
     {:else if recording}
       <div class="composer rec" role="status">
         <span class="dot-rec" aria-hidden="true"></span>
-        <span class="rectime">Recording {fmtDur(recSeconds)}</span>
+        <span class="rectime">Recording {fmtDur(recSeconds)}{onceOn && canOnce ? ' · view once' : ''}</span>
+        {@render onceToggle()}
         <button type="button" class="icon-btn" aria-label="Cancel recording" onclick={() => stopRecording(false)}><Icon name="trash" /></button>
         <button type="button" class="icon-btn solid" aria-label="Send voice message" onclick={() => stopRecording(true)}><Icon name="send" /></button>
       </div>
@@ -2399,12 +2505,13 @@
             aria-label="Attach photo, audio or file"
             disabled={c.status === 'blocked' || preparing}
             onclick={() => fileInput?.click()}>{#if preparing}…{:else}<Icon name="attach" />{/if}</button>
+          {@render onceToggle()}
         {/if}
         <textarea
           bind:this={box}
           bind:value={draft}
           rows="1"
-          placeholder={c.status === 'blocked' ? 'Unblock to send messages' : editing ? 'Edit message' : 'Message'}
+          placeholder={c.status === 'blocked' ? 'Unblock to send messages' : editing ? 'Edit message' : onceOn && canOnce ? 'View once message' : 'Message'}
           onkeydown={onKey}
           onpaste={onPaste}
           oninput={trackMention}
@@ -2437,6 +2544,26 @@
 {#if viewer}
   <ImageViewer url={viewer.url} mime={viewer.mime} onClose={() => (viewer = null)} />
 {/if}
+
+{#if onceShown}
+  <OnceView content={onceShown.content} from={onceShown.from} onClose={() => (onceShown = null)} />
+{/if}
+
+<!-- View once: applies to the next message sent (text, photo, voice note, file), then switches off. -->
+{#snippet onceToggle()}
+  {#if canOnce}
+    <button
+      type="button"
+      class="icon-btn oncebtn"
+      class:on={onceOn}
+      aria-pressed={onceOn}
+      aria-label="View once"
+      title={onceOn ? 'View once is on for the next message' : 'View once: the next message is shown one time, then deleted'}
+      onmousedown={(e) => e.preventDefault()}
+      onpointerdown={(e) => e.preventDefault()}
+      onclick={toggleOnce}><Icon name="eye" />{#if onceOn}<span class="one" aria-hidden="true">1</span>{/if}</button>
+  {/if}
+{/snippet}
 
 <style>
   /* One blue in the whole chat window: the tab-underline blue. */
@@ -3473,6 +3600,55 @@
     display: flex;
     gap: 6px;
     align-items: flex-end;
+  }
+  /* View once, switched on: green and marked "1", so it can't be missed before sending. */
+  .oncebtn {
+    position: relative;
+    color: var(--muted);
+  }
+  .oncebtn.on,
+  .oncebtn.on:not(:disabled):hover {
+    background: var(--green);
+    color: var(--accent-ink);
+  }
+  .oncebtn .one {
+    position: absolute;
+    right: 2px;
+    bottom: 1px;
+    min-width: 14px;
+    height: 14px;
+    border-radius: 7px;
+    background: var(--accent-ink);
+    color: var(--green);
+    font-size: 0.62rem;
+    font-weight: 700;
+    line-height: 14px;
+    text-align: center;
+  }
+  .oncenote {
+    color: var(--green);
+  }
+  /* A view-once bubble: what it is, never what it says. */
+  .once {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 2px;
+    color: var(--muted);
+    font-style: italic;
+    background: none;
+    border: 0;
+    font-size: inherit;
+    text-align: left;
+  }
+  .once.open {
+    color: var(--green);
+    font-style: normal;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .once.open:disabled {
+    opacity: 0.6;
   }
   .composer textarea {
     border-radius: var(--radius-ctl);

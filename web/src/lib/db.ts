@@ -1,6 +1,6 @@
 // IndexedDB: key-value store (identity), contacts, messages, seen ids, media.
 
-import type { BlobRef, GroupState, MediaKind, Quote } from '@cha7/shared';
+import type { BlobRef, GroupState, MediaKind, OnceKind, Quote } from '@cha7/shared';
 import { linkify } from './text.ts';
 import { diag, diagClear } from './diag.ts';
 import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
@@ -23,8 +23,20 @@ export interface GroupInfo {
   sig: string;
   /** Members who said they left since this version (the owner's next version drops them). */
   gone?: string[];
-  /** I am no longer in it: the chat is read-only. */
-  out?: 'left' | 'removed';
+  /**
+   * I am not in it: the chat is read-only, and nothing that arrives for the
+   * group changes it. `invited`: I never was (someone added me to an existing
+   * group and I haven't said yes); the row then mirrors the state in `invite`.
+   */
+  out?: 'left' | 'removed' | 'invited';
+  /** Members of the signed list who were added but haven't said yes yet (`gjoin`): nothing is sent to them. */
+  pending?: string[];
+  /** People whose "yes" came before the state that lists them (at most 10): they are not pending when it arrives. */
+  early?: string[];
+  /** While I am out: a state that adds me, waiting for my Join or Ignore. */
+  invite?: GroupInvite;
+  /** The highest version of an invitation I ignored: only a later one asks again. */
+  declined?: number;
   /** Names the members gave themselves (from their messages, or the owner): for members who aren't my contacts. */
   names?: Record<string, string>;
   /** Unread messages that mention me. */
@@ -33,16 +45,44 @@ export interface GroupInfo {
   via?: GroupState;
 }
 
-/** How far a group message of mine got with one member. `d` / `r`: when they got / read it. */
+/** A checked group state that adds me while I am out of the group: applied only when I tap Join. */
+export interface GroupInvite {
+  state: GroupState;
+  /** Who sent it (the group's owner). */
+  by: string;
+  /** When it arrived. */
+  at: number;
+  /** What came along with the state (see GroupStatePayload). */
+  names?: Record<string, string>;
+  pending?: string[];
+}
+
+/** How far a group message of mine got with one member. `d` / `r`: when they got / read it; `o`: when they opened it (view once). */
 export interface MemberState {
   st: 'sending' | 'sent' | 'failed';
   d?: number;
   r?: number;
+  o?: number;
+}
+
+/**
+ * A view-once message (lib/once.ts). `k`: what it is, for the closed bubble.
+ *   closed   received, not opened yet: the row still holds its content
+ *   opened   opened on one of my devices: content deleted
+ *   expired  never opened within 14 days: content deleted
+ *   none     came with a backup or a device link: its content never does
+ *   out      mine: content deleted here once every copy has left
+ * `at`: when it was opened / expired here; on a 1:1 message of mine, when they opened it.
+ */
+export interface OnceInfo {
+  st: 'closed' | 'opened' | 'expired' | 'none' | 'out';
+  k: OnceKind;
+  at?: number;
 }
 
 /** A line in a group chat about the group itself (nobody wrote it). `who`: whom it is about; `by`: who did it. */
 export interface SysLine {
-  t: 'create' | 'add' | 'remove' | 'leave' | 'rename' | 'owner';
+  t: 'create' | 'add' | 'invite' | 'join' | 'remove' | 'leave' | 'rename' | 'owner';
   who?: string;
   by?: string;
   name?: string;
@@ -124,6 +164,8 @@ export interface Message {
   starred?: boolean;
   /** Forwarded from another chat. */
   fwd?: boolean;
+  /** A view-once message: shown closed, opened one time, then only this is left. */
+  once?: OnceInfo;
   /** Imported from a WhatsApp or Telegram export: only on my devices, never sent. */
   imported?: 'whatsapp' | 'telegram';
   /** My reaction (one of REACTIONS), synced to my devices and sent to the other side. */
@@ -355,7 +397,8 @@ export const listAllMessages = () => run<Message[]>('messages', 'readonly', (s) 
 
 /** Does this message match a (lower-case) search? Its text or caption, or a shared file's name. */
 export function searchHit(m: Message, q: string): boolean {
-  if (m.deleted || m.sys) return false;
+  // A view-once message is never found: not its text, not its file's name.
+  if (m.deleted || m.sys || m.once) return false;
   if (m.text && m.text.toLowerCase().includes(q)) return true;
   return m.media?.kind === 'file' && !!m.media.fname && m.media.fname.toLowerCase().includes(q);
 }
@@ -399,9 +442,33 @@ export async function listMedia(peer: string, limit = 1000): Promise<Message[]> 
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
     const m = v as Message;
-    if (m.media && !m.deleted) out.push(m);
+    if (m.media && !m.deleted && !m.once) out.push(m); // view once: never in the gallery
     return out.length < limit;
   });
+  return out;
+}
+
+/**
+ * Every received view-once message that is still closed, over all chats (the
+ * expiry sweep, at most once a day: a walk over the whole message store).
+ */
+export async function listOnceClosed(): Promise<Message[]> {
+  const out: Message[] = [];
+  await withDb((d) => new Promise<void>((resolve, reject) => {
+    out.length = 0; // a retry after a lost connection starts over
+    const tx = d.transaction('messages', 'readonly');
+    const req = tx.objectStore('messages').openCursor();
+    req.onsuccess = () => {
+      const cur = req.result;
+      if (!cur) return;
+      const m = cur.value as Message;
+      if (m.once?.st === 'closed' && !m.out) out.push(m);
+      cur.continue();
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  }));
   return out;
 }
 
@@ -414,7 +481,7 @@ export async function listWithLinks(peer: string, limit = 1000): Promise<Message
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
     const m = v as Message;
     // The same rule as the chat: full https:// links and bare addresses (cha7.pages.dev).
-    if (!m.deleted && m.text && linkify(m.text).some((p) => p.kind === 'link')) out.push(m);
+    if (!m.deleted && !m.once && m.text && linkify(m.text).some((p) => p.kind === 'link')) out.push(m);
     return out.length < limit;
   });
   return out;
