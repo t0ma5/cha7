@@ -131,6 +131,10 @@ export const FORGOTTEN_FLAG = 'cha7-forgotten';
 /** "Only small files": up to 1 MB (most voice notes and photos). */
 export const SMALL_MEDIA_BYTES = 1024 * 1024;
 
+/** Forward (single message or a selection): at most this many chats, and this many messages, at once. */
+export const MAX_FORWARD_CHATS = 3;
+export const MAX_FORWARD_MESSAGES = 30;
+
 export class Chats {
   status = $state<Status>('connecting');
   contacts = $state<Contact[]>([]);
@@ -1806,30 +1810,50 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   /**
-   * Forwards a message to another chat (or my notes): the same text, or the
-   * same photo / audio / file from this device, marked "Forwarded". Who wrote it is
-   * not sent along. Media must be on this device (loaded) to be forwarded.
+   * Forwards one message to another chat (or my notes): the same text, or the
+   * same photo / audio / file from this device (`data`, already read here),
+   * marked "Forwarded". Who wrote it is not sent along.
    */
-  async forward(m: Message, pub: string): Promise<void> {
-    if (m.deleted) throw new Error('That message was deleted.');
-    if (m.media) {
-      const data = m.media.have ? await getMedia(m.media.id) : null;
-      if (!data) throw new Error(`Load the ${m.media.kind === 'file' ? 'file' : 'photo or audio'} first, then forward it.`);
-      const md = m.media;
-      await this.sendMedia(
-        pub,
-        {
-          kind: md.kind, data, mime: md.mime,
-          ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}),
-          ...(md.thumb ? { thumb: md.thumb } : {}), ...(md.fname ? { fname: md.fname } : {}),
-        },
-        m.text,
-        undefined,
-        true,
-      );
-      return;
+  private async forwardWith(m: Message, pub: string, data: Blob | null): Promise<void> {
+    const md = m.media;
+    if (!md) return this.send(pub, m.text, undefined, true);
+    await this.sendMedia(
+      pub,
+      {
+        kind: md.kind, data: data!, mime: md.mime,
+        ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}),
+        ...(md.thumb ? { thumb: md.thumb } : {}), ...(md.fname ? { fname: md.fname } : {}),
+      },
+      m.text,
+      undefined,
+      true,
+    );
+  }
+
+  /**
+   * Forwards several messages, in the order given, to each of up to
+   * MAX_FORWARD_CHATS chats (one message is a list of one). What can't be forwarded
+   * is left out and counted in `skipped`: deleted messages, lines about a
+   * group, and photos / audio / files not loaded on this device.
+   */
+  async forwardMany(ms: Message[], pubs: string[]): Promise<{ sent: number; skipped: number }> {
+    if (ms.length > MAX_FORWARD_MESSAGES) throw new Error(`Forward at most ${MAX_FORWARD_MESSAGES} messages at once.`);
+    if (pubs.length > MAX_FORWARD_CHATS) throw new Error(`Forward to at most ${MAX_FORWARD_CHATS} chats at once.`);
+    const ok: { m: Message; data: Blob | null }[] = [];
+    for (const m of ms) {
+      if (m.deleted || m.sys || (!m.text && !m.media)) continue;
+      const data = m.media?.have ? ((await getMedia(m.media.id)) ?? null) : null;
+      if (m.media && !data) continue;
+      ok.push({ m, data });
     }
-    await this.send(pub, m.text, undefined, true);
+    for (const pub of pubs) {
+      for (const { m, data } of ok) {
+        await this.forwardWith(m, pub, data);
+        // Messages are ordered by time: never two forwards in the same millisecond.
+        await new Promise((r) => setTimeout(r, 2));
+      }
+    }
+    return { sent: ok.length, skipped: ms.length - ok.length };
   }
 
   async retry(msg: Message): Promise<void> {

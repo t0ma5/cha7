@@ -223,6 +223,8 @@
   .img:disabled {
     cursor: default;
     opacity: 1;
+    /* A disabled button swallows touches: let them reach the bubble (swipe, long-press). */
+    pointer-events: none;
   }
   .img img {
     width: 100%;

@@ -14,7 +14,7 @@ signed envelopes along and deletes them once they're delivered.
 
 **Messaging**
 - 1:1 chats with delivered / read ticks, quote replies, edit (15 min), delete
-  for me or for everyone (2 days), multi-select copy and delete, undo.
+  for me or for everyone (2 days), multi-select forward, copy and delete, undo.
 - **Group chats** (phase 1): a chat for 3 to 10 people (how many is the
   admin's *Max group size*, 3 unless raised). Text, photos, audio, files,
   replies, edits, deletes, reactions, forwards and receipts work as in a 1:1
@@ -206,9 +206,24 @@ signed envelopes along and deletes them once they're delivered.
   page shift Safari adds while typing in a chat. When the message list gets
   shorter, its bottom stays put (normal and P2P chat).
 - **Forward:** "Forward" in the message menu sends the same text, or the same
-  photo / audio / file from this device, to another chat or to Saved Messages. It's
+  photo / audio / file from this device, to other chats or to Saved Messages. It's
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
   not sent along. A photo, audio or file must be loaded on this device first.
+  - *The picker* lists contacts, Saved Messages and the group chats I am in
+    (no blocked contacts, no groups I left or was removed from). Tick **up to
+    3 chats** (then the other boxes are off and it says "Up to 3 chats"),
+    then **Forward**.
+  - *Several messages:* with messages selected, the top bar has **Forward**
+    left of Copy and Delete. It opens the same picker and sends every
+    selected message, in the order they stand in the chat, to each ticked
+    chat. What can't be forwarded is left out and counted in the line shown
+    after ("2 skipped"): deleted messages, and photos / audio / files not
+    loaded on this device. Selection mode ends after forwarding.
+  - *Limit:* at most 30 messages at once (a bigger selection gets a message
+    saying so and nothing is sent), so one forward stays under the default
+    "messages per minute per sender" limit in every chat. Code:
+    `forwardMany`, `MAX_FORWARD_CHATS`, `MAX_FORWARD_MESSAGES` in
+    `web/src/lib/chats.svelte.ts`.
 - **Import WhatsApp / Telegram history** (chat info page: tap the contact's name; above Export): the
   history goes into the open chat, on this device only. Nothing is sent to
   the server or the contact, so it costs no Cloudflare usage; it travels in
@@ -275,7 +290,23 @@ signed envelopes along and deletes them once they're delivered.
   screen; no ⋮ buttons on screen. "Select" in the menu starts picking several
   messages (then a long-press picks or unpicks one). Keyboard users Tab to a
   ⋮ that shows just outside the focused bubble. Edit comes first on my
-  messages, Reply first on theirs; then Copy text, Select, Delete.
+  messages, Reply first on theirs; then Copy text, Forward, Select, Delete.
+  - *Closing it:* a click or tap anywhere outside the menu (the messages, the
+    header, the message box), Esc, or scrolling the message list, however it
+    was opened. A click inside the menu doesn't close it. The click that
+    closes it does nothing else (it doesn't open the photo under it, start a
+    swipe or a selection); only a click in the message box also puts the
+    cursor there. A right-click on another message moves the menu to it.
+- **Swipe a message** (touch screens only; a mouse drag selects text): right
+  on someone else's message starts a reply, right on my own starts an edit
+  (while it can still be edited: 15 minutes), left on my own deletes it for
+  me (a longer pull). Photo, audio and file messages swipe like text ones:
+  editing one of mine edits its caption, as Edit in the message menu does.
+  A swipe can start anywhere on the bubble, also on the photo or on the play
+  and speed buttons, but not on the audio seek bar, a link or the Save link
+  (`SWIPE_NO_START` in `web/src/lib/swipe.ts`), so scrubbing stays as it
+  was. A short tap still opens the photo or plays the audio; a drag never
+  does. Up / down drags scroll the chat.
 - Search the whole history (Ctrl/Cmd+F, from 2 letters; message text, captions and the names
   of shared files), jump to a date, per-chat drafts and
   scroll position, pin and mute, chat-list filter, unread badge.

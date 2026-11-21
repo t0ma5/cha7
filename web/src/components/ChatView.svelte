@@ -5,7 +5,7 @@
     REACTIONS,
     type Reaction,
   } from '@cha7/shared';
-  import { displayName, preview, type Attachment, type Chats } from '../lib/chats.svelte.ts';
+  import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, type Attachment, type Chats } from '../lib/chats.svelte.ts';
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
   import { kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
@@ -19,7 +19,7 @@
   import { fileAttachment, fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage, stripId3 } from '../lib/media.ts';
   import { shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
-  import { swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
+  import { SWIPE_NO_START, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
@@ -188,24 +188,69 @@
   }
 
   // ---------- Forward ----------
-  /** The message being forwarded: the chat picker is open. */
-  let forwarding = $state<Message | null>(null);
+  /** The messages being forwarded (one from the message menu, or a selection): the chat picker is open. */
+  let forwarding = $state<Message[] | null>(null);
+  /** Chats ticked in the picker (at most MAX_FORWARD_CHATS). */
+  let fwdTo = $state<string[]>([]);
+  let fwdBusy = $state(false);
   const forwardTargets = $derived(
     chats.contacts
       .filter((x) => x.status === 'accepted' && !x.group?.out)
       .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastTs - a.lastTs),
   );
 
-  async function forwardTo(pub: string) {
-    const m = forwarding;
-    forwarding = null;
-    if (!m) return;
-    const to = chats.contacts.find((x) => x.pub === pub);
+  /** The ticked chats that can still be forwarded to, in the picker's order. */
+  const fwdPicked = $derived(forwardTargets.filter((t) => fwdTo.includes(t.pub)));
+  const fwdFull = $derived(fwdPicked.length >= MAX_FORWARD_CHATS);
+
+  /** Opens the chat picker for these messages (in the order they stand in the chat). */
+  function openForward(ms: Message[]) {
+    menuFor = null;
+    if (!ms.length) return;
+    if (ms.length > MAX_FORWARD_MESSAGES) {
+      error = `You can forward at most ${MAX_FORWARD_MESSAGES} messages at once (${ms.length} selected). Unpick some first.`;
+      return;
+    }
+    error = '';
+    fwdTo = [];
+    // Snapshot: the rows may change or go while the picker is open.
+    forwarding = ms.map((m) => $state.snapshot(m) as Message);
+  }
+
+  function toggleFwd(pub: string) {
+    if (fwdTo.includes(pub)) fwdTo = fwdTo.filter((x) => x !== pub);
+    else if (!fwdFull) fwdTo = [...fwdPicked.map((t) => t.pub), pub];
+  }
+
+  async function forwardGo() {
+    const ms = forwarding;
+    const to = fwdPicked;
+    if (!ms || !to.length || fwdBusy) return;
+    error = '';
+    fwdBusy = true;
     try {
-      await chats.forward(m, pub);
-      say(`Forwarded to ${to ? displayName(to) : 'the chat'}.`);
+      const r = await chats.forwardMany(ms, to.map((t) => t.pub));
+      forwarding = null;
+      if (selecting) endSelect();
+      if (!r.sent) {
+        const m = ms[0];
+        error =
+          ms.length > 1
+            ? 'Nothing was forwarded: those messages are deleted, or their photo, audio or file is not loaded on this device.'
+            : m.media && !m.deleted
+              ? `Load the ${m.media.kind === 'file' ? 'file' : 'photo or audio'} first, then forward it.`
+              : "That message can't be forwarded.";
+        return;
+      }
+      const what = r.sent === 1 ? 'Forwarded' : `Forwarded ${r.sent} messages`;
+      const where = to.length === 1 ? displayName(to[0]) : `${to.length} chats`;
+      const left = r.skipped ? ` ${r.skipped} skipped (deleted or not loaded on this device).` : '';
+      say(`${what} to ${where}.${left}`);
     } catch (err) {
+      forwarding = null;
       fail(err, 'Forward failed.');
+    } finally {
+      fwdBusy = false;
     }
   }
   /** Hours, minutes and seconds (and the day if not today), for the delivery times in the message menu. */
@@ -572,6 +617,8 @@
   // closing the keyboard (or the reply bar, a longer draft…) never drifts.
   // Not while a chat is still landing on its first unread or remembered message.
   let bottomGap = 0;
+  /** Where the list was at its last scroll event. */
+  let lastTop = 0;
   $effect(() => {
     const el = log;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -588,7 +635,12 @@
   function onScroll() {
     if (!log) return;
     queueFloatDay();
-    bottomGap = log.scrollHeight - log.scrollTop - log.clientHeight;
+    const gap = log.scrollHeight - log.scrollTop - log.clientHeight;
+    // Scrolling the list closes the message menu. Not the list moving by itself:
+    // right after the menu opened, or staying at the bottom while something grows.
+    if (menuFor && Date.now() - menuOpenedAt > 300 && Math.abs(log.scrollTop - lastTop) > 4 && Math.abs(gap - bottomGap) > 4) menuFor = null;
+    lastTop = log.scrollTop;
+    bottomGap = gap;
     stick = bottomGap < 80;
     if (stick) {
       if (unseen) unseen = 0;
@@ -731,9 +783,8 @@
     else if (p2pInfo) p2pInfo = false;
     else if (menu) menu = false;
     else if (searching) closeSearch();
+    else if (forwarding) forwarding = fwdBusy ? forwarding : null;
     else if (selecting) endSelect();
-    else if (forwarding) forwarding = null;
-    else if (menuFor) menuFor = null;
     else if (pending) cancelPending();
     else if (editing) cancelEdit();
     else if (replyTo) replyTo = null;
@@ -889,6 +940,73 @@
   }
 
   // ---------- Message menu ----------
+  // Open (right-click, the "Message options" button or a long-press): it
+  // closes on a tap or click anywhere outside it, on Esc, and when the message
+  // list is scrolled. The click that closes it does nothing else (it doesn't
+  // open the photo under it or start a swipe), except in the message box,
+  // where it also puts the cursor.
+
+  /** When the menu opened: the list may scroll by itself right then (to show the whole menu). */
+  let menuOpenedAt = 0;
+
+  /** Swallows the click that belongs to the press that just closed the menu. */
+  function eatClick() {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const eat = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      done();
+    };
+    // The click comes right after the release; no click at all after a scroll or a drag.
+    const released = () => (timer = setTimeout(done, 120));
+    const done = () => {
+      clearTimeout(timer);
+      removeEventListener('click', eat, true);
+      removeEventListener('pointerup', released, true);
+      removeEventListener('pointercancel', done, true);
+    };
+    addEventListener('click', eat, true);
+    addEventListener('pointerup', released, true);
+    addEventListener('pointercancel', done, true);
+  }
+
+  $effect(() => {
+    if (!menuFor) return;
+    menuOpenedAt = Date.now();
+    // The menu sits under its bubble, in the list: bring all of it into view.
+    void tick().then(() => log?.querySelector('.menu')?.scrollIntoView({ block: 'nearest' }));
+    const away = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (t?.closest('.menu')) return;
+      menuFor = null;
+      confirmAll = null;
+      // The message box: the press goes through, so the cursor lands in it.
+      if (t === box) return;
+      // A right-click may open another message's menu (its contextmenu event follows).
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.stopPropagation(); // no swipe, long-press or double-tap starts from this press
+      eatClick();
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation(); // only the menu closes, nothing under it
+      menuFor = null;
+      confirmAll = null;
+    };
+    // Focus moved into the message box (Tab, or a tap on it).
+    const focused = (e: FocusEvent) => {
+      if (e.target === box) menuFor = null;
+    };
+    addEventListener('pointerdown', away, true);
+    addEventListener('keydown', esc, true);
+    addEventListener('focusin', focused, true);
+    return () => {
+      removeEventListener('pointerdown', away, true);
+      removeEventListener('keydown', esc, true);
+      removeEventListener('focusin', focused, true);
+    };
+  });
 
   function startReply(m: Message) {
     menuFor = null;
@@ -1034,8 +1152,10 @@
   }
 
   // ---------- Swipe gestures ----------
-  // Right on mine: edit. Left on mine: delete for me. Right on theirs: quote
-  // reply. Vertical drags are released to the scroller, so the log scrolls.
+  // Right on mine: edit (a photo, audio or file: its caption). Left on mine:
+  // delete for me. Right on theirs: quote reply. The same for text, photo,
+  // audio and file messages. Vertical drags are released to the scroller, so
+  // the log scrolls.
 
   let swipe = $state<{ id: string; dx: number; action: SwipeAction; armed: boolean } | null>(null);
   /** Set while a drag ends, so the click that follows pointerup is swallowed. */
@@ -1129,8 +1249,10 @@
     // A touch long-press opens the menu, even when it starts on a photo or
     // link (a deleted message's menu still has Select and Delete for me).
     if (e.pointerType !== 'mouse') armHold(e, m);
-    // Buttons and media players keep their own gestures.
-    if ((e.target as Element).closest('button, a, audio, video, input, textarea, .menu')) return;
+    // A photo, the play and speed buttons and a quote only take taps, so a
+    // swipe may start on them. What has a drag of its own (the audio seek
+    // bar, links, text fields) keeps it: no swipe starts there.
+    if ((e.target as Element).closest(SWIPE_NO_START)) return;
     swp = { id: m.id, x0: e.clientX, y0: e.clientY, pid: e.pointerId, m, el: e.currentTarget as HTMLElement, axis: 0 };
   }
 
@@ -1167,9 +1289,9 @@
     swp = null;
     const st = swipe;
     swipe = null;
-    if (!st) return;
-    suppressClick = true; // a drag is not a tap
-    if (!st.armed) return;
+    // A drag is not a tap: it never opens the photo or presses the button it started on.
+    if (s.axis === 1) suppressClick = true;
+    if (!st?.armed) return;
     const m = chats.messages.find((x) => x.id === st.id) ?? s.m;
     navigator.vibrate?.(8);
     if (st.action === 'edit') startEdit(m);
@@ -1565,6 +1687,7 @@
           <div class="name">{picked.length} selected</div>
           <div class="sub">tap messages to pick more</div>
         </div>
+        <button type="button" class="icon-btn" aria-label="Forward selected messages" title="Forward" onclick={() => openForward(pickedMessages)} disabled={!picked.length}><Icon name="forward" /></button>
         <button type="button" class="icon-btn" aria-label="Copy selected messages" onclick={copyPicked} disabled={!picked.length}><Icon name="copy" /></button>
         <button type="button" class="icon-btn danger" aria-label="Delete selected messages" onclick={deletePicked} disabled={!picked.length}><Icon name="trash" /></button>
       </header>
@@ -2081,7 +2204,7 @@
                   <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy text</button>
                 {/if}
                 {#if !m.deleted && (m.text || m.media)}
-                  <button type="button" role="menuitem" onclick={() => ((menuFor = null), (forwarding = m))}><Icon name="forward" /> Forward</button>
+                  <button type="button" role="menuitem" onclick={() => openForward([m])}><Icon name="forward" /> Forward</button>
                 {/if}
                 <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
                 {#if !m.out && !m.imported && m.rcv}
@@ -2135,19 +2258,30 @@
     {#if forwarding}
       <div class="panel fwdpick" role="dialog" aria-label="Forward to" use:trapFocus>
         <div class="fwdhead">
-          <h2>Forward to</h2>
-          <button type="button" class="icon-btn" aria-label="Cancel" onclick={() => (forwarding = null)}><Icon name="close" /></button>
+          <h2>{forwarding.length === 1 ? 'Forward to' : `Forward ${forwarding.length} messages to`}</h2>
+          <button type="button" class="icon-btn" aria-label="Cancel" disabled={fwdBusy} onclick={() => (forwarding = null)}><Icon name="close" /></button>
         </div>
+        <!-- Tick up to three chats (contacts, Saved Messages, groups I am in), then Forward. -->
         <ul class="fwdlist">
           {#each forwardTargets as t (t.pub)}
+            {@const on = fwdTo.includes(t.pub)}
             <li>
-              <button type="button" onclick={() => forwardTo(t.pub)}>
+              <label class="pick" class:off={!on && fwdFull}>
+                <input type="checkbox" checked={on} disabled={fwdBusy || (!on && fwdFull)} onchange={() => toggleFwd(t.pub)} />
                 <span class="fwdname">{displayName(t)}</span>
                 {#if t.pub === c.pub}<span class="muted small">this chat</span>{/if}
-              </button>
+              </label>
             </li>
+          {:else}
+            <li class="muted small">No chats to forward to.</li>
           {/each}
         </ul>
+        <div class="fwdfoot">
+          <span class="muted small" role="status">{fwdFull ? `Up to ${MAX_FORWARD_CHATS} chats` : ''}</span>
+          <button type="button" disabled={!fwdPicked.length || fwdBusy} onclick={forwardGo}>
+            <Icon name="forward" /> {fwdBusy ? 'Forwarding…' : fwdPicked.length ? `Forward (${fwdPicked.length})` : 'Forward'}
+          </button>
+        </div>
       </div>
     {/if}
     {#if chats.status !== 'online' && chats.queued}
@@ -2842,23 +2976,34 @@
     flex-direction: column;
     gap: 2px;
   }
-  .fwdlist button {
-    width: 100%;
+  .fwdlist .pick {
+    padding: 10px 8px;
+    border-radius: var(--radius-ctl);
+  }
+  .fwdlist .pick:hover {
+    background: var(--panel-2);
+  }
+  .fwdlist .pick.off {
+    cursor: default;
+    opacity: 0.5;
+  }
+  .fwdlist .pick.off:hover {
+    background: none;
+  }
+  .fwdfoot {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    background: none;
-    color: var(--text);
-    text-align: left;
-    padding: 10px 8px;
-    border-radius: var(--radius-ctl);
-    font-weight: 500;
   }
-  .fwdlist button:hover {
-    background: var(--panel-2);
+  .fwdfoot button {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
   }
   .fwdname {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

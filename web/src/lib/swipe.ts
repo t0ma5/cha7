@@ -4,6 +4,9 @@
 // gesture never fights scrolling. The component owns the DOM and the pointer
 // capture; this module is the pure decision table, so it can be tested in node
 // (see scripts/swipe-test.ts).
+//
+// The table doesn't look at what kind of message it is: a photo, audio or
+// file message swipes like a text one (edit on mine = edit its caption).
 
 export type SwipeAction = 'edit' | 'delete' | 'reply';
 
@@ -13,6 +16,16 @@ export const SWIPE_SLOP = 8;
 export const SWIPE_TRIGGER = 56;
 /** Deleting is destructive and local-only (no undo), so it needs a longer pull. */
 export const SWIPE_DELETE_TRIGGER = 104;
+
+/**
+ * A touch that starts on one of these never becomes a swipe: they have a drag
+ * or a long-press of their own (the audio seek bar is an `input`, links, text
+ * fields), or sit outside the bubble's gesture (the message menu and its
+ * button). Other buttons in a bubble only take taps (a photo, play / pause,
+ * the speed button, a quote), so a swipe may start on them: photo, audio and
+ * file messages swipe like text ones.
+ */
+export const SWIPE_NO_START = 'a, input, textarea, select, audio, video, .menu, .more';
 
 /** What the bubble is allowed to do, derived from the message and contact. */
 export type SwipeAllowed = {

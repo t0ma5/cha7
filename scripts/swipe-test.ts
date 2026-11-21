@@ -2,6 +2,7 @@
 
 import {
   SWIPE_DELETE_TRIGGER,
+  SWIPE_NO_START,
   SWIPE_SLOP,
   SWIPE_TRIGGER,
   swipeAction,
@@ -51,6 +52,18 @@ check('no movement is not an action', swipeAction(0, mine()) === null && swipeAc
 check('received message swiped right quotes', swipeAction(40, theirs()) === 'reply');
 check('received message swiped left does nothing', swipeAction(-40, theirs()) === null);
 check('replying is blocked when the contact is blocked', swipeAction(40, theirs({ canReply: false })) === null);
+
+// Photo, audio and file messages: the same table (the caller passes canEdit /
+// canReply; a media message's caption can be edited like a text).
+check('own media swiped right edits its caption', swipeAction(40, mine({ canEdit: true })) === 'edit');
+check('own media past the edit window does nothing on a right swipe', swipeAction(40, mine({ canEdit: false })) === null);
+check("someone else's media swiped right quotes", swipeAction(40, theirs()) === 'reply');
+// Where a swipe may not start (a CSS selector the component matches the touch against).
+{
+  const no = SWIPE_NO_START.split(',').map((x) => x.trim());
+  check('no swipe starts on the audio seek bar, a link or a text field', ['input', 'a', 'textarea'].every((x) => no.includes(x)));
+  check('a swipe may start on a photo or a play button', !no.includes('button') && !no.includes('img'));
+}
 
 // Arming and thresholds
 check('short drags do not arm', !swipeArmed(SWIPE_TRIGGER - 1, 'edit') && !swipeArmed(-(SWIPE_DELETE_TRIGGER - 1), 'delete'));
