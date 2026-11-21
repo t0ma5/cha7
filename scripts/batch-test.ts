@@ -195,6 +195,29 @@ const fresh = (...cs: Contact[]) => {
   check('not when auto-download is off', eff(d.run([photo(ANN, 'blob3')]), 'fetch').length === 0);
 }
 {
+  // Any other file: stored as a file with its name, downloaded like a photo, named in the chat list and the pop-up.
+  const file = (from: string, id: string, more: Partial<Incoming> = {}) =>
+    env(from, { t: 'media', kind: 'file', name: 'Their Name', blob: blob(id), mime: 'application/octet-stream', fname: 'report.pdf' }, more);
+  const d = fresh(contact(ANN, 'accepted'));
+  const m = file(ANN, 'fileblob1');
+  const p = d.run([m]);
+  const row = d.messages.get(rowKey(ANN, m.id));
+  check('a file from a contact is stored as a file and downloads by itself', row?.kind === 'file' && row.media?.kind === 'file' && row.media.fname === 'report.pdf' && row.media.mime === 'application/octet-stream' && row.media.have === false && eff(p, 'fetch')[0]?.msg.id === m.id);
+  check('the chat list names the file', d.contacts.get(ANN)!.lastText === 'File: report.pdf');
+  d.ctx = { ...d.ctx, autoOk: () => false, hidden: true };
+  const p2 = d.run([file(ANN, 'fileblob2')]);
+  check('a file that waits for a tap is not downloaded; the pop-up names it', eff(p2, 'fetch').length === 0 && eff(p2, 'notify')[0]?.body === 'File: report.pdf');
+  const s = fresh(contact(ANN, 'accepted'));
+  s.run([env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: 'of1', ts: NOW, kind: 'file', text: 'cap', media: { kind: 'file', blob: blob('fileblob3'), mime: 'application/octet-stream', fname: 'a.zip' } } })]);
+  const mine = s.messages.get(rowKey(ANN, 'of1'));
+  check('a file I sent from another device: mine, as a file, with its caption', mine?.out === true && mine.kind === 'file' && mine.media?.fname === 'a.zip' && mine.text === 'cap' && s.contacts.get(ANN)!.lastText === 'File: a.zip');
+  const e = fresh(contact(ANN, 'accepted'));
+  const fm = file(ANN, 'fileblob4');
+  e.run([fm]);
+  e.run([env(ANN, { t: 'edit', id: fm.id, text: '' }, { ts: NOW - 30_000, at: NOW - 30_000 })]);
+  check('a file may lose its caption in an edit (it still has the file)', e.messages.get(rowKey(ANN, fm.id))?.edited !== undefined && e.messages.get(rowKey(ANN, fm.id))?.media?.kind === 'file');
+}
+{
   const d = fresh(contact(ANN, 'accepted'));
   const m = text(ANN, 'nice');
   d.run([m, env(ANN, { t: 'react', id: m.id, e: '❤️' })]);

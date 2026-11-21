@@ -8,11 +8,11 @@
   import { displayName, preview, type Attachment, type Chats } from '../lib/chats.svelte.ts';
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
-  import { kvDel, kvGet, kvSet, listMessages, searchMessages } from '../lib/db.ts';
+  import { kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { cleanLinks, linkify, formatText } from '../lib/text.ts';
   import { runEnd, runStart } from '../lib/group.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
-  import { fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage, stripId3 } from '../lib/media.ts';
+  import { fileAttachment, fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage, stripId3 } from '../lib/media.ts';
   import { shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
   import { swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
@@ -204,14 +204,15 @@
   let pending = $state<{ a: Attachment; url: string } | null>(null);
   let captionBox: HTMLInputElement | undefined = $state();
 
-  /** "Photo · 1600 × 1200 · 312 KB" / "Audio · 2:41 · 1.4 MB" under the preview. */
+  /** "Photo · 1600 × 1200 · 312 KB" / "Audio · 2:41 · 1.4 MB" / "File · 2.3 MB" under the preview. */
   function previewInfo(a: Attachment): string {
     const size = a.data.size >= 1024 * 1024 ? `${(a.data.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(a.data.size / 1024))} KB`;
     if (a.kind === 'image') return ['Photo', a.w && a.h ? `${a.w} × ${a.h}` : '', size].filter(Boolean).join(' · ');
+    if (a.kind === 'file') return `File · ${size}`;
     return ['Audio', a.dur ? fmtDur(a.dur) : '', size].filter(Boolean).join(' · ');
   }
 
-  // A picked photo or audio: the caption is ready to type (not on touch
+  // A picked photo, audio or file: the caption is ready to type (not on touch
   // screens, where the keyboard would cover the preview).
   $effect(() => {
     if (pending && !touchKeyboard) void tick().then(() => captionBox?.focus({ preventScroll: true }));
@@ -261,7 +262,7 @@
     (() => {
       const q = term;
       if (!q) return [] as string[];
-      return chats.messages.filter((m) => !m.deleted && m.text && m.text.toLowerCase().includes(q)).map((m) => m.id);
+      return chats.messages.filter((m) => searchHit(m, q)).map((m) => m.id);
     })(),
   );
   const matches = $derived(deep && term && deep.q === term ? deep.ids : localMatches);
@@ -1212,10 +1213,15 @@
     error = '';
     preparing = true;
     try {
-      let a: Attachment;
+      if (f.size === 0) throw new Error('That file is empty.');
+      let a: Attachment | null = null;
       if (isImageFile(f)) {
-        const p = await prepareImage(f);
-        a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
+        try {
+          const p = await prepareImage(f);
+          a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
+        } catch {
+          // Not a picture this browser can read (HEIC, a camera raw file): as a plain file below.
+        }
       } else if (f.type.startsWith('audio/')) {
         // The original file name can say a lot about the sender: never sent.
         const fname = 'Audio';
@@ -1224,15 +1230,15 @@
         if (small) {
           if (small.data.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB even after compressing.');
           a = { kind: 'audio', data: small.data, mime: small.mime, dur: small.dur, fname };
-        } else {
-          if (!normalizeAudioMime(f.type)) throw new Error('That audio format is not supported.');
+        } else if (normalizeAudioMime(f.type)) {
           if (f.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
           const p = await prepareAudio(await stripId3(f), fname);
           a = { kind: 'audio', data: p.data, mime: p.mime, dur: p.dur, fname: p.fname };
         }
-      } else {
-        throw new Error('Only photos and audio files can be sent.');
+        // An audio type the app doesn't play: as a plain file below.
       }
+      // Anything else goes as it is, as a file that is only ever saved (never shown or played).
+      a ??= fileAttachment(f);
       // The admin may set a lower limit than 10 MB.
       if (a.data.size > chats.maxFile)
         throw new Error(`Files can be at most ${Math.round(chats.maxFile / 1048576)} MB here (this one is ${(a.data.size / 1048576).toFixed(1)} MB).`);
@@ -1374,7 +1380,7 @@
 
 {#if c}
   <section class="chat" class:selecting ondragover={onDragOver} ondragleave={() => (dragging = false)} ondrop={onDrop} aria-label="Chat">
-    {#if dragging}<div class="drop">Drop a photo or audio file to send</div>{/if}
+    {#if dragging}<div class="drop">Drop a file to send</div>{/if}
     {#if picker !== null}
       <DatePicker start={picker} onClose={() => (picker = null)} onPick={(d) => ((picker = null), void jumpToDay(d))} />
     {/if}
@@ -1516,7 +1522,7 @@
             <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
             <button type="button" onclick={() => exportChat('json')}>Export .json</button>
           </div>
-          <p class="muted small">Export your chat history as text or JSON. Photos and audio not included.</p>
+          <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
         </div>
         <div class="seg dangerrow">
           {#if confirmClear}
@@ -1685,7 +1691,7 @@
                 <button type="button" class="quote" onclick={() => jumpTo(m.reply!.id)}>
                   <span class="qname">{authorName(m.reply)}</span>
                   <span class="qtext">
-                    {#if m.reply.kind === 'image'}<Icon name="image" />{:else if m.reply.kind === 'audio'}<Icon name="music" />{/if}
+                    {#if m.reply.kind === 'image'}<Icon name="image" />{:else if m.reply.kind === 'audio'}<Icon name="music" />{:else if m.reply.kind === 'file'}<Icon name="file" />{/if}
                     <span>{m.reply.snippet}</span>
                   </span>
                 </button>
@@ -1827,9 +1833,15 @@
     {/if}
 
     {#if pending}
-      <div class="panel preview" role="group" aria-label={pending.a.kind === 'image' ? 'Photo to send' : 'Audio to send'}>
+      <div class="panel preview" role="group" aria-label={pending.a.kind === 'image' ? 'Photo to send' : pending.a.kind === 'file' ? 'File to send' : 'Audio to send'}>
         {#if pending.a.kind === 'image'}
           <div class="pframe"><img src={pending.url} alt="To send" /></div>
+        {:else if pending.a.kind === 'file'}
+          <!-- A file is never shown, only named. -->
+          <div class="paudio">
+            <Icon name="file" />
+            <span class="pname">{pending.a.fname}</span>
+          </div>
         {:else}
           <div class="paudio">
             <Icon name="music" />
@@ -1864,7 +1876,7 @@
         <div class="quote static">
           <span class="qname">Replying to {authorName(replyTo)}</span>
           <span class="qtext">
-            {#if replyTo.kind === 'image'}<Icon name="image" />{:else if replyTo.kind === 'audio'}<Icon name="music" />{/if}
+            {#if replyTo.kind === 'image'}<Icon name="image" />{:else if replyTo.kind === 'audio'}<Icon name="music" />{:else if replyTo.kind === 'file'}<Icon name="file" />{/if}
             <span>{replyTo.snippet}</span>
           </span>
         </div>
@@ -1894,13 +1906,12 @@
         <button type="button" class="icon-btn solid" aria-label="Send voice message" onclick={() => stopRecording(true)}><Icon name="send" /></button>
       </div>
     {:else if !pending}
-      <!-- Hidden while a photo or audio waits in the preview: its caption is the one field. -->
+      <!-- Hidden while a photo, audio or file waits in the preview: its caption is the one field. -->
       <form class="composer" onsubmit={send}>
         {#if !editing}
           <input
             bind:this={fileInput}
             type="file"
-            accept="image/*,audio/*"
             hidden
             onchange={(e) => {
               const f = e.currentTarget.files?.[0];
@@ -1911,7 +1922,7 @@
           <button
             type="button"
             class="icon-btn"
-            aria-label="Attach photo or audio"
+            aria-label="Attach photo, audio or file"
             disabled={c.status === 'blocked' || preparing}
             onclick={() => fileInput?.click()}>{#if preparing}…{:else}<Icon name="attach" />{/if}</button>
         {/if}
@@ -2651,7 +2662,7 @@
     text-decoration: none;
     overflow-wrap: anywhere;
   }
-  /* Photo or audio about to be sent: the picture on a dark frame, a line of
+  /* Photo, audio or file about to be sent: the picture (or a name) on a dark frame, a line of
      details, then the caption with Cancel and Send at its right end. */
   .preview {
     gap: 8px;

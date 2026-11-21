@@ -1,14 +1,28 @@
 <script lang="ts">
-  // Shows a photo or audio from a message. Photos show as they are, or blurred
+  // Shows a photo, audio or file from a message. Photos show as they are, or blurred
   // until opened if the person chose that (Settings › Privacy › Blur photos);
   // tap opens the full view.
   // Audio gets a speed toggle. No save button: private chat, nothing to export.
+  // Any other file is a row with its name and size and, once loaded, a Save
+  // link. It is never shown, played or opened here, whatever it really is.
+  import { cleanFileName } from '@cha7/shared';
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
   import { fmtDur, thumbUrl } from '../lib/media.ts';
   import Icon from './Icon.svelte';
 
-  let { chats, m, onOpenImage }: { chats: Chats; m: Message; onOpenImage: (url: string, mime: string) => void } = $props();
+  let {
+    chats,
+    m,
+    onOpenImage,
+    noIcon = false,
+  }: {
+    chats: Chats;
+    m: Message;
+    onOpenImage: (url: string, mime: string) => void;
+    /** A file row without its own icon (the gallery card already has one). */
+    noIcon?: boolean;
+  } = $props();
 
   const media = $derived(m.media!);
   let url = $state<string | null>(null);
@@ -42,9 +56,13 @@
   }
 
   $effect(() => {
-    if (media.have) chats.mediaUrl(media.id).then((u) => (url = u));
+    // A file's URL is always typed application/octet-stream: good for saving only.
+    if (media.have) chats.mediaUrl(media.id, media.kind === 'file').then((u) => (url = u));
     else url = null;
   });
+
+  /** Cleaned again here: the name is shown and used as the name to save under. */
+  const fileName = $derived(cleanFileName(media.fname ?? ''));
 
   // Keep the chosen speed across a URL arriving late (the player may remount).
   $effect(() => {
@@ -124,6 +142,18 @@
       </span>
     {/if}
   </button>
+{:else if media.kind === 'file'}
+  <div class="file">
+    {#if !noIcon}<span class="ficon" aria-hidden="true"><Icon name="file" /></span>{/if}
+    <span class="fmain">
+      <span class="fname" title={fileName}>{fileName}</span>
+      <span class="muted small">
+        {#if media.error}<Icon name="warn" /> {media.error}{:else if askedDevices}Asked your other devices…{:else if expired}No longer on the server{:else if media.have || waiting}{sizeLabel}{:else}Loading… · {sizeLabel}{/if}
+      </span>
+    </span>
+    <!-- Saved under its name; never opened in the app. -->
+    {#if url}<a class="save" href={url} download={fileName}>Save</a>{/if}
+  </div>
 {:else}
   <div class="audio">
     {#if url}
@@ -172,9 +202,9 @@
   <button type="button" class="link small" onclick={() => chats.askDevices(m)}>Get it from my other devices</button>
 {:else if askedDevices}
   <p class="muted small hint">It loads by itself once one of your devices that has it opens cha7.</p>
-{:else if !expired && ((!m.out && !media.have && (media.error || (chats.activeContact?.status !== 'accepted' && !asked))) || (waiting && media.kind === 'audio'))}
+{:else if !expired && ((!m.out && !media.have && (media.error || (chats.activeContact?.status !== 'accepted' && !asked))) || (waiting && media.kind !== 'image'))}
   <button type="button" class="link small" onclick={load}>
-    {media.error ? 'Try again' : `Load ${media.kind === 'image' ? 'photo' : 'audio'} (${sizeLabel})`}
+    {media.error ? 'Try again' : `Load ${media.kind === 'image' ? 'photo' : media.kind} (${sizeLabel})`}
   </button>
 {/if}
 
@@ -220,6 +250,41 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+  .file {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: min(280px, 64vw);
+  }
+  .ficon {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: var(--panel-2);
+    color: var(--green);
+  }
+  .fmain {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .fname {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .save {
+    flex-shrink: 0;
+    color: var(--green);
+    font-weight: 600;
+    text-decoration: none;
   }
   .ctl {
     display: flex;

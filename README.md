@@ -41,7 +41,7 @@ signed envelopes along and deletes them once they're delivered.
   are taken out with the same parser (`plainText`).
 - **Saved Messages** (was "Notes to self"): a chat with my own key, pinned at the top of the list
   the first time. Notes are never sent to anyone: they're stored here and
-  copied to my other devices as `sync` messages (photos and audio too). No
+  copied to my other devices as `sync` messages (photos, audio and files too). No
   ticks, no block, no safety number; "Clear history" empties it, it can't be
   deleted. Renaming it ("name on this device") is copied to my other devices
   (a `sync` op `contact` for my own key, of which only the name I chose is
@@ -157,9 +157,9 @@ signed envelopes along and deletes them once they're delivered.
   page shift Safari adds while typing in a chat. When the message list gets
   shorter, its bottom stays put (normal and P2P chat).
 - **Forward:** "Forward" in the message menu sends the same text, or the same
-  photo / audio from this device, to another chat or to Saved Messages. It's
+  photo / audio / file from this device, to another chat or to Saved Messages. It's
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
-  not sent along. A photo or audio must be loaded on this device first.
+  not sent along. A photo, audio or file must be loaded on this device first.
 - **Import WhatsApp / Telegram history** (chat info page: tap the contact's name; above Export): the
   history goes into the open chat, on this device only. Nothing is sent to
   the server or the contact, so it costs no Cloudflare usage; it travels in
@@ -198,8 +198,10 @@ signed envelopes along and deletes them once they're delivered.
   and again when sent. Gone: `utm_*`, `fbclid`, `gclid` / `gbraid` /
   `wbraid` / `dclid`, `msclkid`, `twclid`, `ttclid`, `igshid` / `igsh`,
   Mailchimp and HubSpot ids, `amp` and similar; per site `si` / `feature`
-  (YouTube), `si` (Spotify), `s` / `t` (X), Amazon's `tag` / `ref` / `pd_rd_*`,
-  TikTok's share ids. Google's `/amp/s/…` and `*.cdn.ampproject.org` links
+  (YouTube), `si` (Spotify), `s` / `t` (X), Amazon's `tag` / `ref` / `pd_rd_*`.
+  Instagram and TikTok links lose their whole query (the post is in the
+  path; every parameter there is share tracking, e.g. `cnvx`, `igsh`).
+  Google's `/amp/s/…` and `*.cdn.ampproject.org` links
   become the page itself, and a trailing `/amp` is dropped. The rest of a
   query stays (it's often the page: `?v=` on YouTube, `?q=` in a search),
   and a link typed without `https://` stays without it (`cleanLinks` in
@@ -225,16 +227,25 @@ signed envelopes along and deletes them once they're delivered.
   messages (then a long-press picks or unpicks one). Keyboard users Tab to a
   ⋮ that shows just outside the focused bubble. Edit comes first on my
   messages, Reply first on theirs; then Copy text, Select, Delete.
-- Search the whole history (Ctrl/Cmd+F, from 2 letters), jump to a date, per-chat drafts and
+- Search the whole history (Ctrl/Cmd+F, from 2 letters; message text, captions and the names
+  of shared files), jump to a date, per-chat drafts and
   scroll position, pin and mute, chat-list filter, unread badge.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
-  photos, audio and links. Received files download by themselves, only up to
-  1 MB, or on a tap (Settings › General › Photos and audio).
+  photos, audio, files and links. Received files download by themselves, only up to
+  1 MB, or on a tap (Settings › General › Photos, audio and files).
+- **File sharing:** any other file up to 10 MB (a PDF, a zip, a document, a
+  photo the browser can't read such as HEIC) through the attach button, drag
+  and drop or paste. It goes end-to-end encrypted like a photo and shows as a
+  row with a file icon, its name and size, and **Save** once it's loaded. A
+  file is never shown, played or opened in the app, whatever it is: it can
+  only be saved. Caption, reply, forward, edit and delete work as for photos.
+  See Media.
 - Export a chat as .txt or .json (with reactions: a `(reactions: …)` line in
-  the text, a `reactions: { me, them }` field in the JSON); clear history.
+  the text, a `reactions: { me, them }` field in the JSON; a shared file as
+  `[file: name]` in the text and with its name in the JSON); clear history.
 
 **Privacy**
-- End-to-end encryption for text, photos, audio, receipts and sync.
+- End-to-end encryption for text, photos, audio, files, receipts and sync.
 - Safety numbers to check that nobody swapped a key.
 - **Blur photos** (Settings › General › Privacy, first option, off by
   default, kept on this device): photos in chats and in "Shared in this
@@ -262,7 +273,8 @@ signed envelopes along and deletes them once they're delivered.
     registry, connects per minute per inbox;
   - *Messages:* messages per minute per sender, stranger messages before
     acceptance, days undelivered messages and files are kept (up to 30);
-  - *Files:* largest photo/audio (up to 10 MB), file space for strangers;
+  - *Files:* file sharing limit (photo, audio, files: the largest one file
+    can be, up to 10 MB), file space for strangers;
   - *Members and invites:* pause new members, members can invite, invite
     validity in days, open invites and new invites per member per day;
   - *Devices:* days after which an unseen device is forgotten.
@@ -396,6 +408,21 @@ signed envelopes along and deletes them once they're delivered.
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
   `delete`, `react`, `receipt`, `sync` (to my own devices), `hello`
   (onboarding), `p2p` (setting up a P2P chat or a voice call).
+- **Media payload:** `{t: 'media', kind: 'image' | 'audio' | 'file', name,
+  blob: {id, key, nb, n, size}, mime, w?, h?, dur?, thumb?, fname?, caption?,
+  reply?, fwd?}`. The receiving app checks all of it and drops what doesn't
+  fit: `mime` from a fixed list per kind (`image/webp | jpeg | png`; the
+  audio types the app plays; exactly `application/octet-stream` for `file`,
+  whatever the file really is, so its real type is never sent or trusted);
+  `size` from 1 byte to 10 MB. A `file` must have `fname`, already cleaned by
+  the sender (the same rules as P2P files, `cleanFileName` in
+  `shared/src/filename.ts`: no folders, no control or invisible characters,
+  nothing Windows refuses, no leading dot, at most 120 characters; a name
+  that cleaning would change is refused), and no `w`, `h`, `dur` or `thumb`.
+  The same kinds appear in a reply quote (`kind`) and in the `sync` copy of a
+  sent message (`op: 'msg'`, checked with the same rules). Only images and
+  audio of the listed types are ever shown or played; a `file` is only
+  offered for saving.
 - **P2P chat.** Setting up is two envelopes: `{t: 'p2p', kind: 'offer' |
   'answer', sid, sdp}` (`sid`: 16 random bytes, base64url; `sdp`: the whole
   WebRTC session description with its ICE candidates, printable ASCII, at
@@ -492,7 +519,7 @@ signed envelopes along and deletes them once they're delivered.
   acked it. Everything I do (send, read, edit, delete, contact change) is
   copied to my own inbox as an encrypted `sync` envelope, sent as a `self`
   frame over the open socket and delivered to my other devices only.
-- **Photos and audio for a device that missed them:** the server deletes a
+- **Photos, audio and files for a device that missed them:** the server deletes a
   file once every device it knew about at the time has it, and device links
   and backups carry message text only. A device that lacks a file the server
   no longer has (a newly linked one, or one that came back later) shows
@@ -500,7 +527,7 @@ signed envelopes along and deletes them once they're delivered.
   devices that has the file uploads it again to my own inbox (same key and
   nonce, so the same encrypted chunks), counts itself done, and answers
   `ready`; the asking device then downloads it. If no device with the file is
-  online, the ask waits on the server like any sync item and the photo loads
+  online, the ask waits on the server like any sync item and the file loads
   once one of them opens cha7. Requests are spent only on files someone taps.
 - **Linking a device:** the old device encrypts the account, contacts and
   chat text with a fresh key and leaves it in a 10-minute "link drop" at the
@@ -621,6 +648,19 @@ signed envelopes along and deletes them once they're delivered.
   needed. If the browser has no Opus encoder, or the result would be clearly
   bigger, the original is sent: mp3s with their ID3 tags stripped, other
   formats unchanged.
+- **Other files** (anything that isn't a photo the browser can read or audio
+  of a type the app plays; so PDFs, zips, documents, video, HEIC photos, SVG,
+  rare audio formats): sent as they are, byte for byte, up to the file
+  sharing limit. Nothing is cleaned: metadata inside the file (author, GPS in
+  a HEIC, tags) and the file name go along, unlike photos and audio. The name
+  is cleaned (no folders, no invisible characters, at most 120 characters,
+  extension kept). The file's type is not sent: every file travels and is
+  stored as `application/octet-stream`, on both sides, and the only thing the
+  app does with it is **Save** (an `<a download>` on an object URL of that
+  type). It is never rendered, played or opened in the app, so an HTML or SVG
+  file can't run here. What the saved file does when opened outside cha7 is
+  up to the device, as with any download: open files only from people you
+  trust.
 - **Encryption and transfer:** each file gets a fresh random key and nonce
   prefix, is encrypted in chunks of 1.5 MB (at most 7; AD = blob id | index |
   count) and uploaded to the recipient's inbox
@@ -630,10 +670,13 @@ signed envelopes along and deletes them once they're delivered.
   days.
 - **Quotas per inbox:** 50 MB per contact, 2 MB per stranger (one photo),
   200 MB in total, 120 chunks a minute per sender. Image and audio types are
-  allow-listed (no HTML or SVG).
-- **Auto-download** (Settings › General › Photos and audio): *Always* (default),
-  *Only photos and voice notes up to 1 MB* (a shrunk photo and a few minutes
-  of voice are well under that; long audio files wait), or *Never*. A file
+  allow-listed (no HTML or SVG); anything else is a file that is only saved.
+  The server stores encrypted chunks and never learns which kind it holds.
+  The size limit (admin setting *File sharing limit (photo, audio, files)*,
+  at most 10 MB) is the same for all three.
+- **Auto-download** (Settings › General › Photos, audio and files): *Always* (default),
+  *Only up to 1 MB* (a shrunk photo and a few minutes
+  of voice are well under that; long audio files and bigger files wait), or *Never*. A file
   that waits shows its size and loads on a tap. Browsers on iPhone can't tell
   Wi-Fi from mobile data, so this is a choice, not automatic. A waiting file
   stays on the server (counting toward the quotas below: when the inbox's
@@ -644,7 +687,11 @@ signed envelopes along and deletes them once they're delivered.
 - **In the chat:** photos as they are, or blurred until opened with *Blur
   photos* on (the full-screen viewer can save them). Audio plays in the app's own compact player (play/pause, grey
   seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. Neither stops a
-  screenshot or a screen recording.
+  screenshot or a screen recording. A file is a row: file icon, name, size
+  (or "Loading…", "Load file (size)" when it waits for a tap), and **Save**
+  once it is on this device, on the sender's side too. The chat list and
+  notifications say "File: name"; a reply quote shows the file icon and the
+  name.
 
 ## The app
 
@@ -678,15 +725,18 @@ signed envelopes along and deletes them once they're delivered.
   message menu moves with the arrow keys, Home and End (Left / Right inside
   the reaction row, which Up / Down treat as one line).
 - **Shared in this chat** (the image button): segmented tabs Photos / Audio /
-  Links with counts, items grouped by month. Photos are square tiles (blurred with *Blur photos* on),
-  audio and links are cards (a link shows its site in bold and the address in
+  Files / Links with counts, items grouped by month. Photos are square tiles (blurred with *Blur photos* on),
+  audio, files and links are cards (a file shows its name, size, who sent it
+  and when, with Save or the load button; a link shows its site in bold and the address in
   the app green, not underlined); every item has a button to show it in the
   chat. Loaded from the whole local history (`listMedia`, `listWithLinks`).
 - **Settings** (gear icon): my contact link (QR), backup, devices, invite,
-  General (notifications, photos and audio, delete account); Admin for the
+  General (notifications, photos, audio and files, delete account); Admin for the
   admin (server settings, members).
-- **Attach** (square-plus button left of the message box): a photo or an
-  audio file. The preview shows the photo (or the audio's name and player)
+- **Attach** (square-plus button left of the message box; also drag and
+  drop, and paste): a photo, an audio file or any other file, one at a time.
+  The preview shows the photo (or the audio's name and player, or a file's
+  icon and name)
   with its size, and a caption field with Cancel (✕) and Send at its right
   end; Enter sends, Esc cancels. The message box hides meanwhile.
 - **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
@@ -995,6 +1045,18 @@ rows per request; measure before and after any server change.
     caller sees "No answer". One from before P2P chat shows "A message came
     from a newer cha7. Reload…", as for a P2P chat.
   - No video, no group calls, no call history.
+- **File sharing needs both apps updated.** An app from before file sharing
+  drops a `media` message of kind `file` without a word (it knows the type
+  but not the kind, so it isn't kept on the server for an update): the sender
+  sees it as sent, never delivered, and the other side sees nothing. The same
+  happens there to a reply that quotes a file, and to the copy of a sent file
+  on one of my own devices that isn't updated. Update both apps (and all my
+  devices), then send it again. No compatibility layer is built for this.
+- **Shared files:** sent unchanged, so whatever is inside (author, location,
+  history of a document) goes along, and so does the file name; only photos
+  and audio are cleaned. cha7 never opens a file, but the device does once
+  it is saved and opened: the usual care with downloads applies. One file at
+  a time, 10 MB at most (the admin can set less); the P2P chat takes 25 MB.
 - **P2P files:** both sides hold every file of the open chat in memory (a
   25 MB file takes about twice that for a moment on arrival); a phone short
   of memory may close the page, which ends the chat. A file that is cut off
@@ -1056,7 +1118,7 @@ Done from this list:
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (106 checks). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
-| `scripts/*-test.ts` | Unit tests: crypto and payloads (P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
+| `scripts/*-test.ts` | Unit tests: crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |

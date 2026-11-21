@@ -4,16 +4,25 @@ import { MAX_PAYLOAD_BYTES, MAX_TEXT_BYTES, MSG_ID_RE, PUBKEY_RE } from './proto
 import { cleanName, MAX_NAME_CHARS } from './membership.ts';
 import { fromUtf8, utf8 } from './bytes.ts';
 import { BLOB_ID_RE, MAX_CHUNKS, MAX_MEDIA_BYTES } from './blob.ts';
+import { FILE_MIME, cleanFileName } from './filename.ts';
 
 /** A quoted message (reply). The snippet travels along, so it shows even if the original is gone. */
 export interface Quote {
   id: string;
   /** Public key of whoever wrote the quoted message. */
   author: string;
-  kind: 'text' | 'image' | 'audio';
-  /** First characters of the quoted text or caption. */
+  kind: 'text' | MediaKind;
+  /** First characters of the quoted text or caption (a file: its name). */
   snippet: string;
 }
+
+/**
+ * What a media message carries. A `file` is any other file: it is only ever
+ * offered for saving, never shown or played, whatever it really is.
+ * (Apps from before `file` existed drop such a message as invalid.)
+ */
+export type MediaKind = 'image' | 'audio' | 'file';
+const isMediaKind = (x: unknown): x is MediaKind => x === 'image' || x === 'audio' || x === 'file';
 
 export interface TextPayload {
   t: 'text';
@@ -40,9 +49,10 @@ export interface BlobRef {
 
 export interface MediaPayload {
   t: 'media';
-  kind: 'image' | 'audio';
+  kind: MediaKind;
   name: string;
   blob: BlobRef;
+  /** One of IMAGE_MIMES / AUDIO_MIMES; always FILE_MIME for a file (its real type is never sent). */
   mime: string;
   /** Image size in px. */
   w?: number;
@@ -51,7 +61,7 @@ export interface MediaPayload {
   dur?: number;
   /** Tiny JPEG preview, base64url (images only). */
   thumb?: string;
-  /** Original file name (audio files). */
+  /** File name: required and cleaned (cleanFileName) for a file; a label for audio files. */
   fname?: string;
   caption?: string;
   reply?: Quote;
@@ -91,7 +101,7 @@ export interface DeletePayload {
 export type SyncPayload =
   | {
       t: 'sync'; op: 'msg'; peer: string;
-      msg: { id: string; ts: number; kind: 'text' | 'image' | 'audio'; text: string; reply?: Quote; fwd?: true; media?: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd'> };
+      msg: { id: string; ts: number; kind: 'text' | MediaKind; text: string; reply?: Quote; fwd?: true; media?: Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd'> };
     }
   | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string }
   | { t: 'sync'; op: 'delete'; peer: string; id: string }
@@ -177,7 +187,7 @@ function parseQuote(x: unknown): Quote | undefined | null {
   const q = x as Record<string, unknown>;
   if (typeof q.id !== 'string' || !MSG_ID_RE.test(q.id)) return null;
   if (typeof q.author !== 'string' || !PUBKEY_RE.test(q.author)) return null;
-  if (q.kind !== 'text' && q.kind !== 'image' && q.kind !== 'audio') return null;
+  if (q.kind !== 'text' && !isMediaKind(q.kind)) return null;
   if (!isStr(q.snippet, MAX_SNIPPET_CHARS)) return null;
   return { id: q.id, author: q.author, kind: q.kind, snippet: q.snippet };
 }
@@ -212,12 +222,18 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     return { t: 'text', text: o.text, name: cleanName(o.name), ...(reply ? { reply } : {}), ...(o.fwd === true ? { fwd: true as const } : {}) };
   }
   if (o.t === 'media') {
-    if (o.kind !== 'image' && o.kind !== 'audio') return null;
+    if (!isMediaKind(o.kind)) return null;
     if (typeof o.name !== 'string' || o.name.length > MAX_NAME_CHARS * 4) return null;
     const blob = parseBlob(o.blob);
     if (!blob) return null;
-    const mimes: readonly string[] = o.kind === 'image' ? IMAGE_MIMES : AUDIO_MIMES;
+    const mimes: readonly string[] = o.kind === 'image' ? IMAGE_MIMES : o.kind === 'audio' ? AUDIO_MIMES : [FILE_MIME];
     if (typeof o.mime !== 'string' || !mimes.includes(o.mime)) return null;
+    if (o.kind === 'file') {
+      // Only a name and a size: nothing that would make an app show or play it.
+      if (o.w !== undefined || o.h !== undefined || o.dur !== undefined || o.thumb !== undefined) return null;
+      // The sender's app cleans the name; one that isn't clean didn't come from it.
+      if (typeof o.fname !== 'string' || o.fname.length > 1000 || o.fname === '' || cleanFileName(o.fname) !== o.fname) return null;
+    }
     if (o.w !== undefined && !isNum(o.w, 20000)) return null;
     if (o.h !== undefined && !isNum(o.h, 20000)) return null;
     if (o.dur !== undefined && !isNum(o.dur, 24 * 3600)) return null;
@@ -284,7 +300,7 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (typeof m !== 'object' || m === null) return null;
       if (typeof m.id !== 'string' || !MSG_ID_RE.test(m.id)) return null;
       if (typeof m.ts !== 'number' || !Number.isSafeInteger(m.ts)) return null;
-      if (m.kind !== 'text' && m.kind !== 'image' && m.kind !== 'audio') return null;
+      if (m.kind !== 'text' && !isMediaKind(m.kind)) return null;
       if (typeof m.text !== 'string' || utf8(m.text).length > MAX_TEXT_BYTES) return null;
       const reply = parseQuote(m.reply);
       if (reply === null) return null;

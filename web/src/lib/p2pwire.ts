@@ -7,7 +7,7 @@
 // One file at a time per side, so binary frames always belong to the last
 // `file` frame. Pure functions, so the checks can be unit-tested without WebRTC.
 
-import { AUDIO_MIMES, IMAGE_MIMES, MAX_TEXT_BYTES, MSG_ID_RE, utf8 } from '@cha7/shared';
+import { AUDIO_MIMES, FILE_MIME, IMAGE_MIMES, MAX_FILE_NAME_CHARS, MAX_TEXT_BYTES, MSG_ID_RE, cleanFileName, utf8 } from '@cha7/shared';
 
 export type P2pFileKind = 'image' | 'audio' | 'file';
 
@@ -34,30 +34,10 @@ export const P2P_MAX_FRAME_CHARS = 32 * 1024;
 export const P2P_MAX_FILE_BYTES = 25 * 1024 * 1024;
 /** One binary frame: small enough for every browser's data channel. */
 export const P2P_CHUNK_BYTES = 16 * 1024;
-export const P2P_MAX_NAME_CHARS = 120;
-/** Any "other file": never shown, only saved, so the browser is told nothing about what it is. */
-export const P2P_FILE_MIME = 'application/octet-stream';
-
-/**
- * A file name safe to show and to save under: no folders, no control or
- * invisible characters (line breaks, text-direction tricks), nothing Windows
- * refuses, at most 120 characters (the extension is kept).
- */
-export function cleanFileName(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? '';
-  const s = base
-    .replace(/[\p{Cc}\p{Cf}]/gu, '')
-    .replace(/[<>:"|?*]/g, '_')
-    .trim()
-    .replace(/^\.+/, '');
-  const chars = [...s];
-  if (chars.length === 0) return 'file';
-  if (chars.length <= P2P_MAX_NAME_CHARS) return s;
-  const dot = s.lastIndexOf('.');
-  const ext = dot > 0 ? [...s.slice(dot)] : [];
-  if (ext.length < 2 || ext.length > 12) return chars.slice(0, P2P_MAX_NAME_CHARS).join('');
-  return chars.slice(0, P2P_MAX_NAME_CHARS - ext.length).join('') + ext.join('');
-}
+// The name rules and the "other file" type are shared with normal chats (shared/src/filename.ts).
+export const P2P_MAX_NAME_CHARS = MAX_FILE_NAME_CHARS;
+export const P2P_FILE_MIME = FILE_MIME;
+export { cleanFileName };
 
 const isInt = (x: unknown, min: number, max: number): x is number => typeof x === 'number' && Number.isInteger(x) && x >= min && x <= max;
 

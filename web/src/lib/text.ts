@@ -82,10 +82,14 @@ const SITE_TRACKERS: [RegExp, string[]][] = [
   [/(^|\.)(youtube\.com|youtu\.be)$/, ['si', 'feature', 'pp']],
   [/(^|\.)spotify\.com$/, ['si', 'context']],
   [/(^|\.)(twitter\.com|x\.com)$/, ['s', 't']],
-  [/(^|\.)instagram\.com$/, ['utm_source', 'igsh']],
-  [/(^|\.)tiktok\.com$/, ['is_from_webapp', 'sender_device', 'web_id', '_r', '_t']],
   [/(^|\.)amazon\.[a-z.]+$/, ['tag', 'ref', 'ref_', 'pf_rd_p', 'pf_rd_r', 'pd_rd_r', 'pd_rd_w', 'pd_rd_wg', 'psc', 'linkcode', 'th']],
 ];
+/**
+ * Sites whose shared links never need a query: the post, reel or video is in
+ * the path, and every parameter is share tracking (Instagram's igsh, cnvx…,
+ * TikTok's sender ids). The whole query goes, so new tracker names are caught too.
+ */
+const QUERY_FREE = /(^|\.)(instagram\.com|tiktok\.com)$/;
 
 /** The page behind an AMP wrapper (Google's /amp/s/… and the ampproject cache), or null. */
 function unwrapAmp(u: URL): URL | null {
@@ -118,9 +122,10 @@ export function cleanUrl(href: string): string | null {
   }
   const host = u.hostname.toLowerCase();
   const site = SITE_TRACKERS.filter(([re]) => re.test(host)).flatMap(([, names]) => names);
+  const all = QUERY_FREE.test(host);
   for (const key of [...u.searchParams.keys()]) {
     const k = key.toLowerCase();
-    if (k.startsWith('utm_') || TRACKERS.has(k) || site.includes(k)) {
+    if (all || k.startsWith('utm_') || TRACKERS.has(k) || site.includes(k)) {
       u.searchParams.delete(key);
       changed = true;
     }

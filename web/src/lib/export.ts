@@ -1,6 +1,6 @@
 // Local chat export: plain text for reading, JSON for tooling. Both are built
 // from the rows already on this device; nothing is fetched and no media blobs
-// are included (only captions, names and sizes).
+// are included (only captions, file names and sizes).
 
 import type { Message } from './db.ts';
 
@@ -16,6 +16,10 @@ function body(m: Message): string {
   if (m.deleted) return '[deleted]';
   if (m.kind === 'image') return m.text ? `[photo] ${m.text}` : '[photo]';
   if (m.kind === 'audio') return m.text ? `[audio] ${m.text}` : '[audio]';
+  if (m.kind === 'file') {
+    const tag = `[file: ${m.media?.fname ?? 'file'}]`;
+    return m.text ? `${tag} ${m.text}` : tag;
+  }
   return m.text;
 }
 
@@ -59,7 +63,7 @@ export function chatToJson(
         text: m.text,
         ...(m.edited ? { editedAt: new Date(m.edited).toISOString() } : {}),
         ...(m.deleted ? { deleted: true } : {}),
-        ...(m.media ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size } } : {}),
+        ...(m.media ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size, ...(m.media.kind === 'file' ? { name: m.media.fname ?? 'file' } : {}) } } : {}),
         ...(m.reply ? { replyTo: { id: m.reply.id, kind: m.reply.kind, snippet: m.reply.snippet } } : {}),
         ...(!m.deleted && (m.reactMe || m.reactThem)
           ? { reactions: { ...(m.reactMe ? { me: m.reactMe } : {}), ...(m.reactThem ? { them: m.reactThem } : {}) } }

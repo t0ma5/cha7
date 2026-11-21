@@ -34,6 +34,10 @@ const list: Message[] = [
   msg({ id: 'e', text: '', deleted: true, ts: t0 + 240_000 }),
   msg({ id: 'f', text: 'fixed typo', edited: t0 + 300_000, ts: t0 + 270_000 }),
   msg({ id: 'g', out: true, text: 'replying', ts: t0 + 330_000, reply: { id: 'a', author: 'peer-pub', kind: 'text', snippet: 'hello there' } }),
+  msg({
+    id: 'h', kind: 'file', text: 'the report', ts: t0 + 390_000,
+    media: { id: 'blob2', key: 'k'.repeat(43), nb: 'n'.repeat(22), n: 1, size: 2048, kind: 'file', mime: 'application/octet-stream', fname: 'report.pdf', have: false },
+  }),
 ];
 
 const text = chatToText(list, 'Alice', 'Me', exportedAt);
@@ -45,6 +49,8 @@ check('outgoing line uses my name', lines.includes('[2026-11-17 14:09] Me: hi'))
 check('photo caption line', lines.includes('[2026-11-17 14:10] Me: [photo] sunset'));
 check('photo without caption', chatToText([msg({ kind: 'image', text: '' })], 'Alice', 'Me', exportedAt).includes('Alice: [photo]'));
 check('audio line', lines.includes('[2026-11-17 14:11] Alice: [audio]'));
+check('file line with its name and caption', lines.includes('[2026-11-17 14:14] Alice: [file: report.pdf] the report'));
+check('file without caption', chatToText([msg({ kind: 'file', text: '', media: { ...list[7].media!, fname: 'a.zip' } })], 'Alice', 'Me', exportedAt).includes('Alice: [file: a.zip]'));
 check('deleted placeholder', lines.includes('[2026-11-17 14:12] Alice: [deleted]'));
 check('edited marker', lines.includes('[2026-11-17 14:12] Alice (edited): fixed typo'));
 check('reply snippet on its own line', lines.includes('  ↳ hello there'));
@@ -62,6 +68,7 @@ check('json chat names', parsed.chat.peer === 'Alice' && parsed.chat.me === 'Me'
 check('json keeps every row', parsed.messages.length === list.length);
 check('json marks the sender', parsed.messages[1].from === 'me' && parsed.messages[0].from === 'them');
 check('json media details', JSON.stringify(parsed.messages[2].media) === '{"kind":"image","mime":"image/jpeg","size":1024}');
+check('json file details with its name', parsed.messages[7].kind === 'file' && JSON.stringify(parsed.messages[7].media) === '{"kind":"file","mime":"application/octet-stream","size":2048,"name":"report.pdf"}');
 check('json deleted flag', parsed.messages[4].deleted === true);
 check('json edited time', parsed.messages[5].editedAt === new Date(t0 + 300_000).toISOString());
 check('json reply details', (parsed.messages[6].replyTo as { snippet?: string })?.snippet === 'hello there');

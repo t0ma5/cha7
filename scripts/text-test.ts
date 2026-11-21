@@ -105,6 +105,8 @@ cl('https://www.google.com/search?q=cha7', 'https://www.google.com/search?q=cha7
 cl('https://github.com/a/b/tree/main?ref=main', 'https://github.com/a/b/tree/main?ref=main', 'ref kept outside Amazon');
 cl('https://open.spotify.com/track/1?si=xyz', 'https://open.spotify.com/track/1', 'Spotify si dropped');
 cl('no links here, ok.', 'no links here, ok.', 'text without links unchanged');
+cl('https://www.instagram.com/reel/Df4cyEaOHzZ/?cnvx=MXZ1eGpoNXVkbW40Nw==', 'https://www.instagram.com/reel/Df4cyEaOHzZ/', 'Instagram: the whole query goes (cnvx, igsh…)');
+cl('https://www.tiktok.com/@a/video/123?is_from_webapp=1&sender_device=pc&foo=bar', 'https://www.tiktok.com/@a/video/123', 'TikTok: the whole query goes');
 cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly as typed');
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);

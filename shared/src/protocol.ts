@@ -133,7 +133,7 @@ export function parseEnvelope(x: unknown): Envelope | null {
 export type ServerFrame =
   /** `ks`: the stored seq of each envelope (0 = pushed live, not stored); echo it in the ack. */
   | { t: 'msgs'; envs: Envelope[]; ks?: number[] }
-  /** `maxFile`: largest photo/audio this inbox's server accepts, in bytes (admin setting).
+  /** `maxFile`: largest photo, audio or file this inbox's server accepts, in bytes (admin setting).
    *  `keep`: how long undelivered messages and files wait on the server, in ms (admin setting). */
   | {
       t: 'hello';

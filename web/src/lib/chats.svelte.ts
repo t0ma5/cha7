@@ -8,7 +8,10 @@ import {
   MAX_FUTURE_MS,
   MAX_BATCH,
   MAX_CAPTION_BYTES,
+  FILE_MIME,
   MAX_MEDIA_BYTES,
+  cleanFileName,
+  type MediaKind,
   MAX_RECEIPT_IDS,
   MAX_TEXT_BYTES,
   utf8,
@@ -84,9 +87,9 @@ const HISTORY_PAGE = 200;
 // The rules for received messages (and these two helpers) live in batch.ts.
 export { displayName, preview };
 
-/** What the composer hands over for a photo or audio. */
+/** What the composer hands over for a photo, audio or any other file. */
 export interface Attachment {
-  kind: 'image' | 'audio';
+  kind: MediaKind;
   data: Blob;
   mime: string;
   w?: number;
@@ -324,7 +327,7 @@ export class Chats {
     this.calls.dispose();
     this.inbox.stop();
   }
-  /** Largest photo/audio the server accepts (admin setting, from the inbox's hello). */
+  /** Largest photo, audio or file the server accepts (admin setting, from the inbox's hello). */
   maxFile = $state(MAX_MEDIA_BYTES);
   /** How long the server keeps undelivered messages and files, in ms (admin setting, from the inbox's hello). */
   retention = $state(RETENTION_MS);
@@ -767,7 +770,7 @@ export class Chats {
 
   // ---------- Media ----------
 
-  /** May this photo/audio download without a tap (Settings › General › Photos and audio)? */
+  /** May this photo, audio or file download without a tap (Settings › General › Photos, audio and files)? */
   autoOk(media: MediaMeta): boolean {
     return this.autoDownload === 'always' || (this.autoDownload === 'small' && media.size <= SMALL_MEDIA_BYTES);
   }
@@ -777,14 +780,15 @@ export class Chats {
     await kvSet(AUTO_DOWNLOAD_KEY, v);
   }
 
-  /** Downloads, decrypts and stores a received photo/audio, then frees the server copy. */
+  /** Downloads, decrypts and stores a received photo, audio or file, then frees the server copy. */
   async fetchMedia(msg: Message): Promise<void> {
     const ref = msg.media;
     if (!ref || ref.have || this.downloading.has(ref.id)) return;
     this.downloading.add(ref.id);
     try {
       const bytes = await downloadFile(this.me, ref);
-      await putMedia(ref.id, new Blob([bytes as Uint8Array<ArrayBuffer>], { type: ref.mime }));
+      // A file is stored without a type the browser could act on: it is only ever saved.
+      await putMedia(ref.id, new Blob([bytes as Uint8Array<ArrayBuffer>], { type: ref.kind === 'file' ? FILE_MIME : ref.mime }));
       const now = await getMessage(msg.peer, msg.id);
       if (!now || now.deleted || !now.media) {
         // The row was deleted (or cleared) while the download ran: keep nothing.
@@ -844,13 +848,17 @@ export class Chats {
     }
   }
 
-  /** Object URL for a stored photo/audio, or null if not downloaded yet. */
-  async mediaUrl(id: string): Promise<string | null> {
+  /**
+   * Object URL for a stored photo/audio, or null if not downloaded yet.
+   * `plain` (a shared file, for its Save link): typed application/octet-stream
+   * whatever was stored, so the browser can only save it, never show or run it.
+   */
+  async mediaUrl(id: string, plain = false): Promise<string | null> {
     const hit = this.urls.get(id);
     if (hit) return hit;
     const data = await getMedia(id);
     if (!data) return null;
-    const url = URL.createObjectURL(data);
+    const url = URL.createObjectURL(plain && data.type !== FILE_MIME ? new Blob([data], { type: FILE_MIME }) : data);
     this.urls.set(id, url);
     return url;
   }
@@ -1065,8 +1073,9 @@ export class Chats {
     return {
       id: m.id,
       author: m.out ? this.me.pub : m.peer,
-      kind: m.kind === 'image' || m.kind === 'audio' ? m.kind : 'text',
-      snippet: preview(m).slice(0, MAX_SNIPPET_CHARS),
+      kind: m.kind ?? 'text',
+      // A file is quoted by its name (the icon says it's a file).
+      snippet: (m.kind === 'file' && !m.deleted ? (m.media?.fname ?? 'File') : preview(m)).slice(0, MAX_SNIPPET_CHARS),
     };
   }
 
@@ -1177,7 +1186,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const t = cleanLinks(text.trim());
     const limit = m.media ? MAX_CAPTION_BYTES : MAX_TEXT_BYTES;
     if (utf8(t).length > limit) throw new Error(m.media ? 'Caption is over 2 KB.' : 'Message is over 10 KB.');
-    if (!t && m.kind !== 'image' && m.kind !== 'audio') throw new Error('Message is empty.');
+    if (!t && !m.media) throw new Error('Message is empty.');
     const updated = { ...m, text: t, edited: Date.now() };
     await this.store(updated);
     await this.refreshLast(m.peer);
@@ -1411,6 +1420,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     caption = cleanLinks(caption);
     // Checked here: an over-long caption would be refused by the other app after "sent".
     if (utf8(caption).length > MAX_CAPTION_BYTES) throw new Error('Caption is over 2 KB.');
+    // Any other file: only a cleaned name and the bytes, typed so that no browser shows or runs it.
+    if (a.kind === 'file') a = { kind: 'file', data: new Blob([a.data], { type: FILE_MIME }), mime: FILE_MIME, fname: cleanFileName(a.fname ?? '') };
     const c = await this.ready(pub);
     const ref = newBlobRef(a.data.size);
     await putMedia(ref.id, a.data);
@@ -1427,14 +1438,14 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   /**
    * Forwards a message to another chat (or my notes): the same text, or the
-   * same photo / audio from this device, marked "Forwarded". Who wrote it is
+   * same photo / audio / file from this device, marked "Forwarded". Who wrote it is
    * not sent along. Media must be on this device (loaded) to be forwarded.
    */
   async forward(m: Message, pub: string): Promise<void> {
     if (m.deleted) throw new Error('That message was deleted.');
     if (m.media) {
       const data = m.media.have ? await getMedia(m.media.id) : null;
-      if (!data) throw new Error('Load the photo or audio first, then forward it.');
+      if (!data) throw new Error(`Load the ${m.media.kind === 'file' ? 'file' : 'photo or audio'} first, then forward it.`);
       const md = m.media;
       await this.sendMedia(
         pub,

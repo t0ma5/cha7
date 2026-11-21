@@ -1,6 +1,6 @@
 // IndexedDB: key-value store (identity), contacts, messages, seen ids, media.
 
-import type { BlobRef, Quote } from '@cha7/shared';
+import type { BlobRef, MediaKind, Quote } from '@cha7/shared';
 import { linkify } from './text.ts';
 import { diag, diagClear } from './diag.ts';
 import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
@@ -36,12 +36,14 @@ export interface Contact {
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed' | 'received' | 'seen';
 
 export interface MediaMeta extends BlobRef {
-  kind: 'image' | 'audio';
+  kind: MediaKind;
+  /** Always application/octet-stream for a file. */
   mime: string;
   w?: number;
   h?: number;
   dur?: number;
   thumb?: string;
+  /** A file's name (cleaned); a label for audio files. */
   fname?: string;
   /** The decrypted file is in the local `media` store. */
   have: boolean;
@@ -57,9 +59,9 @@ export interface Message {
   peer: string;
   id: string;
   out: boolean;
-  /** Text, or the caption of a photo/audio. */
+  /** Text, or the caption of a photo/audio/file. */
   text: string;
-  kind?: 'text' | 'image' | 'audio';
+  kind?: 'text' | MediaKind;
   media?: MediaMeta;
   reply?: Quote;
   /** Time of the last edit. */
@@ -299,8 +301,15 @@ export async function listMessagesBefore(
 
 export const listAllMessages = () => run<Message[]>('messages', 'readonly', (s) => s.getAll());
 
+/** Does this message match a (lower-case) search? Its text or caption, or a shared file's name. */
+export function searchHit(m: Message, q: string): boolean {
+  if (m.deleted) return false;
+  if (m.text && m.text.toLowerCase().includes(q)) return true;
+  return m.media?.kind === 'file' && !!m.media.fname && m.media.fname.toLowerCase().includes(q);
+}
+
 /**
- * Ids of every non-deleted message with one peer whose text contains `query`,
+ * Ids of every non-deleted message with one peer whose text (or file name) contains `query`,
  * oldest first, over the whole stored history (not just the loaded window).
  * The chat view pages history in until the hit it needs is rendered. Extremely
  * broad queries keep the newest `limit` hits, which are the useful ones.
@@ -312,7 +321,7 @@ export async function searchMessages(peer: string, query: string, limit = 5000):
   const hits: string[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
     const m = v as Message;
-    if (!m.deleted && m.text && m.text.toLowerCase().includes(q)) hits.push(m.id);
+    if (searchHit(m, q)) hits.push(m.id);
     return hits.length < limit;
   });
   return hits.reverse();
@@ -330,7 +339,7 @@ export async function listStarred(peer: string, limit = 200): Promise<Message[]>
 }
 
 /**
- * Photos and audio with one peer, newest first, over the whole stored history
+ * Photos, audio and files with one peer, newest first, over the whole stored history
  * (the chat's media gallery). Deleted rows are skipped. Cursor walk: stops at
  * `limit` without loading the whole chat into memory.
  */

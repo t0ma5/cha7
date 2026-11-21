@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Every photo, audio and link of one chat, newest first: a grid of photos,
-  // a list of audio and a list of links, each with its date. Photos stay
+  // Every photo, audio, file and link of one chat, newest first: a grid of photos,
+  // lists of audio, files (name, size, Save) and links, each with its date. Photos stay
   // shown like in the chat (blurred only if chosen in Settings); tap opens the viewer. "In chat" closes this and
   // scrolls to the message.
   import type { Chats } from '../lib/chats.svelte.ts';
@@ -24,7 +24,7 @@
     onOpenImage: (url: string, mime: string) => void;
   } = $props();
 
-  let tab = $state<'image' | 'audio' | 'link'>('image');
+  let tab = $state<'image' | 'audio' | 'file' | 'link'>('image');
   let items = $state<Message[] | null>(null);
   let linkMsgs = $state<Message[]>([]);
 
@@ -48,6 +48,7 @@
   const live = (m: Message) => chats.messages.find((x) => x.id === m.id) ?? m;
   const photos = $derived((items ?? []).filter((m) => m.media?.kind === 'image').map(live));
   const audio = $derived((items ?? []).filter((m) => m.media?.kind === 'audio').map(live));
+  const files = $derived((items ?? []).filter((m) => m.media?.kind === 'file').map(live));
 
   const size = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
   const when = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
@@ -72,11 +73,12 @@
   const tabs = $derived([
     { id: 'image' as const, icon: 'image' as const, label: 'Photos', n: photos.length },
     { id: 'audio' as const, icon: 'music' as const, label: 'Audio', n: audio.length },
+    { id: 'file' as const, icon: 'file' as const, label: 'Files', n: files.length },
     { id: 'link' as const, icon: 'link' as const, label: 'Links', n: links.length },
   ]);
 </script>
 
-<div class="gallery" role="dialog" aria-modal="true" aria-label="Photos, audio and links" use:trapFocus>
+<div class="gallery" role="dialog" aria-modal="true" aria-label="Photos, audio, files and links" use:trapFocus>
   <header>
     <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}><Icon name="back" /></button>
     <div class="title">Shared in this chat</div>
@@ -126,6 +128,25 @@
         </ul>
       {:else}
         <p class="empty"><Icon name="music" /><span>No audio in this chat yet.</span></p>
+      {/each}
+    {:else if tab === 'file'}
+      {#each byMonth(files) as g (g.month)}
+        <h3 class="month">{g.month}</h3>
+        <ul class="cards">
+          {#each g.items as m (m.id)}
+            <li class="card">
+              <span class="badge" aria-hidden="true"><Icon name="file" /></span>
+              <div class="main">
+                <!-- Name, size and Save (or the load button), the same row as in the chat. -->
+                <MediaView {chats} {m} {onOpenImage} noIcon />
+                <span class="sub">{m.out ? 'You' : 'Them'} · {when(m.ts)}</span>
+              </div>
+              <button type="button" class="goto flat" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="empty"><Icon name="file" /><span>No files in this chat yet.</span></p>
       {/each}
     {:else}
       {#each byMonth(links) as g (g.month)}
@@ -283,6 +304,9 @@
     gap: 4px;
   }
   .main :global(audio) {
+    width: 100%;
+  }
+  .main :global(.file) {
     width: 100%;
   }
   .sub {

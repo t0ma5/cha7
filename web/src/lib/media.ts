@@ -1,4 +1,4 @@
-// Media: shrink images, encrypt files in chunks, upload to the recipient's
+// Media: shrink images, wrap other files, encrypt files in chunks, upload to the recipient's
 // inbox, download and decrypt from my own inbox. A fresh random key per file;
 // the key travels only inside the end-to-end encrypted message.
 
@@ -6,6 +6,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import {
   AUDIO_MIMES,
   CHUNK_BYTES,
+  FILE_MIME,
   H_FROM,
   H_NONCE,
   H_SIG,
@@ -17,6 +18,7 @@ import {
   blobGetSigningBytes,
   blobPutSigningBytes,
   chunkNonce,
+  cleanFileName,
   fromB64url,
   randomBytes,
   toB64url,
@@ -51,6 +53,15 @@ export function normalizeAudioMime(t: string): string | null {
   const base = t.split(';')[0].trim().toLowerCase();
   const m = base === 'audio/m4a' ? 'audio/x-m4a' : base === 'audio/mp3' ? 'audio/mpeg' : base;
   return isAudioMime(m) ? m : null;
+}
+
+/**
+ * Any other file, as it goes into a chat: its bytes unchanged, typed
+ * application/octet-stream (its real type is neither sent nor kept, so no
+ * browser shows or runs it), under a cleaned name.
+ */
+export function fileAttachment(f: File): { kind: 'file'; data: Blob; mime: string; fname: string } {
+  return { kind: 'file', data: new Blob([f], { type: FILE_MIME }), mime: FILE_MIME, fname: cleanFileName(f.name) };
 }
 
 function canvasBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob | null> {

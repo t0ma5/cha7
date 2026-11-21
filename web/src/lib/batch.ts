@@ -43,6 +43,7 @@ export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted'>)
   if (m.deleted) return 'Message deleted';
   if (m.kind === 'image') return m.text ? `Photo: ${plainText(m.text)}` : 'Photo';
   if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
+  if (m.kind === 'file') return m.media?.fname ? `File: ${m.media.fname}` : 'File';
   return plainText(m.text);
 }
 
@@ -311,7 +312,7 @@ class Planner {
     return false;
   }
 
-  /** A text, photo or audio from someone else. */
+  /** A text, photo, audio or file from someone else. */
   private message(m: Incoming, p: Extract<Payload, { t: 'text' | 'media' }>): void {
     const { now, hidden } = this.ctx;
     const known = this.s.contacts.get(m.from);
@@ -345,7 +346,7 @@ class Planner {
     this.store(msg);
     this.save(c);
     if (accepted) this.effects.push({ t: 'receipt', peer: m.from, kind: viewing ? 'read' : 'delivered', id: m.id });
-    // Photos and audio from contacts download by themselves; requests wait for a tap.
+    // Photos, audio and files from contacts download by themselves (if the setting allows); requests wait for a tap.
     if (msg.media && accepted && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
     if (hidden && !c.muted) {
       // Strangers don't get to choose what pops up on your screen.
@@ -367,7 +368,7 @@ class Planner {
     const realAge = at - orig.ts;
     if (p.t === 'edit') {
       const max = EDIT_WINDOW_MS + WINDOW_SLACK_MS;
-      if (age > max || realAge > max || (!p.text && orig.kind !== 'image' && orig.kind !== 'audio')) return;
+      if (age > max || realAge > max || (!p.text && !orig.media)) return;
       this.store({ ...orig, text: p.text, edited: this.ctx.now });
     } else {
       const max = DELETE_WINDOW_MS + WINDOW_SLACK_MS;

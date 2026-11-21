@@ -61,6 +61,14 @@ check('open invites restored, expired and malformed dropped', Object.keys(withIn
   check('one good, one bad: only the good one stays', one.reactMe === '🙏' && !('reactThem' in one));
   const [gone] = cleanMessages([row({ deleted: true, text: '', reactThem: '👍' })]);
   check('a deleted message carries no reaction', gone.deleted === true && !('reactThem' in gone));
+  // A shared file in a backup or device link stays a file to save: no other type, a clean name, nothing to show.
+  const fileMeta = { id: 'F'.repeat(22), key: 'k'.repeat(43), nb: 'n'.repeat(22), n: 1, size: 9, have: false };
+  const [file] = cleanMessages([row({ kind: 'file', media: { ...fileMeta, kind: 'file', mime: 'text/html', fname: '../x\u202Egpj.html', w: 5, thumb: 'AAAA' } })]);
+  check('a file keeps only the save-only type and a clean name', file.media?.kind === 'file' && file.media.mime === 'application/octet-stream' && file.media.fname === 'xgpj.html' && !('w' in file.media) && !('thumb' in file.media) && file.media.id === fileMeta.id);
+  const [noName] = cleanMessages([row({ kind: 'file', media: { ...fileMeta, kind: 'file', mime: 'application/octet-stream' } })]);
+  check('a file without a name gets "file"', noName.media?.fname === 'file');
+  const [pic] = cleanMessages([row({ kind: 'image', media: { ...fileMeta, kind: 'image', mime: 'image/jpeg', w: 5, h: 6 } })]);
+  check('a photo is left as it is', pic.media?.mime === 'image/jpeg' && pic.media.w === 5);
   const [none] = cleanMessages([row({})]);
   check('a message without reactions gets no reaction fields', !('reactMe' in none) && !('reactThem' in none));
   const through = await restoreBackup(await (await createBackup(id, pass, { contacts, messages: [row({ reactMe: '👀', reactThem: 'x' })] })).text(), pass);

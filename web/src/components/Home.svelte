@@ -81,7 +81,7 @@
   const keepDays = $derived(Math.max(1, Math.round(chats.retention / 86_400_000)));
   const AUTO_DL: { v: AutoDownload; label: string }[] = [
     { v: 'always', label: 'Always' },
-    { v: 'small', label: 'Only photos and voice notes up to 1 MB' },
+    { v: 'small', label: 'Only up to 1 MB (most photos and voice notes)' },
     { v: 'never', label: 'Never: tap each one' },
   ];
   let notify = $state<NotifySettings>({ enabled: false, preview: false });
@@ -140,7 +140,7 @@
     {
       title: 'Files',
       fields: [
-        { key: 'maxFileMB', label: 'Largest photo or audio file', unit: 'MB' },
+        { key: 'maxFileMB', label: 'File sharing limit (photo, audio, files)', unit: 'MB', hint: 'The largest one file can be, in chats. P2P chat has its own limit.' },
         { key: 'strangerFileMB', label: 'File space for a stranger (message request)', unit: 'MB', hint: '0 = strangers can send no files.' },
       ],
     },
@@ -694,7 +694,7 @@
           </p>
         </section>
         <section class="panel">
-          <h2>Photos and audio</h2>
+          <h2>Photos, audio and files</h2>
           <p class="small">Download received files by themselves:</p>
           {#each AUTO_DL as o (o.v)}
             <label class="check">

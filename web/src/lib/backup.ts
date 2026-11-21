@@ -6,7 +6,7 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { REACTIONS, canonB64url, canonical, cleanName, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { FILE_MIME, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, Message } from './db.ts';
 
@@ -195,9 +195,17 @@ export function cleanContacts(list: unknown): Contact[] {
 
 const isReaction = (x: unknown): boolean => (REACTIONS as readonly unknown[]).includes(x);
 
+/** A shared file from a backup or a device link keeps the rules of a received
+ *  one: no type a browser could act on, a clean name, nothing to show. */
+function cleanFileMeta(media: NonNullable<Message['media']>): NonNullable<Message['media']> {
+  const { w: _w, h: _h, dur: _d, thumb: _t, ...rest } = media;
+  return { ...rest, mime: FILE_MIME, fname: cleanFileName(typeof media.fname === 'string' ? media.fname.slice(0, 1000) : '') };
+}
+
 /** Messages from a backup or a device link: valid ones only, canonical peer
- *  keys, and reactions only if they are one of the six (anything else is
- *  dropped from the message, as is a reaction on a deleted one). */
+ *  keys, reactions only if they are one of the six (anything else is
+ *  dropped from the message, as is a reaction on a deleted one), and shared
+ *  files only as files to save. */
 export function cleanMessages(list: unknown): Message[] {
   if (!Array.isArray(list)) return [];
   return (list as Message[]).filter(validMessage).map((m) => {
@@ -205,6 +213,7 @@ export function cleanMessages(list: unknown): Message[] {
     const { reactMe, reactThem, rcv: _rcv, ...rest } = m;
     return {
       ...rest,
+      ...(rest.media && typeof rest.media === 'object' && rest.media.kind === 'file' ? { media: cleanFileMeta(rest.media) } : {}),
       peer: canonB64url(m.peer, 32) ?? m.peer,
       ...(isReaction(reactMe) && !m.deleted ? { reactMe } : {}),
       ...(isReaction(reactThem) && !m.deleted ? { reactThem } : {}),
