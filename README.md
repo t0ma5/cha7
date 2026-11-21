@@ -71,13 +71,21 @@ signed envelopes along and deletes them once they're delivered.
     themselves and are no strangers while you share a group: no message
     request, no stranger limits. Block still wins: a blocked member's
     messages are dropped, in groups too.
-  - *Ticks and receipts:* per member. One tick once every copy left, two
-    when every member has it, green when every member read it (each
-    person's own read-receipts setting applies, as in 1:1). The message
-    menu on my messages shows "Delivered 2/3 · Read 1/3" and each member
-    with the time. A copy that can't be sent is retried by itself for that
-    member alone; the bubble says "Not delivered to NAME · retry" only for
-    members it couldn't reach.
+  - *Ticks and receipts:* per member. The clock shows only until the first
+    copy has left; then one tick, two when every member has it, green when
+    every member read it (each person's own read-receipts setting applies,
+    as in 1:1). A copy that still waits for one member (their inbox is busy
+    or full, or they haven't opened cha7 for weeks) doesn't bring the clock
+    back: the bubble keeps its one tick and says "waiting for NAME"; it is
+    retried by itself for that member alone. The message menu on my
+    messages shows "Delivered 2/3 · Read 1/3" and each member with the
+    time. **Who counts** (for the ticks and for N/M) are the members in the
+    group now, without me: not someone who left or was removed since the
+    message was sent, not someone who is on the list but hasn't said yes,
+    and not someone I blocked (their line in the menu says so). The bubble
+    says "Not delivered to NAME · retry" only for members it couldn't
+    reach. A copy still waiting for someone who then leaves or is removed
+    is never sent.
   - *@mentions:* typing `@` in a group's message box lists the members
     (arrows, Enter or a tap picks one). The text gets `@Name` and the
     message carries who is meant. Mentions are highlighted; a mention of you
@@ -658,10 +666,14 @@ signed envelopes along and deletes them once they're delivered.
   - *Out is final.* For a group a device is out of (left, removed, or
     invited and not answered) `planBatch` drops every payload with that
     `g` (`text`, `media`, `edit`, `delete`, `react`, `receipt`), every
-    `gleave` and `gjoin`, and every `gstate`, with two exceptions that only
-    touch the invitation: a valid state that lists me becomes (or replaces)
-    it, and a later state by whoever invited me that no longer lists me
-    removes it. `sync` copies of messages, edits and reactions for that
+    `gleave` and `gjoin`, and every `gstate`, with three exceptions that
+    only touch the invitation: a valid state that lists me becomes (or
+    replaces) it, a later state by whoever invited me that no longer lists
+    me removes it, and a `gjoin` from someone the invitation names as
+    `pending` takes them off that list (two people added together: the
+    first one's "yes" goes to everyone once, also to the one who hasn't
+    answered; dropped there, that device would treat them as "invited"
+    for ever after its own Join and send them nothing). `sync` copies of messages, edits and reactions for that
     group from my own devices are dropped too. No row, no contact entry, no
     receipt, no download and no notification comes of any of it; only the
     replay markers are written. The state held when the device went out
@@ -693,7 +705,30 @@ signed envelopes along and deletes them once they're delivered.
     the list of a group this device is in (not blocked by me, and not after
     they left); an edit or delete only from whoever wrote the message; a
     message id the chat already has is never written over. Receipts are
-    noted per member with their time.
+    noted per member with their time. A receipt for a group message must
+    name the group (`g`): the row is looked up under the group's id, and
+    the sender must be someone the message went to (`memberReceipt`).
+  - *A message's status* (`groupStatus`, `countedMem` in
+    `web/src/lib/groups.ts`). The row keeps `mem[member] = {st, d, r, o}`
+    for everyone the message went to (`st`: `sending`, `sent` once that
+    member's inbox answered 202, `failed`). The one status is worked out
+    from the members who **count now** (`countedMem`: in the group, joined,
+    not blocked by me): `sending` only while no copy has left, `failed` if
+    none could be sent, `sent` as soon as one has, `delivered` / `read`
+    once every member reached has / read it; a copy that still waits holds
+    it at `sent`. It is stored with the row whenever `mem` changes and
+    worked out again when the chat is shown, from the group as it is then,
+    so a member who left after the message was sent stops holding the
+    ticks back at once, also for old messages and after a reload. A
+    waiting copy for someone who is no longer in the group is dropped from
+    the outbox and from `mem` (`memberCopy` with `null`).
+  - *One transaction per change of `mem`.* A copy that left is noted with
+    `updateMessage` (read and write of the row in one IndexedDB
+    transaction), like the receipts are in their batch. (Before, the row
+    was read, then written: a receipt that arrived between the two was
+    written over, and with up to nine copies going out one after another
+    that happened.) The same goes for a 1:1 message's "sent" and for the
+    "uploaded" mark of a file.
   - *@mentions.* `text` and `media` in a group may carry `mentions`: up to
     10 different account keys. The receiving app keeps only members of the
     group. Outside a group the field is refused.
@@ -705,7 +740,12 @@ signed envelopes along and deletes them once they're delivered.
     same rules (a `gjoin` from my own key accepts the invitation that
     device holds; one that holds none stays out and shows the card the next
     time a state lists me). Sent messages, reads, edits, deletes and
-    reactions use `sync` with the group id as `peer`.
+    reactions use `sync` with the group id as `peer`. The `sync` copy of a
+    group message is queued right behind the **first** member's copy, not
+    behind the last: a receipt for a message a device doesn't hold yet is
+    dropped there, so the copy must be at my other devices before the
+    first member's receipt (which waits 3 s) is. That device takes "who it
+    went to" from the group as it knows it.
 - **View once** (code: `web/src/lib/once.ts` for the states, the view-once
   parts of `web/src/lib/batch.ts` and `chats.svelte.ts`,
   `web/src/components/OnceView.svelte`). No server part: the server can't
@@ -726,6 +766,16 @@ signed envelopes along and deletes them once they're delivered.
     this device knows as view once, whatever snippet came with it
     (`quoteText`; the chat and the export). A reply typed in the overlay
     (`OnceView` `onReply`) goes out with `once: true` and that quote.
+    **Checked again when a reply arrives:** inside the batch's transaction
+    the quoted message is looked up (`Planner.quote` in `batch.ts`; one
+    more row read, for replies without the mark only). If this device
+    holds it as a view-once message (not opened yet, opened, expired, or
+    one I sent) the quote is stored content-free: `once: true`, empty
+    snippet. The same for the `sync` copy of my own reply from another
+    device, and in group chats. So the stored row never holds a snippet of
+    a view-once message, whatever the sender's app put in the quote, and
+    it no longer matters whether the quoted message is in the loaded part
+    of the chat.
     Opening (`Chats.openOnce`): the file is loaded first if it isn't here
     (the auto-download setting applies as for any file), then the row is
     rewritten without text, media, "edited" or mentions (`onceScrub`,
@@ -1268,7 +1318,8 @@ signed envelopes along and deletes them once they're delivered.
   several transactions and a redraw, which is what made catching up after a
   while slow (most of all on iPhone).
   - The transaction reads what the decision needs (seen markers, the
-    messages an edit, delete, reaction or receipt points at, the contacts),
+    messages an edit, delete, reaction, receipt or reply quote points at,
+    the contacts),
     decides, and writes, with nothing awaited in between: IndexedDB commits a
     transaction as soon as the code waits for anything else. Decrypting
     happens before it, everything that isn't storage after it.
@@ -1684,7 +1735,17 @@ rows per request; measure before and after any server change.
     The owner can't delete the chat before handing the group over (or
     removing everyone else).
   - **Messages written just before leaving** and still unsent to a member
-    go out before the leave; one that can't be delivered stays "sending".
+    go out before the leave; a copy that can't be delivered keeps waiting
+    (the bubble says for whom).
+  - **A member who blocked you looks like one who never opens cha7:** their
+    inbox takes your copy and drops it, so no receipt comes and your
+    message stays at one tick. The app can't know (that is the point of a
+    block), so they still count in N/M.
+  - **A receipt can still be missed by a second device of yours** if it
+    gets there before the copy of the message does (the copy is sent
+    right behind the first member's; a member who answers within that
+    moment, or a copy held up by your own inbox, can still win the race).
+    The device that sent the message always has it.
 - **View once:**
   - **It is a promise kept by the app, not a lock.** The app deletes the
     message after one view. It can't stop a screenshot, a screen recording,
@@ -1843,7 +1904,7 @@ Done from this list:
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
 | `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
 | `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
-| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy). |
+| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |

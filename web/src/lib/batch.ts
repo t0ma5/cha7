@@ -21,6 +21,7 @@
 // are the copies of what another device of mine did in it. One thing still
 // gets through: a state that adds me again. It is not taken; it is kept as an
 // invitation on the chat's row (`group.invite`) until I tap Join or Ignore.
+// (While it waits, the "yes" of someone else it names as pending is noted on it.)
 
 import {
   AUTH_SKEW_MS,
@@ -39,6 +40,7 @@ import {
   type MediaPayload,
   type P2pPayload,
   type Payload,
+  type Quote,
   type Reaction,
   type ReceiptKind,
   type SyncPayload,
@@ -47,10 +49,10 @@ import type { Contact, GroupInfo, GroupInvite, MediaMeta, Message, SysLine } fro
 import type { Incoming } from './inbox.ts';
 import { plainText } from './text.ts';
 import {
-  acceptInvite, applyState, earlyJoin, groupStatus, isGroupId, joinTag, listedMembers, memberJoined, memberName, memberReceipt, otherMembers,
+  acceptInvite, applyState, countedMem, earlyJoin, groupStatus, isGroupId, joinTag, listedMembers, memberJoined, memberName, memberReceipt, otherMembers,
   sysPreview, sysRow,
 } from './groups.ts';
-import { ONCE_PREVIEW, onceKindOf, onceScrub } from './once.ts';
+import { ONCE_PREVIEW, onceKindOf, onceQuote, onceScrub } from './once.ts';
 
 /** Outgoing statuses in order: a receipt only ever moves a message forward. */
 export const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
@@ -230,7 +232,11 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
     write = true;
     if (p.t === 'sync') {
       if (m.from !== ctx.me) continue;
-      if (p.op === 'msg') row(p.peer, p.msg.id);
+      if (p.op === 'msg') {
+        row(p.peer, p.msg.id);
+        // A reply: is the quoted message a view-once one? (See Planner.quote.)
+        if (p.msg.reply && !p.msg.reply.once) row(p.peer, p.msg.reply.id);
+      }
       else if (p.op === 'read') unread.add(p.peer);
       else if (p.op === 'remove') files.add(p.peer);
       else if (p.op !== 'contact' && p.op !== 'gignore') row(p.peer, p.id);
@@ -244,7 +250,11 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
     } else if (p.t === 'react') row(p.g ?? m.from, p.id);
     else if (p.t === 'hello') hello = true;
     // A group message must not reuse an id its chat already has (another member's, or mine).
-    else if ((p.t === 'text' || p.t === 'media') && p.g) row(p.g, m.id);
+    else if (p.t === 'text' || p.t === 'media') {
+      if (p.g) row(p.g, m.id);
+      // A reply: is the quoted message a view-once one? One more row read, for replies only (see Planner.quote).
+      if (p.reply && !p.reply.once) row(p.g ?? m.from, p.reply.id);
+    }
   }
   return {
     stores: write ? ['messages', 'seen', 'contacts', ...(media ? ['media'] : []), ...(hello ? ['kv'] : [])] : ['seen', 'contacts'],
@@ -306,6 +316,23 @@ class Planner {
     this.s.contacts.set(c.pub, c);
     this.contacts.add(c.pub);
     this.gone.delete(c.pub);
+  }
+
+  /**
+   * A reply's quote as it is stored. If it points to a message this device
+   * holds as view once (closed, opened, expired, or one I sent), the quote is
+   * made content-free here, whatever the sender's app put in it: `once`, no
+   * snippet. Decided when the reply arrives, from the stored row, so it holds
+   * for a quoted message that isn't in the loaded part of the chat too.
+   */
+  private quote(peer: string, q: Quote): Quote {
+    if (q.once) return q;
+    return this.row(peer, q.id)?.once ? onceQuote(q.id, q.author, q.kind) : q;
+  }
+
+  /** The status of a group message of mine, from the members who count now (in the group, not blocked by me). */
+  private gstatus(gid: string, mem: Parameters<typeof groupStatus>[0]): Message['status'] {
+    return groupStatus(countedMem(mem, this.s.contacts.get(gid)?.group, (p) => this.s.contacts.get(p)?.status === 'blocked'));
   }
 
   private markSeen(m: Incoming): void {
@@ -392,7 +419,7 @@ class Planner {
       ...(p.t === 'text'
         ? { kind: 'text' as const, text: p.text }
         : { kind: p.kind, text: p.caption ?? '', media: metaFrom(p) }),
-      ...(p.reply ? { reply: p.reply } : {}),
+      ...(p.reply ? { reply: this.quote(m.from, p.reply) } : {}),
       // View once: kept closed until it is opened (lib/once.ts).
       ...(p.once ? { once: { st: 'closed' as const, k: onceKindOf(p.t === 'text' ? 'text' : p.kind, p.t === 'media' ? p.fname : undefined) } } : {}),
     };
@@ -450,7 +477,7 @@ class Planner {
       ...(p.t === 'text'
         ? { kind: 'text' as const, text: p.text }
         : { kind: p.kind, text: p.caption ?? '', media: metaFrom(p) }),
-      ...(p.reply ? { reply: p.reply } : {}),
+      ...(p.reply ? { reply: this.quote(gid, p.reply) } : {}),
       ...(mentions.length ? { mentions } : {}),
       ...(p.once ? { once: { st: 'closed' as const, k: onceKindOf(p.t === 'text' ? 'text' : p.kind, p.t === 'media' ? p.fname : undefined) } } : {}),
     };
@@ -628,7 +655,20 @@ class Planner {
       this.effects.push({ t: 'members', pubs: done.contact.group!.members.filter((x) => x !== me) });
       return;
     }
-    if (g.out) return; // out of it: final
+    if (g.out) {
+      // Out of it: final. Only the waiting invitation learns that someone
+      // else who was added has said yes meanwhile. Their "yes" went to
+      // everyone on the list once, me included; dropped here, they would
+      // stay "invited" for this device after my own Join, and nothing I
+      // write would go to them.
+      const inv = g.invite;
+      if (inv?.pending?.includes(m.from) && inv.state.members.includes(m.from)) {
+        const { pending: _p, ...rest } = inv;
+        const pending = inv.pending.filter((x) => x !== m.from);
+        this.save({ ...c, group: { ...g, invite: { ...rest, ...(pending.length ? { pending } : {}) } } });
+      }
+      return;
+    }
     if (this.s.contacts.get(m.from)?.status === 'blocked') return;
     if (!g.members.includes(m.from)) {
       const row = earlyJoin(c, m.from);
@@ -750,7 +790,7 @@ class Planner {
       if (kind === 'opened' && msg.once?.st !== 'out') continue;
       if (g) {
         const mem = memberReceipt(msg.mem, peer, kind, at);
-        if (mem && mem !== msg.mem) this.store({ ...msg, mem, status: groupStatus(mem) });
+        if (mem && mem !== msg.mem) this.store({ ...msg, mem, status: this.gstatus(g, mem) });
         continue;
       }
       if (kind === 'opened') {
@@ -862,11 +902,11 @@ class Planner {
       const mentions = c.group ? validMentions(p.msg.mentions, c.group.members) : [];
       const msg: Message = {
         // Its clock may run ahead of mine: never place it in my future.
-        peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: Math.min(p.msg.ts, now), status: 'sent',
+        peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: Math.min(p.msg.ts, now), status: mem ? this.gstatus(peer, mem) : 'sent',
         ...(mem ? { mem } : {}),
         ...(mentions.length ? { mentions } : {}),
         ...(p.msg.fwd ? { fwd: true } : {}),
-        ...(p.msg.reply ? { reply: p.msg.reply } : {}),
+        ...(p.msg.reply ? { reply: this.quote(peer, p.msg.reply) } : {}),
         ...(p.msg.media
           ? { media: { ...metaFrom({ ...p.msg.media, t: 'media', name: '' } as MediaPayload), uploaded: true } }
           : {}),

@@ -35,24 +35,48 @@ const MAX_EARLY = 10;
 // ---------- A message of mine: one job per member ----------
 
 /**
+ * The members of `mem` that still count for a message's ticks and its
+ * "Delivered N/M": those who are in the group now. Left out: whoever left or
+ * was removed since (their receipts are dropped, so they would hold the ticks
+ * back for ever), whoever is on the list again but hasn't said yes, and
+ * whoever I blocked (my inbox drops their receipts). Returns `mem` itself if
+ * everyone counts.
+ */
+export function countedMem(
+  mem: Record<string, MemberState> | undefined,
+  g: Pick<GroupInfo, 'members' | 'gone' | 'pending'> | undefined,
+  blocked: (pub: string) => boolean = () => false,
+): Record<string, MemberState> {
+  const all = mem ?? {};
+  if (!g) return all;
+  const active = new Set(activeMembers(g));
+  const keep = Object.entries(all).filter(([p]) => active.has(p) && !blocked(p));
+  return keep.length === Object.keys(all).length ? all : Object.fromEntries(keep);
+}
+
+/**
  * The one status a group message of mine shows, from what is known per
- * member: `sending` while a copy still waits to go out; `failed` if none
- * could be sent; else `read` / `delivered` once every member it reached has
- * read / got it; else `sent`. Members it couldn't reach don't hold the ticks
- * back (the bubble names them instead).
+ * member (pass the members who count: `countedMem`): `sending` only while no
+ * copy has left yet; `failed` if none could be sent; `sent` as soon as one
+ * copy has left; `delivered` / `read` once every member has / read it. A copy
+ * that still waits (that member's inbox is busy or full, or they have no key
+ * published) holds the ticks at `sent`, it never brings the clock back: the
+ * message is out, and the others' copies are not held up by it. Members it
+ * couldn't reach at all don't hold the ticks back (the bubble names them).
  */
 export function groupStatus(mem: Record<string, MemberState> | undefined): MessageStatus {
   const all = Object.values(mem ?? {});
   if (!all.length) return 'sent';
-  if (all.some((m) => m.st === 'sending')) return 'sending';
   const reached = all.filter((m) => m.st === 'sent');
-  if (!reached.length) return 'failed';
+  const waiting = all.some((m) => m.st === 'sending');
+  if (!reached.length) return waiting ? 'sending' : 'failed';
+  if (waiting) return 'sent';
   if (reached.every((m) => m.r)) return 'read';
   if (reached.every((m) => m.d || m.r)) return 'delivered';
   return 'sent';
 }
 
-/** "Delivered 2/3 · Read 1/3" for the message menu. `showRead` false: my read receipts are off, so theirs aren't shown either. */
+/** "Delivered 2/3 · Read 1/3" for the message menu (pass the members who count: `countedMem`). `showRead` false: my read receipts are off, so theirs aren't shown either. */
 export function groupTally(mem: Record<string, MemberState> | undefined, showRead: boolean): string {
   const all = Object.values(mem ?? {});
   if (!all.length) return '';
@@ -64,6 +88,32 @@ export function groupTally(mem: Record<string, MemberState> | undefined, showRea
 /** Members a message of mine couldn't be sent to. */
 export const unreached = (mem: Record<string, MemberState> | undefined): string[] =>
   Object.entries(mem ?? {}).filter(([, m]) => m.st === 'failed').map(([p]) => p);
+
+/** Members whose copy of a message of mine still waits to go out. */
+export const waitingFor = (mem: Record<string, MemberState> | undefined): string[] =>
+  Object.entries(mem ?? {}).filter(([, m]) => m.st === 'sending').map(([p]) => p);
+
+/**
+ * One member's copy of a group message of mine left (`sent`), was refused for
+ * good (`failed`), or never goes (`null`: they left or were removed while it
+ * waited, so they are no longer someone it went to). Returns the row to
+ * write, or undefined if there is nothing to change. Must be applied to the
+ * row as it is stored NOW (db.ts `updateMessage`, one transaction): applied
+ * to a copy read earlier, it writes over whatever arrived in between, e.g.
+ * the receipt of a member who already has their copy.
+ */
+export function memberCopy(
+  row: Message | undefined, member: string, st: 'sent' | 'failed' | null,
+  statusOf: (mem: Record<string, MemberState>) => MessageStatus = groupStatus,
+): Message | undefined {
+  const cur = row?.mem?.[member];
+  if (!row?.mem || !cur) return undefined;
+  const mem = { ...row.mem };
+  if (st === null) delete mem[member];
+  // A receipt proves it arrived, whatever the answer to the request was.
+  else mem[member] = { ...cur, st: st === 'failed' && (cur.d || cur.r) ? 'sent' : st };
+  return { ...row, mem, status: statusOf(mem) };
+}
 
 /** A receipt from one member: only ever forward. Returns the same object if nothing changed. */
 export function memberReceipt(

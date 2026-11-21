@@ -14,7 +14,7 @@
   import { cleanLinks, linkify, formatText } from '../lib/text.ts';
   import { runEnd, runStart } from '../lib/group.ts';
   import {
-    activeMembers, groupTally, insertMention, listedMembers, memberColour, mentionMatches, mentionParts, mentionQuery, mentionsIn, sysText, unreached,
+    activeMembers, countedMem, groupStatus, groupTally, insertMention, listedMembers, memberColour, mentionMatches, mentionParts, mentionQuery, mentionsIn, sysText, unreached, waitingFor,
   } from '../lib/groups.ts';
   import type { MemberState } from '../lib/db.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
@@ -83,6 +83,18 @@
       gBusy = false;
     }
   }
+  /**
+   * The members of a group message of mine who count for its ticks and its
+   * "Delivered N/M" as the group is now: not whoever left or was removed
+   * since, not someone I blocked (see countedMem).
+   */
+  const counts = (m: Message) => countedMem(m.mem, c?.group, isBlocked);
+  /**
+   * A message's status as shown. A group message's is worked out here from
+   * its members as the group is now (the stored one is from the last time the
+   * row changed: a member who left since would hold the ticks back).
+   */
+  const statusOf = (m: Message) => (m.out && m.mem && c?.group ? groupStatus(counts(m)) : m.status);
   /** One member's line under "Delivered N/M": how far my message got with them, with the time. */
   function memberLine(s: MemberState): string {
     if (s.st === 'failed') return 'not delivered';
@@ -566,7 +578,11 @@
   const startsRun = (i: number) => runStart(chats.messages, i) || chats.messages[i]?.id === chats.unreadFrom;
   const endsRun = (i: number) => runEnd(chats.messages, i) || chats.messages[i + 1]?.id === chats.unreadFrom;
   /** A bubble that must show its footer even inside a run (sending or failed). */
-  const needsMeta = (m: Message) => m.out && (m.status === 'sending' || m.status === 'failed' || unreached(m.mem).length > 0);
+  const needsMeta = (m: Message) => {
+    if (!m.out) return false;
+    const st = statusOf(m);
+    return st === 'sending' || st === 'failed' || (!!m.mem && (unreached(counts(m)).length > 0 || waitingFor(counts(m)).length > 0));
+  };
 
   const label = (st: string) =>
     st === 'sending'
@@ -2300,17 +2316,23 @@
               {#if m.edited && !m.deleted}<span class="edited">edited{m.imported ? '' : ` ${time(m.edited)}`}</span>{/if}
               {#if m.imported}<span class="edited">· {m.imported === 'whatsapp' ? 'WhatsApp' : 'Telegram'}</span>{/if}
               {#if m.out && !m.deleted && !notes && !m.imported}
-                {#if m.status !== 'failed' && unreached(m.mem).length}
+                {@const shown = statusOf(m)}
+                {@const mem = m.mem ? counts(m) : undefined}
+                {#if shown !== 'failed' && unreached(mem).length}
                   <!-- A group message that reached some members: say who it didn't reach. -->
-                  <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not delivered to {unreached(m.mem).map((p) => chats.memberName(p, c.pub)).join(', ')} · retry</button>
+                  <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not delivered to {unreached(mem).map((p) => chats.memberName(p, c.pub)).join(', ')} · retry</button>
                 {/if}
-                {#if m.status === 'failed'}
+                {#if shown !== 'sending' && shown !== 'failed' && waitingFor(mem).length}
+                  <!-- It is out, but a member's copy still waits (their inbox is busy or full): say whose, the ticks stay. -->
+                  <span class="edited">waiting for {waitingFor(mem).map((p) => chats.memberName(p, c.pub)).join(', ')}</span>
+                {/if}
+                {#if shown === 'failed'}
                   <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
-                {:else if m.status === 'sending'}
-                  <span class="tick" title={label(m.status)}><Icon name="clock" label={label(m.status)} /></span>
+                {:else if shown === 'sending'}
+                  <span class="tick" title={label(shown)}><Icon name="clock" label={label(shown)} /></span>
                 {:else}
                   <!-- My read receipts off: theirs aren't shown either (read shows as delivered). -->
-                  {@const st = m.status === 'read' && !chats.readReceipts ? 'delivered' : m.status}
+                  {@const st = shown === 'read' && !chats.readReceipts ? 'delivered' : shown}
                   <span class="tick" class:read={st === 'read'} title={label(st)}>
                     <Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} />
                   </span>
@@ -2354,9 +2376,13 @@
                 {/if}
                 {#if m.out && m.mem && !m.deleted && Object.keys(m.mem).length}
                   <!-- My message in a group: how many got and read it, then each member with the time. -->
-                  <span class="muted small hint stamps" role="note">{groupTally(m.mem, chats.readReceipts)}</span>
+                  <!-- N/M: of the members in the group now (not me, not who left or was removed, not someone I blocked). -->
+                  {@const counted = counts(m)}
+                  {#if Object.keys(counted).length}
+                    <span class="muted small hint stamps" role="note">{groupTally(counted, chats.readReceipts)}</span>
+                  {/if}
                   {#each Object.entries(m.mem) as [p, s] (p)}
-                    <span class="muted small hint stamps" role="note">{chats.memberName(p, c.pub)}: {memberLine(s)}</span>
+                    <span class="muted small hint stamps" role="note">{chats.memberName(p, c.pub)}: {memberLine(s)}{counted[p] ? '' : isBlocked(p) ? ' · blocked, not counted' : ' · no longer in the group'}</span>
                   {/each}
                 {/if}
                 <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>

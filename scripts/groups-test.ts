@@ -20,8 +20,8 @@ import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
 import { countQueued, groupKey, groupKeyPrefix, messageKey, parseOutboxKey, receiptKey, replacesQueued } from '../web/src/lib/outbox.ts';
 import {
-  acceptInvite, activeMembers, groupStatus, groupTally, insertMention, isGroupId, listedMembers, memberColour, memberReceipt, mentionMatches, mentionParts, mentionQuery,
-  mentionsIn, otherMembers, sysId, sysLines, sysText, unreached, MEMBER_COLOURS,
+  acceptInvite, activeMembers, countedMem, groupStatus, groupTally, insertMention, isGroupId, listedMembers, memberColour, memberReceipt, mentionMatches, mentionParts, mentionQuery,
+  memberCopy, mentionsIn, otherMembers, sysId, sysLines, sysText, unreached, waitingFor, MEMBER_COLOURS,
 } from '../web/src/lib/groups.ts';
 import { cleanGroups, cleanMessages, unsentFailed } from '../web/src/lib/backup.ts';
 
@@ -233,7 +233,7 @@ check('a one-chunk file: one fetch each', readersDone([1, 1, 1], 1) && !readersD
 }
 {
   const s = (st: 'sending' | 'sent' | 'failed', d?: number, r?: number) => ({ st, ...(d ? { d } : {}), ...(r ? { r } : {}) });
-  check('sending while any copy waits', groupStatus({ b: s('sent'), c: s('sending') }) === 'sending');
+  check('sending while no copy has left', groupStatus({ b: s('sending'), c: s('sending') }) === 'sending');
   check('sent once every copy left', groupStatus({ b: s('sent'), c: s('sent') }) === 'sent');
   check('delivered only when every member has it', groupStatus({ b: s('sent', 5), c: s('sent') }) === 'sent' && groupStatus({ b: s('sent', 5), c: s('sent', 6) }) === 'delivered');
   check('read only when every member read it', groupStatus({ b: s('sent', 5, 7), c: s('sent', 6) }) === 'delivered' && groupStatus({ b: s('sent', 5, 7), c: s('sent', 6, 8) }) === 'read');
@@ -707,7 +707,97 @@ const mine = () => {
   check('a 1:1 row carries no group parts', clean[3].from === undefined && clean[3].mem === undefined);
   check('without the groups, no group message comes back', cleanMessages(msgs).length === 1);
   const failed = unsentFailed(clean[1]);
-  check('a group message still on its way comes back with the unsent copies failed', failed.mem?.[C.pub].st === 'failed' && failed.mem?.[A.pub].st === 'sent' && failed.status === 'sent');
+  check('a group message still on its way comes back with the unsent copies failed', failed.mem?.[C.pub].st === 'failed' && failed.mem?.[A.pub].st === 'sent' && failed.status === 'delivered');
+  check('...also when its status no longer said sending (a copy had left)', unsentFailed({ ...clean[1], status: 'sent' }).mem?.[C.pub].st === 'failed');
+}
+
+// ---------- ticks and "Delivered N/M": who counts, and what a waiting copy does ----------
+{
+  const s = (st: 'sending' | 'sent' | 'failed', d?: number, r?: number) => ({ st, ...(d ? { d } : {}), ...(r ? { r } : {}) });
+  // BUG 1: one member's copy that waits (a full or busy inbox, no key) put the clock on a message the others had read.
+  check('a copy that still waits never brings the clock back: the message is out', groupStatus({ b: s('sent', 5, 6), c: s('sending') }) === 'sent' && groupStatus({ b: s('sent'), c: s('sending') }) === 'sent');
+  check('...the clock shows only while no copy has left', groupStatus({ b: s('sending'), c: s('sending') }) === 'sending' && groupStatus({ b: s('sending'), c: s('failed') }) === 'sending');
+  check('...and the ticks wait for that member (not "read" before everyone has it)', groupStatus({ b: s('sent', 5, 6), c: s('sending') }) !== 'read' && waitingFor({ b: s('sent'), c: s('sending') }).join() === 'c');
+
+  // BUG 2: a member who left / was removed / I blocked was still counted: their receipt never comes, the ticks never moved on.
+  const mem = { [A.pub]: s('sent', 5, 6), [C.pub]: s('sent'), [D.pub]: s('sent', 7, 8) };
+  const g = { members: [A.pub, B.pub, C.pub, D.pub] };
+  check('everyone in the group counts', countedMem(mem, g) === mem && groupStatus(countedMem(mem, g)) === 'sent' && groupTally(countedMem(mem, g), true) === 'Delivered 2/3 · Read 2/3');
+  check('a member who left is not counted: the others read it, so it is read', groupStatus(countedMem(mem, { ...g, gone: [C.pub] })) === 'read' && groupTally(countedMem(mem, { ...g, gone: [C.pub] }), true) === 'Delivered 2/2 · Read 2/2');
+  check('a member who was removed is not counted', groupStatus(countedMem(mem, { members: [A.pub, B.pub, D.pub] })) === 'read' && Object.keys(countedMem(mem, { members: [A.pub, B.pub, D.pub] })).length === 2);
+  check('a member who is back on the list but has not said yes is not counted', groupTally(countedMem(mem, { ...g, pending: [C.pub] }), true) === 'Delivered 2/2 · Read 2/2');
+  check('a member I blocked is not counted (my inbox drops their receipts)', groupStatus(countedMem(mem, g, (p) => p === C.pub)) === 'read');
+  check('I am never counted', !(B.pub in countedMem({ ...mem, [B.pub]: s('sent') }, { members: [A.pub, C.pub, D.pub] })));
+  check('a copy still waiting for someone who left does not hold the message at the clock', groupStatus(countedMem({ [A.pub]: s('sent', 5), [C.pub]: s('sending') }, { ...g, gone: [C.pub] })) === 'delivered');
+  check('without the group at hand every member counts', countedMem(mem, undefined) === mem);
+
+  // BUG 3: a member's copy was marked sent on a row read earlier, and written back over a receipt that came in between.
+  const row: Message = { peer: GID, id: 'r'.repeat(22), out: true, kind: 'text', text: 'x', ts: 1, status: 'sending', mem: { [A.pub]: s('sending'), [C.pub]: s('sending') } };
+  const stale = structuredClone(row); // read before the batch
+  const afterA = memberCopy(row, A.pub, 'sent')!;
+  const fresh: Message = { ...afterA, mem: memberReceipt(afterA.mem, A.pub, 'delivered', 50)! }; // the batch: A's receipt, committed
+  const lost = memberCopy({ ...stale, mem: { ...stale.mem, [A.pub]: s('sent') } }, C.pub, 'sent')!; // what read-then-write stored
+  check('(the bug: marking the next copy sent on a row read earlier loses the receipt)', lost.mem?.[A.pub].d === undefined);
+  const kept = memberCopy(fresh, C.pub, 'sent')!;
+  check('marking a copy sent on the stored row keeps a receipt that arrived meanwhile', kept.mem?.[A.pub].d === 50 && kept.mem?.[C.pub].st === 'sent' && kept.status === 'sent');
+  check('a copy is marked once it left: the status follows', afterA.status === 'sent' && afterA.mem?.[A.pub].st === 'sent' && afterA.mem?.[C.pub].st === 'sending');
+  check('a refusal after their receipt does not undo it', memberCopy(fresh, A.pub, 'failed')!.mem?.[A.pub].st === 'sent');
+  check('a refused copy is failed; with no copy out, so is the message', memberCopy(memberCopy(row, A.pub, 'failed'), C.pub, 'failed')!.status === 'failed');
+  const dropped = memberCopy(fresh, C.pub, null)!;
+  check('a copy that never goes (they left while it waited): no longer someone it went to', !(C.pub in dropped.mem!) && dropped.status === 'delivered');
+  check('nothing to change for someone it did not go to, or a row that is gone', memberCopy(row, X.pub, 'sent') === undefined && memberCopy(undefined, A.pub, 'sent') === undefined);
+  check('the status is worked out from who counts', memberCopy(fresh, C.pub, 'sent', (m) => groupStatus(countedMem(m, { members: [A.pub, B.pub] })))!.status === 'delivered');
+}
+{
+  // The same in a received batch: a receipt works the status out from the members who count now.
+  const d = mine();
+  d.run([env(A.pub, { t: 'gstate', state: A.sign({ ...v1, members: [A.pub, B.pub, C.pub, D.pub] }) })]);
+  const out: Message = { peer: GID, id: 'o'.repeat(22), out: true, kind: 'text', text: 'mine', ts: NOW - 5000, status: 'sent', mem: { [A.pub]: { st: 'sent' }, [C.pub]: { st: 'sent' }, [D.pub]: { st: 'sending' } } };
+  d.messages.set(rowKey(GID, out.id), out);
+  d.run([env(A.pub, { t: 'receipt', kind: 'read', ids: [out.id], g: GID })]);
+  check('a receipt while another copy waits: noted, one tick, no clock', d.messages.get(rowKey(GID, out.id))?.status === 'sent' && d.messages.get(rowKey(GID, out.id))?.mem?.[A.pub].r !== undefined);
+  // D's receipt before this device knew their copy had left (the answer to the request comes later): it proves it arrived.
+  d.run([env(D.pub, { t: 'receipt', kind: 'read', ids: [out.id], g: GID })]);
+  check('a receipt that overtakes the answer to the request proves the copy left', d.messages.get(rowKey(GID, out.id))?.mem?.[D.pub].st === 'sent');
+  // C leaves without having read it; then the next receipt comes.
+  d.run([env(C.pub, { t: 'gleave', g: GID })]);
+  const o2: Message = { ...out, id: 'p'.repeat(22), mem: { [A.pub]: { st: 'sent' }, [C.pub]: { st: 'sent' }, [D.pub]: { st: 'sent', d: 1, r: 2 } } };
+  d.messages.set(rowKey(GID, o2.id), o2);
+  d.run([env(A.pub, { t: 'receipt', kind: 'read', ids: [o2.id], g: GID })]);
+  check('after a member left, their missing receipt no longer holds the ticks back', d.messages.get(rowKey(GID, o2.id))?.status === 'read');
+  // Someone I blocked: my inbox drops what they send, their receipt will never come.
+  const o3: Message = { ...out, id: 'q'.repeat(22), mem: { [A.pub]: { st: 'sent' }, [D.pub]: { st: 'sent' } } };
+  d.messages.set(rowKey(GID, o3.id), o3);
+  d.contacts.set(D.pub, person2(D.pub, 'blocked', 'Di'));
+  d.run([env(A.pub, { t: 'receipt', kind: 'delivered', ids: [o3.id], g: GID })]);
+  check('a member I blocked does not hold the ticks back', d.messages.get(rowKey(GID, o3.id))?.status === 'delivered');
+  // The copy of a message another device of mine sent: who it went to is who is in the group now.
+  d.contacts.delete(D.pub);
+  const sid = 's'.repeat(22);
+  d.run([env(B.pub, { t: 'sync', op: 'msg', peer: GID, msg: { id: sid, ts: NOW - 100, kind: 'text', text: 'from my other device' } })]);
+  const sy = d.messages.get(rowKey(GID, sid))!;
+  check('my message from another device: its members are those in the group now (not me, not who left)', Object.keys(sy.mem ?? {}).sort().join() === [A.pub, D.pub].sort().join() && sy.status === 'sent');
+  d.run([env(A.pub, { t: 'receipt', kind: 'read', ids: [sid], g: GID }), env(D.pub, { t: 'receipt', kind: 'read', ids: [sid], g: GID })]);
+  check('...and their receipts are noted here too', d.messages.get(rowKey(GID, sid))?.status === 'read');
+  // A receipt sent to me 1:1 (no group named) for a group message matches nothing.
+  const o4: Message = { ...out, id: 't'.repeat(22), mem: { [A.pub]: { st: 'sent' } } };
+  d.messages.set(rowKey(GID, o4.id), o4);
+  const before = JSON.stringify(d.messages.get(rowKey(GID, o4.id)));
+  d.run([env(A.pub, { t: 'receipt', kind: 'read', ids: [o4.id] })]);
+  check('a receipt that does not name the group is not taken for a group message', JSON.stringify(d.messages.get(rowKey(GID, o4.id))) === before);
+}
+{
+  // BUG 4: two people added together. D says yes first; that "yes" reaches me while my own invitation still waits.
+  const d = mine();
+  const v2x = A.sign({ ...v1, members: [A.pub, B.pub, C.pub, D.pub], ver: 2 });
+  d.run([env(A.pub, { t: 'gstate', state: v2x, pending: [B.pub, D.pub] })]);
+  check('invited together with D: both wait', d.contacts.get(GID)?.group?.out === 'invited' && d.contacts.get(GID)?.group?.invite?.pending?.join() === [B.pub, D.pub].join());
+  const p = d.run([env(D.pub, { t: 'gjoin', g: GID, ver: 2 }), env(X.pub, { t: 'gjoin', g: GID, ver: 2 })]);
+  const inv = d.contacts.get(GID)!.group!;
+  check('their yes while I still wait is kept with my invitation, and nothing else changes', inv.out === 'invited' && inv.invite?.pending?.join() === B.pub && d.of(GID).length === 0 && p.effects.length === 0);
+  d.run([env(B.pub, { t: 'gjoin', g: GID, ver: 2 })]);
+  const g = d.contacts.get(GID)!.group!;
+  check('after my own Join they are in the group for me: my messages go to them', !g.out && !g.pending && otherMembers(g, B.pub).includes(D.pub));
 }
 
 console.log(failures === 0 ? '\nAll group chat checks passed.' : `\n${failures} failed.`);

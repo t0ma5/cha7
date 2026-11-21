@@ -322,5 +322,62 @@ const device = () => {
   check('an export shows such a quote as "View once message"', !out.includes('4711') && out.split(ONCE_PREVIEW).length - 1 === 4);
 }
 
+// ---------- a reply arrives: its quote is made content-free from the stored row (lib/batch.ts) ----------
+{
+  const secret = 'the code is 4711';
+  const quoteOfReply = (d: Db, peer: string, id: string) => d.messages.get(rowKey(peer, id))?.reply;
+  const bare = (q: { snippet: string; once?: true } | undefined) => !!q && q.once === true && q.snippet === '' && !('thumb' in q);
+  // The quoted message in every state a view-once row can have here.
+  const states: [string, Message][] = [
+    ['unopened', { peer: ANN, id: 'u'.repeat(22), out: false, kind: 'text', text: secret, ts: NOW - 9000, status: 'received', once: { st: 'closed', k: 'text' } }],
+    ['opened', { peer: ANN, id: 'p'.repeat(22), out: false, kind: 'text', text: '', ts: NOW - 8000, status: 'seen', once: { st: 'opened', k: 'text', at: NOW - 7000 } }],
+    ['expired', { peer: ANN, id: 'q'.repeat(22), out: false, kind: 'text', text: '', ts: NOW - 8000, status: 'seen', once: { st: 'expired', k: 'text' } }],
+    ['sent by me', { peer: ANN, id: 'm'.repeat(22), out: true, kind: 'image', text: '', ts: NOW - 6000, status: 'sent', once: { st: 'out', k: 'image' } }],
+  ];
+  for (const [name, target] of states) {
+    const d = device();
+    d.messages.set(rowKey(ANN, target.id), target);
+    // A reply whose quote carries a snippet and no mark (an app that doesn't follow the rule, or one that didn't know).
+    const r = env(ANN, { t: 'text', text: 'ok', name: 'Ann', reply: { id: target.id, author: target.out ? ME : ANN, kind: target.kind ?? 'text', snippet: secret } });
+    d.run([r]);
+    const q = quoteOfReply(d, ANN, r.id);
+    check(`a reply that quotes a view-once message (${name}) is stored with a content-free quote`, bare(q) && q?.id === target.id && !JSON.stringify(d.messages.get(rowKey(ANN, r.id))).includes('4711'));
+  }
+  {
+    const d = device();
+    const target = states[0][1];
+    d.messages.set(rowKey(ANN, target.id), target);
+    // The same from another device of mine (the copy of my own reply).
+    const sid = 'y'.repeat(22);
+    d.run([env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: sid, ts: NOW - 100, kind: 'text', text: 'ok', reply: { id: target.id, author: ANN, kind: 'text', snippet: secret } } })]);
+    check('...also in the copy of my own reply from another device', bare(quoteOfReply(d, ANN, sid)));
+    // A normal message keeps its quote; so does a quote of a message this device doesn't hold.
+    const plain: Message = { peer: ANN, id: 'n'.repeat(22), out: false, kind: 'text', text: 'hello', ts: NOW - 5000, status: 'seen' };
+    d.messages.set(rowKey(ANN, plain.id), plain);
+    const r1 = env(ANN, { t: 'text', text: 'ok', name: 'Ann', reply: { id: plain.id, author: ANN, kind: 'text', snippet: 'hello' } });
+    const r2 = env(ANN, { t: 'text', text: 'ok', name: 'Ann', reply: { id: 'k'.repeat(22), author: ANN, kind: 'text', snippet: 'gone' } });
+    d.run([r1, r2]);
+    check('a quote of a normal message, or of one not on this device, is kept as sent', quoteOfReply(d, ANN, r1.id)?.snippet === 'hello' && !quoteOfReply(d, ANN, r1.id)?.once && quoteOfReply(d, ANN, r2.id)?.snippet === 'gone');
+    // The view-once message and the reply to it in the same batch.
+    const once = env(ANN, { t: 'text', text: secret, name: 'Ann', once: true });
+    const r3 = env(ANN, { t: 'text', text: 'see above', name: 'Ann', reply: { id: once.id, author: ANN, kind: 'text', snippet: secret } });
+    d.run([once, r3]);
+    check('...also when both arrive in one batch', bare(quoteOfReply(d, ANN, r3.id)));
+    // One row read per reply, none for a message without a quote or with a marked one.
+    const ctx = d.ctx;
+    const rowsFor = (payload: Payload) => batchNeeds([env(ANN, payload)], ctx).rows.length;
+    check('one extra row is read for a reply, none otherwise', rowsFor({ t: 'text', text: 'x', name: 'Ann' }) === 0 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: { id: plain.id, author: ANN, kind: 'text', snippet: 'hello' } }) === 1 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: onceQuote(plain.id, ANN, 'text') }) === 0);
+  }
+  {
+    // In a group: the quoted row is the group's, whoever wrote it.
+    const d = device();
+    const target: Message = { peer: GID, id: 't'.repeat(22), out: false, from: CY, kind: 'image', text: '', ts: NOW - 9000, status: 'seen', once: { st: 'opened', k: 'image', at: NOW - 8000 } };
+    d.messages.set(rowKey(GID, target.id), target);
+    const r = env(ANN, { t: 'text', text: 'nice', name: 'Ann', g: GID, reply: { id: target.id, author: CY, kind: 'image', snippet: 'beach.jpg' } });
+    d.run([r]);
+    check('in a group chat too', bare(quoteOfReply(d, GID, r.id)) && quoteOfReply(d, GID, r.id)?.kind === 'image');
+  }
+}
+
 console.log(failures === 0 ? '\nAll view once checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

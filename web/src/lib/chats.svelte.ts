@@ -64,6 +64,7 @@ import {
   putContact,
   putMedia,
   putMessage,
+  updateMessage,
   type Contact,
   type GroupInfo,
   type MediaMeta,
@@ -79,7 +80,7 @@ import { RANK, batchNeeds, blankContact, chatLine, displayName, planBatch, previ
 import { diag } from './diag.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import {
-  acceptInvite, activeMembers, applyState, groupStatus, isGroupId, joinTag, listedMembers, memberName, otherMembers, ownName, sysPreview, sysRow,
+  acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberCopy, memberName, otherMembers, ownName, sysPreview, sysRow,
 } from './groups.ts';
 import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
@@ -1763,7 +1764,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     this.queued = countQueued(next);
   }
 
-  private async queueControl(peer: string, payload: Payload, flush = true): Promise<void> {
+  /** `after`: an outbox key to queue it right behind (if that key is still waiting), instead of at the end. */
+  private async queueControl(peer: string, payload: Payload, flush = true, after?: string): Promise<void> {
     const id = toB64url(randomBytes(16));
     // A reaction replaces one for the same message that is still waiting here
     // (tapping through the row offline, or on and off again): one message goes
@@ -1780,7 +1782,12 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // Plain copy: payload parts may come from Svelte state (proxies cannot be cloned into IndexedDB).
     await kvSet(`ctrl:${id}`, { payload: JSON.parse(JSON.stringify(payload)) as Payload, ts: Date.now() });
     const drop = new Set(stale.map((x) => x.key));
-    await this.mutateOutbox((k) => [...(drop.size ? k.filter((x) => !drop.has(x)) : k), ctrlKey(peer, id)]);
+    await this.mutateOutbox((k) => {
+      const keys = drop.size ? k.filter((x) => !drop.has(x)) : [...k];
+      const at = after ? keys.indexOf(after) : -1;
+      keys.splice(at < 0 ? keys.length : at + 1, 0, ctrlKey(peer, id));
+      return keys;
+    });
     // (One already on its way in a running flush still arrives, before this one.)
     for (const x of stale) await kvDel(`ctrl:${x.id}`);
     if (flush) await this.flushOutbox();
@@ -1837,6 +1844,13 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         await this.mutateOutbox((k) => [...k, messageKey(msg.peer, msg.id)]);
       }
     }
+    // A group message: the copy for my other devices leaves right behind the
+    // first member's copy, not behind the last one. A member's receipt for a
+    // message another device of mine doesn't hold yet is dropped there, and
+    // with nine copies ahead of it (each can wait 1.5 s for a sleeping phone)
+    // the first receipts were on their way before the copy was.
+    const behind = c.group ? Object.keys(msg.mem ?? {})[0] : undefined;
+    const syncAfter = behind ? groupKey(msg.peer, msg.id, behind) : undefined;
     if (this.multi && msg.once) {
       // View once: my other devices learn that I sent one and what kind, never its content.
       // (Its file, if it lies in my own inbox for a group, they count as done without fetching it.)
@@ -1852,6 +1866,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           },
         },
         false,
+        syncAfter,
       );
     } else if (this.multi) {
       const md = msg.media;
@@ -1876,6 +1891,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           },
         },
         false,
+        syncAfter,
       );
     }
     // Re-read: the row on hand may be older than a group change that came in meanwhile.
@@ -2101,7 +2117,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       if (!again.length) return;
       const mem = { ...cur.mem };
       for (const p of again) mem[p] = { ...mem[p], st: 'sending' };
-      await this.store({ ...cur, mem, status: groupStatus(mem) });
+      await this.store({ ...cur, mem, status: this.memStatus(msg.peer, mem) });
       await this.mutateOutbox((k) => [...k, ...again.map((p) => groupKey(msg.peer, msg.id, p))]);
       return this.flushOutbox();
     }
@@ -2133,8 +2149,12 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         // This device has the file: only my other devices and the readers hold the server copy.
         this.inbox.sendFrame({ t: 'blobdone', id: m.id });
       } else await uploadChunks(this.me, msg.peer, ref, chunks);
-      const now = (await getMessage(msg.peer, msg.id)) ?? msg;
-      if (now.media) await this.store({ ...now, media: { ...now.media, uploaded: true } });
+      // In one transaction: a receipt or reaction that arrives meanwhile is not written over.
+      const now = await updateMessage(msg.peer, msg.id, (cur) => {
+        const row = cur ?? msg;
+        return row.media ? { ...row, media: { ...row.media, uploaded: true } } : undefined;
+      });
+      if (now) this.mirror(now);
     }
     return {
       t: 'media', kind: m.kind, name: this.me.name, blob: ref, mime: m.mime,
@@ -2144,13 +2164,33 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     };
   }
 
-  /** Notes how one member's copy of a group message of mine went, and works out the message's status again. */
-  private async setMember(gid: string, id: string, member: string, st: 'sent' | 'failed'): Promise<Message | undefined> {
-    const now = await getMessage(gid, id);
-    if (!now?.mem?.[member]) return now;
-    const mem = { ...now.mem, [member]: { ...now.mem[member], st } };
-    const next = { ...now, mem, status: groupStatus(mem) };
-    await this.store(next);
+  /** Is this person blocked by me? (From the list on screen, which mirrors the database.) */
+  private blockedByMe(pub: string): boolean {
+    return this.contacts.some((x) => x.pub === pub && !x.group && x.status === 'blocked');
+  }
+
+  /** The one status of a group message of mine: from the members who count now (see countedMem). */
+  private memStatus(gid: string, mem: Record<string, MemberState> | undefined): Message['status'] {
+    return groupStatus(countedMem(mem, this.contacts.find((x) => x.pub === gid)?.group, (p) => this.blockedByMe(p)));
+  }
+
+  /**
+   * Notes how one member's copy of a group message of mine went, and works out
+   * the message's status again. `null`: the copy never goes (they left or were
+   * removed while it waited), so they are no longer someone it went to.
+   *
+   * One transaction (updateMessage), not a read and then a write: a receipt
+   * from a member who already has their copy arrives while the other copies
+   * are still going out, and a stale row written back here took it away again.
+   */
+  private async setMember(gid: string, id: string, member: string, st: 'sent' | 'failed' | null): Promise<Message | undefined> {
+    let changed = false;
+    const next = await updateMessage(gid, id, (now) => {
+      const row = memberCopy(now, member, st, (mem) => this.memStatus(gid, mem));
+      changed = !!row;
+      return row;
+    });
+    if (next && changed) this.mirror(next);
     return next;
   }
 
@@ -2181,6 +2221,15 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       const msg = await getMessage(gid, id);
       if (!msg || msg.deleted || msg.mem?.[peer]?.st !== 'sending') {
         await drop();
+        return null;
+      }
+      const grp = (await getContact(gid))?.group;
+      if (grp && !activeMembers(grp).includes(peer)) {
+        // They left or were removed while their copy waited (a full or busy inbox, no key): it never goes.
+        // "Removed" means no more copies, and a copy nobody takes would keep the message waiting for ever.
+        await this.setMember(gid, id, peer, null);
+        await drop();
+        await this.onceLeft(gid, id);
         return null;
       }
       return {
@@ -2258,8 +2307,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       out: { id, ts: msg.ts, payload: await this.payloadFor(msg), push: true },
       done: async () => {
         // A receipt may already have arrived while the POST was in flight.
-        const now = await getMessage(peer, id);
-        if (now && RANK[now.status] < RANK.sent) await this.setStatus(now, 'sent');
+        // (One transaction: read, then written back, it took that receipt's tick away again.)
+        const now = await updateMessage(peer, id, (cur) => (cur && RANK[cur.status] < RANK.sent ? { ...cur, status: 'sent' } : undefined));
+        if (now) this.mirror(now);
         await drop();
         await this.onceLeft(peer, id); // view once: gone from here once it has left
         // A reaction I put on it while it was waiting goes out now, behind it
@@ -2395,8 +2445,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   private async setStatus(msg: Message, status: Message['status']): Promise<void> {
-    // Re-read so a status change never overwrites a newer edit or upload flag.
-    const cur = (await getMessage(msg.peer, msg.id)) ?? msg;
-    await this.store({ ...cur, status });
+    // On the stored row, in one transaction: a status change never overwrites a newer edit, upload flag or receipt.
+    const next = await updateMessage(msg.peer, msg.id, (cur) => ({ ...(cur ?? msg), status }));
+    if (next) this.mirror(next);
   }
 }

@@ -17,6 +17,7 @@ import type { Contact, GroupInfo, GroupInvite, MemberState, Message, SysLine } f
 import type { Chain } from './e2e.ts';
 import { packChain, unpackChain } from './keys.ts';
 import { carryOnce, cleanOnce } from './once.ts';
+import { groupStatus } from './groups.ts';
 
 const FORMAT = 'cha7-backup';
 /** v2: carries the chain of rotating keys. v1 files (account key only) are refused. */
@@ -335,12 +336,14 @@ function cleanGroupParts(m: Message): Pick<Message, 'from' | 'mentions' | 'mem' 
 
 /** A message that was still on its way when the backup or link was made comes back as failed, with a retry button. */
 export function unsentFailed(m: Message): Message {
-  if (!m.out || m.status !== 'sending') return m;
+  if (!m.out) return m;
   // (A view-once message among them can't be sent again from here: its content didn't come along.)
-  if (!m.mem) return { ...m, status: 'failed' };
-  // A group message: the copies that hadn't gone out. (The ones that had keep their state.)
+  if (!m.mem) return m.status === 'sending' ? { ...m, status: 'failed' } : m;
+  // A group message: the copies that hadn't gone out. (The ones that had keep their state.) Its status
+  // says "sending" only while no copy has left, so the copies are looked at, not the status.
+  if (!Object.values(m.mem).some((v) => v.st === 'sending')) return m;
   const mem = Object.fromEntries(Object.entries(m.mem).map(([k, v]) => [k, v.st === 'sending' ? { ...v, st: 'failed' as const } : v]));
-  return { ...m, mem, status: Object.values(mem).some((v) => v.st === 'sent') ? 'sent' : 'failed' };
+  return { ...m, mem, status: groupStatus(mem) };
 }
 
 /** A shared file from a backup or a device link keeps the rules of a received

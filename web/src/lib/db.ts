@@ -351,6 +351,41 @@ export const deleteContact = (pub: string) => run('contacts', 'readwrite', (s) =
 
 export const putMessage = (m: Message) => run('messages', 'readwrite', (s) => s.put($plain(m))).then(() => {});
 
+/**
+ * Read-modify-write of one message row in a single IndexedDB transaction.
+ * Reading with `getMessage` and writing with `putMessage` are two
+ * transactions: a batch of received messages (receipts, reactions) that
+ * commits in between is silently overwritten by the stale copy. `fn` gets the
+ * row as stored (undefined: no such row) and returns the row to write, or
+ * undefined to leave it alone. It must be synchronous and safe to apply twice
+ * (see kvUpdate). Resolves with the row as it is now.
+ */
+export function updateMessage(peer: string, id: string, fn: (m: Message | undefined) => Message | undefined): Promise<Message | undefined> {
+  return withDb(
+    (d) =>
+      new Promise<Message | undefined>((resolve, reject) => {
+        const tx = d.transaction('messages', 'readwrite');
+        const st = tx.objectStore('messages');
+        let out: Message | undefined;
+        const get = st.get([peer, id]);
+        get.onsuccess = () => {
+          try {
+            const cur = get.result as Message | undefined;
+            const next = fn(cur);
+            out = next ?? cur;
+            if (next) st.put($plain(next));
+          } catch (e) {
+            reject(e);
+            tx.abort();
+          }
+        };
+        tx.oncomplete = () => resolve(out);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      }),
+  );
+}
+
 export const putMedia = (id: string, data: Blob) => run('media', 'readwrite', (s) => s.put({ id, data })).then(() => {});
 export const getMedia = (id: string) =>
   run<{ id: string; data: Blob } | undefined>('media', 'readonly', (s) => s.get(id)).then((r) => r?.data);
