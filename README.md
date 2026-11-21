@@ -123,7 +123,18 @@ signed envelopes along and deletes them once they're delivered.
   - *What can't be done with it:* forward, copy, edit, save (except a file's
     one Save), find it with search, see it in "Shared in this chat", export
     it (a view-once message exports as `[view once]`). A reply quotes it as
-    "View once message". Reactions and delete (for me, for everyone) work.
+    "View once message": the quote carries nothing of what it said (no
+    text, no file name), on every device. Reactions and delete (for me, for
+    everyone) work.
+  - *Replying from inside it:* the open overlay has a reply box at the
+    bottom (text only; Enter sends on a desktop, on phones Enter makes a
+    new line and the button sends). That reply is itself sent **as view
+    once**, quoting the message as "View once message"; the overlay then
+    closes and the reply is in the chat. A voice note that ends while you
+    are typing leaves the overlay open for the reply (it doesn't play
+    again). A reply started the normal way (swipe, menu, double-click) is
+    a normal message unless you switch the eye on. No reply box when you
+    can't write in the chat (blocked, left the group).
   - *Several devices:* opening it on one of your devices deletes the copy on
     your others, which then show "Opened" too.
   - *The sender* never sees it again either: their own bubble says "Photo ·
@@ -372,6 +383,18 @@ signed envelopes along and deletes them once they're delivered.
   (`SWIPE_NO_START` in `web/src/lib/swipe.ts`), so scrubbing stays as it
   was. A short tap still opens the photo or plays the audio; a drag never
   does. Up / down drags scroll the chat.
+- **Double-click a message** (mouse only; touch screens keep swipe and
+  long-press): on someone else's message it starts a reply, like the swipe
+  right and Reply in the menu, in 1:1 and group chats. The word the
+  double-click selected is unselected and the cursor goes to the message
+  box. Anywhere on the bubble (text, caption, a file's row) except what has
+  a click of its own: links, the photo, buttons, audio controls
+  (`DBL_NO_REPLY`, `dblReply` in `web/src/lib/swipe.ts`). Not on my own
+  messages (double-click selects a word as before), deleted ones, system
+  lines, while selecting messages, or when I can't write in the chat. On a
+  closed view-once bubble it replies too **without opening it**: for that,
+  a single mouse click on such a bubble opens it after 0.3 s (touch and
+  keyboard open it at once).
 - Search the whole history (Ctrl/Cmd+F, from 2 letters; message text, captions and the names
   of shared files), jump to a date, per-chat drafts and
   scroll position, pin and mute, chat-list filter, unread badge.
@@ -695,6 +718,14 @@ signed envelopes along and deletes them once they're delivered.
     'closed', k}` (`k`: text, image, voice, audio or file, for the bubble).
     Everything that shows a message in one line (chat list, notification,
     reply quote, export) says "View once message" for it (`preview`).
+  - *Quoting one.* A reply quote may carry `once: true`: then `snippet`
+    must be `''` (anything else is refused, also in a `sync` copy), so
+    only `id`, `author` and `kind` travel (`onceQuote`; `Chats.quoteOf`
+    makes it for every reply to a view-once message). A quote is shown as
+    "View once message" when it has that mark **or** points to a message
+    this device knows as view once, whatever snippet came with it
+    (`quoteText`; the chat and the export). A reply typed in the overlay
+    (`OnceView` `onReply`) goes out with `once: true` and that quote.
     Opening (`Chats.openOnce`): the file is loaded first if it isn't here
     (the auto-download setting applies as for any file), then the row is
     rewritten without text, media, "edited" or mentions (`onceScrub`,
@@ -1812,7 +1843,7 @@ Done from this list:
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
 | `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
 | `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
-| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
+| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |

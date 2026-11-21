@@ -1,6 +1,8 @@
 // Unit test for web/src/lib/swipe.ts. Run: node scripts/swipe-test.ts
 
 import {
+  DBL_NO_REPLY,
+  dblReply,
   SWIPE_DELETE_TRIGGER,
   SWIPE_NO_START,
   SWIPE_SLOP,
@@ -97,6 +99,16 @@ check('small travel is untouched', swipeClamp(12, 'reply') === 12);
   check('menu: without a row the arrows walk and wrap', menuMove('ArrowDown', 2, plain) === 0 && menuMove('ArrowUp', 0, plain) === 2);
   check('menu: a row alone stays put on Up / Down', menuMove('ArrowDown', 1, [row, row]) === 1);
 }
+
+// ---------- desktop: double-click replies ----------
+check('double-click with the mouse on their message replies', dblReply('mouse', false, theirs()));
+check('not with touch or a pen (swipe and long-press there)', !dblReply('touch', false, theirs()) && !dblReply('pen', false, theirs()) && !dblReply('', false, theirs()));
+check('not on my own message', !dblReply('mouse', false, mine()) && !dblReply('mouse', false, mine({ canReply: true })));
+check('not on a deleted message', !dblReply('mouse', false, theirs({ deleted: true })));
+check('not while selecting messages', !dblReply('mouse', true, theirs()));
+check('not when replying is off (blocked, left the group)', !dblReply('mouse', false, theirs({ canReply: false })));
+check('not on links, buttons, the photo, audio or fields', ['a', 'button:not(.once)', 'img', 'audio', 'input', 'textarea', '.menu'].every((x) => DBL_NO_REPLY.split(', ').includes(x)));
+check('a view-once bubble counts as the bubble', !DBL_NO_REPLY.split(', ').includes('button'));
 
 console.log(failures === 0 ? '\nAll swipe checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

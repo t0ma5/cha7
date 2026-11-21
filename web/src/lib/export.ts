@@ -3,6 +3,10 @@
 // are included (only captions, file names and sizes).
 
 import type { Message } from './db.ts';
+import { quoteText } from './once.ts';
+
+/** The view-once messages among the rows: a reply that quotes one never shows a snippet of it. */
+const onceIdsOf = (messages: Message[]) => new Set(messages.filter((m) => m.once).map((m) => m.id));
 
 /**
  * Names for a group chat's export: who a member is, and a line about the
@@ -42,6 +46,7 @@ export function chatToText(
   group?: GroupNames,
 ): string {
   const lines = [group ? `cha7 group chat ${peerName}` : `cha7 chat with ${peerName}`, `Exported ${stamp(exportedAt)}`, ''];
+  const onceIds = onceIdsOf(messages);
   for (const m of messages) {
     if (m.sys) {
       lines.push(`[${stamp(m.ts)}] * ${group ? group.sys(m) : 'Group updated'}`);
@@ -50,7 +55,7 @@ export function chatToText(
     const who = m.out ? myName : group && m.from ? group.member(m.from) : peerName;
     const edited = m.edited && !m.deleted ? ' (edited)' : '';
     lines.push(`[${stamp(m.ts)}] ${who}${edited}: ${body(m)}`);
-    if (m.reply) lines.push(`  ↳ ${m.reply.snippet}`);
+    if (m.reply) lines.push(`  ↳ ${quoteText(m.reply, onceIds.has(m.reply.id))}`);
     const others = Object.entries(m.reacts ?? {});
     if (!m.deleted && (m.reactMe || m.reactThem || others.length)) {
       const r = [
@@ -72,6 +77,7 @@ export function chatToJson(
   exportedAt = Date.now(),
   group?: GroupNames,
 ): string {
+  const onceIds = onceIdsOf(messages);
   return `${JSON.stringify(
     {
       app: 'cha7',
@@ -92,7 +98,7 @@ export function chatToJson(
         ...(m.edited ? { editedAt: new Date(m.edited).toISOString() } : {}),
         ...(m.deleted ? { deleted: true } : {}),
         ...(m.media && !m.once ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size, ...(m.media.kind === 'file' ? { name: m.media.fname ?? 'file' } : {}) } } : {}),
-        ...(m.reply ? { replyTo: { id: m.reply.id, kind: m.reply.kind, snippet: m.reply.snippet } } : {}),
+        ...(m.reply ? { replyTo: { id: m.reply.id, kind: m.reply.kind, snippet: quoteText(m.reply, onceIds.has(m.reply.id)) } } : {}),
         ...(!m.deleted && (m.reactMe || m.reactThem || Object.keys(m.reacts ?? {}).length)
           ? {
               reactions: {

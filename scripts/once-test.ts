@@ -9,7 +9,7 @@ import { batchNeeds, emptyState, planBatch, preview, rowKey, type BatchCtx, type
 import { searchHit, type Contact, type Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
 import {
-  ONCE_PREVIEW, ONCE_TTL_MS, canOpenOnce, carryOnce, cleanOnce, hasOnceContent, onceExpired, onceKindOf, onceLabel, onceOpened, onceScrub, onceState,
+  ONCE_PREVIEW, ONCE_TTL_MS, canOpenOnce, carryOnce, cleanOnce, hasOnceContent, onceExpired, onceKindOf, onceLabel, onceOpened, onceQuote, onceScrub, onceState, quoteText,
 } from '../web/src/lib/once.ts';
 import { memberReceipt } from '../web/src/lib/groups.ts';
 import { parseOutboxKey, receiptKey } from '../web/src/lib/outbox.ts';
@@ -288,6 +288,38 @@ const device = () => {
   check('restore: an "opened" row that still has content loses it', back[1].once?.st === 'opened' && back[1].media === undefined && back[1].text === '');
   check('restore: rows with a malformed view-once part are dropped (a received row is never "out")', back.length === 3 && back[2].text === 'the code is 4711' && back[2].once === undefined);
   check('the view-once part of a stored row is checked', cleanOnce({ st: 'closed', k: 'text' }, false)?.st === 'closed' && cleanOnce({ st: 'out', k: 'text' }, true)?.st === 'out' && cleanOnce({ st: 'closed', k: 'text' }, true) === null && cleanOnce({ st: 'closed', k: 'video' }, false) === null && cleanOnce(null, false) === null);
+}
+
+// ---------- a reply that quotes a view-once message: no content in the quote ----------
+{
+  type Q = { id: string; author: string; kind: string; snippet: string; once?: true };
+  const replyOf = (p: Payload | null) => (p as { reply?: Q } | null)?.reply;
+  const q = onceQuote(ID, ANN, 'image');
+  check('the quote of a view-once message has no snippet, only its kind', q.snippet === '' && q.once === true && q.kind === 'image' && q.id === ID && q.author === ANN);
+  const back = replyOf(text({ reply: q }));
+  check('it round-trips in a text', back?.once === true && back.snippet === '' && back.kind === 'image');
+  const viaViewer = text({ once: true, reply: q }) as { once?: true; reply?: Q } | null;
+  check('and in a view-once reply (sent from the viewer)', viaViewer?.once === true && viaViewer.reply?.once === true);
+  check('and in a photo', replyOf(media({ reply: onceQuote(ID, ANN, 'text') }))?.once === true);
+  check('a view-once quote with a snippet is refused', text({ reply: { ...q, snippet: 'the code is 4711' } }) === null && media({ reply: { ...q, snippet: 'x' } }) === null);
+  check('the mark must be exactly true', [false, 1, 'true', null].every((once) => text({ reply: { ...q, once } }) === null));
+  check('a view-once quote still needs a snippet field', text({ reply: { id: ID, author: ANN, kind: 'text', once: true } }) === null);
+  const plain = replyOf(text({ reply: { id: ID, author: ANN, kind: 'text', snippet: 'hi' } }));
+  check('a normal quote has no mark', plain?.snippet === 'hi' && !('once' in (plain as object)));
+  check('the sync copy of a reply keeps the mark', (round({ t: 'sync', op: 'msg', peer: ANN, msg: { id: ID, ts: 1, kind: 'text', text: 'x', reply: q } }) as { msg?: { reply?: Q } } | null)?.msg?.reply?.once === true);
+  check('and refuses a snippet there too', round({ t: 'sync', op: 'msg', peer: ANN, msg: { id: ID, ts: 1, kind: 'text', text: 'x', reply: { ...q, snippet: 'x' } } }) === null);
+
+  check('a marked quote shows "View once message"', quoteText(q) === ONCE_PREVIEW);
+  check('so does any quote of a message known here as view once, whatever its snippet', quoteText({ snippet: 'the code is 4711' }, true) === ONCE_PREVIEW);
+  check('a normal quote shows its snippet', quoteText({ snippet: 'hi' }) === 'hi' && quoteText({ snippet: 'hi' }, false) === 'hi');
+
+  // Export: a reply to a view-once message never shows a snippet of it.
+  const base = { peer: ANN, out: false, kind: 'text' as const, status: 'seen' as const };
+  const target: Message = { ...base, id: ID, text: '', ts: NOW, once: { st: 'opened', k: 'text' } };
+  const forgedReply: Message = { ...base, id: 'r'.repeat(22), out: true, text: 'ok', ts: NOW + 1, status: 'sent', reply: { id: ID, author: ANN, kind: 'text', snippet: 'the code is 4711' } };
+  const marked: Message = { ...forgedReply, id: 's'.repeat(22), reply: onceQuote('z'.repeat(22), ANN, 'text') };
+  const out = chatToText([target, forgedReply, marked], 'Ann', 'Me', NOW) + chatToJson([target, forgedReply, marked], 'Ann', 'Me', NOW);
+  check('an export shows such a quote as "View once message"', !out.includes('4711') && out.split(ONCE_PREVIEW).length - 1 === 4);
 }
 
 console.log(failures === 0 ? '\nAll view once checks passed.' : `\n${failures} failed.`);

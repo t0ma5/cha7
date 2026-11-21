@@ -6,7 +6,7 @@
     type Reaction,
   } from '@cha7/shared';
   import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, type Attachment, type Chats, type OnceContent } from '../lib/chats.svelte.ts';
-  import { ONCE_HINT, canOpenOnce, onceIcon, onceLabel, onceState } from '../lib/once.ts';
+  import { ONCE_HINT, canOpenOnce, onceIcon, onceLabel, onceState, quoteText } from '../lib/once.ts';
   import OnceView from './OnceView.svelte';
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
@@ -21,7 +21,7 @@
   import { fileAttachment, fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage, stripId3 } from '../lib/media.ts';
   import { shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
-  import { SWIPE_NO_START, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
+  import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
@@ -162,7 +162,9 @@
   /** The message being opened (its file may still load). */
   let onceBusy = $state<string | null>(null);
   /** The one showing: the content is only here, in memory. */
-  let onceShown = $state<{ content: OnceContent; from: string } | null>(null);
+  let onceShown = $state<{ content: OnceContent; from: string; m: Message } | null>(null);
+  /** The view-once messages in the loaded part of the chat: a reply that quotes one shows "View once message", never a snippet. */
+  const onceIds = $derived(new Set(chats.messages.filter((x) => x.once).map((x) => x.id)));
   const ONCE_HINT_KEY = 'onceHintShown';
 
   function toggleOnce() {
@@ -198,13 +200,48 @@
     error = '';
     onceBusy = m.id;
     try {
-      const content = await chats.openOnce($state.snapshot(m) as Message);
-      onceShown = { content, from: m.from ? chats.memberName(m.from, m.peer) : c ? displayName(c) : '' };
+      const row = $state.snapshot(m) as Message;
+      const content = await chats.openOnce(row);
+      onceShown = { content, from: m.from ? chats.memberName(m.from, m.peer) : c ? displayName(c) : '', m: row };
     } catch (err) {
       fail(err, 'Could not open it.');
     } finally {
       onceBusy = null;
     }
+  }
+
+  /**
+   * A reply typed in the viewer: sent as view once, quoting the opened
+   * message (a quote without content). Then the viewer closes and the chat
+   * shows the reply. Throws if it can't be sent (the viewer stays and says why).
+   */
+  async function replyFromOnce(text: string) {
+    const shown = onceShown;
+    if (!shown || !text.trim()) return;
+    await chats.send(shown.m.peer, text, chats.quoteOf(shown.m), false, namedIn(text), true);
+    onceShown = null;
+    stick = true;
+  }
+
+  // With a mouse, a click on a closed view-once bubble waits a moment before
+  // it opens: a double-click replies to it, and must not use up its one view.
+  const DBL_MS = 300;
+  let onceClick: ReturnType<typeof setTimeout> | undefined;
+  function clickOnce(e: MouseEvent, m: Message) {
+    clearTimeout(onceClick);
+    // Keyboard (detail 0) and touch: open at once.
+    if (e.detail === 0 || lastPointer !== 'mouse' || !dblReply('mouse', selecting, swipeAllowed(m))) return void openOnce(m);
+    onceClick = setTimeout(() => void openOnce(m), DBL_MS);
+  }
+
+  /** Desktop: double-click on someone else's message starts a reply (lib/swipe.ts). */
+  function dblClick(e: MouseEvent, m: Message) {
+    if (!dblReply(lastPointer, selecting, swipeAllowed(m))) return;
+    if ((e.target as Element).closest(DBL_NO_REPLY)) return;
+    clearTimeout(onceClick); // a view-once bubble: reply, don't open
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges(); // the word the double-click selected
+    startReply(m);
   }
 
   // ---------- Import (WhatsApp / Telegram) ----------
@@ -2189,6 +2226,7 @@
               e.stopPropagation();
               togglePick(m.id);
             }}
+            ondblclick={(e) => dblClick(e, m)}
             oncontextmenu={(e) => {
               e.preventDefault();
               // Android fires contextmenu for the same long-press that just opened the menu.
@@ -2208,7 +2246,7 @@
                   <span class="qname">{authorName(m.reply)}</span>
                   <span class="qtext">
                     {#if m.reply.kind === 'image'}<Icon name="image" />{:else if m.reply.kind === 'audio'}<Icon name="music" />{:else if m.reply.kind === 'file'}<Icon name="file" />{/if}
-                    <span>{m.reply.snippet}</span>
+                    <span>{quoteText(m.reply, onceIds.has(m.reply.id))}</span>
                   </span>
                 </button>
               {/if}
@@ -2217,7 +2255,7 @@
                 <!-- View once: a closed bubble, never the content. A tap opens a received one, one time. -->
                 {@const ost = onceState(m, Date.now())}
                 {#if canOpenOnce(m, Date.now())}
-                  <button type="button" class="once open" disabled={onceBusy !== null} onclick={() => openOnce(m)}>
+                  <button type="button" class="once open" disabled={onceBusy !== null} onclick={(e) => clickOnce(e, m)}>
                     <Icon name={onceIcon(m.once.k)} />
                     <span>{onceBusy === m.id ? 'Opening…' : onceLabel(m, Date.now())}</span>
                   </button>
@@ -2438,7 +2476,7 @@
           <span class="qname">Replying to {authorName(replyTo)}</span>
           <span class="qtext">
             {#if replyTo.kind === 'image'}<Icon name="image" />{:else if replyTo.kind === 'audio'}<Icon name="music" />{:else if replyTo.kind === 'file'}<Icon name="file" />{/if}
-            <span>{replyTo.snippet}</span>
+            <span>{quoteText(replyTo)}</span>
           </span>
         </div>
         <button type="button" class="icon-btn" aria-label="Cancel reply" onclick={() => (replyTo = null)}><Icon name="close" /></button>
@@ -2546,7 +2584,12 @@
 {/if}
 
 {#if onceShown}
-  <OnceView content={onceShown.content} from={onceShown.from} onClose={() => (onceShown = null)} />
+  <OnceView
+    content={onceShown.content}
+    from={onceShown.from}
+    onClose={() => (onceShown = null)}
+    onReply={canOnce ? replyFromOnce : undefined}
+    enterSends={!touchKeyboard} />
 {/if}
 
 <!-- View once: applies to the next message sent (text, photo, voice note, file), then switches off. -->

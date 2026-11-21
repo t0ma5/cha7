@@ -76,3 +76,17 @@ export function swipeClamp(dx: number, action: SwipeAction): number {
   const limit = swipeThreshold(action) + 32;
   return Math.sign(dx) * Math.min(Math.abs(dx), limit);
 }
+
+/**
+ * Desktop: a double-click with the mouse on someone else's message starts a
+ * reply (what a swipe right does on a touch screen). Not on what has a click
+ * of its own: links, buttons (the photo, play, speed, a quote), the audio
+ * controls, fields, the menu. The closed bubble of a view-once message is a
+ * button too, but it counts as the bubble (`.once`).
+ */
+export const DBL_NO_REPLY = 'a, button:not(.once), input, textarea, select, audio, video, img, .menu';
+
+/** Does a double-click start a reply? `pointer`: the kind of pointer that pressed the bubble last. */
+export function dblReply(pointer: string, selecting: boolean, allowed: SwipeAllowed): boolean {
+  return pointer === 'mouse' && !selecting && !allowed.deleted && !allowed.out && allowed.canReply;
+}

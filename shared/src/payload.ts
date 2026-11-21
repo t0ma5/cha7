@@ -14,8 +14,13 @@ export interface Quote {
   /** Public key of whoever wrote the quoted message. */
   author: string;
   kind: 'text' | MediaKind;
-  /** First characters of the quoted text or caption (a file: its name). */
+  /** First characters of the quoted text or caption (a file: its name). Empty when `once` is set. */
   snippet: string;
+  /**
+   * The quoted message is a view-once message: the quote says what kind it
+   * was and nothing of its content (`snippet` is ''). Shown as "View once message".
+   */
+  once?: true;
 }
 
 /**
@@ -286,7 +291,9 @@ function parseQuote(x: unknown): Quote | undefined | null {
   if (typeof q.author !== 'string' || !PUBKEY_RE.test(q.author)) return null;
   if (q.kind !== 'text' && !isMediaKind(q.kind)) return null;
   if (!isStr(q.snippet, MAX_SNIPPET_CHARS)) return null;
-  return { id: q.id, author: q.author, kind: q.kind, snippet: q.snippet };
+  // A quote of a view-once message carries none of its content.
+  if (q.once !== undefined && (q.once !== true || q.snippet !== '')) return null;
+  return { id: q.id, author: q.author, kind: q.kind, snippet: q.snippet, ...(q.once ? { once: true as const } : {}) };
 }
 
 function parseBlob(x: unknown): BlobRef | null {

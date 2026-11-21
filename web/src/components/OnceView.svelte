@@ -5,6 +5,8 @@
   // A text is shown; a photo is shown without a save button; audio plays in
   // a small player and closes when it ends; a file can be saved one time.
   // None of this stops a screenshot or another camera, and the overlay says so.
+  // At the bottom, a box to answer it: the reply is sent as view once too and
+  // quotes this message without any of its content; sending closes the overlay.
   import { onDestroy, onMount } from 'svelte';
   import { FILE_MIME, cleanFileName } from '@cha7/shared';
   import type { OnceContent } from '../lib/chats.svelte.ts';
@@ -14,7 +16,21 @@
   import { trapFocus } from '../lib/focus.ts';
   import Icon from './Icon.svelte';
 
-  let { content, from, onClose }: { content: OnceContent; from: string; onClose: () => void } = $props();
+  let {
+    content,
+    from,
+    onClose,
+    onReply,
+    enterSends = true,
+  }: {
+    content: OnceContent;
+    from: string;
+    onClose: () => void;
+    /** Sends a reply (as view once) and closes the overlay; throws if it can't be sent. Not given: no reply box. */
+    onReply?: (text: string) => Promise<void>;
+    /** Enter sends (desktop). Off on phones and tablets: Enter makes a new line, the button sends. */
+    enterSends?: boolean;
+  } = $props();
 
   const isImage = $derived(content.k === 'image' && !!content.data);
   const isAudio = $derived((content.k === 'voice' || content.k === 'audio') && !!content.data);
@@ -44,15 +60,49 @@
   let pos = $state(0);
   let length = $state(0);
 
+  /** It played to the end while a reply was being typed: the overlay stays for the reply, the audio doesn't play again. */
+  let played = $state(false);
+
+  function ended() {
+    if (reply.trim() || sending) played = true;
+    else onClose();
+  }
+
   function toggle() {
     const el = audioEl;
-    if (!el) return;
+    if (!el || played) return;
     if (!el.paused) return el.pause();
     playing = true;
     el.play().catch(() => {
       if (el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) el.load();
       el.play().catch(() => (playing = false));
     });
+  }
+
+  // ---------- Reply (sent as view once) ----------
+  let reply = $state('');
+  let sending = $state(false);
+  let replyError = $state('');
+
+  async function sendReply(e?: Event) {
+    e?.preventDefault();
+    if (!onReply || sending || !reply.trim()) return;
+    sending = true;
+    replyError = '';
+    try {
+      await onReply(reply); // closes the overlay
+    } catch (err) {
+      replyError = err instanceof Error ? err.message : 'Send failed.';
+      sending = false;
+    }
+  }
+
+  function onReplyKey(e: KeyboardEvent) {
+    // isComposing: Enter confirms a word in Chinese/Japanese/Korean input, it doesn't send.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && enterSends) {
+      e.preventDefault();
+      void sendReply();
+    }
   }
 
   // ---------- File: one save ----------
@@ -91,9 +141,9 @@
         ontimeupdate={() => (pos = audioEl?.currentTime ?? 0)}
         onplay={() => (playing = true)}
         onpause={() => (playing = false)}
-        onended={onClose}></audio>
+        onended={ended}></audio>
       <div class="player">
-        <button type="button" class="icon-btn solid" aria-label={playing ? 'Pause' : 'Play'} onclick={toggle}><Icon name={playing ? 'pause' : 'play'} /></button>
+        <button type="button" class="icon-btn solid" aria-label={playing ? 'Pause' : 'Play'} disabled={played} onclick={toggle}><Icon name={playing ? 'pause' : 'play'} /></button>
         <progress max={length || content.dur || 1} value={pos} aria-label="Position"></progress>
         <span class="t">{fmtDur(Math.round(playing || pos ? pos : length || content.dur || 0))}</span>
       </div>
@@ -120,6 +170,26 @@
       When you close this, it is gone from this device.
     {/if}
   </p>
+  {#if onReply}
+    {#if replyError}<p class="rerr" role="alert">{replyError}</p>{/if}
+    <form class="reply" onsubmit={sendReply}>
+      <textarea
+        bind:value={reply}
+        rows="1"
+        placeholder="Reply · view once"
+        aria-label={`Reply to ${from}, sent as view once`}
+        disabled={sending}
+        onkeydown={onReplyKey}></textarea>
+      <!-- Tapping Send must not take the focus from the box (on a phone that closes the keyboard). -->
+      <button
+        type="submit"
+        class="icon-btn solid"
+        aria-label="Send reply as view once"
+        onmousedown={(e) => e.preventDefault()}
+        onpointerdown={(e) => e.preventDefault()}
+        disabled={sending || reply.trim() === ''}><Icon name="send" /></button>
+    </form>
+  {/if}
 </div>
 
 <style>
@@ -171,7 +241,7 @@
   img {
     display: block;
     max-width: 100%;
-    max-height: calc(100dvh - 170px);
+    max-height: calc(100dvh - 240px);
     width: auto;
     height: auto;
     object-fit: contain;
@@ -253,5 +323,41 @@
     text-align: center;
     font-size: 0.8rem;
     color: rgba(255, 255, 255, 0.7);
+  }
+  /* With the reply box under it, the box takes the bottom safe area. */
+  .foot:not(:last-child) {
+    padding-bottom: 8px;
+  }
+  .rerr {
+    margin: 0;
+    padding: 0 14px 6px;
+    text-align: center;
+    font-size: 0.85rem;
+    color: #ff8a80;
+  }
+  .reply {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    width: min(640px, 100%);
+    margin: 0 auto;
+    padding: 0 max(10px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    box-sizing: border-box;
+  }
+  .reply textarea {
+    flex: 1;
+    min-width: 0;
+    max-height: 30dvh;
+    field-sizing: content;
+    resize: none;
+    font: inherit;
+    color: #fff;
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: var(--radius-card);
+    padding: 9px 12px;
+  }
+  .reply textarea::placeholder {
+    color: rgba(255, 255, 255, 0.6);
   }
 </style>

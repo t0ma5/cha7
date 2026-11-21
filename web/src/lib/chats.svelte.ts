@@ -81,7 +81,7 @@ import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from
 import {
   acceptInvite, activeMembers, applyState, groupStatus, isGroupId, joinTag, listedMembers, memberName, otherMembers, ownName, sysPreview, sysRow,
 } from './groups.ts';
-import { hasOnceContent, onceExpired, onceKindOf, onceScrub } from './once.ts';
+import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import { countQueued, ctrlKey, groupKey, groupKeyPrefix, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
 import { cleanLinks, plainText } from './text.ts';
@@ -1474,12 +1474,15 @@ export class Chats {
   // ---------- Reply, edit, delete ----------
 
   quoteOf(m: Message): Quote {
+    const author = m.out ? this.me.pub : (m.from ?? m.peer);
+    // A view-once message is quoted by nothing of its own: no snippet, only what kind it was.
+    if (m.once && !m.deleted) return onceQuote(m.id, author, m.kind ?? 'text');
     return {
       id: m.id,
-      author: m.out ? this.me.pub : (m.from ?? m.peer),
+      author,
       kind: m.kind ?? 'text',
-      // A file is quoted by its name (the icon says it's a file). A view-once message by nothing of its own.
-      snippet: (m.kind === 'file' && !m.deleted && !m.once ? (m.media?.fname ?? 'File') : preview(m)).slice(0, MAX_SNIPPET_CHARS),
+      // A file is quoted by its name (the icon says it's a file).
+      snippet: (m.kind === 'file' && !m.deleted ? (m.media?.fname ?? 'File') : preview(m)).slice(0, MAX_SNIPPET_CHARS),
     };
   }
 

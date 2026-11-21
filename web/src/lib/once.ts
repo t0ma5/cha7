@@ -11,7 +11,7 @@
 // This is the app keeping a promise, not a lock: whoever sees a message can
 // photograph the screen, and a modified app can keep what it was sent.
 
-import type { OnceKind } from '@cha7/shared';
+import type { OnceKind, Quote } from '@cha7/shared';
 import type { MemberState, Message, OnceInfo } from './db.ts';
 
 /** An unopened view-once message is deleted from the receiving device after this long. */
@@ -19,6 +19,23 @@ export const ONCE_TTL_MS = 14 * 24 * 3600_000;
 
 /** What the chat list, a notification, a reply quote and an export say instead of the content. */
 export const ONCE_PREVIEW = 'View once message';
+
+/**
+ * The quote of a view-once message (a reply to it): which message, whose,
+ * what kind, and nothing of what it said. No snippet, never a file's name.
+ */
+export function onceQuote(id: string, author: string, kind: Quote['kind']): Quote {
+  return { id, author, kind, snippet: '', once: true };
+}
+
+/**
+ * What a reply quote shows. A quote marked `once`, or one that points to a
+ * message this device knows as view once (`knownOnce`), shows "View once
+ * message" whatever snippet came with it.
+ */
+export function quoteText(q: Pick<Quote, 'snippet' | 'once'>, knownOnce = false): string {
+  return q.once || knownOnce ? ONCE_PREVIEW : q.snippet;
+}
 
 /** Shown once, the first time the toggle is switched on. */
 export const ONCE_HINT = "View once: cha7 deletes it after one view. It can't stop a screenshot or another camera.";
