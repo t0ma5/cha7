@@ -18,6 +18,7 @@ import {
 import { LINK_TTL_MS, MAX_LINK_PARTS, linkReadGraceMs, randomBytes, toB64url } from '../shared/src/index.ts';
 import type { Identity } from '../web/src/lib/identity.ts';
 import type { Message } from '../web/src/lib/db.ts';
+import { newChain, rotatingPub } from '../web/src/lib/e2e.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, info = '') => {
@@ -142,8 +143,9 @@ check('grace: nonsense counts as one part', linkReadGraceMs(0) === 3 * 60_000 &&
   const peer = 'A'.repeat(43);
   // Random text barely compresses: about 2.5 MB, so the bundle needs 3 parts.
   const history: Message[] = Array.from({ length: 3400 }, (_, i) => ({ peer, id: toB64url(randomBytes(16)), out: i % 2 === 0, text: toB64url(randomBytes(750)), ts: 1000 + i, status: 'seen' }));
+  const chain = newChain(Date.now());
   const open = async () => {
-    const made = await createLink(me, [{ pub: peer, name: 'Bea', alias: '', status: 'accepted', added: 1, lastTs: 0, lastText: '', unread: 0 }], history);
+    const made = await createLink(me, chain, [{ pub: peer, name: 'Bea', alias: '', status: 'accepted', added: 1, lastTs: 0, lastText: '', unread: 0 }], history);
     const [id, key] = made.link.split('#link=')[1].split('.');
     return { id, key, code: made.code, left: made.left };
   };
@@ -169,6 +171,7 @@ check('grace: nonsense counts as one part', linkReadGraceMs(0) === 3 * 60_000 &&
     const r = await fetchLink(l.id, l.key, l.code, store);
     check('right code after a wrong one: no request but "done"', calls.join() === 'done', calls.join());
     check('the bundle arrives whole', r.messages.length === history.length && r.messages.at(-1)?.text === history.at(-1)?.text && r.contacts.length === 1 && Buffer.from(r.identity.seed).equals(Buffer.from(me.seed)));
+    check('the chain of rotating keys comes along (same keys on the new device)', r.chain.e === chain.e && rotatingPub(r.chain, chain.e + 3) === rotatingPub(chain, chain.e + 3));
     check('success clears the kept download', m.size === 0, [...m.keys()].join());
     const e3 = await fails(fetchLink(l.id, l.key, l.code, store));
     check('a used link says so (not "no connection")', e3 instanceof LinkError && !e3.retry && /already used or has expired/.test(e3.message));

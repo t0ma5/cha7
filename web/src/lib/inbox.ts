@@ -8,20 +8,34 @@
 // Requests are what the Free plan runs out of first, so: sync copies for my
 // other devices go over the open socket (20 frames = 1 request), and several
 // envelopes to one inbox go in one POST.
+//
+// Rotating keys (forward secrecy, see e2e.ts and keys.ts): every envelope is
+// sealed to a rotating key of the recipient and announces the sender's own, so
+// people who write to each other never ask the server for a key. Only the
+// first message to someone (or the first after more than a week of silence)
+// costs one lookup. My own keys are published over the socket that is open
+// anyway, about once a week.
 
 import { diag } from './diag.ts';
 import {
+  HANDOFF_EPOCH,
+  H_FROM,
+  H_SIG,
+  H_TS,
   MAX_BATCH,
   MAX_BODY_BYTES,
   MAX_TEXT_BYTES,
   MEMBER_HEADER,
+  MSG_ID_RE,
   PROTOCOL_VERSION,
   PUSH_HEADER,
   PUBKEY_RE,
+  RETENTION_MS,
   authSigningBytes,
   envelopeSigningBytes,
   parseEnvelope,
   randomBytes,
+  rkeyGetSigningBytes,
   toB64url,
   utf8,
   type ClientFrame,
@@ -31,6 +45,7 @@ import {
 } from '@cha7/shared';
 import { verify, type Identity } from './identity.ts';
 import { openDetailed, seal } from './e2e.ts';
+import type { KeyRing, Next } from './keys.ts';
 
 export type Status = 'connecting' | 'online' | 'offline' | 'removed' | 'forgotten';
 
@@ -85,7 +100,17 @@ export interface InboxOptions {
   onPushTest?(f: Extract<ServerFrame, { t: 'pushtest' }>): void;
   /** Keep reconnecting while the page is hidden (background pop-ups are on). */
   keepAliveHidden?(): boolean;
+  /**
+   * This device's rotating keys changed state: `ready` (it can send and
+   * read), `starting` (a new chain is being published) or `waiting` (another
+   * device of mine has to hand the chain over).
+   */
+  onKeys?(state: KeyState): void;
 }
+
+export type KeyState = 'ready' | 'starting' | 'waiting';
+/** A rotating key to seal to (or to announce): its epoch and the X25519 public key. */
+type RKey = { e: number; x: string };
 
 /** One envelope to send. `push`: wake the recipient's closed apps (real messages only). */
 export interface Outgoing {
@@ -128,6 +153,15 @@ const SLICE_MS = 16;
  */
 const SLOW_AFTER_ATTEMPTS = 8;
 const SLOW_BACKOFF_MS = 10 * 60_000;
+/**
+ * Someone with no rotating key published (they haven't opened the updated
+ * app, or they are gone): asked again after this long, doubling up to the
+ * max, so a message that waits for them costs a few requests a day, not one
+ * per outbox retry.
+ */
+const NO_KEY_MIN_MS = 10 * 60_000;
+const NO_KEY_MAX_MS = 6 * 3600_000;
+const WAITING_FOR_KEYS = 'This device is waiting for its keys. Open cha7 on your other device.';
 
 export class Inbox {
   private ws: WebSocket | null = null;
@@ -165,9 +199,15 @@ export class Inbox {
   /** Contact / file-done / forget frames sent since the last pong: sent again if the connection turns out dead. */
   private unconfirmed: ClientFrame[] = [];
 
+  /** Rotating-key lookups under way, and people who had none: pub -> { ask again from, next wait }. */
+  private lookups = new Map<string, Promise<RKey>>();
+  private noKey = new Map<string, { until: number; wait: number }>();
+  private keyState: KeyState | null = null;
+
   constructor(
     private me: Identity,
     private opts: InboxOptions,
+    private keys: KeyRing,
   ) {}
 
   /** The account was removed, or this device forgotten: no more connects or sends (each would cost requests for nothing). */
@@ -176,7 +216,15 @@ export class Inbox {
   start(): void {
     if (this.ended) return;
     this.closed = false;
+    this.tellKeys();
     this.connect();
+  }
+
+  private tellKeys(): void {
+    const s: KeyState = this.keys.ready ? 'ready' : this.keys.waiting ? 'waiting' : 'starting';
+    if (s === this.keyState) return;
+    this.keyState = s;
+    this.opts.onKeys?.(s);
   }
 
   stop(): void {
@@ -258,6 +306,7 @@ export class Inbox {
     this.pings = 0;
     this.pongs = 0;
     this.probeExtended = false;
+    this.leftWaiting = false;
     diag(`connect (try ${this.attempt + 1})`);
     const ts = Date.now();
     const nonce = toB64url(randomBytes(16));
@@ -483,12 +532,23 @@ export class Inbox {
         if (this.ws === ws && ws.readyState === WebSocket.OPEN) this.attempt = 0;
       }, 10_000);
       const h = frame as Extract<ServerFrame, { t: 'hello' }>;
-      if (typeof h.device === 'string' && Array.isArray(h.devices) && typeof h.vapid === 'string') this.opts.onHello(h);
+      if (typeof h.device === 'string' && Array.isArray(h.devices) && typeof h.vapid === 'string') {
+        await this.keysHello(ws, h).catch(() => diag('keys: could not be stored'));
+        this.opts.onHello(h);
+      }
+      return;
+    }
+    if (f.t === 'rkeys') {
+      // The answer to my publish: a chain made here counts only once the inbox took it.
+      await this.keysNext(ws, await this.keys.sync((frame as { rk?: unknown }).rk, this.alone, Date.now(), true)).catch(() => {});
       return;
     }
     if (f.t !== 'msgs' || !Array.isArray(f.envs)) return;
     const began = performance.now();
     const ks = Array.isArray((frame as { ks?: unknown }).ks) ? ((frame as { ks: unknown[] }).ks) : [];
+    // No chain on this device yet: nothing can be opened. Everything stays on
+    // the server (no ack) except the handoff this device is waiting for.
+    if (!this.keys.ready) return this.awaitHandoff(ws, f.envs, ks);
 
     // First verify and decrypt the whole frame (nothing is stored yet), then
     // hand it over as one batch: one database transaction for all of it.
@@ -505,13 +565,27 @@ export class Inbox {
         await breathe();
         slice = performance.now();
       }
-      const env = parseEnvelope(f.envs[n]);
-      if (!env) continue;
       // The stored seq comes back with the ack: the server deletes by key, no lookup.
       const k = typeof ks[n] === 'number' && (ks[n] as number) > 0 ? (ks[n] as number) : undefined;
+      const env = parseEnvelope(f.envs[n]);
+      if (!env) {
+        // Not an envelope of this protocol version (one that waited on the
+        // server since before an update): nothing can read it, so it goes.
+        const junk = junkKey(f.envs[n], k);
+        if (junk) acks.push(junk);
+        continue;
+      }
       const key: AckKey = k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id };
       if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
-        const { payload, unknown } = openDetailed(this.me.seed, this.me.pub, env);
+        // Signed by them: the rotating key it announces is theirs. Replies need no lookup.
+        this.keys.learn(env.from, env.re, env.rk, env.ts, Date.now());
+        const { payload, unknown } = openDetailed(this.me.seed, this.me.pub, env, (e) => this.keys.secretFor(e));
+        if (payload?.t === 'keys') {
+          // A device of mine without the chain asks for it. Answered here, never stored.
+          if (env.from === this.me.pub && payload.op === 'ask' && env.k !== HANDOFF_EPOCH) void this.giveChain(payload.hx);
+          acks.push(key);
+          continue;
+        }
         if (payload || unknown) {
           items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
           slots.push({ n: acks.length, key });
@@ -545,24 +619,162 @@ export class Inbox {
     }
   }
 
-  /** Encrypts and signs one envelope. Throws SendError (not retryable) on bad input. */
-  private seal(to: string, o: Outgoing): Envelope {
+  // ---------- Rotating keys ----------
+
+  /** The account has no other device (from the last hello). */
+  private alone = false;
+  /** Messages came on this connection while there was no chain to open them with (they were left on the server). */
+  private leftWaiting = false;
+
+  /** After a connect: delete keys that are past their time, then bring the server's copy and mine in line. */
+  private async keysHello(ws: WebSocket, h: Extract<ServerFrame, { t: 'hello' }>): Promise<void> {
+    const now = Date.now();
+    this.alone = h.devices.length <= 1;
+    const keep = typeof h.keep === 'number' && h.keep > 0 ? Math.min(RETENTION_MS, h.keep) : RETENTION_MS;
+    // The inbox just accepted a connect signed with this clock (2 minutes of
+    // slack), so the clock is right: a wrong one must never delete keys.
+    await this.keys.prune(now, keep);
+    await this.keysNext(ws, await this.keys.sync(h.rk, this.alone, now));
+  }
+
+  private async keysNext(ws: WebSocket, next: Next): Promise<void> {
+    const was = this.keyState;
+    if (next.publish && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(next.publish));
+    if (next.ask) void this.askForChain(next.ask);
+    this.tellKeys();
+    if (this.keyState !== 'ready' || was === 'ready') return;
+    // Messages that arrived before the chain was confirmed were left on the server: a new connection brings them again.
+    if (this.leftWaiting) return this.replace(ws, true);
+    // What waited for the chain can go out now.
+    if (this.ws?.readyState === WebSocket.OPEN) this.opts.onStatus('online');
+  }
+
+  /** An envelope from me to me that isn't one of the app's messages (key handoff): socket first, else HTTP. */
+  private async sendOwn(env: Envelope): Promise<boolean> {
+    const s = await this.sendSelf(env);
+    if (s) return s === 202;
+    return (await this.post(this.me.pub, [env], false))[0] === null; // no answer on the socket: HTTP
+  }
+
+  /** Asks my other devices for the chain. Sealed to the account's published key, which they can open. */
+  private async askForChain(hx: string): Promise<void> {
+    const now = Date.now();
+    const mine = this.keys.mine(now);
+    let ok = false;
+    try {
+      ok = !!mine && (await this.sendOwn(this.envelope(this.me.pub, mine, mine, { id: toB64url(randomBytes(16)), ts: now, payload: { t: 'keys', op: 'ask', hx } })));
+    } catch {
+      // could not seal: counts as not sent
+    }
+    if (!ok) await this.keys.askFailed().catch(() => {});
+  }
+
+  /** Hands the chain to a device of mine that asked: sealed to its one-time key (epoch 0), so only it can open this. */
+  private async giveChain(hx: string): Promise<void> {
+    const now = Date.now();
+    const mine = this.keys.mine(now);
+    const payload = this.keys.give(hx);
+    if (!mine || !payload) return;
+    try {
+      await this.sendOwn(this.envelope(this.me.pub, { e: HANDOFF_EPOCH, x: hx }, mine, { id: toB64url(randomBytes(16)), ts: now, payload }));
+      diag('keys: chain handed to another device of mine');
+    } catch {
+      // a bad one-time key: nothing to answer
+    }
+  }
+
+  /**
+   * A frame of messages while this device has no chain: only the handoff it
+   * asked for can be opened. Once the chain is in, the connection is replaced
+   * so everything that was left on the server comes again.
+   */
+  private async awaitHandoff(ws: WebSocket, envs: unknown[], ks: unknown[]): Promise<void> {
+    for (let n = 0; n < envs.length; n++) {
+      const env = parseEnvelope(envs[n]);
+      if (!env || env.k !== HANDOFF_EPOCH || env.from !== this.me.pub || env.to !== this.me.pub) continue;
+      if (!verify(env.from, env.sig, envelopeSigningBytes(env))) continue;
+      const { payload } = openDetailed(this.me.seed, this.me.pub, env, (e) => this.keys.secretFor(e));
+      if (payload?.t !== 'keys' || payload.op !== 'give' || !(await this.keys.install(payload).catch(() => false))) continue;
+      const k = typeof ks[n] === 'number' && (ks[n] as number) > 0 ? (ks[n] as number) : undefined;
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ t: 'ack', keys: [k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id }] } satisfies ClientFrame));
+      }
+      this.tellKeys();
+      this.replace(ws, true);
+      return;
+    }
+    if (envs.length) this.leftWaiting = true;
+  }
+
+  /** The keys for an envelope to `to`: theirs to seal to, mine to announce. Throws SendError. */
+  private async sealKeys(to: string): Promise<{ their: RKey; mine: RKey }> {
     if (!PUBKEY_RE.test(to)) throw new SendError('That is not a valid contact key.', false);
+    const now = Date.now();
+    const mine = this.keys.ready ? this.keys.mine(now) : null;
+    if (!mine) throw new SendError(this.keys.waiting ? WAITING_FOR_KEYS : 'Setting up encryption. It goes out by itself in a moment.', true);
+    if (to === this.me.pub) return { their: mine, mine };
+    return { their: (await this.keys.peer(to, now)) ?? (await this.lookup(to)), mine };
+  }
+
+  /** Asks `to`'s inbox for their current rotating key (one request at a time per person). */
+  private lookup(to: string): Promise<RKey> {
+    const none = this.noKey.get(to);
+    if (none && none.until > Date.now()) return Promise.reject(noKeyError());
+    let p = this.lookups.get(to);
+    if (!p) {
+      p = this.fetchKey(to).finally(() => this.lookups.delete(to));
+      this.lookups.set(to, p);
+    }
+    return p;
+  }
+
+  private async fetchKey(to: string): Promise<RKey> {
+    if (this.ended) throw new SendError('Account removed, sorry.', false, 403);
+    const ts = Date.now();
+    let res: Response;
+    try {
+      res = await fetch(`/inbox/${to}/key`, {
+        headers: { [H_FROM]: this.me.pub, [H_TS]: String(ts), [H_SIG]: this.me.sign(rkeyGetSigningBytes(to, this.me.pub, ts)), [MEMBER_HEADER]: this.me.cert },
+      });
+    } catch {
+      throw new SendError('No connection.', true);
+    }
+    if (res.status !== 200 && res.status !== 404) throw statusError(res.status);
+    const now = Date.now();
+    // The record must carry their signature and still be usable: the server can only hand it on or hold it back.
+    if (res.status === 200 && this.keys.learnRecord(to, await res.json().catch(() => null), now)) {
+      const k = await this.keys.peer(to, now);
+      if (k) {
+        this.noKey.delete(to);
+        return k;
+      }
+    }
+    const wait = Math.min(NO_KEY_MAX_MS, (this.noKey.get(to)?.wait ?? NO_KEY_MIN_MS / 2) * 2);
+    if (this.noKey.size > 2000) this.noKey.clear();
+    this.noKey.set(to, { until: now + wait, wait });
+    throw noKeyError();
+  }
+
+  /** Signs an envelope sealed to `their` key. */
+  private envelope(to: string, their: RKey, mine: RKey, o: Outgoing): Envelope {
+    const head = { v: PROTOCOL_VERSION, id: o.id, from: this.me.pub, to, ts: o.ts, k: their.e, re: mine.e, rk: mine.x };
+    const unsigned = seal(this.me.seed, head, their.x, o.payload);
+    return { ...unsigned, sig: this.me.sign(envelopeSigningBytes(unsigned)) };
+  }
+
+  /** Encrypts and signs one envelope. Throws SendError (not retryable) on bad input. */
+  private seal(to: string, o: Outgoing, k: { their: RKey; mine: RKey }): Envelope {
     const payload = o.payload;
     if (payload.t === 'text') {
       const n = utf8(payload.text).length;
       if (n === 0) throw new SendError('Message is empty.', false);
       if (n > MAX_TEXT_BYTES) throw new SendError('Message is over 10 KB.', false);
     }
-    const header = { v: PROTOCOL_VERSION, id: o.id, from: this.me.pub, to, ts: o.ts, nonce: toB64url(randomBytes(24)) };
-    let ct: string;
     try {
-      ct = seal(this.me.seed, header, payload);
+      return this.envelope(to, k.their, k.mine, o);
     } catch (e) {
       throw new SendError(e instanceof Error ? e.message : 'Could not encrypt.', false);
     }
-    const unsigned = { ...header, ct };
-    return { ...unsigned, sig: this.me.sign(envelopeSigningBytes(unsigned)) };
   }
 
   /** One envelope. Throws SendError with a user-facing reason on failure. */
@@ -579,9 +791,17 @@ export class Inbox {
   async sendMany(to: string, items: Outgoing[]): Promise<(SendError | null)[]> {
     const out: (SendError | null)[] = items.map(() => null);
     const envs: { i: number; env: Envelope; push: boolean }[] = [];
+    // Sealed now, to the newest key known for them: nothing sealed earlier waits in the outbox.
+    let keys: { their: RKey; mine: RKey };
+    try {
+      keys = await this.sealKeys(to);
+    } catch (e) {
+      const err = e instanceof SendError ? e : new SendError('Could not send.', true);
+      return items.map(() => err);
+    }
     items.forEach((o, i) => {
       try {
-        envs.push({ i, env: this.seal(to, o), push: !!o.push });
+        envs.push({ i, env: this.seal(to, o, keys), push: !!o.push });
       } catch (e) {
         out[i] = e instanceof SendError ? e : new SendError('Could not send.', false);
       }
@@ -612,6 +832,8 @@ export class Inbox {
       bytes += size;
     }
     await flush();
+    // 410: their inbox says that key is too old to seal to. Ask for the current one next time.
+    if (out.some((e) => e?.status === 410)) this.keys.forgetPeer(to);
     return out;
   }
 
@@ -675,6 +897,17 @@ function breathe(): Promise<void> {
   });
 }
 
+/** The ack for something in a `msgs` frame that isn't an envelope this app reads, if it at least says whose and which. */
+function junkKey(raw: unknown, k: number | undefined): { from: string; id: string; k?: number } | null {
+  const o = raw as { from?: unknown; id?: unknown } | null;
+  if (typeof o !== 'object' || o === null || typeof o.from !== 'string' || typeof o.id !== 'string') return null;
+  if (!PUBKEY_RE.test(o.from) || !MSG_ID_RE.test(o.id)) return null;
+  return k ? { from: o.from, id: o.id, k } : { from: o.from, id: o.id };
+}
+
+/** They have no usable rotating key published: the message waits in the outbox. */
+const noKeyError = () => new SendError("They haven't opened the updated cha7 yet. It goes out by itself once they do.", true, 404);
+
 /** Server answer for one envelope: 202 = accepted (null), anything else = its SendError. */
 export function outcome(status: number): SendError | null {
   return status === 202 ? null : statusError(status);
@@ -688,6 +921,7 @@ function statusError(status: number): SendError {
   if (status === 400)
     return new SendError("The server refused this message. Check that this device's date and time are right, then send it again.", false, 400);
   if (status === 429) return new SendError('Sending too fast. It goes out by itself in a moment.', true, 429);
+  if (status === 410) return new SendError('Their key changed. It goes out by itself in a moment.', true, 410);
   if (status === 507)
     return new SendError(
       "Their inbox is full: 1,000 of your messages are waiting for them to open cha7. It goes out by itself once they do.",

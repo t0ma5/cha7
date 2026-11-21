@@ -5,6 +5,7 @@
   import type { Identity } from '../lib/identity.ts';
   import { listAllMessages, listContacts } from '../lib/db.ts';
   import { createLink, formatCode } from '../lib/link.ts';
+  import { loadChain } from '../lib/keys.ts';
   import LinkCard from './LinkCard.svelte';
   import { diagClear, diagLines } from '../lib/diag.ts';
   import Icon from './Icon.svelte';
@@ -42,7 +43,9 @@
     busy = true;
     error = '';
     try {
-      link = await createLink(me, await listContacts(), await listAllMessages());
+      const chain = await loadChain();
+      if (!chain) throw new Error('This device has no keys yet. Open cha7 on your other device once, then try again.');
+      link = await createLink(me, chain, await listContacts(), await listAllMessages());
       tickDown();
       if (timer) clearInterval(timer);
       timer = setInterval(tickDown, 1000);

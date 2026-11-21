@@ -3,7 +3,9 @@
 // (needs --experimental-transform-types: inbox.ts uses parameter properties)
 
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { toB64url } from '../shared/src/index.ts';
+import { HANDOFF_EPOCH, PROTOCOL_VERSION, envelopeSigningBytes, epochOf, randomBytes, toB64url, type Envelope, type Payload } from '../shared/src/index.ts';
+import { newChain, open, rotatingPub, rotatingSecret, seal, signRkey, type Chain } from '../web/src/lib/e2e.ts';
+import { KeyRing, saveChain, type KeyStore } from '../web/src/lib/keys.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -12,7 +14,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 };
 
 // ---------- browser stand-ins ----------
-type Sent = { t: string; env?: { id: string; sig: string }; keys?: { from: string; id: string; k?: number }[] };
+type Sent = { t: string; env?: Envelope; keys?: { from: string; id: string; k?: number }[]; mode?: string };
 class FakeWS {
   static CONNECTING = 0;
   static OPEN = 1;
@@ -78,6 +80,18 @@ const me = {
 /** What the app answers for a batch of received messages (see the "received frames" checks). */
 let onBatch: (items: Incoming[]) => Promise<Taken[]> = async (items) => items.map(() => 'done');
 const batches: Incoming[][] = [];
+const memStore = (): KeyStore => {
+  const m = new Map<string, unknown>();
+  return { get: async <T>(k: string) => m.get(k) as T | undefined, set: async (k, v) => void m.set(k, v), del: async (k) => void m.delete(k) };
+};
+const NOW = Date.now();
+const E = epochOf(NOW);
+// This device has the account's chain of rotating keys (as after a join, a link or a restore).
+const myChain = newChain(NOW);
+const store = memStore();
+await saveChain(myChain, store);
+const ring = new KeyRing(me, store);
+await ring.load();
 const inbox = new Inbox(me, {
   onStatus: () => {},
   onBatch: (items) => {
@@ -87,8 +101,17 @@ const inbox = new Inbox(me, {
   contactsFrame: async () => null,
   deviceId: () => 'd'.repeat(22),
   onHello: () => {},
-});
-const peer = toB64url(ed25519.getPublicKey(ed25519.utils.randomSecretKey()));
+}, ring);
+/** Someone else: an account key and a chain. */
+const person = () => {
+  const s = ed25519.utils.randomSecretKey();
+  const chain = newChain(NOW);
+  return { seed: s, pub: toB64url(ed25519.getPublicKey(s)), chain, x: rotatingPub(chain, E)! };
+};
+const bea = person();
+const peer = bea.pub;
+// Her rotating key is known (she wrote before): sending to her needs no lookup.
+ring.learn(peer, E, bea.x, NOW, NOW);
 const item = (id: string) => ({ id, ts: Date.now(), payload: { t: 'text' as const, text: 'hi', name: 'Me' } });
 
 // ---------- outcome() ----------
@@ -229,6 +252,177 @@ inbox.stop();
   await new Promise((r) => setTimeout(r, 5_200));
   inbox.poke();
   check('a connect pending over 5 s is replaced on resume', FakeWS.last !== hanging);
+  inbox.stop();
+}
+
+// ---------- rotating keys: whose key a message is sealed to ----------
+const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+/** A signed envelope from `from` to me, sealed to my rotating key of this epoch. */
+const toMe = (from: ReturnType<typeof person>, payload: Payload, chain: Chain = myChain): Envelope => {
+  const u = seal(from.seed, { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: from.pub, to: pub, ts: Date.now(), k: E, re: E, rk: from.x }, rotatingPub(chain, E)!, payload);
+  return { ...u, sig: toB64url(ed25519.sign(envelopeSigningBytes(u), from.seed)) };
+};
+const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
+{
+  let gets = 0;
+  /** What the fake server answers to a key lookup, per inbox. */
+  const published = new Map<string, () => Response>();
+  postStatus = 202;
+  g.fetch = async (url: string, init: { body?: string; headers?: Record<string, string> }) => {
+    if (url.endsWith('/key')) {
+      gets++;
+      return published.get(url.split('/')[2])?.() ?? new Response(null, { status: 404 });
+    }
+    posts.push({ url, body: JSON.parse(init.body!) });
+    return new Response(null, { status: postStatus });
+  };
+  inbox.start();
+  const ws = FakeWS.last!;
+  ws.open();
+  await tick();
+
+  const cleo = person();
+  published.set(cleo.pub, () => new Response(JSON.stringify(signRkey(cleo.seed, cleo.pub, cleo.chain, E)), { status: 200 }));
+  posts.length = 0;
+  const s1 = await inbox.sendMany(cleo.pub, [item('j'.repeat(22))]);
+  const sent = posts[0]?.body as Envelope | undefined;
+  check('first message to someone: one lookup of their signed rotating key', s1[0] === null && gets === 1 && posts.length === 1);
+  check('sealed to that key, and only its owner opens it', sent?.v === PROTOCOL_VERSION && sent.k === E && open(cleo.seed, cleo.pub, sent, (k) => rotatingSecret(cleo.chain, k))?.t === 'text' && open(bea.seed, cleo.pub, sent, (k) => rotatingSecret(bea.chain, k)) === null);
+  check('every envelope announces my own current rotating key', sent?.re === E && sent.rk === rotatingPub(myChain, E));
+  await inbox.sendMany(cleo.pub, [item('k'.repeat(22))]);
+  check('the next message asks nothing', gets === 1);
+
+  postStatus = 410; // her inbox: that key is too old to seal to
+  const s2 = await inbox.sendMany(cleo.pub, [item('l'.repeat(22))]);
+  postStatus = 202;
+  check('410 from an inbox is retryable', s2[0]?.retryable === true && s2[0].status === 410);
+  const s3 = await inbox.sendMany(cleo.pub, [item('l'.repeat(22))]);
+  check('and the key is looked up again for the retry', s3[0] === null && gets === 2);
+
+  const dan = person(); // has not opened the updated app: nothing published
+  posts.length = 0;
+  const s4 = await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
+  check('nobody to seal to: nothing is sent, the message waits (retryable)', s4[0]?.retryable === true && s4[0].status === 404 && posts.length === 0 && gets === 3);
+  await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
+  check('and the lookup is not repeated on every retry', gets === 3);
+
+  const eve = person(); // the server hands out a key she never signed
+  published.set(eve.pub, () => new Response(JSON.stringify({ ...signRkey(cleo.seed, cleo.pub, cleo.chain, E)! }), { status: 200 }));
+  const s5 = await inbox.sendMany(eve.pub, [item('n'.repeat(22))]);
+  check('a key the recipient did not sign is never used', s5[0]?.retryable === true && posts.length === 0);
+  const old = person(); // only an expired key is handed out
+  published.set(old.pub, () => new Response(JSON.stringify(signRkey(old.seed, old.pub, { e: E - 30, ck: randomBytes(32) }, E - 30)), { status: 200 }));
+  check('nor an expired one', (await inbox.sendMany(old.pub, [item('o'.repeat(22))]))[0]?.retryable === true && posts.length === 0);
+
+  // Someone writes to me: their envelope carries their rotating key, so the reply needs no lookup.
+  const fay = person();
+  batches.length = 0;
+  ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [toMe(fay, hi)] }) });
+  await tick();
+  const before = gets;
+  posts.length = 0;
+  const s6 = await inbox.sendMany(fay.pub, [item('p'.repeat(22))]);
+  const reply = posts[0]?.body as Envelope | undefined;
+  check('a reply is sealed to the key their message announced: no lookup', batches.length === 1 && s6[0] === null && gets === before && !!reply && open(fay.seed, fay.pub, reply, (k) => rotatingSecret(fay.chain, k))?.t === 'text');
+
+  // A message sealed to a key this device no longer has (or never had) is junk: acked, not shown.
+  ws.sent.length = 0;
+  batches.length = 0;
+  ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [toMe(fay, hi, newChain(NOW))], ks: [7000] }) });
+  await tick();
+  check('sealed to a key that is gone: dropped and acked', batches.length === 0 && ws.sent.filter((x) => x.t === 'ack')[0]?.keys?.[0]?.k === 7000);
+  // What waited on the server since before the update (old envelope format) is acked away too.
+  ws.sent.length = 0;
+  const v2 = { v: 2, id: 'q'.repeat(22), from: fay.pub, to: pub, ts: NOW, nonce: 'n'.repeat(32), ct: 'abcd', sig: 's'.repeat(86) };
+  ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [v2, { nonsense: true }], ks: [8000, 9000] }) });
+  await tick();
+  const junk = ws.sent.filter((x) => x.t === 'ack');
+  check('an envelope in the old format is acked (nothing can read it), nonsense is skipped', batches.length === 0 && junk.length === 1 && junk[0].keys!.length === 1 && junk[0].keys![0].k === 8000);
+
+  // ---------- a second device of mine without the chain ----------
+  const store2 = memStore();
+  const ring2 = new KeyRing(me, store2);
+  await ring2.load();
+  const states: string[] = [];
+  const batches2: Incoming[][] = [];
+  const inbox2 = new Inbox(me, {
+    onStatus: () => {},
+    onBatch: async (items) => (batches2.push(items), items.map((): Taken => 'done')),
+    contactsFrame: async () => null,
+    deviceId: () => 'e'.repeat(22),
+    onHello: () => {},
+    onKeys: (s) => states.push(s),
+  }, ring2);
+  inbox2.start();
+  const ws2 = FakeWS.last!;
+  ws2.open();
+  FakeWS.selfStatus = 202;
+  // The inbox holds the chain the first device published.
+  const rk = { ...signRkey(seed, pub, myChain, E)!, to: E + 30 };
+  const devices = [{ id: 'd'.repeat(22), added: 1, seen: 1, push: false }, { id: 'e'.repeat(22), added: 2, seen: 2, push: false }];
+  ws2.onmessage?.({ data: JSON.stringify({ t: 'hello', device: 'e'.repeat(22), devices, vapid: '', rk }) });
+  await tick();
+  const ask = ws2.sent.find((x) => x.t === 'self')?.env;
+  check('a device with the account key but no chain asks my other devices, and publishes nothing', !!ask && ask.k === E && ask.from === pub && ask.to === pub && !ws2.sent.some((x) => x.t === 'rkeys') && states.join() === 'starting,waiting');
+  const w = await inbox2.sendMany(peer, [item('r'.repeat(22))]);
+  check('until then it sends nothing', w[0]?.retryable === true && w[0].status === 0);
+  ws2.sent.length = 0;
+  const early = toMe(fay, hi);
+  ws2.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [early], ks: [1000] }) });
+  await tick();
+  check('and what it cannot read yet stays on the server (no ack)', ws2.sent.length === 0 && batches2.length === 0);
+
+  // The first device gets the ask and hands the chain over.
+  ws.sent.length = 0;
+  batches.length = 0;
+  ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [ask], ks: [2000] }) });
+  await tick();
+  const give = ws.sent.find((x) => x.t === 'self')?.env;
+  check('the device with the chain answers with an envelope sealed to the one-time key (epoch 0)', !!give && give.k === HANDOFF_EPOCH && batches.length === 0 && ws.sent.some((x) => x.t === 'ack' && x.keys?.[0]?.k === 2000));
+  check('which the chain itself does not open', !!give && open(seed, pub, give, (k) => rotatingSecret(myChain, k)) === null);
+  ws.sent.length = 0;
+  ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [ask], ks: [2001] }) });
+  await tick();
+  check('a repeated ask is not answered twice', !ws.sent.some((x) => x.t === 'self'));
+
+  ws2.sent.length = 0;
+  ws2.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [early, give], ks: [1000, 3000] }) });
+  await tick();
+  const acked = ws2.sent.filter((x) => x.t === 'ack');
+  check('the asking device takes the chain and acks only the handoff', ring2.ready && acked.length === 1 && acked[0].keys!.length === 1 && acked[0].keys![0].k === 3000 && states.at(-1) === 'ready');
+  check('then reconnects, so what waited comes again', FakeWS.last !== ws2);
+  const ws3 = FakeWS.last!;
+  ws3.open();
+  ws3.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [early], ks: [1000] }) });
+  await tick();
+  check('and now it reads it', batches2.length === 1 && batches2[0][0].payload?.t === 'text' && ws3.sent.some((x) => x.t === 'ack' && x.keys?.[0]?.k === 1000));
+  check('both devices now announce the same rotating key', ring2.mine(NOW)?.x === ring.mine(NOW)?.x);
+  inbox2.stop();
+
+  // ---------- a brand-new account: the chain starts with the first connect ----------
+  const ring3 = new KeyRing(me, memStore());
+  await ring3.load();
+  let flushed = 0;
+  const inbox3 = new Inbox(me, {
+    onStatus: (s) => { if (s === 'online') flushed++; },
+    onBatch: async (items) => items.map((): Taken => 'done'),
+    contactsFrame: async () => null,
+    deviceId: () => 'f'.repeat(22),
+    onHello: () => {},
+  }, ring3);
+  inbox3.start();
+  const ws4 = FakeWS.last!;
+  ws4.open();
+  ws4.onmessage?.({ data: JSON.stringify({ t: 'hello', device: 'f'.repeat(22), devices: [devices[0]], vapid: '', rk: null }) });
+  await tick();
+  const pubFrame = ws4.sent.find((x) => x.t === 'rkeys') as (Sent & { keys: unknown[] }) | undefined;
+  check('nothing published yet: the device publishes a new chain with "first" and waits for the answer', pubFrame?.mode === 'first' && !ring3.ready);
+  const first = (pubFrame!.keys as { e: number; x: string; sig: string }[])[0];
+  const was = flushed;
+  ws4.onmessage?.({ data: JSON.stringify({ t: 'rkeys', s: 200, rk: { ...first, to: E + 35 } }) });
+  await tick();
+  check('once the inbox confirms it, the device is ready and the outbox is flushed', ring3.ready && flushed === was + 1);
+  inbox3.stop();
   inbox.stop();
 }
 

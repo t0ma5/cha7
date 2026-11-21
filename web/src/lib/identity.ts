@@ -71,6 +71,9 @@ export async function saveIdentity(s: StoredIdentity): Promise<Identity> {
 export async function deleteIdentity(): Promise<void> {
   await kvDel(KEY);
   await kvDel(PENDING);
+  // The rotating keys go with the account (see keys.ts).
+  await kvDel('fs');
+  await kvDel('fsAsk');
 }
 
 /**

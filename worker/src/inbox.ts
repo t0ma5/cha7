@@ -7,6 +7,12 @@
 // list (mirrored from the client) decides what happens to a message:
 // accepted -> delivered; blocked -> dropped; stranger -> delivered as a
 // request, at most `strangerMessages` (server setting) until the owner accepts them.
+//
+// The inbox also holds the owner's signed rotating keys (forward secrecy,
+// shared/src/rkey.ts): the owner's app publishes a few weeks of them over its
+// socket, and a member who wants to write gets the current one (GET .../key).
+// The inbox can't make or change one (each is signed by the owner's key); it
+// only refuses envelopes sealed to a key that is too old to be used.
 
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -47,7 +53,18 @@ import {
   parseClientFrame,
   parseEnvelope,
   parseInboxPath,
+  MAX_RKEYS,
+  RKEY_AHEAD,
+  RKEY_GRACE_MS,
+  ROTATE_MS,
+  currentRkey,
+  envKeyOk,
+  epochOf,
+  rkeyGetSigningBytes,
+  rkeySigningBytes,
   type Envelope,
+  type Rkey,
+  type RkeyState,
   type ServerFrame,
 } from '@cha7/shared';
 import { SAFE_HEADERS, json, readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from './util.ts';
@@ -119,6 +136,21 @@ const MEMBER_CACHE_MS = 24 * 60 * 60 * 1000;
 const DUP_SCAN_ROWS = 50;
 /** Device "last seen" is rewritten at most this often. */
 const DEVICE_SEEN_GRANULARITY_MS = 60 * 60 * 1000;
+/** Rotating-key lookups one member may make per minute at one inbox (the app needs one per contact and week at most). */
+const KEY_LOOKUPS_PER_MINUTE = 20;
+/** `rkeys` frames an owner may send per minute (the app sends about one a week). */
+const KEY_PUBLISHES_PER_MINUTE = 12;
+
+/** The id of a `self` frame whose envelope isn't one this server reads (an older format), or null. */
+function staleSelfId(message: string): string | null {
+  try {
+    const o = JSON.parse(message) as { t?: unknown; env?: { id?: unknown } } | null;
+    const id = o?.t === 'self' ? o.env?.id : null;
+    return typeof id === 'string' && /^[A-Za-z0-9_-]{22}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 export class InboxDO extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -134,6 +166,8 @@ export class InboxDO extends DurableObject<Env> {
   // which the Free plan limits to 5 million per day).
   private ownerCache: string | null | undefined;
   private devIds: Set<string> | undefined;
+  /** The owner's published rotating keys (KV "rk"), oldest first. */
+  private rkCache: Rkey[] | undefined;
   /** Exact stored count once known this wake (persisted in KV when >= HEAVY). */
   private total: number | undefined;
   /** Last seq handed out (seqs are time-based, so they keep rising across wakes). */
@@ -257,6 +291,7 @@ export class InboxDO extends DurableObject<Env> {
     await this.ctx.storage.deleteAll(); // drops the tables (and the schema key): the inbox is inert again
     this.hasSchema = false;
     this.ownerCache = undefined;
+    this.rkCache = undefined;
     this.alarmSet = false;
     this.invalidate();
   }
@@ -480,6 +515,7 @@ export class InboxDO extends DurableObject<Env> {
     const route = seg[0] === 'inbox' ? parseInboxPath(seg.slice(1)) : null;
     if (!route) return text(404);
     if (route.action === 'ws') return this.handleWs(req, url, route.inbox);
+    if (route.action === 'key') return this.handleKey(req, route.inbox);
     if (route.action === 'blob') {
       if (req.method === 'PUT') return this.handleBlobPut(req, url, route.inbox, route.blobId, route.idx);
       if (req.method === 'GET') return this.handleBlobGet(req, route.inbox, route.blobId, route.idx);
@@ -550,7 +586,81 @@ export class InboxDO extends DurableObject<Env> {
       )
       .toArray()
       .map((r) => ({ id: r.id, added: r.added, seen: r.seen, push: r.push === 1 }));
-    return { t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '', maxFile: this.cfg().maxFileMB * MB, keep: this.retention() };
+    return {
+      t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '', maxFile: this.cfg().maxFileMB * MB, keep: this.retention(),
+      rk: this.rkState(Date.now()),
+    };
+  }
+
+  // ---------- Rotating keys (published by the owner, read by senders) ----------
+
+  private rkeys(): Rkey[] {
+    this.rkCache ??= this.ctx.storage.kv.get<Rkey[]>('rk') ?? [];
+    return this.rkCache;
+  }
+
+  /** What the owner's app is told: the record senders get now (else the newest held) and the last epoch held. */
+  private rkState(now: number): RkeyState | null {
+    const list = this.rkeys();
+    const last = list[list.length - 1];
+    if (!last) return null;
+    return { ...(currentRkey(list, now) ?? last), to: last.e };
+  }
+
+  /**
+   * The owner publishes signed keys for the coming epochs. 200 stored, 409
+   * refused: `first` when keys are already here (another device of the
+   * account started the chain), `add` when a key differs from the one held
+   * for the same epoch (two chains for one account). 400: not signed by the
+   * owner, or epochs outside what an app publishes.
+   */
+  private async publishRkeys(mode: 'first' | 'add' | 'reset', keys: Rkey[], now: number): Promise<number> {
+    const owner = this.owner();
+    if (!owner) return 400;
+    const cur = epochOf(now);
+    const held = mode === 'reset' ? [] : this.rkeys();
+    if (mode === 'first' && held.length) return 409;
+    const byEpoch = new Map(held.map((r) => [r.e, r]));
+    for (const r of keys) {
+      if (r.e < cur - 1 || r.e > cur + RKEY_AHEAD + 2) return 400;
+      const have = byEpoch.get(r.e);
+      if (have && have.x !== r.x) return 409;
+      if (have) continue;
+      if (!(await verifyEd25519(owner, r.sig, rkeySigningBytes(owner, r.e, r.x)))) return 400;
+      byEpoch.set(r.e, { e: r.e, x: r.x, sig: r.sig });
+    }
+    // Keys nobody may seal to any more go (the newest always stays, so the owner's apps can recognise their chain).
+    const oldest = cur - Math.ceil(RKEY_GRACE_MS / ROTATE_MS) - 1;
+    const all = [...byEpoch.values()].sort((a, b) => a.e - b.e);
+    const next = all.filter((r, i) => r.e >= oldest || i === all.length - 1).slice(-MAX_RKEYS);
+    if (JSON.stringify(next) !== JSON.stringify(this.rkeys())) {
+      this.rkCache = next;
+      this.ctx.storage.kv.put('rk', next);
+    }
+    return 200;
+  }
+
+  /** GET: a member asks for the owner's current rotating key, to write to them. */
+  private async handleKey(req: Request, inbox: string): Promise<Response> {
+    if (req.method !== 'GET') return text(405);
+    const from = req.headers.get(H_FROM) ?? '';
+    const tsRaw = req.headers.get(H_TS) ?? '';
+    const sig = req.headers.get(H_SIG) ?? '';
+    if (!PUBKEY_RE.test(from) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig)) return text(400);
+    const ts = Number(tsRaw);
+    const now = Date.now();
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    if (!(await verifyEd25519(from, sig, rkeyGetSigningBytes(inbox, from, ts)))) return text(401);
+    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
+    // No such inbox, or the asker was removed: nothing to hand out.
+    if (this.owner() !== inbox || !(await this.memberOk(from))) return text(404);
+    if (!this.rateOk(`key:${from}`, KEY_LOOKUPS_PER_MINUTE)) return text(429);
+    const r = currentRkey(this.rkeys(), now);
+    if (!r) return text(404);
+    return new Response(JSON.stringify(r), {
+      status: 200,
+      headers: { ...SAFE_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    });
   }
 
   private deviceOf(ws: WebSocket): string {
@@ -858,7 +968,13 @@ export class InboxDO extends DurableObject<Env> {
     }
     const frame = parseClientFrame(message);
     if (!frame) {
-      ws.close(1008, 'bad frame');
+      // An app still running a build from before the envelope format changed
+      // sends its sync copies in the old format. Closing the socket would make
+      // it reconnect and try again in a loop (requests); a plain "refused"
+      // makes it give that copy up until the app is reloaded.
+      const id = staleSelfId(message);
+      if (id) ws.send(JSON.stringify({ t: 'sent', id, s: 400 } satisfies ServerFrame));
+      else ws.close(1008, 'bad frame');
       return;
     }
     const device = this.deviceOf(ws);
@@ -936,12 +1052,23 @@ export class InboxDO extends DurableObject<Env> {
         env.ts >= now - RETENTION_MS &&
         (await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))
       ) {
-        st = this.rateOk(env.from) ? await this.acceptEnv(env, now, device) : 429;
+        // 410: sealed to a key too old to be used (the owner's devices may have deleted it).
+        st = !envKeyOk(env, now) ? 410 : this.rateOk(env.from) ? await this.acceptEnv(env, now, device) : 429;
       }
       try {
         ws.send(JSON.stringify({ t: 'sent', id: env.id, s: st } satisfies ServerFrame));
       } catch {
         // closed meanwhile: the app retries over HTTP
+      }
+      return;
+    }
+    if (frame.t === 'rkeys') {
+      const now = Date.now();
+      const s = this.rateOk('rkeys', KEY_PUBLISHES_PER_MINUTE) ? await this.publishRkeys(frame.mode, frame.keys, now) : 429;
+      try {
+        ws.send(JSON.stringify({ t: 'rkeys', s, rk: this.rkState(now) } satisfies ServerFrame));
+      } catch {
+        // closed meanwhile: the app looks again on its next connect
       }
       return;
     }
@@ -1045,6 +1172,8 @@ export class InboxDO extends DurableObject<Env> {
         if (!env || env.to !== inbox) return 400;
         if (env.ts > now + MAX_FUTURE_MS || env.ts < now - RETENTION_MS) return 400;
         if (!(await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))) return 400;
+        // Sealed to a key too old to be used (the owner's devices may have deleted it): the sender asks for the current one.
+        if (!envKeyOk(env, now)) return 410;
         return 0;
       }),
     );

@@ -2,6 +2,7 @@
 
 import { cleanMessages, createBackup, restoreBackup } from '../web/src/lib/backup.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
+import { newChain, rotatingPub } from '../web/src/lib/e2e.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -25,10 +26,18 @@ const contacts: Contact[] = [
 ];
 const messages: Message[] = [{ peer: pub, id: 'B'.repeat(22), out: false, text: 'hi', ts: 5, status: 'seen' }];
 const pass = 'orbit lantern quiet maple 42';
+/** The account's chain of rotating keys: every backup carries it. */
+const chain = newChain(Date.now());
 
-const file = await (await createBackup(id, pass, { contacts, messages })).text();
+const file = await (await createBackup(id, pass, { chain, contacts, messages })).text();
 const r = await restoreBackup(file, pass);
 check('seed restored', Buffer.from(r.identity.seed).equals(Buffer.from(id.seed)));
+check('chain of rotating keys restored (same keys, also for later days)', r.chain.e === chain.e && rotatingPub(r.chain, chain.e + 40) === rotatingPub(chain, chain.e + 40));
+{
+  const old = JSON.parse(file);
+  const msg = await restoreBackup(JSON.stringify({ ...old, v: 1 }), pass).then(() => '', (e: Error) => e.message);
+  check('a backup in the old format (no rotating keys) is refused, and says why', msg.includes('older cha7'));
+}
 check('blocked contact restored', r.contacts.length === 1 && r.contacts[0].status === 'blocked');
 check('history restored', r.messages.length === 1 && r.messages[0].text === 'hi');
 check('wrong passphrase refused', await fails(restoreBackup(file, pass + 'x')));
@@ -36,12 +45,12 @@ check('wrong passphrase refused', await fails(restoreBackup(file, pass + 'x')));
 const f = JSON.parse(file);
 check('weakened KDF in header refused (AD)', await fails(restoreBackup(JSON.stringify({ ...f, kdf: { ...f.kdf, N: 2 ** 14 } }), pass)));
 check('huge N*r refused before deriving', await fails(restoreBackup(JSON.stringify({ ...f, kdf: { ...f.kdf, N: 2 ** 20, r: 16 } }), pass)));
-const noHist = await restoreBackup(await (await createBackup(id, pass, { contacts })).text(), pass);
+const noHist = await restoreBackup(await (await createBackup(id, pass, { chain, contacts })).text(), pass);
 check('backup without history still has contacts', noHist.contacts.length === 1 && noHist.messages.length === 0);
 
 const open = 'C'.repeat(43);
 const withInv = await restoreBackup(
-  await (await createBackup(id, pass, { contacts, invites: { [open]: Date.now() + 3_600_000, ['D'.repeat(43)]: Date.now() - 1, bad: Date.now() + 1 } })).text(),
+  await (await createBackup(id, pass, { chain, contacts, invites: { [open]: Date.now() + 3_600_000, ['D'.repeat(43)]: Date.now() - 1, bad: Date.now() + 1 } })).text(),
   pass,
 );
 check('open invites restored, expired and malformed dropped', Object.keys(withInv.invites).join() === open);
@@ -71,7 +80,7 @@ check('open invites restored, expired and malformed dropped', Object.keys(withIn
   check('a photo is left as it is', pic.media?.mime === 'image/jpeg' && pic.media.w === 5);
   const [none] = cleanMessages([row({})]);
   check('a message without reactions gets no reaction fields', !('reactMe' in none) && !('reactThem' in none));
-  const through = await restoreBackup(await (await createBackup(id, pass, { contacts, messages: [row({ reactMe: '👀', reactThem: 'x' })] })).text(), pass);
+  const through = await restoreBackup(await (await createBackup(id, pass, { chain, contacts, messages: [row({ reactMe: '👀', reactThem: 'x' })] })).text(), pass);
   check('restore applies the same cleaning', through.messages[0]?.reactMe === '👀' && !('reactThem' in through.messages[0]));
 }
 

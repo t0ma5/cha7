@@ -1,5 +1,10 @@
-// Passphrase-encrypted backup: identity, contacts (with block list) and,
-// optionally, chat history.
+// Passphrase-encrypted backup: identity, the chain of rotating keys, contacts
+// (with block list) and, optionally, chat history.
+//
+// The chain (see e2e.ts) is in the file as it was when the backup was made:
+// a restore works out today's keys from it. So the file, with its passphrase,
+// opens everything sealed to this account from about 40 days before its date
+// on. Old backup files are worth deleting.
 // scrypt (N=2^17, r=8, p=1) -> 32-byte key -> XChaCha20-Poly1305.
 // The header (format, version, KDF params, salt) is authenticated as
 // associated data, so it cannot be altered to weaken the KDF.
@@ -9,9 +14,12 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { FILE_MIME, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, Message } from './db.ts';
+import type { Chain } from './e2e.ts';
+import { packChain, unpackChain } from './keys.ts';
 
 const FORMAT = 'cha7-backup';
-const VERSION = 1;
+/** v2: carries the chain of rotating keys. v1 files (account key only) are refused. */
+const VERSION = 2;
 const KDF = { name: 'scrypt', N: 2 ** 17, r: 8, p: 1 } as const;
 /** Refuse files asking for absurd work factors (a crafted file could freeze the tab). */
 const MAX_N = 2 ** 20;
@@ -28,6 +36,8 @@ interface BackupFile {
 
 interface Payload {
   seed: string;
+  /** The chain of rotating keys: oldest kept epoch and its chain key. */
+  fs: { e: number; ck: string };
   name: string;
   cert: string;
   admin: boolean;
@@ -43,6 +53,7 @@ interface Payload {
 
 export interface Restored {
   identity: StoredIdentity;
+  chain: Chain;
   contacts: Contact[];
   messages: Message[];
   invites: Record<string, number>;
@@ -94,7 +105,7 @@ export function passphraseProblem(p: string, name = ''): string | null {
 
 function headerBytes(f: Pick<BackupFile, 'v' | 'kdf'>): Uint8Array {
   const k = f.kdf;
-  return canonical('cha7-backup-v1', [FORMAT, String(f.v), k.name, String(k.N), String(k.r), String(k.p), k.salt]);
+  return canonical('cha7-backup-v2', [FORMAT, String(f.v), k.name, String(k.N), String(k.r), String(k.p), k.salt]);
 }
 
 function deriveKey(passphrase: string, salt: Uint8Array, N: number, r: number, p: number): Promise<Uint8Array> {
@@ -104,7 +115,7 @@ function deriveKey(passphrase: string, salt: Uint8Array, N: number, r: number, p
 export async function createBackup(
   id: StoredIdentity,
   passphrase: string,
-  extra: { contacts: Contact[]; messages?: Message[]; invites?: Record<string, number>; labels?: Record<string, string> },
+  extra: { chain: Chain; contacts: Contact[]; messages?: Message[]; invites?: Record<string, number>; labels?: Record<string, string> },
 ): Promise<Blob> {
   const salt = randomBytes(16);
   const nonce = randomBytes(24);
@@ -112,6 +123,7 @@ export async function createBackup(
   const key = await deriveKey(passphrase, salt, KDF.N, KDF.r, KDF.p);
   const payload: Payload = {
     seed: toB64url(id.seed),
+    fs: packChain(extra.chain),
     name: id.name,
     cert: id.cert,
     admin: id.admin,
@@ -141,6 +153,7 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
     throw new Error('That is not a cha7 backup file.');
   }
   const k = f?.kdf;
+  if (f?.format === FORMAT && f.v === 1) throw new Error('This backup was made by an older cha7 and can no longer be restored.');
   if (f?.format !== FORMAT || f.v !== VERSION || k?.name !== 'scrypt') throw new Error('That is not a cha7 backup file.');
   if (
     !Number.isInteger(k.N) || k.N < 2 ** 14 || k.N > MAX_N || (k.N & (k.N - 1)) !== 0 ||
@@ -163,8 +176,10 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
   }
   const p = JSON.parse(fromUtf8(plain)) as Payload;
   const seed = fromB64url(p.seed);
-  if (!seed || seed.length !== 32 || typeof p.cert !== 'string') throw new Error('Backup file is damaged.');
+  const chain = unpackChain(p.fs);
+  if (!seed || seed.length !== 32 || typeof p.cert !== 'string' || !chain) throw new Error('Backup file is damaged.');
   return {
+    chain,
     identity: {
       v: 1,
       seed,

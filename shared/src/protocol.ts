@@ -3,18 +3,23 @@
 // beyond TextEncoder/atob/btoa.
 
 import { concat, utf8 } from './bytes.ts';
+import { HANDOFF_EPOCH, MAX_RKEYS, XKEY_RE, epochOf, parseRkey, rkeyExpiry, type Rkey, type RkeyState } from './rkey.ts';
 
-/** v2: `ct` is XChaCha20-Poly1305 ciphertext (v1 was plaintext, now rejected). */
-export const PROTOCOL_VERSION = 2;
+/**
+ * v3: sealed with a one-time key of the sender to a rotating key of the
+ * recipient (forward secrecy, see rkey.ts). v2 (one static key per pair) and
+ * v1 (plaintext) are rejected.
+ */
+export const PROTOCOL_VERSION = 3;
 
 /** Signature contexts. Every signature is over context + canonical fields,
  *  so an auth signature can never be replayed as a message signature. */
 export const CTX_AUTH = 'cha7-auth-v1';
 export const CTX_MSG = 'cha7-msg-v1';
 /** Associated data for message encryption. */
-export const CTX_AEAD = 'cha7-aead-v2';
-/** HKDF info prefix for the per-pair message key. */
-export const CTX_KDF = 'cha7-pairkey-v2';
+export const CTX_AEAD = 'cha7-aead-v3';
+/** HKDF info prefix for the per-message key. */
+export const CTX_KDF = 'cha7-msgkey-v3';
 
 /** Ed25519 public key, 32 bytes as base64url (43 chars). Also the inbox id. */
 export const PUBKEY_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -24,8 +29,6 @@ export const MSG_ID_RE = /^[A-Za-z0-9_-]{22}$/;
 export const NONCE16_RE = MSG_ID_RE;
 /** Ed25519 signature, 64 bytes as base64url (86 chars). */
 export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
-/** XChaCha20 nonce, 24 bytes as base64url (32 chars). */
-export const NONCE24_RE = /^[A-Za-z0-9_-]{32}$/;
 
 export const MAX_TEXT_BYTES = 10 * 1024;
 /** Max encoded payload (JSON) before encryption. JSON escaping can grow text. */
@@ -85,8 +88,13 @@ export interface Envelope {
   to: string;
   /** Sender clock, ms since epoch. */
   ts: number;
-  /** AEAD nonce, base64url (24 bytes). */
-  nonce: string;
+  /** Epoch of the recipient's rotating key this is sealed to (0: a key handoff between my own devices). */
+  k: number;
+  /** The sender's one-time X25519 public key for this envelope, base64url. */
+  ek: string;
+  /** The sender's own current rotating key (`rk`, X25519, base64url) and its epoch: how a contact learns it without asking the server. */
+  re: number;
+  rk: string;
   /** XChaCha20-Poly1305 ciphertext of the JSON payload, base64url. */
   ct: string;
   /** Ed25519 signature over envelopeSigningBytes, base64url. */
@@ -97,16 +105,29 @@ export type UnsignedEnvelope = Omit<Envelope, 'sig'>;
 
 /** Everything except the signature is covered, including `to`. */
 export function envelopeSigningBytes(e: UnsignedEnvelope): Uint8Array {
-  return canonical(CTX_MSG, [String(e.v), e.id, e.from, e.to, String(e.ts), e.nonce, e.ct]);
+  return canonical(CTX_MSG, [String(e.v), e.id, e.from, e.to, String(e.ts), String(e.k), e.ek, String(e.re), e.rk, e.ct]);
 }
+
+export type EnvelopeHeader = Pick<Envelope, 'v' | 'id' | 'from' | 'to' | 'ts' | 'k' | 'ek' | 're' | 'rk'>;
 
 /**
  * Associated data bound into the ciphertext: a message cannot be moved to
- * another sender, recipient, id or time, and A->B ciphertext cannot be
- * reflected back as B->A (the pair key is the same both ways).
+ * another sender, recipient, id, time or key, and the sender's rotating key
+ * it announces cannot be swapped.
  */
-export function aeadAD(e: Pick<Envelope, 'v' | 'id' | 'from' | 'to' | 'ts'>): Uint8Array {
-  return canonical(CTX_AEAD, [String(e.v), e.id, e.from, e.to, String(e.ts)]);
+export function aeadAD(e: EnvelopeHeader): Uint8Array {
+  return canonical(CTX_AEAD, [String(e.v), e.id, e.from, e.to, String(e.ts), String(e.k), e.ek, String(e.re), e.rk]);
+}
+
+/**
+ * Is the key an envelope names one a message may still be sealed to? The
+ * server refuses the rest (410), so a sender with a wrong clock or a stale
+ * key can't leave a message that the recipient has no key for any more.
+ * Epoch 0 is a key handoff between devices of one account.
+ */
+export function envKeyOk(e: Pick<Envelope, 'from' | 'to' | 'k'>, now: number): boolean {
+  if (e.k === HANDOFF_EPOCH) return e.from === e.to;
+  return e.k <= epochOf(now) + 1 && now < rkeyExpiry(e.k) + MAX_FUTURE_MS;
 }
 
 /** Strict shape check. Returns a clean copy or null. */
@@ -114,17 +135,20 @@ export function parseEnvelope(x: unknown): Envelope | null {
   if (typeof x !== 'object' || x === null) return null;
   const o = x as Record<string, unknown>;
   const keys = Object.keys(o);
-  if (keys.length !== 8) return null;
-  const { v, id, from, to, ts, nonce, ct, sig } = o;
+  if (keys.length !== 11) return null;
+  const { v, id, from, to, ts, k, ek, re, rk, ct, sig } = o;
   if (v !== PROTOCOL_VERSION) return null;
   if (typeof id !== 'string' || !MSG_ID_RE.test(id)) return null;
   if (typeof from !== 'string' || !PUBKEY_RE.test(from)) return null;
   if (typeof to !== 'string' || !PUBKEY_RE.test(to)) return null;
   if (typeof ts !== 'number' || !Number.isSafeInteger(ts) || ts <= 0) return null;
-  if (typeof nonce !== 'string' || !NONCE24_RE.test(nonce)) return null;
+  if (typeof k !== 'number' || !Number.isSafeInteger(k) || k < HANDOFF_EPOCH) return null;
+  if (typeof ek !== 'string' || !XKEY_RE.test(ek)) return null;
+  if (typeof re !== 'number' || !Number.isSafeInteger(re) || re <= HANDOFF_EPOCH) return null;
+  if (typeof rk !== 'string' || !XKEY_RE.test(rk)) return null;
   if (typeof ct !== 'string' || ct.length === 0 || ct.length > MAX_CT_CHARS || !/^[A-Za-z0-9_-]+$/.test(ct)) return null;
   if (typeof sig !== 'string' || !SIG_RE.test(sig)) return null;
-  return { v, id, from, to, ts, nonce, ct, sig };
+  return { v, id, from, to, ts, k, ek, re, rk, ct, sig };
 }
 
 // ---------- WebSocket frames ----------
@@ -134,7 +158,8 @@ export type ServerFrame =
   /** `ks`: the stored seq of each envelope (0 = pushed live, not stored); echo it in the ack. */
   | { t: 'msgs'; envs: Envelope[]; ks?: number[] }
   /** `maxFile`: largest photo, audio or file this inbox's server accepts, in bytes (admin setting).
-   *  `keep`: how long undelivered messages and files wait on the server, in ms (admin setting). */
+   *  `keep`: how long undelivered messages and files wait on the server, in ms (admin setting).
+   *  `rk`: what this inbox holds of my rotating keys (null: nothing published yet). */
   | {
       t: 'hello';
       device: string;
@@ -142,7 +167,10 @@ export type ServerFrame =
       vapid: string;
       maxFile?: number;
       keep?: number;
+      rk?: RkeyState | null;
     }
+  /** Answer to an `rkeys` frame: 200 stored, 409 refused (keys are there already, or differ); `rk` as in hello, after the change. */
+  | { t: 'rkeys'; s: number; rk: RkeyState | null }
   | { t: 'error'; code: string }
   /** Answer to a `self` frame: HTTP-like status (202 = safely held for my other devices). */
   | { t: 'sent'; id: string; s: number }
@@ -179,7 +207,15 @@ export type ClientFrame =
   | { t: 'contact'; pub: string; state: ContactState | null }
   /** An envelope from me to me (sync for my other devices), over the socket
    *  that is already open instead of a separate HTTP request. */
-  | { t: 'self'; env: Envelope };
+  | { t: 'self'; env: Envelope }
+  /**
+   * Publishes signed rotating keys. `first`: only if this inbox holds none
+   * (the first device of an account starts its chain; a second one that tries
+   * at the same moment is refused). `add`: more epochs of the same chain (a
+   * different key for an epoch already there is refused). `reset`: replace
+   * them all (no device has the old chain any more).
+   */
+  | { t: 'rkeys'; mode: 'first' | 'add' | 'reset'; keys: Rkey[] };
 
 export const MAX_ACK_KEYS = 500;
 export const MAX_CONTACTS = 1000;
@@ -246,6 +282,12 @@ export function parseClientFrame(raw: string): ClientFrame | null {
     const env = parseEnvelope(o.env);
     return env && env.from === env.to ? { t: 'self', env } : null;
   }
+  if (o.t === 'rkeys') {
+    if (o.mode !== 'first' && o.mode !== 'add' && o.mode !== 'reset') return null;
+    if (!Array.isArray(o.keys) || o.keys.length === 0 || o.keys.length > MAX_RKEYS) return null;
+    const keys = o.keys.map(parseRkey);
+    return keys.every((r): r is Rkey => r !== null) ? { t: 'rkeys', mode: o.mode, keys } : null;
+  }
   if (o.t === 'contact') {
     if (typeof o.pub !== 'string' || !PUBKEY_RE.test(o.pub)) return null;
     if (o.state !== 'accepted' && o.state !== 'blocked' && o.state !== null) return null;
@@ -264,17 +306,17 @@ export function parseApiPath(segments: string[]): ApiAction | null {
 }
 
 export type InboxRoute =
-  | { inbox: string; action: 'ws' | 'send' }
+  | { inbox: string; action: 'ws' | 'send' | 'key' }
   | { inbox: string; action: 'blob'; blobId: string; idx: number };
 
 /**
  * Path check used by the Pages Function before any DO is touched:
- * /inbox/<pub>/ws, /inbox/<pub>/send, /inbox/<pub>/blob/<id>/<idx>.
+ * /inbox/<pub>/ws, /inbox/<pub>/send, /inbox/<pub>/key, /inbox/<pub>/blob/<id>/<idx>.
  */
 export function parseInboxPath(segments: string[]): InboxRoute | null {
   const [inbox, action] = segments;
   if (!inbox || !PUBKEY_RE.test(inbox)) return null;
-  if (segments.length === 2 && (action === 'ws' || action === 'send')) return { inbox, action };
+  if (segments.length === 2 && (action === 'ws' || action === 'send' || action === 'key')) return { inbox, action };
   if (segments.length === 4 && action === 'blob') {
     const [, , blobId, idxRaw] = segments;
     if (!/^[A-Za-z0-9_-]{22}$/.test(blobId) || !/^\d{1,2}$/.test(idxRaw)) return null;

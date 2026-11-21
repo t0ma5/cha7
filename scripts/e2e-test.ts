@@ -1,8 +1,8 @@
 // Unit test for web/src/lib/e2e.ts. Run: node scripts/e2e-test.ts
 
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { PROTOCOL_VERSION, randomBytes, toB64url, type Envelope } from '../shared/src/index.ts';
-import { open, pairKey, seal } from '../web/src/lib/e2e.ts';
+import { PROTOCOL_VERSION, epochOf, randomBytes, toB64url, type Envelope, type Payload } from '../shared/src/index.ts';
+import { newChain, open, rotatingPub, rotatingSecret, seal, sealBytes } from '../web/src/lib/e2e.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -10,51 +10,52 @@ const check = (name: string, ok: boolean) => {
   if (!ok) failures++;
 };
 
+const NOW = Date.now();
+const E = epochOf(NOW);
+/** An account: its key and its chain of rotating keys. */
 const user = () => {
   const seed = ed25519.utils.randomSecretKey();
-  return { seed, pub: toB64url(ed25519.getPublicKey(seed)) };
+  const chain = newChain(NOW);
+  return { seed, pub: toB64url(ed25519.getPublicKey(seed)), chain, x: rotatingPub(chain, E)!, secretFor: (k: number) => rotatingSecret(chain, k) };
 };
+type User = ReturnType<typeof user>;
 const a = user();
 const b = user();
 const c = user();
 
-function env(from: typeof a, to: string, text: string): Envelope {
-  const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: from.pub, to, ts: Date.now(), nonce: toB64url(randomBytes(24)) };
-  return { ...h, ct: seal(from.seed, h, { t: 'text', text, name: 'A' }), sig: 'x'.repeat(86) };
-}
+/** Header of an envelope from `from` to `to`, sealed to `to`'s key of this epoch. */
+const head = (from: User, to: User) => ({ v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: from.pub, to: to.pub, ts: NOW, k: E, re: E, rk: from.x });
+const sealTo = (from: User, to: User, payload: Payload): Envelope => ({ ...seal(from.seed, head(from, to), to.x, payload), sig: 'x'.repeat(86) });
+const env = (from: User, to: User, text: string): Envelope => sealTo(from, to, { t: 'text', text, name: 'A' });
 
-const k1 = pairKey(a.seed, a.pub, b.pub);
-const k2 = pairKey(b.seed, b.pub, a.pub);
-check('both sides derive the same pair key', toB64url(k1) === toB64url(k2));
-check('different pair -> different key', toB64url(pairKey(a.seed, a.pub, c.pub)) !== toB64url(k1));
-
-const e = env(a, b.pub, 'secret hello');
-const got = open(b.seed, b.pub, e);
+const e = env(a, b, 'secret hello');
+const got = open(b.seed, b.pub, e, b.secretFor);
 check('recipient decrypts', got?.t === 'text' && got.text === 'secret hello');
 check('ciphertext does not contain plaintext', !Buffer.from(e.ct, 'base64url').toString('latin1').includes('secret'));
-check('third party cannot decrypt', open(c.seed, c.pub, { ...e, to: c.pub }) === null);
-check('changed id fails (AD)', open(b.seed, b.pub, { ...e, id: toB64url(randomBytes(16)) }) === null);
-check('changed ts fails (AD)', open(b.seed, b.pub, { ...e, ts: e.ts + 1 }) === null);
-check('changed sender fails', open(b.seed, b.pub, { ...e, from: c.pub }) === null);
+check('third party cannot decrypt', open(c.seed, c.pub, { ...e, to: c.pub }, c.secretFor) === null);
+check('changed id fails (AD)', open(b.seed, b.pub, { ...e, id: toB64url(randomBytes(16)) }, b.secretFor) === null);
+check('changed ts fails (AD)', open(b.seed, b.pub, { ...e, ts: e.ts + 1 }, b.secretFor) === null);
+check('changed sender fails', open(b.seed, b.pub, { ...e, from: c.pub }, b.secretFor) === null);
 const flipped = Buffer.from(e.ct, 'base64url');
 flipped[0] ^= 1;
-check('tampered ciphertext fails', open(b.seed, b.pub, { ...e, ct: flipped.toString('base64url') }) === null);
+check('tampered ciphertext fails', open(b.seed, b.pub, { ...e, ct: flipped.toString('base64url') }, b.secretFor) === null);
 // Reflection: B's ciphertext to A replayed as A->B with swapped headers must fail.
-const back = env(b, a.pub, 'from b');
-check('reflected ciphertext fails', open(b.seed, b.pub, { ...back, from: a.pub, to: b.pub }) === null);
-check('wrong nonce fails', open(b.seed, b.pub, { ...e, nonce: toB64url(randomBytes(24)) }) === null);
+const back = env(b, a, 'from b');
+check('reflected ciphertext fails', open(b.seed, b.pub, { ...back, from: a.pub, to: b.pub }, b.secretFor) === null);
+check('another one-time key fails', open(b.seed, b.pub, { ...e, ek: env(a, b, 'x').ek }, b.secretFor) === null);
+check('two envelopes with the same text share nothing', (() => {
+  const e2 = env(a, b, 'secret hello');
+  return e2.ek !== e.ek && e2.ct !== e.ct;
+})());
 
-const r = (() => {
-  const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: b.pub, to: a.pub, ts: Date.now(), nonce: toB64url(randomBytes(24)) };
-  return { ...h, ct: seal(b.seed, h, { t: 'receipt', kind: 'read', ids: [e.id] }), sig: '' };
-})();
-const rp = open(a.seed, a.pub, r);
+const r = sealTo(b, a, { t: 'receipt', kind: 'read', ids: [e.id] });
+const rp = open(a.seed, a.pub, r, a.secretFor);
 check('receipt round-trips', rp?.t === 'receipt' && rp.kind === 'read' && rp.ids[0] === e.id);
 
 let threw = false;
 try {
   // 5000 bytes of text (under the 10 KB text cap) that JSON-escapes to ~30 KB.
-  env(a, b.pub, String.fromCharCode(1).repeat(5000));
+  env(a, b, String.fromCharCode(1).repeat(5000));
 } catch {
   threw = true;
 }
@@ -125,11 +126,8 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('p2p SDP over the cap refused', decodePayload(enc({ t: 'p2p', kind: 'offer', sid, sdp: pad(MAX_SDP_CHARS + 1) })) === null);
   // Worst case: every line break escaped. Must still fit one payload and one envelope.
   const lines = 'v=0\r\n' + 'a=x\r\n'.repeat((MAX_SDP_CHARS - 5) / 5);
-  const sealed = (() => {
-    const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: a.pub, to: b.pub, ts: Date.now(), nonce: toB64url(randomBytes(24)) };
-    return { ...h, ct: seal(a.seed, h, { t: 'p2p', kind: 'offer', sid, sdp: lines }), sig: '' };
-  })();
-  const back = open(b.seed, b.pub, sealed);
+  const sealed = sealTo(a, b, { t: 'p2p', kind: 'offer', sid, sdp: lines });
+  const back = open(b.seed, b.pub, sealed, b.secretFor);
   check('largest SDP fits one envelope and round-trips', encodePayload({ t: 'p2p', kind: 'offer', sid, sdp: lines }).length > 0 && sealed.ct.length <= MAX_CT_CHARS && back?.t === 'p2p' && back.kind === 'offer' && back.sdp === lines);
 
   const id = 'M'.repeat(22);
@@ -217,9 +215,8 @@ check('payload over 14 KB after escaping refused by seal', threw);
 
 // Canonical keys and unknown payload types (audit #4, #1).
 {
-  const { canonB64url, parseFragment, fromB64url, aeadAD } = await import('../shared/src/index.ts');
+  const { canonB64url, parseFragment, fromB64url } = await import('../shared/src/index.ts');
   const { openDetailed } = await import('../web/src/lib/e2e.ts');
-  const { xchacha20poly1305 } = await import('@noble/ciphers/chacha.js');
   const canon = a.pub;
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
   const last = alphabet.indexOf(canon[42]);
@@ -231,16 +228,11 @@ check('payload over 14 KB after escaping refused by seal', threw);
   const f = parseFragment(`#c=${odd}.QQ`);
   check('contact link with a variant key names the real inbox', f?.kind === 'contact' && f.pub === canon);
 
-  const encRaw = (obj: object) => {
-    const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: a.pub, to: b.pub, ts: Date.now(), nonce: toB64url(randomBytes(24)) };
-    const ct = xchacha20poly1305(pairKey(a.seed, a.pub, b.pub), Buffer.from(h.nonce, 'base64url'), aeadAD(h)).encrypt(
-      new TextEncoder().encode(JSON.stringify(obj)),
-    );
-    return { ...h, ct: Buffer.from(ct).toString('base64url'), sig: 'x'.repeat(86) };
-  };
-  check('unknown payload type -> wait for update', openDetailed(b.seed, b.pub, encRaw({ t: 'poll', q: 'x' })).unknown === true);
-  check('broken known type -> dropped, not kept', openDetailed(b.seed, b.pub, encRaw({ t: 'text' })).unknown === false);
-  check('readable payload -> delivered', openDetailed(b.seed, b.pub, encRaw({ t: 'text', text: 'hi', name: 'A' })).payload?.t === 'text');
+  const encRaw = (obj: object): Envelope => ({ ...sealBytes(a.seed, head(a, b), b.x, new TextEncoder().encode(JSON.stringify(obj))), sig: 'x'.repeat(86) });
+  check('unknown payload type -> wait for update', openDetailed(b.seed, b.pub, encRaw({ t: 'poll', q: 'x' }), b.secretFor).unknown === true);
+  check('broken known type -> dropped, not kept', openDetailed(b.seed, b.pub, encRaw({ t: 'text' }), b.secretFor).unknown === false);
+  check('a key handoff is a known type (never waits for an update)', openDetailed(b.seed, b.pub, encRaw({ t: 'keys', op: 'nope' }), b.secretFor).unknown === false);
+  check('readable payload -> delivered', openDetailed(b.seed, b.pub, encRaw({ t: 'text', text: 'hi', name: 'A' }), b.secretFor).payload?.t === 'text');
 }
 
 console.log(failures === 0 ? '\nAll e2e checks passed.' : `\n${failures} failed.`);

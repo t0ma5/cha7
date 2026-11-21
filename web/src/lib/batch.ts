@@ -276,6 +276,7 @@ class Planner {
     const { me, now } = this.ctx;
     // Only people I trust can make a message wait for an app update.
     if (!p) return m.from === me || this.s.contacts.get(m.from)?.status === 'accepted';
+    if (p.t === 'keys') return false; // key handoff between my devices: inbox.ts answers it, nothing is stored
     if (p.t === 'receipt') {
       this.receipt(m.from, p.kind, p.ids);
       return false;

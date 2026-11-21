@@ -58,8 +58,9 @@ import {
   type Message,
 } from './db.ts';
 import { MY_INVITES_KEY, turnServers } from './api.ts';
-import type { Identity } from './identity.ts';
+import type { Identity, StoredIdentity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
+import { KeyRing, kvKeys } from './keys.ts';
 import { RANK, batchNeeds, blankContact, displayName, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
 import { diag } from './diag.ts';
 import { downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
@@ -109,6 +110,8 @@ const BLUR_PHOTOS_KEY = 'blurPhotos';
 const P2P_RELAY_ONLY_KEY = 'p2pRelayOnly';
 /** Set once the server said this account was removed: no more connects or sends. */
 const REMOVED_KEY = 'accountRemoved';
+/** Shown while this device has the account but not its rotating keys yet (another device of mine hands them over). */
+const KEYS_WAITING = 'This device is waiting for its keys. Open cha7 on your other device once.';
 /** sessionStorage: this device was just wiped because another device forgot it (the start page says so). */
 export const FORGOTTEN_FLAG = 'cha7-forgotten';
 /** "Only small files": up to 1 MB (most voice notes and photos). */
@@ -143,6 +146,8 @@ export class Chats {
   onCallNotify: ((name: string, pub: string) => void) | null = null;
 
   private inbox: Inbox;
+  /** This device's rotating keys (forward secrecy) and the ones known of my contacts. */
+  private keys: KeyRing;
   /**
    * P2P chats (direct, in memory only). Its signaling is sent at once with
    * `inbox.send`: never through the outbox (an offer is useless a minute
@@ -174,8 +179,20 @@ export class Chats {
       const c = this.contacts.find((x) => x.pub === peer);
       if (c && typeof document !== 'undefined' && document.hidden) this.onCallNotify?.(displayName(c), peer);
     };
+    this.keys = new KeyRing(me, kvKeys);
+    // Rotating keys that didn't come with a backup or a link: every backup
+    // file made before can't bring them back, so ask for a new one.
+    this.keys.onNew = () => {
+      void kvUpdate<StoredIdentity | undefined>('identity', (s) => (s?.backedUpAt ? { ...s, backedUpAt: null } : s)).catch(() => {});
+    };
     this.inbox = new Inbox(me, {
       keepAliveHidden: () => this.keepAliveHidden,
+      onKeys: (s) => {
+        if (s === 'waiting') {
+          this.errorPeer = null;
+          this.error = KEYS_WAITING;
+        } else if (this.error === KEYS_WAITING) this.error = '';
+      },
       onStatus: (s) => {
         this.status = s;
         // Remembered: after a reload the app doesn't connect or send again (each try costs requests).
@@ -207,7 +224,7 @@ export class Chats {
         void kvSet('otherDevices', this.otherDevices);
         void this.refreshPush();
       },
-    });
+    }, this.keys);
   }
 
   get sorted(): Contact[] {
@@ -281,6 +298,7 @@ export class Chats {
       return;
     }
     void this.checkClock();
+    await this.keys.load();
     this.inbox.start();
   }
 

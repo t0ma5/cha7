@@ -4,14 +4,21 @@
 
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
+  H_FROM,
+  H_SIG,
+  H_TS,
   MEMBER_HEADER,
   PROTOCOL_VERSION,
   envelopeSigningBytes,
+  epochOf,
   joinSigningBytes,
+  parseRkey,
   randomBytes,
+  rkeyGetSigningBytes,
+  rkeyUsable,
   toB64url,
 } from '../shared/src/index.ts';
-import { seal } from '../web/src/lib/e2e.ts';
+import { newChain, rotatingPub, seal, verifyRkey } from '../web/src/lib/e2e.ts';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8790';
 const to = process.argv[2];
@@ -29,6 +36,17 @@ const r = await fetch(`${BASE}/api/bootstrap`, {
 });
 const cert = (await r.json()).cert as string;
 
+// The recipient's current rotating key (they must have opened the app once), checked like the app does.
+const keyTs = Date.now();
+const kr = await fetch(`${BASE}/inbox/${to}/key`, {
+  headers: { [H_FROM]: pub, [H_TS]: String(keyTs), [H_SIG]: toB64url(ed25519.sign(rkeyGetSigningBytes(to, pub, keyTs), seed)), [MEMBER_HEADER]: cert },
+});
+const their = kr.ok ? parseRkey(await kr.json()) : null;
+if (!their || !verifyRkey(to, their) || !rkeyUsable(their.e, Date.now())) throw new Error(`no usable rotating key for the recipient (${kr.status}): open the app there once`);
+// This scripted contact never reads replies: its own rotating key is from a chain it throws away.
+const myEpoch = epochOf(Date.now());
+const myKey = rotatingPub(newChain(Date.now()), myEpoch)!;
+
 const texts = [
   'Hei! Is this the new messenger?',
   'Looks clean.',
@@ -37,8 +55,8 @@ const texts = [
   'Short one with a link https://example.com',
 ];
 for (const text of texts) {
-  const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: pub, to, ts: Date.now(), nonce: toB64url(randomBytes(24)) };
-  const u = { ...h, ct: seal(seed, h, { t: 'text', text, name }) };
+  const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: pub, to, ts: Date.now(), k: their.e, re: myEpoch, rk: myKey };
+  const u = seal(seed, h, their.x, { t: 'text', text, name });
   const res = await fetch(`${BASE}/inbox/${to}/send`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: cert },

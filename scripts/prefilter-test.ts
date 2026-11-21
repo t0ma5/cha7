@@ -46,6 +46,14 @@ check('blob GET: no nonce -> 401', prefilterInbox(blob, req(`/inbox/${pub}/blob/
 check('blob GET: well-formed passes', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0`, { headers: { [H_TS]: String(now), [H_SIG]: sig, [H_NONCE]: id22 } }), now) === null);
 check('blob DELETE -> 405', prefilterInbox(blob, req(`/inbox/${pub}/blob/${id22}/0`, { method: 'DELETE' }), now) === 405);
 
+const key: InboxRoute = { inbox: pub, action: 'key' };
+const keyH = { [H_FROM]: pub, [H_SIG]: sig, [H_TS]: String(now), [MEMBER_HEADER]: 'c'.repeat(43) };
+check('key lookup: well-formed passes', prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: keyH }), now) === null);
+check('key lookup: POST -> 405', prefilterInbox(key, req(`/inbox/${pub}/key`, { method: 'POST', headers: keyH }), now) === 405);
+check('key lookup: no signature -> 400', prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [H_SIG]: '' } }), now) === 400);
+check('key lookup: stale ts -> 401', prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [H_TS]: String(now - 10 * 60_000) } }), now) === 401);
+check('key lookup: no certificate -> 403', prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [MEMBER_HEADER]: '' } }), now) === 403);
+
 check('api: join POST passes', prefilterApi('join', req('/api/join', { method: 'POST', body: '{}' }), now) === null);
 check('api: join GET -> 405', prefilterApi('join', req('/api/join'), now) === 405);
 check('api: linkget well-formed passes', prefilterApi('linkget', req(`/api/linkget?id=${id22}&part=0`), now) === null);

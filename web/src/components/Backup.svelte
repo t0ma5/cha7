@@ -3,6 +3,7 @@
   import { saveIdentity, type Identity } from '../lib/identity.ts';
   import { kvGet, listAllMessages, listContacts } from '../lib/db.ts';
   import { MY_INVITES_KEY, type MyInvites } from '../lib/api.ts';
+  import { loadChain } from '../lib/keys.ts';
 
   let { me, onDone, onCancel }: { me: Identity; onDone: (id: Identity) => void; onCancel?: () => void } = $props();
 
@@ -30,7 +31,10 @@
     error = '';
     try {
       const contacts = await listContacts();
+      const chain = await loadChain();
+      if (!chain) throw new Error('This device has no keys yet. Open cha7 on your other device once, then try again.');
       const blob = await createBackup(me, p1, {
+        chain,
         contacts,
         messages: withHistory ? await listAllMessages() : undefined,
         invites: (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? undefined,

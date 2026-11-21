@@ -1,5 +1,6 @@
 export * from './bytes.ts';
 export * from './protocol.ts';
+export * from './rkey.ts';
 export * from './membership.ts';
 export * from './filename.ts';
 export * from './payload.ts';

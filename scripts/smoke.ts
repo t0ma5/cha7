@@ -22,6 +22,9 @@ import {
   linkPutSigningBytes,
   blobPutSigningBytes,
   RATE_PER_MINUTE,
+  epochOf,
+  rkeyGetSigningBytes,
+  rkeySigningBytes,
   decodePayload,
   encodePayload,
   fromB64url,
@@ -90,20 +93,23 @@ function wsUrl(u: User, origin = ORIGIN, dev = deviceOf(u.pub)): string {
   return `${WS_BASE}/inbox/${u.pub}/ws?ts=${ts}&n=${n}&s=${s}&d=${dev}`;
 }
 
+/** A received envelope, with the seq it was stored under (if it was). */
+type Got = Envelope & { seq?: number };
+
 interface Conn {
   ws: WebSocket;
-  received: Envelope[];
+  received: Got[];
   waitFor(count: number, ms: number): Promise<boolean>;
 }
 
 /** Ack key for a received envelope: from, id and (if it was stored) its seq. */
-const ackKey = (e: Envelope & { k?: number }) => (e.k ? { from: e.from, id: e.id, k: e.k } : { from: e.from, id: e.id });
+const ackKey = (e: Got) => (e.seq ? { from: e.from, id: e.id, k: e.seq } : { from: e.from, id: e.id });
 
 /** Resolves with an open connection, or rejects with the HTTP status. */
 function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, { headers: { Origin: origin } });
-    const received: Envelope[] = [];
+    const received: Got[] = [];
     const waiters: (() => void)[] = [];
     ws.on('message', (data) => {
       const s = data.toString();
@@ -111,7 +117,7 @@ function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
       const f = JSON.parse(s);
       if (f.t === 'msgs') {
         // Like the app: remember each stored seq and echo it in the ack.
-        const got: Envelope[] = f.envs.map((e: Envelope, i: number) => ({ ...e, k: f.ks?.[i] || undefined }));
+        const got: Got[] = f.envs.map((e: Envelope, i: number) => ({ ...e, seq: f.ks?.[i] || undefined }));
         received.push(...got);
         if (autoAck) ws.send(JSON.stringify({ t: 'ack', keys: got.map(ackKey) }));
         waiters.forEach((w) => w());
@@ -140,18 +146,43 @@ function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
   });
 }
 
-function envelope(from: User, to: string, text: string): Envelope {
+/** `k`: the epoch of the recipient's rotating key the envelope says it is sealed to (the server checks only that it is usable). */
+function envelope(from: User, to: string, text: string, k = epochOf(Date.now())): Envelope {
   const unsigned = {
     v: PROTOCOL_VERSION,
     id: toB64url(randomBytes(16)),
     from: from.pub,
     to,
     ts: Date.now(),
-    nonce: toB64url(randomBytes(24)),
-    // The server never decrypts, so the smoke test can send the payload bytes as-is.
+    k,
+    // The server never decrypts, so the smoke test can send the payload bytes
+    // as-is, with random bytes for the one-time and the rotating key.
+    ek: toB64url(randomBytes(32)),
+    re: epochOf(Date.now()),
+    rk: toB64url(randomBytes(32)),
     ct: toB64url(encodePayload({ t: 'text', text, name: 'smoke' })),
   };
   return { ...unsigned, sig: from.sign(envelopeSigningBytes(unsigned)) };
+}
+
+/** Waits for the next frame of type `t` on a connection. */
+function frameOf(c: Conn, t: string, ms = 2000): Promise<any> {
+  return new Promise((done) => {
+    const on = (d: WebSocket.RawData) => {
+      const s = d.toString();
+      if (s === 'pong') return;
+      const f = JSON.parse(s);
+      if (f.t !== t) return;
+      clearTimeout(timer);
+      c.ws.off('message', on);
+      done(f);
+    };
+    const timer = setTimeout(() => {
+      c.ws.off('message', on);
+      done(null);
+    }, ms);
+    c.ws.on('message', on);
+  });
 }
 
 async function post(to: string, body: string, cert: string | null = senderCert): Promise<number> {
@@ -267,6 +298,9 @@ async function main() {
     const old = { ...envelope(a, b.pub, 'x'), v: 1 };
     const { sig: _s, ...unsignedOld } = old;
     check('old v1 (plaintext) envelope -> 400', (await post(b.pub, JSON.stringify({ ...unsignedOld, sig: a.sign(envelopeSigningBytes(unsignedOld)) }))) === 400);
+    // The format before rotating keys: one static key per pair, a nonce, no key fields.
+    const v2 = { v: 2, id: toB64url(randomBytes(16)), from: a.pub, to: b.pub, ts: Date.now(), nonce: toB64url(randomBytes(24)), ct: toB64url(utf8('old')), sig: toB64url(randomBytes(64)) };
+    check('old v2 (static pair key) envelope -> 400', (await post(b.pub, JSON.stringify(v2))) === 400);
   }
   check('oversize body -> 413', (await post(b.pub, 'x'.repeat(MAX_BATCH_BODY_BYTES + 1))) === 413);
   check('GET on send -> 405', (await fetch(`${BASE}/inbox/${b.pub}/send`)).status === 405);
@@ -792,6 +826,62 @@ async function main() {
     );
     const own = await status(open(wsUrl(x)));
     check('forged connects refused, owner still connects', bad.every((r) => r === '401') && own === 'open', `${own}`);
+  }
+  // ---------- Rotating keys (forward secrecy): published by the owner, handed to members ----------
+  {
+    const x = user();
+    x.cert = (await api('join', joinBody(x, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    const cur = epochOf(Date.now());
+    const rkey = (u: User, e: number, xk = toB64url(randomBytes(32))) => ({ e, x: xk, sig: u.sign(rkeySigningBytes(u.pub, e, xk)) });
+    const getKey = async (asker: User, of: string, opt: { signer?: User; cert?: string | null } = {}) => {
+      const ts = Date.now();
+      const headers: Record<string, string> = { [H_FROM]: asker.pub, [H_TS]: String(ts), [H_SIG]: (opt.signer ?? asker).sign(rkeyGetSigningBytes(of, asker.pub, ts)) };
+      const cert = opt.cert === undefined ? asker.cert : opt.cert;
+      if (cert) headers[MEMBER_HEADER] = cert;
+      const res = await fetch(`${BASE}/inbox/${of}/key`, { headers });
+      const t = await res.text();
+      let json: any = null;
+      try { json = JSON.parse(t); } catch {}
+      return { status: res.status, json };
+    };
+    const xc = await open(wsUrl(x));
+    const hello = await frameOf(xc, 'hello');
+    check('hello: no rotating keys published yet', hello?.t === 'hello' && hello.rk === null);
+    check('key lookup before anything is published -> 404', (await getKey(a, x.pub)).status === 404);
+    const publish = async (mode: string, keys: unknown[]) => {
+      const answer = frameOf(xc, 'rkeys');
+      xc.ws.send(JSON.stringify({ t: 'rkeys', mode, keys }));
+      return answer;
+    };
+    const k0 = rkey(x, cur);
+    const k1 = rkey(x, cur + 1);
+    const first = await publish('first', [k0, k1]);
+    check('owner publishes its first rotating keys', first?.s === 200 && first.rk?.e === cur && first.rk.x === k0.x && first.rk.to === cur + 1, JSON.stringify(first));
+    check('a second "first" is refused (another device was first)', (await publish('first', [rkey(x, cur)]))?.s === 409);
+    check('another key for an epoch already there is refused', (await publish('add', [rkey(x, cur)]))?.s === 409);
+    check('a key not signed by the owner is refused', (await publish('add', [rkey(a, cur + 2)]))?.s === 400);
+    check('an epoch far ahead is refused', (await publish('add', [rkey(x, cur + 400)]))?.s === 400);
+    const more = await publish('add', [k1, rkey(x, cur + 2)]);
+    check('more epochs of the same chain are added', more?.s === 200 && more.rk?.to === cur + 2 && more.rk.x === k0.x);
+    const got = await getKey(a, x.pub);
+    check('a member gets the current key, with the owner signature', got.status === 200 && got.json?.e === cur && got.json.x === k0.x && got.json.sig === k0.sig, JSON.stringify(got));
+    check('key lookup signed by another key -> 401', (await getKey(a, x.pub, { signer: b })).status === 401);
+    check('key lookup without a certificate -> 403', (await getKey(a, x.pub, { cert: null })).status === 403);
+    check("key lookup with someone else's certificate -> 403", (await getKey(a, x.pub, { cert: b.cert })).status === 403);
+    check('key lookup for an inbox that does not exist -> 404', (await getKey(a, user().pub)).status === 404);
+    check('POST on the key path -> 405', (await fetch(`${BASE}/inbox/${x.pub}/key`, { method: 'POST' })).status === 405);
+    check('envelope sealed to an expired key -> 410', (await post(x.pub, JSON.stringify(envelope(a, x.pub, 'late', cur - 9)), a.cert)) === 410);
+    check('envelope sealed to a key from the future -> 410', (await post(x.pub, JSON.stringify(envelope(a, x.pub, 'early', cur + 5)), a.cert)) === 410);
+    check('a key handoff (epoch 0) from someone else -> 410', (await post(x.pub, JSON.stringify(envelope(a, x.pub, 'not yours', 0)), a.cert)) === 410);
+    check('a key a few days old is still taken', (await post(x.pub, JSON.stringify(envelope(a, x.pub, 'held key', cur - 3)), a.cert)) === 202);
+    const k9 = rkey(x, cur);
+    const reset = await publish('reset', [k9]);
+    check('"reset" replaces the keys', reset?.s === 200 && reset.rk?.x === k9.x && reset.rk.to === cur && (await getKey(a, x.pub)).json?.x === k9.x);
+    await close(xc);
+    const again = await open(wsUrl(x));
+    const hello2 = await frameOf(again, 'hello');
+    check('hello tells the owner what the inbox holds', hello2?.rk?.e === cur && hello2.rk.x === k9.x && hello2.rk.sig === k9.sig && hello2.rk.to === cur);
+    await close(again);
   }
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);

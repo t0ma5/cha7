@@ -4,6 +4,7 @@ import { MAX_PAYLOAD_BYTES, MAX_TEXT_BYTES, MSG_ID_RE, PUBKEY_RE } from './proto
 import { cleanName, MAX_NAME_CHARS } from './membership.ts';
 import { fromUtf8, utf8 } from './bytes.ts';
 import { BLOB_ID_RE, MAX_CHUNKS, MAX_MEDIA_BYTES } from './blob.ts';
+import { HANDOFF_EPOCH, XKEY_RE } from './rkey.ts';
 import { FILE_MIME, cleanFileName } from './filename.ts';
 
 /** A quoted message (reply). The snippet travels along, so it shows even if the original is gone. */
@@ -145,7 +146,24 @@ export type P2pPayload =
   | { t: 'p2p'; kind: 'offer' | 'answer' | 'call' | 'callanswer'; sid: string; sdp: string }
   | { t: 'p2p'; kind: 'decline' | 'end' | 'taken'; sid: string };
 
-export type Payload = TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload;
+/**
+ * A device of mine that holds the account key but not the chain of rotating
+ * keys (it was in use before they existed) asks my other devices for it.
+ *   ask   `hx`: a one-time X25519 key made for this by the asking device
+ *   give  the chain: its oldest kept epoch `e` and that epoch's chain key
+ *         `ck` (32 bytes, base64url). Sealed to `hx` (envelope `k` = 0), so
+ *         only the asking device can open it, and nobody later: `hx` is
+ *         deleted once the chain is in.
+ * Only ever from my own key to my own inbox. Never stored as a message.
+ */
+export type KeysPayload = { t: 'keys'; op: 'ask'; hx: string } | { t: 'keys'; op: 'give'; e: number; ck: string };
+
+export type Payload =
+  | TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload
+  | KeysPayload;
+
+/** Every payload type this app knows (anything else decrypts as "from a newer cha7"). */
+export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys'];
 
 /** A data-channel SDP with a dozen candidates is about 2 KB, a call's (Opus only) about 3 KB; this leaves room and still fits one envelope. */
 export const MAX_SDP_CHARS = 8000;
@@ -276,6 +294,13 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     // A call is audio only: one without an audio line, or with video, is not one this app made.
     if ((o.kind === 'call' || o.kind === 'callanswer') && (!SDP_AUDIO_RE.test(o.sdp) || SDP_VIDEO_RE.test(o.sdp))) return null;
     return { t: 'p2p', kind: o.kind, sid: o.sid, sdp: o.sdp };
+  }
+  if (o.t === 'keys') {
+    if (o.op === 'ask') return typeof o.hx === 'string' && XKEY_RE.test(o.hx) ? { t: 'keys', op: 'ask', hx: o.hx } : null;
+    if (o.op !== 'give') return null;
+    if (typeof o.e !== 'number' || !Number.isSafeInteger(o.e) || o.e <= HANDOFF_EPOCH) return null;
+    if (typeof o.ck !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(o.ck)) return null;
+    return { t: 'keys', op: 'give', e: o.e, ck: o.ck };
   }
   if (o.t === 'hello') {
     if (typeof o.name !== 'string' || o.name.length > MAX_NAME_CHARS * 4) return null;

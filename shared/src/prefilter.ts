@@ -47,6 +47,16 @@ export function prefilterInbox(route: InboxRoute, req: Request, now = Date.now()
     if (!DEVICE_RE.test(q.get('d') ?? '')) return 400;
     return null;
   }
+  if (route.action === 'key') {
+    // A member asks for this inbox's current rotating key (signed, like a file upload).
+    if (req.method !== 'GET') return 405;
+    if (!PUBKEY_RE.test(req.headers.get(H_FROM) ?? '') || !SIG_RE.test(req.headers.get(H_SIG) ?? '')) return 400;
+    const ts = freshTs(req.headers.get(H_TS), now);
+    if (ts === 'bad') return 400;
+    if (ts === 'stale') return 401;
+    if (!CERT_RE.test(req.headers.get(MEMBER_HEADER) ?? '')) return 403;
+    return null;
+  }
   if (route.action === 'send') {
     if (req.method !== 'POST') return 405;
     if (!lengthOk(req, MAX_BATCH_BODY_BYTES)) return 413;

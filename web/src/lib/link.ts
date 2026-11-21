@@ -26,10 +26,17 @@ import {
 } from '@cha7/shared';
 import type { Identity, StoredIdentity } from './identity.ts';
 import { kvDel, kvGet, kvSet, type Contact, type Message } from './db.ts';
+import type { Chain } from './e2e.ts';
+import { packChain, unpackChain } from './keys.ts';
+
+/** v2: carries the chain of rotating keys (e2e.ts), so the new device reads and rotates like the old one. v1 is refused. */
+const BUNDLE_VERSION = 2;
 
 interface Bundle {
-  v: 1;
+  v: typeof BUNDLE_VERSION;
   identity: Omit<StoredIdentity, 'seed'> & { seed: string };
+  /** The chain of rotating keys: oldest kept epoch and its chain key. */
+  fs: { e: number; ck: string };
   contacts: Contact[];
   messages: Message[];
 }
@@ -53,6 +60,7 @@ export const formatCode = (c: string) => `${c.slice(0, 4)}-${c.slice(4)}`;
 
 export interface LinkResult {
   identity: StoredIdentity;
+  chain: Chain;
   contacts: Contact[];
   messages: Message[];
 }
@@ -156,6 +164,7 @@ export function newestThatFit<T>(messages: T[], budget: number, ts: (m: T) => nu
  *  expiry, and how many old messages didn't fit (they stay on this device). */
 export async function createLink(
   me: Identity,
+  chain: Chain,
   contacts: Contact[],
   messages: Message[],
 ): Promise<{ link: string; code: string; exp: number; left: number }> {
@@ -164,7 +173,7 @@ export async function createLink(
   const all = messages.map((m) =>
     m.media ? { ...m, media: { ...m.media, have: false, uploaded: true, error: 'Not on this device' } } : m,
   );
-  const base: Omit<Bundle, 'messages'> = { v: 1, identity: { ...rest, seed: toB64url(seed) }, contacts };
+  const base: Omit<Bundle, 'messages'> = { v: BUNDLE_VERSION, identity: { ...rest, seed: toB64url(seed) }, fs: packChain(chain), contacts };
   const { packed, kept } = await packBundle(base, all, LINK_BUDGET);
   const id = toB64url(randomBytes(16));
   const qrSecret = toB64url(randomBytes(32));
@@ -363,9 +372,11 @@ export async function fetchLink(id: string, qrSecret: string, code: string, stor
     throw e;
   }
   const seed = typeof b?.identity?.seed === 'string' ? fromB64url(b.identity.seed) : null;
-  if (!b || !b.identity || b.v !== 1 || !seed || seed.length !== 32) {
+  const chain = unpackChain(b?.fs);
+  if (!b || !b.identity || b.v !== BUNDLE_VERSION || !seed || seed.length !== 32 || !chain) {
     await forgetLink(store);
-    throw new LinkError('This link is damaged.');
+    // A link from a device still running an older cha7 has no rotating keys in it.
+    throw new LinkError((b as { v?: unknown } | null)?.v === 1 ? 'Your other device runs an older cha7. Reload cha7 there, then make a new link.' : 'This link is damaged.');
   }
   // Linked: forget the copy here and remove what is left on the server right
   // away (its one download is used up anyway).
@@ -373,6 +384,7 @@ export async function fetchLink(id: string, qrSecret: string, code: string, stor
   await fetch(`/api/linkdone?id=${id}`, { method: 'POST' }).catch(() => {});
   return {
     identity: { ...b.identity, seed, v: 1 },
+    chain,
     contacts: Array.isArray(b.contacts) ? b.contacts : [],
     messages: Array.isArray(b.messages) ? b.messages : [],
   };

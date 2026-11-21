@@ -246,6 +246,10 @@ signed envelopes along and deletes them once they're delivered.
 
 **Privacy**
 - End-to-end encryption for text, photos, audio, files, receipts and sync.
+- **Forward secrecy** (light version): every message is sealed with a
+  one-time key to a key of the recipient that changes every day. Old keys are
+  deleted, so a stolen account key or device can't open what was sent more
+  than about 40 days earlier. See "Rotating keys".
 - Safety numbers to check that nobody swapped a key.
 - **Blur photos** (Settings › General › Privacy, first option, off by
   default, kept on this device): photos in chats and in "Shared in this
@@ -309,9 +313,11 @@ signed envelopes along and deletes them once they're delivered.
 
 ## Identity, membership and invites
 
-- **Identity:** a 32-byte seed in IndexedDB. Ed25519 signs; X25519 for
-  encryption is derived from the same key. The public key (base64url) is the
-  inbox id.
+- **Identity:** a 32-byte seed in IndexedDB. Ed25519 signs; an X25519 key
+  derived from the same seed is one of the two inputs of every message key.
+  The public key (base64url) is the inbox id. Next to it the device keeps
+  the account's chain of rotating keys (see "Rotating keys"), which is not
+  derived from the seed.
 - **Admin bootstrap:** one-shot Worker secret `ADMIN_BOOTSTRAP`; opening
   `/#admin=<secret>` creates the admin account.
 - **Membership certificate:** `HMAC-SHA256(CERT_KEY, cha7-cert-v1|pub)`,
@@ -399,15 +405,32 @@ signed envelopes along and deletes them once they're delivered.
 
 ## Encryption and protocol
 
-- **Pair key** = HKDF-SHA256(X25519(my secret, their public), info =
-  `cha7-pairkey-v2` + both Ed25519 keys sorted). Same key both ways.
-- **Envelope** `{v, id, from, to, ts, nonce, ct, sig}`: `ct` =
-  XChaCha20-Poly1305(pair key, random 192-bit nonce, AD =
-  `cha7-aead-v2 | v | id | from | to | ts`); `sig` = Ed25519 over canonical,
-  length-prefixed bytes of every field (context `cha7-msg-v1`).
+- **Message key** (one per envelope, never reused): the sender makes a
+  one-time X25519 key and derives
+  `key (32 bytes), nonce (24) = HKDF-SHA256(X25519(one-time, recipient's
+  rotating key of epoch k) || X25519(sender's account key, recipient's
+  account key), info = cha7-msgkey-v3 | from | to | k | one-time public key |
+  rotating public key)`. The one-time secret is dropped after sealing: not
+  even the sender can open the envelope again. The account-key part ties the
+  key to both identities, so a rotating key alone neither opens nor makes a
+  message.
+- **Envelope** (version 3) `{v, id, from, to, ts, k, ek, re, rk, ct, sig}`:
+  `k` = the epoch of the recipient's rotating key it is sealed to, `ek` = the
+  sender's one-time public key, `re` / `rk` = the sender's own current
+  rotating key and its epoch (how a contact learns it, see below). `ct` =
+  XChaCha20-Poly1305(key, nonce, AD = `cha7-aead-v3 | v | id | from | to | ts
+  | k | ek | re | rk`); `sig` = Ed25519 over canonical, length-prefixed bytes
+  of every field (context `cha7-msg-v1`): this, as before, is what proves who
+  sent it. Versions 1 and 2 are refused everywhere.
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
   `delete`, `react`, `receipt`, `sync` (to my own devices), `hello`
-  (onboarding), `p2p` (setting up a P2P chat or a voice call).
+  (onboarding), `p2p` (setting up a P2P chat or a voice call), `keys` (a
+  device of mine asks my other devices for the chain of rotating keys).
+  Every one of them, the envelopes from me to me included (sync copies, Saved
+  Messages), is sealed the same way, so all of them are forward secret. A
+  file's key is random per file and travels only inside the `media` payload,
+  so files are covered too (their chunks are deleted from the server once
+  delivered, or with the retention).
 - **Media payload:** `{t: 'media', kind: 'image' | 'audio' | 'file', name,
   blob: {id, key, nb, n, size}, mime, w?, h?, dur?, thumb?, fname?, caption?,
   reply?, fwd?}`. The receiving app checks all of it and drops what doesn't
@@ -480,21 +503,114 @@ signed envelopes along and deletes them once they're delivered.
   call of the lower public key stands and the other side answers it. The
   call itself is `web/src/lib/call.svelte.ts`; what both share is
   `web/src/lib/rtc.ts`.
+- **Rotating keys (forward secrecy, light version).** Code:
+  `shared/src/rkey.ts` (epochs and rules), `web/src/lib/e2e.ts` (chain and
+  message key), `web/src/lib/keys.ts` (what a device keeps and does),
+  `worker/src/inbox.ts` (publishing and lookup).
+  - *The chain.* Time is cut into epochs of 24 hours (UTC days). An account
+    has one X25519 key per epoch, taken from a one-way chain:
+    `chain key (e+1) = HKDF(chain key (e))`, `rotating secret (e) =
+    HKDF(chain key (e))`. A device stores only the chain key of the oldest
+    epoch it still needs (IndexedDB kv `fs`) and works out the later ones.
+    The chain starts from 32 random bytes, never from the account key: the
+    account key alone gives none of them.
+  - *Why a chain and not a new random key each time.* All devices of an
+    account must have the same keys. With a chain no device has to send a
+    new key to the others (no sync message, no "who rotates", no race), a
+    device that was offline for weeks still has every key it needs, a
+    restored backup works out today's keys by itself, and the keys of the
+    coming weeks can be published ahead: an account whose devices are all
+    closed still gets a new key every day. What it does not give is recovery
+    after a theft; a random key synced to my devices would not give that
+    either, because the thief has the account key and would get the sync.
+  - *Rotation: every 24 hours.* It costs nothing to rotate this often (the
+    chain makes it free), but it is also not what sets the protection: a
+    private key can only be deleted once no message sealed to it can still
+    arrive. So the window is **1 day (rotation) + 7 days (a sender may keep
+    using a key it holds) + the server's retention (admin setting, at most
+    30 days) + 2 days margin = 40 days** with the default retention, 17 days
+    with retention set to 7. Rotating weekly instead of daily would only
+    move 40 to 46. To shorten the window, lower *days undelivered messages
+    are kept*; nothing else moves it much. The four numbers are constants in
+    `shared/src/rkey.ts`.
+  - *Signed, with an expiry.* A published key is `{e, x, sig}`: the epoch,
+    the X25519 public key, and an Ed25519 signature by the account key over
+    `cha7-rkey-v1 | account key | e | x`. Its expiry is fixed by the epoch
+    (end of that day + 7 days) and the epoch is inside the signature, so the
+    server can hand a key on or hold it back, but can't make one, swap one or
+    stretch its life. An app checks the signature and the expiry before it
+    seals to a key, and never uses one from more than one epoch ahead. Safety
+    numbers are unchanged: they compare the account keys.
+  - *How a sender gets the key.* Mostly not from the server: every envelope
+    carries its sender's current rotating key (`re`, `rk`, covered by the
+    envelope signature), so people who write to each other always hold a
+    fresh key for the reply (kept per contact in kv `rk:<key>`). Only the
+    first message to someone, or the first after more than 8 days of silence
+    in both directions, asks the recipient's inbox: `GET /inbox/<pub>/key`
+    (members only: membership certificate, signed by the asker, 20 a minute
+    per asker and inbox). The first message to an inviter after joining and
+    to a contact added by link are such lookups; links and invites carry no
+    rotating key (they are printed, shown as QR codes and live longer than a
+    key). A message is sealed when it is sent, not when it is queued, so
+    nothing sealed to an old key waits in the outbox.
+  - *What the server does.* Each inbox stores its owner's signed keys (one
+    small value). The owner's app publishes 35 days ahead over the socket
+    that is open anyway (`rkeys` frame) and tops up about once a week; the
+    inbox's `hello` says what it holds. The inbox checks each signature and
+    refuses envelopes sealed to an expired key or one from the future with
+    410 (the sender then asks for the current key), so a wrong clock or a
+    stale app can't leave a message nobody has a key for.
+  - *If someone has no usable key published* (they haven't opened the
+    updated app yet, or were away for more than 5 weeks): messages to them
+    wait in my outbox and go out once they open cha7. The lookup is repeated
+    after 10 minutes, then less and less often (up to every 6 hours).
+  - *Several devices.* A device link and a backup carry the chain, so a
+    linked or restored device has the same keys at once. The very first
+    device of an account makes the chain and publishes it with mode `first`,
+    which the inbox takes only while it holds no keys. A device that has the
+    account key but no chain (it was in use before rotating keys existed and
+    another device made the chain first, also when both tried in the same
+    second: the second `first` is refused) asks my other devices: a `keys`
+    payload `ask` with a one-time X25519 key; a device with the chain
+    answers `give`, sealed to that one-time key (envelope `k` = 0), which
+    only the asking device can open and which is deleted right after. Until
+    then that device shows "This device is waiting for its keys. Open cha7
+    on your other device once.", sends nothing and leaves what it can't read
+    on the server (it then reconnects and gets it all). If the account has
+    no other device left, or nothing usable is published any more, the
+    device starts a new chain (`reset`). A device whose chain differs from
+    the published one drops it and asks.
+  - *Deletion.* After every connect (the inbox just accepted a request
+    signed with this device's clock, so the clock is right) the device moves
+    its chain on to the oldest epoch still needed and overwrites the stored
+    chain key: the key of day *e* goes when *e* + 1 day + 7 days + retention
+    + 2 days has passed. From then on nothing on the device, in a new backup
+    or in a new device link can open messages of that day. Not within the
+    app's reach: old copies the browser's storage engine may keep on disk
+    for a while, and backup files made earlier.
+  - *What a thief gets.* With a device or a backup file (and its
+    passphrase): everything sealed to the account from the chain's oldest
+    kept day on (about 40 days before the theft, or before the backup was
+    made), and everything later, until the account is replaced. Not what was
+    sent before that. With the account key alone: nothing.
 - **Separate signing contexts** for every purpose (WebSocket auth, envelopes,
-  admin actions, joins, file upload and download, device links).
+  rotating keys and their lookup, admin actions, joins, file upload and
+  download, device links).
 - **WebSocket auth:** `GET /inbox/<pub>/ws?ts&n&s&d`; `s` signs
   `cha7-auth-v1 | inbox | Origin | ts | n`; `n` single-use, `ts` within 2 min,
   allowed origins only, device id `d` required. Only the canonical spelling
   of a key is accepted when joining or signing registry actions.
 - **Safety number:** SHA-512 of both keys → 60 digits, the same on both sides.
-- **Backup:** scrypt (N=2^17) + XChaCha20-Poly1305 with the file header as
-  associated data; contains the key, contacts and blocks, your open invites
+- **Backup** (format version 2): scrypt (N=2^17) + XChaCha20-Poly1305 with
+  the file header as associated data; contains the account key, the chain of
+  rotating keys as it was that day, contacts and blocks, your open invites
   (so the invitee's "hello" is still recognised after a restore), history
-  optional.
-- **Not provided:** forward secrecy (static keys: a stolen identity key
-  decrypts captured traffic) and deniability (envelopes are signed). The
-  envelope has a version field for the change. Rotating keys are planned
-  (see Roadmap).
+  optional. A restore works out today's keys from the chain in the file,
+  however old it is.
+- **Not provided:** a new key agreed with the other side for every message
+  and recovery after a theft (a full Double Ratchet: all devices of an
+  account share one chain, and it runs forward from whatever a thief got),
+  and deniability (envelopes are signed).
 
 ## Delivery
 
@@ -529,7 +645,8 @@ signed envelopes along and deletes them once they're delivered.
   `ready`; the asking device then downloads it. If no device with the file is
   online, the ask waits on the server like any sync item and the file loads
   once one of them opens cha7. Requests are spent only on files someone taps.
-- **Linking a device:** the old device encrypts the account, contacts and
+- **Linking a device:** the old device encrypts the account, its chain of
+  rotating keys, contacts and
   chat text with a fresh key and leaves it in a 10-minute "link drop" at the
   registry; the QR code holds the drop id and key, and the new device also
   needs a typed 8-character code. A drop can be downloaded **once**: a
@@ -888,6 +1005,15 @@ What keeps usage low:
 - **Few requests per message:** sync copies go as WebSocket frames (20 frames
   = 1 request), several envelopes to one inbox go in one POST (up to 16), and
   receipts wait 3 s so a burst gets one receipt and a quick reply carries it.
+- **Rotating keys cost almost nothing:** an account's keys are published 35
+  days ahead in one WebSocket frame, about once a week (one KV write; a new
+  account signs 36 keys once, the inbox checks them once). A sender gets a
+  contact's key from the contact's own messages; a lookup (1 Workers + 1 DO
+  request and a few rows read; not yet measured with `scripts/load.ts`)
+  happens only for a first message or after more
+  than 8 days of silence, and at most every 10 minutes, then up to every 6
+  hours, for someone who has no key published. Rotating itself is local
+  arithmetic: no request, no row.
 - **Fewer connects:** keepalive every 50 s (answered without waking the
   Durable Object), no reconnect while offline or hidden (unless background
   pop-ups are on), at most 30 connects a minute per inbox.
@@ -943,7 +1069,40 @@ rows per request; measure before and after any server change.
 
 ## Known limits
 
-- **No forward secrecy, no deniability** (see Encryption and protocol).
+- **Forward secrecy is the light version** (see Rotating keys). A stolen
+  device, account key or backup file does not open messages sent more than
+  about 40 days before (1 day rotation + 7 days of sender slack + up to 30
+  days retention + 2 days margin; less if the admin lowers the retention).
+  It does open the last 40 days and everything after: there is no key per
+  message agreed with the other side and no recovery after a theft, because
+  all devices of an account share one chain of keys. After a theft, make a
+  new account. **No deniability:** envelopes are signed.
+- **Backups and forward secrecy:** a backup file holds the chain as it was
+  that day. With its passphrase it opens everything sent to the account
+  from about 40 days before the backup on, for as long as the account is
+  used. Keep the newest backup, delete older files.
+- **Deleted keys and the browser:** the app overwrites the stored chain key
+  when it moves on, but can't make the browser's storage engine wipe old
+  copies from the disk at once.
+- **A message sealed to a key that is gone** (it waited longer than the
+  retention plus the margins, which the server normally prevents) can't be
+  opened: the app drops it, and the sender sees it as sent, never delivered.
+- **The change to rotating keys (one-time):**
+  - Every device must reload cha7 once. An app from before can neither send
+    (the server answers "refused") nor read what updated apps send.
+  - Messages that were still waiting on the server in the old format when
+    the update went live are lost: the updated app can't read them and
+    clears them from the server. Messages written in an old app after the
+    update fail there and can be sent again after the reload.
+  - A message to someone who hasn't opened the updated app yet waits on the
+    sender's device (shown as sending) and goes out once they have.
+  - With several devices: the first one opened after the update makes the
+    account's keys; each other one waits for them ("This device is waiting
+    for its keys…") until cha7 is opened on a device that has them.
+  - **Backup files made before the update can no longer be restored**
+    (format 1 has no rotating keys). The app asks for a new backup after the
+    update ("No backup yet"); make one on a device that has its keys. A
+    device link needs both devices updated.
 - **Metadata:** the server sees who talks to whom and when, ciphertext sizes,
   and each member's accept/block list. Response timing can reveal whether a
   recipient is online. Persisted Worker logs are off (`observability` in
@@ -1073,20 +1232,6 @@ rows per request; measure before and after any server change.
 
 ## Roadmap
 
-- **Rotating keys (forward secrecy, light version).** Each account publishes
-  a signed X25519 key that it replaces every few days (about 7). A message is
-  encrypted with a fresh one-time key of the sender plus the recipient's
-  current rotating key (HPKE-style), under a new envelope version. Old
-  private keys are deleted once the server can no longer hold messages for
-  them (the retention period, at most 30 days). Gain: captured traffic older
-  than that stays sealed even if the account key is stolen later. Not
-  gained: per-message keys and self-healing after a theft (a full Double
-  Ratchet), because all devices of an account share its key and the next
-  rotating key syncs to them. Needs: the current signed key stored per inbox
-  on the server and handed to senders, the rotating private keys synced to my
-  devices and carried in backups and device links, and old envelopes still
-  readable during the change-over. Nothing visible changes for people.
-
 - **Voice calls, phase 2: ringing when the app is closed.** A Web Push
   message with an encrypted payload (RFC 8291; today's push is a contentless
   wake-up) that carries only "Incoming call", no name and no key: the
@@ -1100,6 +1245,13 @@ rows per request; measure before and after any server change.
 
 Done from this list:
 
+- **Rotating keys (forward secrecy, light version)**: built; see Encryption
+  and protocol › Rotating keys, and Known limits. Different from the plan in
+  three ways: keys rotate daily and come from a one-way chain shared by the
+  account's devices (nothing to sync, rotation also while offline), contacts
+  learn each other's key from the messages themselves (the server is asked
+  only for a first message), and old envelopes are not read during the
+  change-over (every device reloads once).
 - **P2P chat** (nothing saved): built; see Features. Photos, voice notes and
   files in it: built.
 - **Voice calls, phase 1** (both apps open): built; see Features.
@@ -1113,12 +1265,12 @@ Done from this list:
 
 | Path | What |
 |---|---|
-| `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, invite and link helpers. |
+| `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, rotating-key rules (`rkey.ts`), invite and link helpers. |
 | `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. |
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
-| `scripts/smoke.ts` | End-to-end test against local dev servers (106 checks). |
+| `scripts/smoke.ts` | End-to-end test against local dev servers (127 checks). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
-| `scripts/*-test.ts` | Unit tests: crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
+| `scripts/*-test.ts` | Unit tests: rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe and menu keys, export, device-link trim and download (resume, kept copy). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
@@ -1140,7 +1292,7 @@ BASE=http://127.0.0.1:8790 npm run smoke
   keeps the old values); the first requests after a restart can fail while
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
-  `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
+  `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
   `test:group`, `test:swipe`, `test:export`, `test:link`, `test:import`.
 
 ## Deploy

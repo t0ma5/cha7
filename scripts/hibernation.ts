@@ -72,7 +72,11 @@ const unsigned = {
   from: pub,
   to: pub,
   ts: Date.now(),
-  nonce: toB64url(randomBytes(24)),
+  // The server never decrypts: random bytes stand for the one-time and the rotating key.
+  k: Math.floor(Date.now() / 86_400_000),
+  ek: toB64url(randomBytes(32)),
+  re: Math.floor(Date.now() / 86_400_000),
+  rk: toB64url(randomBytes(32)),
   ct: toB64url(utf8('after hibernation')),
 };
 const send = await fetch(`${BASE}/inbox/${pub}/send`, {

@@ -14,6 +14,7 @@
     "check": "npm run check -w worker && npm run check -w web && tsc -p shared",
     "smoke": "node scripts/smoke.ts",
     "test:e2e": "node scripts/e2e-test.ts",
+    "test:fs": "node scripts/fs-test.ts",
     "test:backup": "node scripts/backup-test.ts",
     "test:swipe": "node scripts/swipe-test.ts",
     "test:text": "node scripts/text-test.ts",
