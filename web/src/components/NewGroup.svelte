@@ -1,7 +1,7 @@
 <script lang="ts">
   // Create a group chat: a name and at least two contacts (a group needs 3
   // people), at most the admin's "Max group size". Only accepted contacts can
-  // be picked. See lib/groups.ts and README "Group chats".
+  // be picked. See lib/groups.ts and DOCS.md "Group chats".
   import { MIN_GROUP_CREATE, cleanName } from '@cha7/shared';
   import { displayName, type Chats } from '../lib/chats.svelte.ts';
 

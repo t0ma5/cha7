@@ -1,0 +1,1926 @@
+# cha7 documentation
+
+The full technical documentation of cha7. For the short version (what it is,
+the feature highlights, the roadmap and the license) see the
+[README](README.md).
+
+A private, invite-only messenger for people who know each other. Everything
+is end-to-end encrypted in the browser: the server only passes sealed,
+signed envelopes along and deletes them once they're delivered.
+
+- Live: https://cha7.pages.dev (beta)
+- Runs entirely on Cloudflare: Pages for the app, one Worker with Durable
+  Objects for the inboxes, designed to stay inside the Free plan.
+- Installable web app (PWA) for phones and computers. No phone number, no
+  email: an identity is a key that lives on the device.
+
+## Contents
+
+- [Features](#features)
+  - [Messaging](#messaging)
+  - [Privacy](#privacy)
+  - [Accounts and devices](#accounts-and-devices)
+  - [Admin](#admin)
+- [How it works](#how-it-works)
+- [Identity, membership and invites](#identity-membership-and-invites)
+- [Encryption and protocol](#encryption-and-protocol)
+- [Delivery](#delivery)
+- [Media](#media)
+- [The app](#the-app)
+- [Client storage and reliability](#client-storage-and-reliability)
+- [Staying within the Cloudflare Free plan](#staying-within-the-cloudflare-free-plan)
+- [Known limits](#known-limits)
+- [Repository](#repository)
+- [Development](#development)
+- [Deploy](#deploy)
+- [Roadmap](README.md#roadmap) (in the README)
+- [License](README.md#license) (in the README)
+
+## Features
+
+### Messaging
+
+- 1:1 chats with delivered / read ticks, quote replies, edit (15 min), delete
+  for me or for everyone (2 days), multi-select forward, copy and delete, undo.
+- <a id="group-chats"></a>**Group chats** (phase 1): a chat for 3 to 10 people (how many is the
+  admin's *Max group size*, 3 unless raised). Text, photos, audio, files,
+  replies, edits, deletes, reactions, forwards and receipts work as in a 1:1
+  chat. There is no group on the server: every message is sealed once per
+  member with the same encryption as any chat and sent to each member's
+  inbox, so the server can't tell a group message from a 1:1 one (see
+  "Group chats" under Encryption and protocol).
+  - *Creating one:* **New group** (the two-people icon next to Add contact;
+    on phones under Add). A name and at least two of your contacts: a group
+    needs 3 people. The Create button stays off, with the reason, under 3
+    people or over the limit. Only accepted contacts can be picked. Any
+    member of cha7 can create groups.
+  - *The owner* (who created it) can rename the group, add contacts (up to
+    the limit), remove members, and make another member the owner. Nobody
+    else can change the group. The owner must hand it to another member
+    before leaving.
+  - *Leaving, being removed:* **Leave group** tells every member; a removed
+    member just stops getting copies. Either way the chat stays on that
+    person's devices, read-only, with "You left" / "You were removed" where
+    the message box was. A group that drops below 3 people keeps working.
+  - *Leaving is final on your side.* Once you are out (you left, or were
+    removed), your app drops everything that still arrives for that group:
+    messages, photos, reactions, edits, deletes, receipts, renames, member
+    changes. No new line appears in the chat and its name and member list
+    stay as they were. Nothing of it can pull you back in.
+  - *Being added needs your yes.* A group that is **made with you in it**
+    (by a contact you accepted) is joined at once, as before. Being added to
+    a group that already exists, or **added back** to one you left or were
+    removed from, is not: your app does not rejoin. The chat shows a card,
+    "NAME added you back to GROUP" (or "added you to"), with **Join** and
+    **Ignore**, and the chat list shows it under *Requests*. Until you tap
+    Join, the group's messages are dropped and no receipts go out, exactly
+    as while you were out. **Join** makes you a member by the state you were
+    shown and tells the members. **Ignore** removes the card and tells
+    nobody (your other devices follow); only a later change of the group
+    that still lists you asks again. The owner can take an invitation back
+    by removing you again: the card then goes away. What was sent while you
+    were out, or before you joined, never arrives.
+  - *What the others see.* Someone the owner adds later is "invited": on the
+    member list (marked *invited*, counted toward the size limit), but
+    nobody writes to them and the chat says "Ann invited Cat". Only when
+    their app says yes does the chat say "Cat joined" and do messages go to
+    them. Someone who never answers stays invited until the owner removes
+    them.
+  - *In the chat:* the sender's name above each run of someone's bubbles
+    (your name for a contact, else the name they gave themselves), each
+    member in their own colour. Lines in the chat say who created the group,
+    who joined, left or was removed, a new name, a new owner. Header tools:
+    Search, Media, Calendar (no P2P chat or calls in a group). Tap the name
+    for the group info page: name, members (owner marked), Add members /
+    Remove / Make owner (owner only, with a confirm), Message or Add contact
+    per member, mute, pin, export, clear history, Leave group, delete chat.
+  - *Members who aren't your contacts* show under the name they gave
+    themselves and are no strangers while you share a group: no message
+    request, no stranger limits. Block still wins: a blocked member's
+    messages are dropped, in groups too.
+  - *Ticks and receipts:* per member. The clock shows only until the first
+    copy has left; then one tick, two when every member has it, green when
+    every member read it (each person's own read-receipts setting applies,
+    as in 1:1). A copy that still waits for one member (their inbox is busy
+    or full, or they haven't opened cha7 for weeks) doesn't bring the clock
+    back: the bubble keeps its one tick and says "waiting for NAME"; it is
+    retried by itself for that member alone. The message menu on my
+    messages shows "Delivered 2/3 · Read 1/3" and each member with the
+    time. **Who counts** (for the ticks and for N/M) are the members in the
+    group now, without me: not someone who left or was removed since the
+    message was sent, not someone who is on the list but hasn't said yes,
+    and not someone I blocked (their line in the menu says so). The bubble
+    says "Not delivered to NAME · retry" only for members it couldn't
+    reach. A copy still waiting for someone who then leaves or is removed
+    is never sent.
+  - *@mentions:* typing `@` in a group's message box lists the members
+    (arrows, Enter or a tap picks one). The text gets `@Name` and the
+    message carries who is meant. Mentions are highlighted; a mention of you
+    notifies even when the group is muted, and the chat list shows an **@**
+    badge until you read it.
+  - *Photos, audio and files* in a group are uploaded once (see [Media](#media)),
+    not once per member.
+  - Search, the media gallery, the calendar, export (.txt / .json with each
+    sender's name), backups and device links cover group chats. WhatsApp /
+    Telegram import stays for 1:1 chats (Telegram groups are refused).
+- <a id="reactions"></a>**Reactions:** 👍 ❤️ 😅 🙏 👀 🥲 (only these, in this order), from the top
+  row of the message menu; double-tap a bubble on a touch screen for ❤️. One
+  reaction per person per message; the same one again takes it back. Shown as
+  a small pill under the bubble. Sent as an encrypted `react` message (`id`,
+  `e`; `e: ""` removes) only to accepted contacts, and synced to my devices
+  (`sync` op `react`). Any other emoji is refused by the receiving app, and
+  dropped from a message when a backup or device link is read. A message
+  deleted for everyone loses its reactions (no pill on the placeholder). A
+  reaction on my own message that hasn't gone out yet (sending, or failed)
+  stays on this device and is sent right behind the message once it leaves,
+  also after a retry. Reactions still waiting in the outbox are merged: the
+  newest one for a message replaces the unsent older one (also the copy for
+  my devices), so tapping through the row offline sends one message, not six.
+  In the menu, Left / Right move along the reaction row and Up / Down leave it.
+- <a id="view-once"></a>**View once:** a text, photo, voice note, audio or file that the other
+  side can open **one time**. In 1:1 chats and group chats; not in Saved
+  Messages, not in a P2P chat, and never for a forward.
+  - *Sending:* the eye button next to Attach switches it on for the **next**
+    message (it turns green with a small "1", and the message box says
+    "View once message"); it also sits in the photo / file preview and in
+    the recording bar. It switches itself off after that one message, and
+    when you change chats.
+  - *Receiving:* the message is a closed bubble that says what it is and
+    nothing else: "Message · view once", "Photo · view once", "Voice message
+    · view once", "Audio · view once", "File · view once". No preview text
+    in the chat list or a notification ("View once message"), no thumbnail,
+    no file name. A tap opens it over the chat: a text is shown, a photo is
+    shown (no save button), audio plays in a small player and the overlay
+    closes when it ends, a file has one **Save**. The moment it opens, the
+    content is deleted from this device (the text from the message, the
+    file from storage); what the overlay shows lives in memory and is gone
+    when it closes. The bubble then says "Opened".
+  - *What can't be done with it:* forward, copy, edit, save (except a file's
+    one Save), find it with search, see it in "Shared in this chat", export
+    it (a view-once message exports as `[view once]`). A reply quotes it as
+    "View once message": the quote carries nothing of what it said (no
+    text, no file name), on every device. Reactions and delete (for me, for
+    everyone) work.
+  - *Replying from inside it:* the open overlay has a reply box at the
+    bottom (text only; Enter sends on a desktop, on phones Enter makes a
+    new line and the button sends). That reply is itself sent **as view
+    once**, quoting the message as "View once message"; the overlay then
+    closes and the reply is in the chat. A voice note that ends while you
+    are typing leaves the overlay open for the reply (it doesn't play
+    again). A reply started the normal way (swipe, menu, double-click) is
+    a normal message unless you switch the eye on. No reply box when you
+    can't write in the chat (blocked, left the group).
+  - *Several devices:* opening it on one of your devices deletes the copy on
+    your others, which then show "Opened" too.
+  - *The sender* never sees it again either: their own bubble says "Photo ·
+    view once" from the start, and their app deletes the content once the
+    message has left. Their other devices only ever learn that a view-once
+    message was sent and what kind. When the other side opens it the bubble
+    says "Opened" (in a group "Photo · view once · Opened 2/4", and the
+    message menu names who). "Opened" is told **whatever the read-receipts
+    settings are**: it is the one thing that says the single view was used.
+    It says nothing about "read": the ticks still follow Read receipts.
+  - *Expiry:* a view-once message nobody opened within **14 days** is
+    deleted from the receiving device and shows "Expired".
+  - *What it can't do:* the app deletes it after one view, but it can't
+    stop a screenshot, a screen recording or another camera, and it only
+    binds apps that play by the rules (see Known limits). The app says so
+    the first time the button is used.
+- **Formatting:** `*bold*`, `_italic_`, `~strike~` and `` `code` `` like
+  WhatsApp / Telegram. Only the app draws it (`formatText` in
+  `web/src/lib/text.ts`); the text sent is what was typed. Markers must touch
+  the words (`* no *` stays plain), `snake_case` and `2*3*4` stay plain, and
+  links are never formatted inside. A marker next to the same marker never
+  opens or closes, so `__init__`, `**kwargs` and `~~x~~` stay as typed.
+  Formatting can't span a link (`*see https://… now*` stays plain), and a
+  line longer than 2,048 characters is shown as typed. Where a message is
+  shown as one plain line (chat list, reply quote, notification) the markers
+  are taken out with the same parser (`plainText`).
+- **Saved Messages** (was "Notes to self"): a chat with my own key, pinned at the top of the list
+  the first time. Notes are never sent to anyone: they're stored here and
+  copied to my other devices as `sync` messages (photos, audio and files too). No
+  ticks, no block, no safety number; "Clear history" empties it, it can't be
+  deleted. Renaming it ("name on this device") is copied to my other devices
+  (a `sync` op `contact` for my own key, of which only the name I chose is
+  taken). My own key is never a contact for the server: it isn't in the
+  accept/block list the app sends, and it doesn't count as "has contacts".
+- **Floating date:** one day label floats at the top of the chat and shows
+  the day of the messages under it (never more than one: the day separators
+  themselves stay in the flow and scroll away). It shows only for older
+  days, for someone scrolling back through the past; over today's messages
+  it stays hidden. Clicking it, or a separator, opens the jump-to-date picker.
+- <a id="p2p-chat"></a>**P2P chat** (optional, per contact; the arrow-right-arrow-left button in the chat
+  header, right of the calendar, opens the "P2P Cha7" page: start or join,
+  how it works, and the relay-only option): a second, separate chat with an accepted contact that runs straight
+  between the two browsers over a WebRTC data channel, while both have cha7
+  open. Text (formatting and links as in the normal chat), photos, voice
+  notes and files. Nothing in
+  it is stored on the server or on the device, synced to my other devices,
+  backed up or exported; it lives in memory and is gone when it ends.
+  - *Before it opens*, both sides are told: "You'll both see each other's IP
+    address. Nothing is saved. It ends when either of you closes it." (it's
+    for people who know each other). The contact sees a large green card in
+    that chat, "<name> wants a P2P chat", with that same warning and **Join**
+    / Decline: one tap joins (and "Wants a P2P chat" in the chat list), for
+    60 seconds. If I have several devices open, all show it; the
+    first to join gets the chat. If both press Start at once, one chat opens.
+  - *The chat* is its own panel over the normal chat, marked "P2P · not
+    saved", with the state (waiting, connecting, connected) and an End
+    button. The back arrow (or Esc) shows the normal chat while the P2P chat
+    stays connected ("P2P chat is open · Open · End").
+  - *It ends* when either side presses End, closes or reloads the app,
+    loses the connection, keeps the app in the background for more than a
+    minute, or blocks / deletes the contact. Both sides then see "P2P chat
+    ended." in the normal chat: a line on screen, not a message.
+  - *Connection:* STUN (`stun.cloudflare.com:3478`, free) finds a direct
+    path. Where none exists (strict carrier or company NAT, UDP blocked),
+    Cloudflare Realtime TURN relays the encrypted traffic: over UDP, TCP or
+    TLS on port 443, so it gets through most firewalls. The app gets TURN
+    credentials from the Worker (`/api/turn`, signed, members only, at most
+    30 fetches a day per member), which makes them from its secret TURN key;
+    they last 4 hours and the app reuses them while 2 hours are left. The
+    Worker keeps three URLs (UDP 3478, TCP 3478, TLS 443) and never port 53
+    (browsers block it). The relay sees only DTLS ciphertext and costs
+    $0.05 per GB (text is tiny). Without TURN set up (no secrets), or if the
+    credentials don't come within 3 seconds, it tries STUN only (an empty
+    answer is remembered for 15 minutes). If nothing
+    connects within 20 seconds: "Couldn't connect the P2P chat. Try again,
+    or keep using the normal chat." Nothing falls back to the cha7 server.
+  - *Photos, voice notes and files* (the plus button and the microphone in
+    the P2P message box; several files can be picked at once): up to 25 MB
+    each, sent over the same channel, one after another, with the progress
+    shown on both sides ("Sending 45%", "Receiving 45%"). Photos are shrunk
+    to 1600 px and re-encoded as in the normal chat (which drops location
+    and other metadata); they show as a thumbnail (blurred if "Blur photos"
+    is on) and open in the photo viewer. Audio (the same types as in the
+    normal chat) and recorded voice notes get a player. Anything else, a
+    picture the browser can't read included, goes as it is and shows as a
+    row with its name, size and **Save**: it is never opened or shown by the
+    app. File names are cleaned (no folders, no invisible characters, at
+    most 120 characters). All of it is held in memory only and freed when
+    the chat ends; past 250 MB held in one chat, the oldest files are let go
+    ("no longer kept").
+- <a id="voice-calls"></a>**Voice calls** (phase 1: both people have cha7 open; the phone button in
+  the chat header, left of the P2P button): a call with an accepted contact,
+  audio straight between the two browsers (WebRTC, Opus), set up and
+  connected exactly like a P2P chat (same signaling, STUN, TURN relay and
+  "relay only" setting). Nothing about a call is stored.
+  - *Calling:* the browser asks for the microphone, then "Calling NAME…"
+    with a quiet ringing tone and End. No answer within 40 seconds: "No
+    answer".
+  - *Being called:* a full-screen card over whatever is open, "NAME is
+    calling", with **Accept** (green) and Decline, a ring tone (made in the
+    browser, no sound file) and vibration on phones, for 30 seconds; then
+    it is a "Missed call". The microphone is asked for only on Accept; if it
+    is blocked the card says so and stays. With several devices open, all
+    ring; the first to accept gets the call and the others stop. If both
+    call each other at once, one call connects. A call that comes while
+    another is on is declined and noted as missed.
+  - *In a call:* the name, the state (connecting, the running time,
+    reconnecting), **Mute**, **Speaker** (only in browsers that can choose
+    the sound output and with more than one to choose from; it steps
+    through them) and **End**. The back arrow (or Esc) folds the call to a
+    green bar above the app (name, time, Mute, End), so chats, a P2P chat
+    included, can be used meanwhile.
+  - *It ends* when either side presses End, closes or reloads the app,
+    blocks or deletes the contact, or the connection is lost for more than
+    20 seconds. Unlike a P2P chat it does not end because the app is in
+    the background (see Known limits for phones). One call at a time:
+    calling someone else during a call says "You're already in a call. End
+    it first."
+  - *Afterwards* a line shows in the normal chat, on screen only, not a
+    message: "Missed call", "Call declined", "No answer", "Call ended ·
+    3:12", "Call lost · 3:12" ("Missed call" in the chat list too).
+  - While the tab is hidden, an incoming call also shows a pop-up
+    ("Incoming call") if pop-ups are on in Settings.
+- Message requests: strangers can send up to 10 messages until accepted;
+  block and unblock.
+- Offline queue: messages, receipts and edits wait on the device and go out
+  when the connection is back.
+- Enter sends on computers (Shift+Enter for a new line, and never while an
+  input method is composing a word); on phones Enter is a new line and the
+  send button sends. Tapping Send keeps the keyboard open (the button never
+  takes the focus from the message box).
+- **Staying at the bottom:** reading the newest messages, the chat follows
+  new ones and also messages already shown that grow (the last one edited to
+  a longer text, a reaction added, a photo loaded), so their end never hides
+  below the screen. Scrolled up (more than 80 px from the bottom), it stays
+  where you are and counts new messages on a "N new" button.
+- **On-screen keyboard:** the chat shrinks to sit above it, so the last
+  message stays in view. Android resizes the page itself
+  (`interactive-widget=resizes-content`); on iPhone and iPad the keyboard lies
+  over the page, so the app sizes itself to the visible area
+  (`visualViewport`, CSS `--app-h`, `web/src/lib/viewport.ts`) and undoes the
+  page shift Safari adds while typing in a chat. When the message list gets
+  shorter, its bottom stays put (normal and P2P chat).
+- <a id="forward"></a>**Forward:** "Forward" in the message menu sends the same text, or the same
+  photo / audio / file from this device, to other chats or to Saved Messages. It's
+  marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
+  not sent along. A photo, audio or file must be loaded on this device first.
+  - *The picker* lists contacts, Saved Messages and the group chats I am in
+    (no blocked contacts, no groups I left or was removed from). Tick **up to
+    3 chats** (then the other boxes are off and it says "Up to 3 chats"),
+    then **Forward**. A view-once message can't be forwarded (in a selection
+    it counts as skipped).
+  - *Several messages:* with messages selected, the top bar has **Forward**
+    left of Copy and Delete. It opens the same picker and sends every
+    selected message, in the order they stand in the chat, to each ticked
+    chat. What can't be forwarded is left out and counted in the line shown
+    after ("2 skipped"): deleted messages, and photos / audio / files not
+    loaded on this device. Selection mode ends after forwarding.
+  - *Limit:* at most 30 messages at once (a bigger selection gets a message
+    saying so and nothing is sent), so one forward stays under the default
+    "messages per minute per sender" limit in every chat. Code:
+    `forwardMany`, `MAX_FORWARD_CHATS`, `MAX_FORWARD_MESSAGES` in
+    `web/src/lib/chats.svelte.ts`.
+- <a id="import"></a>**Import WhatsApp / Telegram history** (chat info page: tap the contact's name; above Export): the
+  history goes into the open chat, on this device only. Nothing is sent to
+  the server or the contact, so it costs no Cloudflare usage; it travels in
+  backups and device links like other messages (each device that wants it
+  without those imports it itself).
+  - *WhatsApp*: the export `.zip` (WhatsApp Web puts a `.txt` and a `.md` in
+    it), or either file. The `.txt` gives times to the second; the `.md` adds
+    which message each reply quotes. iPhone/Web (`[11/16/26, 9:22:21 AM] Name:
+    text`) and Android (`16/11/2026, 09:22 - Name: text`) lines, day- or
+    month-first dates (decided from the whole file), 12 or 24 h, messages over
+    several lines, "edited" tags. WhatsApp's own lines are skipped. Media in
+    an export "with media": iPhone `<attached: 00000012-PHOTO-….jpg>` and
+    Android `IMG-20261116-WA0003.jpg (file attached)` lines, with a caption on
+    the lines after it.
+  - *Telegram*: `result.json` of a 1:1 chat (groups are refused), or the
+    export folder zipped so the photos come along. Exact times, replies,
+    edits, formatting (bold, italic, strike, code) and the reactions that are
+    among cha7's six.
+  - Files up to 500 MB (read whole into memory: on phones, big zips can be
+    too much for the browser tab).
+  - A preview shows the count, the dates and "Which one is you?" ("You" on
+    WhatsApp; on Telegram the id that isn't the chat's). Photos (JPG, PNG,
+    WebP) and audio (voice notes `.opus` / `.ogg` as voice messages; `.m4a`,
+    `.mp3`, `.aac`, `.wav` as audio) in a zip, up to 10 MB each, are kept like
+    received ones. Video, documents, stickers, HEIC photos and anything the
+    export left out become a note ("Video not in the export"): video would
+    fill a phone's browser storage fast. Ogg voice notes may not play in
+    older Safari versions. Ids come from the content, so importing the
+    same file again adds nothing twice.
+  - Imported messages say "· WhatsApp" / "· Telegram" under the bubble and
+    can't be edited, deleted for everyone or reacted to (the contact doesn't
+    have them); reply, forward, copy and delete for me work. The zip reader
+    and parsers are `web/src/lib/importer.ts` (tests: `test:import`).
+- <a id="link-cleaning"></a>**Link cleaning:** links in a message, caption or edit lose known tracking
+  parameters and AMP wrappers: on paste (so the box shows the clean link)
+  and again when sent. Gone: `utm_*`, `fbclid`, `gclid` / `gbraid` /
+  `wbraid` / `dclid`, `msclkid`, `twclid`, `ttclid`, `igshid` / `igsh`,
+  Mailchimp and HubSpot ids, `amp` and similar; per site `si` / `feature`
+  (YouTube), `si` (Spotify), `s` / `t` (X), Amazon's `tag` / `ref` / `pd_rd_*`.
+  Instagram and TikTok links lose their whole query (the post is in the
+  path; every parameter there is share tracking, e.g. `cnvx`, `igsh`).
+  Google's `/amp/s/…` and `*.cdn.ampproject.org` links
+  become the page itself, and a trailing `/amp` is dropped. The rest of a
+  query stays (it's often the page: `?v=` on YouTube, `?q=` in a search),
+  and a link typed without `https://` stays without it (`cleanLinks` in
+  `web/src/lib/text.ts`).
+- **Links:** full `https://…` addresses and bare ones like `cha7.pages.dev/x`
+  (opened as https://) become links, in the chat and in the gallery's Links tab. A bare address must end in a common
+  top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.
+- **Read receipts** (Settings › General › Privacy): on by default. Off, like
+  WhatsApp: contacts see "delivered", never "read", and you don't see their
+  "read" either. Kept on this device. (That a view-once message was opened
+  is told either way: see View once.) It saves little Cloudflare usage (a
+  "delivered" receipt still goes out, and receipts are batched and ride along
+  with replies); it's a privacy setting.
+- Arrow Up in an empty message box opens your last message for editing (while
+  it can still be edited); Escape cancels. On computers, opening a chat puts
+  the cursor in the message box (not on touch screens: the keyboard would
+  cover the chat).
+- Minimal bubbles: the time (24-hour, no AM/PM), "edited" and the ticks sit
+  just below the bubble, not inside it. My bubbles are a darker grey
+  (`--out: #232832`). Both sides keep the same gap to the edge: the chat's
+  scrollbar sits at the window's edge, outside that gap.
+- Message menu: right-click a bubble with a mouse, long-press it on a touch
+  screen; no ⋮ buttons on screen. "Select" in the menu starts picking several
+  messages (then a long-press picks or unpicks one). Keyboard users Tab to a
+  ⋮ that shows just outside the focused bubble. Edit comes first on my
+  messages, Reply first on theirs; then Copy text, Forward, Select, Delete.
+  A view-once message has no Edit, Copy text or Forward.
+  - *Closing it:* a click or tap anywhere outside the menu (the messages, the
+    header, the message box), Esc, or scrolling the message list, however it
+    was opened. A click inside the menu doesn't close it. The click that
+    closes it does nothing else (it doesn't open the photo under it, start a
+    swipe or a selection); only a click in the message box also puts the
+    cursor there. A right-click on another message moves the menu to it.
+- **Swipe a message** (touch screens only; a mouse drag selects text): right
+  on someone else's message starts a reply, right on my own starts an edit
+  (while it can still be edited: 15 minutes), left on my own deletes it for
+  me (a longer pull). Photo, audio and file messages swipe like text ones:
+  editing one of mine edits its caption, as Edit in the message menu does.
+  A swipe can start anywhere on the bubble, also on the photo or on the play
+  and speed buttons, but not on the audio seek bar, a link or the Save link
+  (`SWIPE_NO_START` in `web/src/lib/swipe.ts`), so scrubbing stays as it
+  was. A short tap still opens the photo or plays the audio; a drag never
+  does. Up / down drags scroll the chat.
+- **Double-click a message** (mouse only; touch screens keep swipe and
+  long-press): on someone else's message it starts a reply, like the swipe
+  right and Reply in the menu, in 1:1 and group chats. The word the
+  double-click selected is unselected and the cursor goes to the message
+  box. Anywhere on the bubble (text, caption, a file's row) except what has
+  a click of its own: links, the photo, buttons, audio controls
+  (`DBL_NO_REPLY`, `dblReply` in `web/src/lib/swipe.ts`). Not on my own
+  messages (double-click selects a word as before), deleted ones, system
+  lines, while selecting messages, or when I can't write in the chat. On a
+  closed view-once bubble it replies too **without opening it**: for that,
+  a single mouse click on such a bubble opens it after 0.3 s (touch and
+  keyboard open it at once).
+- Search the whole history (Ctrl/Cmd+F, from 2 letters; message text, captions and the names
+  of shared files), jump to a date, per-chat drafts and
+  scroll position, pin and mute, chat-list filter, unread badge.
+- Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
+  photos, audio, files and links. Received files download by themselves, only up to
+  1 MB, or on a tap (Settings › General › Photos, audio and files).
+- <a id="file-sharing"></a>**File sharing:** any other file up to 10 MB (a PDF, a zip, a document, a
+  photo the browser can't read such as HEIC) through the attach button, drag
+  and drop or paste. It goes end-to-end encrypted like a photo and shows as a
+  row with a file icon, its name and size, and **Save** once it's loaded. A
+  file is never shown, played or opened in the app, whatever it is: it can
+  only be saved. Caption, reply, forward, edit and delete work as for photos.
+  See Media.
+- Export a chat as .txt or .json (with reactions: a `(reactions: …)` line in
+  the text, a `reactions: { me, them }` field in the JSON; a shared file as
+  `[file: name]` in the text and with its name in the JSON); clear history.
+
+### Privacy
+
+- End-to-end encryption for text, photos, audio, files, receipts and sync.
+- **Forward secrecy** (light version): every message is sealed with a
+  one-time key to a key of the recipient that changes every day. Old keys are
+  deleted, so a stolen account key or device can't open what was sent more
+  than about 40 days earlier. See [Rotating keys](#rotating-keys).
+- Safety numbers to check that nobody swapped a key.
+- **Blur photos** (Settings › General › Privacy, first option, off by
+  default, kept on this device): photos in chats and in "Shared in this
+  chat" stay blurred until tapped. Off, they show as they are. Audio has no
+  save button.
+- Push notifications carry no content: "New message", no name, no text.
+- Strict Content Security Policy: no third-party scripts, fonts or images.
+
+### Accounts and devices
+
+- One invite link creates the account *and* connects the new member with
+  whoever invited them. Any member can invite (within limits).
+- Several devices on one account (QR code plus a short code).
+- Encrypted backup file protected by a passphrase only the user knows.
+
+### Admin
+
+- <a id="pending-invites"></a>**Pending invites** (Settings › Admin, under Members): every invite link
+  not used yet and not expired, newest first, with who made it, when, and
+  when it expires; **Delete** (with a confirm) makes its link stop working at
+  once (registry actions `invites` and `uninvite`, signed, admin only).
+- Member list with who invited whom; remove members. Members can delete
+  their own account.
+- **Rename members** (admin): the server knows only keys, so a member who
+  isn't your contact shows as a short key. Rename gives them a name for you;
+  it stays on your device and in your encrypted backups (not device links),
+  never on the server. Your name wins over the contact name; an empty name
+  goes back to it. The short key stays under a renamed member.
+- Server settings, changed from Settings › Admin without a deploy, in groups:
+  - *Free-plan safety:* daily read limit per inbox, daily read limit for the
+    registry, connects per minute per inbox;
+  - *Messages:* messages per minute per sender, stranger messages before
+    acceptance, days undelivered messages and files are kept (up to 30);
+  - *Files:* file sharing limit (photo, audio, files: the largest one file
+    can be, up to 10 MB), file space for strangers;
+  - *Groups:* max group size (members of one group chat, owner included: 3
+    by default, 3 to 10). The apps check it when a group is created or
+    members are added (the server can't see groups); groups that are
+    already bigger keep working;
+  - *Members and invites:* pause new members, members can invite, invite
+    validity in days, open invites and new invites per member per day;
+  - *Devices:* days after which an unseen device is forgotten.
+
+  Stored by the registry and clamped to safe ranges. Saving sends them to
+  every member's inbox (one request each, see [Telling every inbox](#telling-every-inbox) below);
+  inboxes also get them with their daily membership checks. Apps learn the file limit and the max group size from the inbox's
+  hello.
+
+## How it works
+
+```
+ browser (Svelte PWA)                      Cloudflare
+ ┌────────────────────┐   HTTPS / WS   ┌───────────────────────────────────────┐
+ │ keys, contacts,    │ ─────────────▶ │ Pages: static app + Functions         │
+ │ history, media     │                │   /inbox/* ─▶ InboxDO (one per member) │
+ │ (IndexedDB)        │                │   /api/*   ─▶ RegistryDO (single)      │
+ │ encrypt / decrypt  │                │ Worker "cha7-inbox" defines both DOs  │
+ └────────────────────┘                └───────────────────────────────────────┘
+```
+
+- **The client is the source of truth.** Contacts, history and media live in
+  the browser's IndexedDB. Nothing readable is ever stored on the server.
+- **InboxDO** (SQLite-backed Durable Object, one per member, keyed by the
+  member's public key): holds the owner's WebSockets (hibernation), accepts
+  envelopes for the owner, delivers them, deletes them on ack, stores
+  encrypted media chunks, sends Web Push.
+- **RegistryDO** (single): admin, invites, members, removals, device-link
+  drops.
+- **Pages Functions** only forward `/inbox/*` and `/api/*` to the Durable
+  Objects; static files never touch a Function.
+
+## Identity, membership and invites
+
+- **Identity:** a 32-byte seed in IndexedDB. Ed25519 signs; an X25519 key
+  derived from the same seed is one of the two inputs of every message key.
+  The public key (base64url) is the inbox id. Next to it the device keeps
+  the account's chain of rotating keys (see "Rotating keys"), which is not
+  derived from the seed.
+- **Admin bootstrap:** one-shot Worker secret `ADMIN_BOOTSTRAP`; opening
+  `/#admin=<secret>` creates the admin account.
+- **Membership certificate:** `HMAC-SHA256(CERT_KEY, cha7-cert-v1|pub)`,
+  sent with every send. Inboxes only exist after the registry activates
+  them, and they check with the registry that a sender is still a member.
+  The answer is kept in the inbox's storage for a day, so a sleeping inbox
+  doesn't ask again on every wake (one registry request per sender, inbox and
+  day). Removing a member (or a self-delete) tells every inbox at once, so a
+  removed key is refused right away.
+- <a id="telling-every-inbox"></a>**Telling every inbox** (removals, new settings): the registry first writes
+  one row per inbox to a `fanout` table, then makes the calls, 40 per request
+  or alarm (Workers Free allows 50 subrequests), and crosses each off when it
+  succeeds. Calls with the fewest tries go first, so inboxes that keep
+  failing can't hold up the rest. A failed call is retried every minute, up
+  to 10 times; after that the inbox's daily membership check catches up. A
+  call queued again while it still waits starts over with all 10 tries.
+  Removing an already removed member, or repeating a self-delete, sends the
+  removal again, but at most once an hour per removed key and only during
+  the day after the removal (`deleted.told` holds the last time). A removed
+  member's key still signs a valid "delete", so without that limit they could
+  loop it and use up the day's rows and requests for everyone. A repeat that
+  isn't due writes nothing; one that is due first uses up the request's
+  nonce (no replay).
+- <a id="invites"></a>**Invites (any member):** the inviting app makes a random token and sends
+  the server only `SHA-256(redeem)`, where
+  `redeem = SHA-256("cha7-invite-redeem-v1:" + token)`. The link is
+  `#invite=<token>&c=<pub>.<name>` (the inviter's contact included). Joining
+  sends `redeem` (never the token), signed by the new key. Single use, 7 days.
+  Members: 3 open invites, 5 a day; the admin has no personal limit.
+- **One-link onboarding:** after joining, the new app adds the inviter and
+  sends an encrypted `hello` with
+  `proof = SHA-256("cha7-invite-proof-v1:" + token)`. The inviter's app kept
+  that proof when it made the invite and, on a match, adds the newcomer as a
+  contact. The server only ever sees `redeem`, so it can't compute the proof;
+  a `hello` without a matching proof is dropped.
+- **Who invited whom:** stored by the registry (`invites.created_by`,
+  `members.invited_by`) and shown to the admin. Removing a member revokes
+  their open invites.
+- **Removal / self-delete:** wipes the server inbox, closes its sockets
+  (code 4001) and tombstones the key (no rejoin). The admin can't be deleted.
+  A removed member's sends and uploads get the same answer as any other
+  (202, nothing stored), so a removed key can't tell from the replies who is
+  still a member.
+  Each such send still costs a request (Pages Function + Durable Object), so
+  the app stops itself: once it gets 4001 it remembers that (even across
+  reloads), shows a red "Account removed, sorry." in place of the message box, and never connects or sends again.
+- **Forget device** (Settings › Devices): the server drops that device's
+  queue and remembers its id for a year (`gone` table in the inbox). Its open
+  socket is closed with 4003, and any later connect from it is turned away
+  with 4003 before anything is written; the app then wipes itself and the
+  start page says why. This is a soft lock: every device holds the account
+  key, so a modified app could still connect as a new device. For a stolen
+  device, make a new account.
+- **Fragments** (`#invite=`, `#admin=`, `#c=`, `#link=`) are read once and
+  wiped from the address bar; they never reach the server.
+- **Pasting a link:** the start screen has a "Have a link?" button: paste an invite
+  link or a device link (the whole URL, or just the part from `#`). A link
+  for another host is refused, and a contact link says to join first. The
+  join, link and restore screens that follow have "Use a different link",
+  which drops the link and returns to the start screen: an expired device
+  link or a used invite is not a dead end in the installed iPhone app (no
+  address bar, no way to reload without the link).
+- **iPhone / iPad / Mac and the installed app:** Safari gives an installed
+  app (Home Screen on iPhone / iPad, Add to Dock on a Mac) its own storage,
+  separate from the browser, and links always open in Safari. So an account
+  made in Safari isn't in the app, and nothing can be opened there by
+  tapping a link. cha7 handles it like this:
+  - an invite or device link opened on an iPhone / iPad (any browser) or in
+    Safari 17+ on a Mac (not Chrome, Edge, Firefox or Android on computers
+    and Android phones, whose installed app shares the browser's data) first
+    shows one screen and nothing else: "Install cha7 first?" with the
+    reason, **Install the app** and **Continue in Safari**. In another iOS
+    browser or an app's built-in browser (Telegram, WhatsApp…), where
+    installing isn't possible, it says to open the link in Safari (copy it,
+    paste it in Safari's address bar) or continue there. If copying fails,
+    the link shows in a field to copy by hand. Install shows the steps: *Copy link*,
+    Share › Add to Home Screen (Mac: File › Add to Dock), open cha7 from
+    there, tap *Have a link?* and paste (for a device link, then the code;
+    the link works once and for 10 minutes, so right away). Nothing is
+    downloaded or created in Safari meanwhile;
+  - the install hint in Safari says the Home Screen app starts empty and
+    how to move the account: Settings › Devices › Show link and QR, Copy,
+    then paste it on the app's start screen and type the code;
+  - a backup file restore works in the Home Screen app too.
+
+## Encryption and protocol
+
+- **Message key** (one per envelope, never reused): the sender makes a
+  one-time X25519 key and derives
+  `key (32 bytes), nonce (24) = HKDF-SHA256(X25519(one-time, recipient's
+  rotating key of epoch k) || X25519(sender's account key, recipient's
+  account key), info = cha7-msgkey-v3 | from | to | k | one-time public key |
+  rotating public key)`. The one-time secret is dropped after sealing: not
+  even the sender can open the envelope again. The account-key part ties the
+  key to both identities, so a rotating key alone neither opens nor makes a
+  message.
+- **Envelope** (version 3) `{v, id, from, to, ts, k, ek, re, rk, ct, sig}`:
+  `k` = the epoch of the recipient's rotating key it is sealed to, `ek` = the
+  sender's one-time public key, `re` / `rk` = the sender's own current
+  rotating key and its epoch (how a contact learns it, see below). `ct` =
+  XChaCha20-Poly1305(key, nonce, AD = `cha7-aead-v3 | v | id | from | to | ts
+  | k | ek | re | rk`); `sig` = Ed25519 over canonical, length-prefixed bytes
+  of every field (context `cha7-msg-v1`): this, as before, is what proves who
+  sent it. Versions 1 and 2 are refused everywhere.
+- **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
+  `delete`, `react`, `receipt` (`delivered`, `read`, or `opened` for a
+  view-once message), `sync` (to my own devices), `hello`
+  (onboarding), `p2p` (setting up a P2P chat or a voice call), `keys` (a
+  device of mine asks my other devices for the chain of rotating keys),
+  `gstate`, `gleave` and `gjoin` (group chats, below). `text` and `media`
+  may carry `once: true` (View once, below).
+  Every one of them, the envelopes from me to me included (sync copies, Saved
+  Messages), is sealed the same way, so all of them are forward secret. A
+  file's key is random per file and travels only inside the `media` payload,
+  so files are covered too (their chunks are deleted from the server once
+  delivered, or with the retention).
+- <a id="group-chats-protocol"></a>**Group chats** (code: `shared/src/groups.ts`, `web/src/lib/groups.ts`,
+  the group parts of `web/src/lib/batch.ts` and `chats.svelte.ts`).
+  - *Pairwise fan-out, no sender keys.* A group message is the same payload
+    sealed once per member (today's v3 envelopes: one-time key, rotating
+    key, forward secret) and POSTed to each member's inbox, plus one `sync`
+    copy for my own devices. The payloads `text`, `media`, `edit`, `delete`,
+    `react` and `receipt` carry `g`, the group id (16 random bytes,
+    base64url: 22 characters, so it never looks like a 43-character key).
+    A receipt goes only to the message's sender. Removing a member is real:
+    they get no more copies, and there is no shared key they could still
+    hold.
+  - *Group state.* `{id, name, members[], owner, ver, sig}`: `members` are
+    account keys (1 to 10, no duplicates, the owner among them), `ver`
+    rises by one with every change, `sig` is the owner's Ed25519 signature
+    over canonical, length-prefixed bytes with its own context
+    (`cha7-group-v1 | id | ver | owner | name | member count | members…`).
+    It travels as `{t: 'gstate', state, via?, names?, pending?}` from the
+    owner to every member, and to a member just removed so their app learns
+    it. `names` are the names members gave themselves, as far as the owner
+    knows: an unsigned hint for members who aren't each other's contacts.
+    `pending` lists the members who were added and haven't said yes yet
+    (members of that state, never its owner; anything else is refused): a
+    hint for someone who comes into the group and can't know it otherwise.
+  - *When a state is taken* (`judgeGroupState`, checked again by every
+    device, also for my own other devices): for a group the device holds,
+    only a higher `ver`, signed by the owner it knows and sent by that
+    owner. A first state: signed by the `owner` it names, sent by that
+    owner, I must be in `members`, and the owner must be an accepted
+    contact of mine (so nobody can put a stranger in a group to write
+    around message requests). Handing the group over is a state signed by
+    the old owner that names the new one; the new owner sends it along as
+    `via` with later states, so a member who missed it can still follow one
+    change of owner. Everything else (wrong signer, lower or equal version,
+    a state passed on by someone else, bad sizes) is dropped silently.
+  - *Taken at once, or only asked.* A first state with `ver` 1 (the group
+    was just made, with me in it) is taken at once. Every other state that
+    would bring me into a group is **not taken**: a first state with a
+    higher `ver` (I am added to a group that exists), and any state that
+    lists me while I am out of the group. It is checked like any state
+    (for someone out: signed and sent by the owner they knew, or by a new
+    owner who was a member when they went out; and only from an accepted
+    contact) and then kept on the chat's row as an invitation
+    (`group.invite`: the state, who sent it, the names and `pending` that
+    came along). The newest valid one replaces an older one. Nothing else
+    about the chat changes.
+  - *Out is final.* For a group a device is out of (left, removed, or
+    invited and not answered) `planBatch` drops every payload with that
+    `g` (`text`, `media`, `edit`, `delete`, `react`, `receipt`), every
+    `gleave` and `gjoin`, and every `gstate`, with three exceptions that
+    only touch the invitation: a valid state that lists me becomes (or
+    replaces) it, a later state by whoever invited me that no longer lists
+    me removes it, and a `gjoin` from someone the invitation names as
+    `pending` takes them off that list (two people added together: the
+    first one's "yes" goes to everyone once, also to the one who hasn't
+    answered; dropped there, that device would treat them as "invited"
+    for ever after its own Join and send them nothing). `sync` copies of messages, edits and reactions for that
+    group from my own devices are dropped too. No row, no contact entry, no
+    receipt, no download and no notification comes of any of it; only the
+    replay markers are written. The state held when the device went out
+    stays as it was, which is also what a later invitation is checked
+    against.
+  - *Joining.* **Join** applies the invitation's state (`acceptInvite`) and
+    sends `{t: 'gjoin', g, ver}` to every other member of that state and to
+    my own devices (`ver`: the version taken). **Ignore** sends nothing to
+    the group; my own devices get `{t: 'sync', op: 'gignore', peer: <group
+    id>, ver}`, drop the invitation they hold up to that version and
+    remember it (`group.declined`), so the same state sent again doesn't
+    ask again.
+  - *Pending members.* For the members, someone a state adds after the
+    group was made is `pending` (kept per device next to the signed list,
+    like `gone`): on the list, but no message, reaction or leave is sent to
+    them (`activeMembers` leaves them out; `listedMembers` and the next
+    state keep them). Their `gjoin` ends that and writes "X joined". Two
+    orderings are covered: a `gjoin` that arrives **before** the state that
+    adds its sender is remembered (`group.early`, at most 10, from anyone:
+    it only ever says that person consents) and counts when the state
+    comes; a `gjoin` that never arrives is made up for by that member's
+    first group message, which is taken and counts as their yes. A device
+    that comes into a group takes `pending` from the owner's hint.
+  - *Leaving.* `{t: 'gleave', g}` from the leaving member to every other
+    member and to their own devices. The others stop writing to them at
+    once; the owner's app then publishes the next version without them. An
+    owner's `gleave` is ignored (hand the group over first).
+  - *What counts in a group chat.* A payload with `g` only from someone on
+    the list of a group this device is in (not blocked by me, and not after
+    they left); an edit or delete only from whoever wrote the message; a
+    message id the chat already has is never written over. Receipts are
+    noted per member with their time. A receipt for a group message must
+    name the group (`g`): the row is looked up under the group's id, and
+    the sender must be someone the message went to (`memberReceipt`).
+  - *A message's status* (`groupStatus`, `countedMem` in
+    `web/src/lib/groups.ts`). The row keeps `mem[member] = {st, d, r, o}`
+    for everyone the message went to (`st`: `sending`, `sent` once that
+    member's inbox answered 202, `failed`). The one status is worked out
+    from the members who **count now** (`countedMem`: in the group, joined,
+    not blocked by me): `sending` only while no copy has left, `failed` if
+    none could be sent, `sent` as soon as one has, `delivered` / `read`
+    once every member reached has / read it; a copy that still waits holds
+    it at `sent`. It is stored with the row whenever `mem` changes and
+    worked out again when the chat is shown, from the group as it is then,
+    so a member who left after the message was sent stops holding the
+    ticks back at once, also for old messages and after a reload. A
+    waiting copy for someone who is no longer in the group is dropped from
+    the outbox and from `mem` (`memberCopy` with `null`).
+  - *One transaction per change of `mem`.* A copy that left is noted with
+    `updateMessage` (read and write of the row in one IndexedDB
+    transaction), like the receipts are in their batch. (Before, the row
+    was read, then written: a receipt that arrived between the two was
+    written over, and with up to nine copies going out one after another
+    that happened.) The same goes for a 1:1 message's "sent" and for the
+    "uploaded" mark of a file.
+  - *@mentions.* `text` and `media` in a group may carry `mentions`: up to
+    10 different account keys. The receiving app keeps only members of the
+    group. Outside a group the field is refused.
+  - *Size.* The protocol allows 10 members; the admin's *Max group size*
+    (3 to 10) is checked by the app that creates a group or adds members.
+    Receiving apps accept any valid state up to 10.
+  - *My other devices.* What I do to a group reaches them as the same
+    `gstate` / `gleave` / `gjoin` sent to my own inbox, and is taken by the
+    same rules (a `gjoin` from my own key accepts the invitation that
+    device holds; one that holds none stays out and shows the card the next
+    time a state lists me). Sent messages, reads, edits, deletes and
+    reactions use `sync` with the group id as `peer`. The `sync` copy of a
+    group message is queued right behind the **first** member's copy, not
+    behind the last: a receipt for a message a device doesn't hold yet is
+    dropped there, so the copy must be at my other devices before the
+    first member's receipt (which waits 3 s) is. That device takes "who it
+    went to" from the group as it knows it.
+- <a id="view-once-protocol"></a>**View once** (code: `web/src/lib/once.ts` for the states, the view-once
+  parts of `web/src/lib/batch.ts` and `chats.svelte.ts`,
+  `web/src/components/OnceView.svelte`). No server part: the server can't
+  tell a view-once message from any other.
+  - *On the wire.* `text` and `media` may carry `once: true`. The receiving
+    app refuses anything else in that field, `once` together with `fwd`,
+    and a view-once `media` with a `thumb` (no preview picture travels).
+    `edit` is refused for a view-once message; `delete` and `react` work.
+  - *Receiving.* The row is stored with its content and `once: {st:
+    'closed', k}` (`k`: text, image, voice, audio or file, for the bubble).
+    Everything that shows a message in one line (chat list, notification,
+    reply quote, export) says "View once message" for it (`preview`).
+  - *Quoting one.* A reply quote may carry `once: true`: then `snippet`
+    must be `''` (anything else is refused, also in a `sync` copy), so
+    only `id`, `author` and `kind` travel (`onceQuote`; `Chats.quoteOf`
+    makes it for every reply to a view-once message). A quote is shown as
+    "View once message" when it has that mark **or** points to a message
+    this device knows as view once, whatever snippet came with it
+    (`quoteText`; the chat and the export). A reply typed in the overlay
+    (`OnceView` `onReply`) goes out with `once: true` and that quote.
+    **Checked again when a reply arrives:** inside the batch's transaction
+    the quoted message is looked up (`Planner.quote` in `batch.ts`; one
+    more row read, for replies without the mark only). If this device
+    holds it as a view-once message (not opened yet, opened, expired, or
+    one I sent) the quote is stored content-free: `once: true`, empty
+    snippet. The same for the `sync` copy of my own reply from another
+    device, and in group chats. So the stored row never holds a snippet of
+    a view-once message, whatever the sender's app put in the quote, and
+    it no longer matters whether the quoted message is in the loaded part
+    of the chat.
+    Opening (`Chats.openOnce`): the file is loaded first if it isn't here
+    (the auto-download setting applies as for any file), then the row is
+    rewritten without text, media, "edited" or mentions (`onceScrub`,
+    state `opened`) and the file deleted from the `media` store, **before**
+    anything is shown; the overlay gets the content as an in-memory value
+    and revokes its object URL when it closes. So a reload or a crash
+    during the view can't give a second one.
+  - *Telling the sender.* `{t: 'receipt', kind: 'opened', ids, g?}`, batched
+    and sent like other receipts, to the sender only. It is sent regardless
+    of the read-receipts setting of either side (not to someone I haven't
+    accepted, and not from a group I am out of). The sender's app takes it
+    only for a view-once message of its own, from the chat's peer (in a
+    group: per member, `mem[member].o`), and treats it as "delivered" at
+    most: "read" stays with the `read` receipt and its setting.
+  - *My other devices (receiving side).* Each got its own copy of the
+    message. The device that opens it sends `{t: 'sync', op: 'opened', peer,
+    id}`; the others scrub their row the same way, delete the file and let
+    go of its object URL. One that never loaded the file sends `blobdone`
+    for it, so the copy in my inbox is deleted as for any file every device
+    is done with. Group media lies in the sender's inbox and is let go by
+    its reader list as always (one download per reader account).
+  - *The sender's side.* The row is `once: {st: 'out', k}` and is never
+    shown. Its content stays only as long as something still has to be
+    sent: once every copy has left (1:1: the message is sent; group: no
+    member's copy is waiting or failed) the app scrubs the row and deletes
+    the file (`onceLeft`). A copy that failed keeps the content so Retry
+    works. The `sync` copy for my own devices is `{op: 'msg', msg: {id, ts,
+    kind, text: '', once: k, reply?, mentions?, blob?}}`: no text, no
+    `media` (both refused by the receiving device if present). `blob` is
+    the id of a group file in my own inbox, which my other devices count as
+    done (`blobdone`) without fetching it; without that the shared upload
+    would wait for them until the retention.
+  - *Expiry.* `ONCE_TTL_MS` = 14 days from arrival. A closed message past
+    it shows "Expired" and can't be opened; its content is deleted when the
+    chat is opened, and by a sweep over all chats that runs at most once a
+    day (it walks the whole message store: `listOnceClosed`).
+  - *Backups and device links* never carry view-once content: `carryOnce`
+    strips it when the file or bundle is made, and `cleanMessages` strips it
+    again when one is read (whatever the file says; a row whose `once` part
+    is malformed is dropped). An unopened message comes along as "not on
+    this device" (it can still be opened where it is), an opened or expired
+    one as that, mine as what kind it was. "Get it from my other devices"
+    never serves a view-once file.
+- **Media payload:** `{t: 'media', kind: 'image' | 'audio' | 'file', name,
+  blob: {id, key, nb, n, size, at?}, mime, w?, h?, dur?, thumb?, fname?, caption?,
+  reply?, fwd?, g?, mentions?, once?}`. `blob.at` (group media only) is the account
+  key of the inbox that holds the chunks: the sender's own (see [Media](#media)). The receiving app checks all of it and drops what doesn't
+  fit: `mime` from a fixed list per kind (`image/webp | jpeg | png`; the
+  audio types the app plays; exactly `application/octet-stream` for `file`,
+  whatever the file really is, so its real type is never sent or trusted);
+  `size` from 1 byte to 10 MB. A `file` must have `fname`, already cleaned by
+  the sender (the same rules as P2P files, `cleanFileName` in
+  `shared/src/filename.ts`: no folders, no control or invisible characters,
+  nothing Windows refuses, no leading dot, at most 120 characters; a name
+  that cleaning would change is refused), and no `w`, `h`, `dur` or `thumb`.
+  The same kinds appear in a reply quote (`kind`) and in the `sync` copy of a
+  sent message (`op: 'msg'`, checked with the same rules). Only images and
+  audio of the listed types are ever shown or played; a `file` is only
+  offered for saving.
+- **P2P chat.** Setting up is two envelopes: `{t: 'p2p', kind: 'offer' |
+  'answer', sid, sdp}` (`sid`: 16 random bytes, base64url; `sdp`: the whole
+  WebRTC session description with its ICE candidates, printable ASCII, at
+  most 8,000 characters; no trickle ICE: each side waits up to 6 s for its
+  candidates, relay ones included), plus `{t: 'p2p', kind: 'decline' | 'end', sid}`. They are
+  sealed and signed like any message, so the DTLS certificate fingerprint in
+  the SDP comes from the contact's key and nobody in between (the server
+  included) can swap it: the data channel (DTLS 1.2+, SCTP) is authenticated
+  and encrypted end to end without a second cha7 encryption layer inside
+  it. These payloads are sent at once, never through the outbox (an
+  offer is useless a minute later), with no push, no receipt and no `sync`
+  copy; the receiving app takes them only from accepted contacts, ignores
+  any older than 60 s (by the server's stamp; the sender's clock gets the
+  usual 2 minutes on top), and writes nothing for them (no message, no seen
+  marker). On the channel: JSON frames `{t: 'msg', id, text, ts}` (text up
+  to 10 KB, as in normal messages) and `{t: 'end'}`, at most 32 KB each;
+  anything malformed is ignored (`web/src/lib/p2pwire.ts`). The session
+  itself is `web/src/lib/p2p.svelte.ts`.
+- **P2P files.** A file is a header frame `{t: 'file', id, kind: 'image' |
+  'audio' | 'file', mime, size, name, w?, h?, dur?}` followed by its bytes
+  as binary frames of up to 16 KB. Each side sends one file at a time, so
+  binary frames always belong to the last header (text frames may come in
+  between). The sender keeps at most about 1 MB waiting in the channel
+  (`bufferedAmount`, `bufferedAmountLowThreshold`). The header is checked
+  strictly on both sides: `size` 1 to 25 MB; `mime` from a fixed list per
+  kind (`image/webp | jpeg | png`; the audio types of normal messages;
+  `application/octet-stream` for `file`, whatever the file really is);
+  `w`/`h` only on images, `dur` only on audio; the name cleaned. The
+  receiver sets the announced size aside once and fills it; a frame that is
+  empty, over 16 KB or past the size, or a new header before the last byte,
+  drops that file ("Not received"). Only images and audio of the listed
+  types are ever shown or played; a `file` is only offered for saving. The
+  bytes need no encryption of their own: the channel is the end-to-end
+  encrypted one above.
+- **Voice calls.** Two more kinds of the same payload: `{t: 'p2p', kind:
+  'call' | 'callanswer', sid, sdp}` (the SDP must have an audio line and no
+  video line; Opus only where the browser lets the app choose, which keeps
+  it near 3,000 characters), plus `{t: 'p2p', kind: 'taken', sid}`, sent by
+  the caller on the first answer so the contact's other devices stop
+  ringing. `decline` and `end` are shared with P2P chat: the session id says
+  which session is meant. All the rules above hold: sealed and signed, sent
+  at once and never through the outbox, no push, no receipt, no `sync` copy,
+  accepted contacts only, ignored when older than 60 s, nothing written,
+  whole SDP with no trickle ICE, relay-only filtering. The audio is
+  DTLS-SRTP: its keys come from a DTLS handshake between the two browsers,
+  and each side checks the other's certificate against the fingerprint in
+  the SDP. That SDP arrived inside an envelope signed by the contact's key,
+  so nobody in between (the cha7 server, the TURN relay) can put itself in
+  the middle or read the audio: it is end-to-end encrypted as it is, and
+  cha7 adds no second layer inside it. A small data channel in the same
+  connection carries `{t: 'end'}`, so hanging up arrives at once even when
+  the server can't be reached. States: caller `calling` (40 s) →
+  `connecting` (20 s) → `connected` ⇄ `reconnecting` (20 s); the called side
+  `ringing` (30 s) → `connecting` → the same. If both call at once, the
+  call of the lower public key stands and the other side answers it. The
+  call itself is `web/src/lib/call.svelte.ts`; what both share is
+  `web/src/lib/rtc.ts`.
+- <a id="rotating-keys"></a>**Rotating keys (forward secrecy, light version).** Code:
+  `shared/src/rkey.ts` (epochs and rules), `web/src/lib/e2e.ts` (chain and
+  message key), `web/src/lib/keys.ts` (what a device keeps and does),
+  `worker/src/inbox.ts` (publishing and lookup).
+  - *The chain.* Time is cut into epochs of 24 hours (UTC days). An account
+    has one X25519 key per epoch, taken from a one-way chain:
+    `chain key (e+1) = HKDF(chain key (e))`, `rotating secret (e) =
+    HKDF(chain key (e))`. A device stores only the chain key of the oldest
+    epoch it still needs (IndexedDB kv `fs`) and works out the later ones.
+    The chain starts from 32 random bytes, never from the account key: the
+    account key alone gives none of them.
+  - *Why a chain and not a new random key each time.* All devices of an
+    account must have the same keys. With a chain no device has to send a
+    new key to the others (no sync message, no "who rotates", no race), a
+    device that was offline for weeks still has every key it needs, a
+    restored backup works out today's keys by itself, and the keys of the
+    coming weeks can be published ahead: an account whose devices are all
+    closed still gets a new key every day. What it does not give is recovery
+    after a theft; a random key synced to my devices would not give that
+    either, because the thief has the account key and would get the sync.
+  - *Rotation: every 24 hours.* It costs nothing to rotate this often (the
+    chain makes it free), but it is also not what sets the protection: a
+    private key can only be deleted once no message sealed to it can still
+    arrive. So the window is **1 day (rotation) + 7 days (a sender may keep
+    using a key it holds) + the server's retention (admin setting, at most
+    30 days) + 2 days margin = 40 days** with the default retention, 17 days
+    with retention set to 7. Rotating weekly instead of daily would only
+    move 40 to 46. To shorten the window, lower *days undelivered messages
+    are kept*; nothing else moves it much. The four numbers are constants in
+    `shared/src/rkey.ts`.
+  - *Signed, with an expiry.* A published key is `{e, x, sig}`: the epoch,
+    the X25519 public key, and an Ed25519 signature by the account key over
+    `cha7-rkey-v1 | account key | e | x`. Its expiry is fixed by the epoch
+    (end of that day + 7 days) and the epoch is inside the signature, so the
+    server can hand a key on or hold it back, but can't make one, swap one or
+    stretch its life. An app checks the signature and the expiry before it
+    seals to a key, and never uses one from more than one epoch ahead. Safety
+    numbers are unchanged: they compare the account keys.
+  - *How a sender gets the key.* Mostly not from the server: every envelope
+    carries its sender's current rotating key (`re`, `rk`, covered by the
+    envelope signature), so people who write to each other always hold a
+    fresh key for the reply (kept per contact in kv `rk:<key>`). Only the
+    first message to someone, or the first after more than 8 days of silence
+    in both directions, asks the recipient's inbox: `GET /inbox/<pub>/key`
+    (members only: membership certificate, signed by the asker, 20 a minute
+    per asker and inbox). The first message to an inviter after joining and
+    to a contact added by link are such lookups; links and invites carry no
+    rotating key (they are printed, shown as QR codes and live longer than a
+    key). A message is sealed when it is sent, not when it is queued, so
+    nothing sealed to an old key waits in the outbox.
+  - *What the server does.* Each inbox stores its owner's signed keys (one
+    small value). The owner's app publishes 35 days ahead over the socket
+    that is open anyway (`rkeys` frame) and tops up about once a week; the
+    inbox's `hello` says what it holds. The inbox checks each signature and
+    refuses envelopes sealed to an expired key or one from the future with
+    410 (the sender then asks for the current key), so a wrong clock or a
+    stale app can't leave a message nobody has a key for.
+  - *If someone has no usable key published* (they haven't opened the
+    updated app yet, or were away for more than 5 weeks): messages to them
+    wait in my outbox and go out once they open cha7. The lookup is repeated
+    after 10 minutes, then less and less often (up to every 6 hours).
+  - *Several devices.* A device link and a backup carry the chain, so a
+    linked or restored device has the same keys at once. The very first
+    device of an account makes the chain and publishes it with mode `first`,
+    which the inbox takes only while it holds no keys. A device that has the
+    account key but no chain (it was in use before rotating keys existed and
+    another device made the chain first, also when both tried in the same
+    second: the second `first` is refused) asks my other devices: a `keys`
+    payload `ask` with a one-time X25519 key; a device with the chain
+    answers `give`, sealed to that one-time key (envelope `k` = 0), which
+    only the asking device can open and which is deleted right after. Until
+    then that device shows "This device is waiting for its keys. Open cha7
+    on your other device once.", sends nothing and leaves what it can't read
+    on the server (it then reconnects and gets it all). If the account has
+    no other device left, or nothing usable is published any more, the
+    device starts a new chain (`reset`). A device whose chain differs from
+    the published one drops it and asks.
+  - *Deletion.* After every connect (the inbox just accepted a request
+    signed with this device's clock, so the clock is right) the device moves
+    its chain on to the oldest epoch still needed and overwrites the stored
+    chain key: the key of day *e* goes when *e* + 1 day + 7 days + retention
+    + 2 days has passed. From then on nothing on the device, in a new backup
+    or in a new device link can open messages of that day. Not within the
+    app's reach: old copies the browser's storage engine may keep on disk
+    for a while, and backup files made earlier.
+  - *What a thief gets.* With a device or a backup file (and its
+    passphrase): everything sealed to the account from the chain's oldest
+    kept day on (about 40 days before the theft, or before the backup was
+    made), and everything later, until the account is replaced. Not what was
+    sent before that. With the account key alone: nothing.
+- **Separate signing contexts** for every purpose (WebSocket auth, envelopes,
+  rotating keys and their lookup, admin actions, joins, file upload and
+  download, shared file upload, group states, device links).
+- **WebSocket auth:** `GET /inbox/<pub>/ws?ts&n&s&d`; `s` signs
+  `cha7-auth-v1 | inbox | Origin | ts | n`; `n` single-use, `ts` within 2 min,
+  allowed origins only, device id `d` required. Only the canonical spelling
+  of a key is accepted when joining or signing registry actions.
+- <a id="safety-number"></a>**Safety number:** SHA-512 of both keys → 60 digits, the same on both sides.
+- <a id="backup"></a>**Backup** (format version 2): scrypt (N=2^17) + XChaCha20-Poly1305 with
+  the file header as associated data; contains the account key, the chain of
+  rotating keys as it was that day, contacts and blocks, group chats (an
+  optional `groups` field: each group's signed state, its names and whether
+  you are out of it; a file without it restores with no groups), your open
+  invites (so the invitee's "hello" is still recognised after a restore),
+  history optional (group messages come back only together with their
+  group). Group rows and the group parts of messages are checked and
+  cleaned like contacts and messages are (a waiting invitation and who is
+  pending come along). A view-once message is in the file without its
+  content (see View once). A restore works out today's keys from the chain in the file,
+  however old it is.
+- **Not provided:** a new key agreed with the other side for every message
+  and recovery after a theft (a full Double Ratchet: all devices of an
+  account share one chain, and it runs forward from whatever a thief got),
+  and deniability (envelopes are signed).
+
+## Delivery
+
+- **Hold-and-forward.** When every device of the receiving inbox is connected
+  and in the foreground, the inbox pushes the envelope live and holds the
+  sender's request up to 1.5 s for the acks. All acked → nothing is written.
+  Otherwise it is stored, and only then does the sender get its 202, so
+  nothing can be lost. A device that connects during the hold (a new device,
+  or a page reload: the live push went to the old socket and the new one
+  connected before anything was stored) gets the stored copy sent to it. A retry of a held message waits for the first copy's
+  outcome instead of getting a quick 202: if the inbox is evicted mid-hold,
+  both requests fail and the sender retries.
+- **Away devices.** An app that goes to the background says `away` (a frozen
+  phone keeps its socket but can't ack). Away devices count as offline:
+  messages for them are stored and pushed instead of held. Apps with
+  background pop-ups on stay "here" and notify themselves.
+- **Stored messages** are keyed by a time-based sequence number. Each socket
+  keeps a cursor, so a (re)connect reads only what it sends, and a message
+  the app can't take yet doesn't hold up the ones behind it. Acks carry the
+  sequence number, so deleting is a single-key operation.
+- **Several devices (same key):** a message stays until every known device
+  acked it. Everything I do (send, read, edit, delete, contact change) is
+  copied to my own inbox as an encrypted `sync` envelope, sent as a `self`
+  frame over the open socket and delivered to my other devices only.
+- **Photos, audio and files for a device that missed them:** the server deletes a
+  file once every device it knew about at the time has it, and device links
+  and backups carry message text only. A device that lacks a file the server
+  no longer has (a newly linked one, or one that came back later) shows
+  "Get it from my other devices": it sends a `want` sync item; each of my
+  devices that has the file uploads it again to my own inbox (same key and
+  nonce, so the same encrypted chunks), counts itself done, and answers
+  `ready`; the asking device then downloads it. If no device with the file is
+  online, the ask waits on the server like any sync item and the file loads
+  once one of them opens cha7. Requests are spent only on files someone taps.
+- <a id="linking-a-device"></a>**Linking a device:** the old device encrypts the account, its chain of
+  rotating keys, contacts and
+  chat text with a fresh key and leaves it in a 10-minute "link drop" at the
+  registry; the QR code holds the drop id and key, and the new device also
+  needs a typed 8-character code. A drop can be downloaded **once**: a
+  second start deletes it, so a copied link is useless after the real device
+  has it, and a thief who is first makes the real device see "already used".
+  Only the start (part 0) is one-shot. The other parts of that download stay
+  for 2 minutes plus 1 minute per part (3 minutes for a 1 MB drop, 10 for
+  8 MB; never past the drop's own 10 minutes) and can be asked for again, so
+  a slow or broken download **goes on from the part it stopped at**. The new
+  device keeps every part it got, still encrypted, in IndexedDB (kv `linkdl`,
+  `linkdl:<i>`) and nothing in memory between tries: a mistyped code is
+  tried against that copy (no second download), and after a network drop, a
+  reload or a tab the phone threw away, opening the same link again carries
+  on. The copy is deleted when linking worked, on "Use a different link",
+  when the link turns out damaged or expired, when an account is made another
+  way, and after an hour. The app tells the cases apart: "No connection" and
+  a server error say to try again (the link still works), only a real 404
+  says to make a new link. If part 0 was handed out but never arrived (the
+  connection died in that very answer), the link is used up and a new one is
+  needed.
+  Pasting a device link clears the clipboard (other apps, keyboards and
+  Universal Clipboard can read it), but only if the field was filled by a
+  paste of exactly that link: anything else on the clipboard is left alone.
+  The app can't purge the system's clipboard history or what a keyboard
+  remembers. The code is never copied with the link. A
+  member can
+  have at most 2 waiting at once. The bundle is gzipped before it is
+  encrypted (chat text shrinks about 4–6×) and unpacks to at most 256 MB. A
+  browser without `CompressionStream` (iOS before 16.4) sends it as plain
+  JSON; the new device tells the two apart by the gzip magic bytes (`1f 8b`)
+  and reads both. A
+  drop holds up to 8 MB: a longer history doesn't block linking, the newest
+  messages that fit go along (none, if it comes to that) and the app says
+  how many older ones stay on the old device (a backup carries all); only an
+  account and contact list that don't fit on their own stop it. The new
+  device deletes the drop only after it could read the bundle, so one it
+  can't read (an outdated cached app) is still there for a retry. Re-sending a part (a retry or a
+  replayed request) never extends the drop's 10 minutes. Contacts and
+  messages from a link are checked and their keys and names cleaned exactly
+  like a backup's; group chats travel the same way (the optional `groups`
+  field, cleaned like a backup's). View-once messages travel without their
+  content.
+- **Contacts on the server:** the inbox knows each sender's state (accepted,
+  blocked, stranger) to drop blocked senders and cap strangers (my own key,
+  the notes chat, is never in that list). The full list
+  each app sends on connect only fills in unknown entries; changes travel as
+  single `contact` frames, so a stale device can't undo a newer block or
+  unblock. A fourth state, `group`, is for members of my group chats who
+  aren't my contacts: the inbox treats them like accepted (no stranger
+  message or file limits). The app sends it in the list on connect (`group`)
+  and as `contact` frames when a group's members change; `group` never
+  replaces `accepted` or `blocked` on the server, and when no shared group
+  is left the app sets the person back to stranger. The server learns from
+  it that two members share some group, not which or with whom else.
+- <a id="web-push"></a>**Web Push:** one endpoint per device, only real push services allowed.
+  Real messages that had to be stored wake devices that are closed, away, or
+  didn't ack a live delivery (at most once every 15 s). The push has no
+  payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
+  secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
+  - *Errors are logged:* a push the service doesn't accept is logged with
+    the service's host and status (never the endpoint), visible with
+    `wrangler tail`; a subscription the service calls gone (404 / 410) is
+    removed.
+  - *Test notification* (Settings › Notifications): the app sends a
+    `pushtest` frame; 5 s later (time to leave the app: one in front shows
+    nothing) the inbox pushes to every device of the account with push set
+    up and answers with each service's status, shown per device in plain
+    words (sent, subscription gone, key refused, service unreachable…). At
+    most twice a minute.
+  - *Chromium browsers* (Chrome, Brave, Edge, Opera) deliver pushes through
+    Google's service; on a computer only while the browser runs (Windows:
+    "Continue running background apps"). Brave on a computer needs
+    brave://settings/privacy › "Use Google services for push messaging" on,
+    then a restart. Brave on Android has no such switch and can't receive
+    web push: the app says so and suggests Chrome or Firefox on that phone
+    (Brave still shows pop-ups while cha7 is open).
+- **Retention:** undelivered messages and files are deleted after 30 days,
+  devices not seen for 30 days are forgotten (both adjustable by the admin;
+  retention 1 to 30 days). The inbox's `hello` frame tells the app the
+  retention in force (`keep`, in ms, next to `maxFile`), so what the app
+  says about waiting files matches the server.
+- **Server responses** carry `X-Content-Type-Options: nosniff` and a
+  sandboxing CSP, so nothing the server returns can run as a page.
+- **Duplicates:** a retry while the first copy is in flight, or stored during
+  the same wake, is answered 202 and dropped. A retry of a message written
+  before the inbox last woke (its answer got lost, then the inbox slept) is
+  looked up among the stored messages from its timestamp on (minus the
+  10-minute clock allowance), so it is stored only once. The lookup reads at
+  most 50 rows and runs only for my own devices and accepted contacts, so
+  nobody can make it scan the backlog and use up the inbox's daily reads;
+  new messages skip it. A missed duplicate is harmless (the app drops it).
+- **Rate limits** are counted in memory and saved at a few checkpoints
+  (half, three quarters, full), so an inbox that sleeps between messages
+  doesn't forget a busy sender.
+- **Limits per inbox:** 60 messages a minute per sender (429), 1,000 stored
+  per sender that **no device of the owner has received yet**, and 10,000
+  stored in total (507 "inbox full": the sender's app says "Their inbox is
+  full: 1,000 of your messages are waiting for them to open cha7"). The
+  outbox retries later and keeps sending to others. A message one device has
+  received but another hasn't (an old device the owner never opens again
+  keeps it for up to 30 days) doesn't count toward the sender's 1,000, so a
+  forgotten device can't block a long chat. 30 WebSocket connects a minute,
+  counted only after the signature check, so connects without the key can't
+  lock the owner out.
+- **Stored counts:** exact while an inbox holds fewer than 100 messages;
+  above that the total and the per-sender "waiting" counts are kept in the
+  inbox's KV and adjusted on every store, first delivery and delete (the
+  count is loaded first, also right after the inbox wakes: skipping that let
+  the counts drift upward until a sender was refused). Bulk deletes forget
+  them and they are counted again.
+
+## Media
+
+- **Photos** are shrunk to 1600 px and re-encoded on the device (metadata such
+  as GPS dropped). **Voice notes** are recorded mono at 24 kbps (Opus/WebM;
+  AAC/MP4 on Safari) with the browser's echo cancelling, noise suppression
+  and auto gain, about 180 KB a minute.
+- **Audio files** of any size are re-encoded to Opus/WebM in the sender's
+  browser (64 kbps stereo, 40 kbps mono): a 3-minute song goes from ~5 MB
+  (mp3) or ~30 MB (wav) to ~1.4 MB, and tags and cover art (artist, album,
+  comments) are dropped. The original file name is never sent ("Audio"). This uses the open-source
+  [Mediabunny](https://mediabunny.dev) library (MPL-2.0, bundled, no network)
+  on top of the browser's own WebCodecs, loaded only the first time it's
+  needed. If the browser has no Opus encoder, or the result would be clearly
+  bigger, the original is sent: mp3s with their ID3 tags stripped, other
+  formats unchanged.
+- **Other files** (anything that isn't a photo the browser can read or audio
+  of a type the app plays; so PDFs, zips, documents, video, HEIC photos, SVG,
+  rare audio formats): sent as they are, byte for byte, up to the file
+  sharing limit. Nothing is cleaned: metadata inside the file (author, GPS in
+  a HEIC, tags) and the file name go along, unlike photos and audio. The name
+  is cleaned (no folders, no invisible characters, at most 120 characters,
+  extension kept). The file's type is not sent: every file travels and is
+  stored as `application/octet-stream`, on both sides, and the only thing the
+  app does with it is **Save** (an `<a download>` on an object URL of that
+  type). It is never rendered, played or opened in the app, so an HTML or SVG
+  file can't run here. What the saved file does when opened outside cha7 is
+  up to the device, as with any download: open files only from people you
+  trust.
+- **Encryption and transfer:** each file gets a fresh random key and nonce
+  prefix, is encrypted in chunks of 1.5 MB (at most 7; AD = blob id | index |
+  count) and uploaded to the recipient's inbox
+  (`PUT /inbox/<to>/blob/<id>/<i>`, signed). Only the owner can download
+  (signed `GET`); the key travels only inside the encrypted `media` message.
+  Chunks are deleted once every device has the file, on block, or after 30
+  days.
+- **Group media: one upload for everyone.** A photo, audio or file sent to
+  a group is encrypted the same way and uploaded **once**, to the sender's
+  **own** inbox, with the list of readers (the other members; at most 9):
+  the same `PUT`, with a `Cha7-Readers` header that is inside the signature
+  (context `cha7-blobshare-v1`), accepted only from the inbox's owner. The
+  `media` message says where the file is (`blob.at` = the sender's key) and
+  each member downloads it there with a `GET` signed by their own key the
+  same way the owner signs (`Cha7-From` names them; membership certificate
+  and the registry's member check as for a send). Anyone not on the list,
+  or no longer a member, gets 404. The inbox notes per reader which chunks
+  it handed out (one row written per reader and chunk) and deletes the file
+  10 minutes after every reader was given every chunk and the sender's own
+  devices have it (the 10 minutes let a lost answer be asked for again, and
+  a reader's second device that is online get it too); otherwise with the
+  retention. It counts against the **sender's** inbox: 200 MB in total, 120
+  uploaded chunks a minute, and 120 downloaded chunks a minute per reader. A reader's device that comes
+  later uses "Get it from my other devices" as for any file. 1:1 media is
+  unchanged (uploaded to the recipient's inbox). Same size limit, same
+  type rules.
+- **Quotas per inbox:** 50 MB per contact (and per member of one of my
+  groups), 2 MB per stranger (one photo),
+  200 MB in total (the owner's own uploads, copies for their devices and
+  group media, may use all of it), 120 chunks a minute per sender. Image and audio types are
+  allow-listed (no HTML or SVG); anything else is a file that is only saved.
+  The server stores encrypted chunks and never learns which kind it holds.
+  The size limit (admin setting *File sharing limit (photo, audio, files)*,
+  at most 10 MB) is the same for all three.
+- **Auto-download** (Settings › General › Photos, audio and files): *Always* (default),
+  *Only up to 1 MB* (a shrunk photo and a few minutes
+  of voice are well under that; long audio files and bigger files wait), or *Never*. A file
+  that waits shows its size and loads on a tap. Browsers on iPhone can't tell
+  Wi-Fi from mobile data, so this is a choice, not automatic. A waiting file
+  stays on the server (counting toward the quotas below: when the inbox's
+  file space is full, contacts can't send files) until it's loaded or the
+  retention time passes (30 days unless the admin set less; the app knows
+  it from `hello`); after that the chat shows "No longer on the server".
+  The setting says so, with the real number of days. Applies to copies from my other devices too.
+- **In the chat:** photos as they are, or blurred until opened with *Blur
+  photos* on (the full-screen viewer can save them). Audio plays in the app's own compact player (play/pause, grey
+  seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. Neither stops a
+  screenshot or a screen recording. A file is a row: file icon, name, size
+  (or "Loading…", "Load file (size)" when it waits for a tap), and **Save**
+  once it is on this device, on the sender's side too. The chat list and
+  notifications say "File: name"; a reply quote shows the file icon and the
+  name.
+
+## The app
+
+- **Landing page** (plain home URL): logo, short pitch, two small buttons
+  ("Have a link?", "Restore from backup") that open their form in an overlay
+  (Esc, ✕ or a tap outside closes it), what cha7 is, eight key features, how
+  to join, link to the source.
+- **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
+  one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
+- **Group chats in the app:** **New group** sits next to Add contact (wide
+  screens: the two-people icon in the top bar; phones: a button on the Add
+  screen). Groups are in the chat list like chats, with a group icon as
+  avatar, "Name: text" as the last line, and an **@** badge for unread
+  mentions. The create screen is a name and a checkbox per contact. The
+  group info page is the chat info page of a group (see [Features](#features)). A group
+  that waits for my Join or Ignore is listed under **Requests** (the
+  section message requests are in) with "NAME added you (back)" and counts
+  as one in the unread badge; it shows nothing of the chat.
+- **Chat header:** tap the contact's name for the chat info page (a full
+  page over the chat, like "Shared in this chat"; back arrow or Esc closes
+  it): 'Rename "NAME" on this device' (NAME is the name they gave themselves;
+  the chat header shows only my name for them), mute / pin, import (WhatsApp, Telegram), export
+  (.txt, .json), clear history · block · delete chat (button groups in the
+  same segmented style as the gallery tabs), and the safety number.
+- **Header tools,** always in this order: **Search**, **Media** ("Shared in
+  this chat"), **P2P Chat** (the "P2P Cha7" page; not in Saved Messages;
+  green while a P2P chat is open or asked for), **P2P Call** (starts a voice
+  call at once; accepted contacts only, not in Saved Messages, browsers with
+  a microphone API; green during a call) and **Calendar**. A group chat has
+  Search, Media and Calendar only. Wide screens show
+  them as icons with those names as tooltips; phones (under 880 px) show one
+  ⋯ button that opens a list with icon and name each (a tap elsewhere or Esc
+  closes it). The search bar and the date picker close when you tap the
+  messages or the message box.
+- **Settings tabs,** in this order: General, Devices, Invite, My link,
+  Backup, Admin (admin only).
+  The image button opens photos, audio & links; the calendar button opens a
+  small day / month / year selector, four rows per column (future dates
+  greyed out; arrows, Enter, Esc); the green magnifier (like "Today", no button background) shows that day.
+- **Back gesture:** a chat, Add or Settings is one step in the browser
+  history, so the phone's back swipe or back button returns to the chat list
+  instead of leaving cha7.
+- **Keyboard:** text fields show a green focus ring; the gallery, photo viewer
+  and calendar keep focus inside while open and give it back on close; the
+  message menu moves with the arrow keys, Home and End (Left / Right inside
+  the reaction row, which Up / Down treat as one line).
+- **Shared in this chat** (the image button): segmented tabs Photos / Audio /
+  Files / Links with counts, items grouped by month. Photos are square tiles (blurred with *Blur photos* on),
+  audio, files and links are cards (a file shows its name, size, who sent it
+  and when, with Save or the load button; a link shows its site in bold and the address in
+  the app green, not underlined); every item has a button to show it in the
+  chat. Loaded from the whole local history (`listMedia`, `listWithLinks`).
+- **Settings** (gear icon): my contact link (QR), backup, devices, invite,
+  General (notifications, photos, audio and files, delete account); Admin for the
+  admin (server settings, members).
+- **Attach** (square-plus button left of the message box; also drag and
+  drop, and paste): a photo, an audio file or any other file, one at a time.
+  The preview shows the photo (or the audio's name and player, or a file's
+  icon and name)
+  with its size, and a caption field with the view-once button, Cancel (✕)
+  and Send at its right end; Enter sends, Esc cancels. The message box hides
+  meanwhile.
+- **View once button** (the eye, right of Attach; not in Saved Messages, not
+  while editing): see Features › View once.
+- **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
+  palette matching the logo. Exactly **one green**, `#22b26a` (`--green` in
+  `web/src/app.css`), is the app's action colour: buttons (with dark text),
+  links in messages (no underline), read ticks, active tabs, selections and
+  the online dot. Exactly **one blue**, `#6c8feb` (`--blue`), appears only in
+  the logo and its palette (an avatar colour, a landing icon). Highlighted
+  backgrounds are neutral greys, never a second tone. One exception: in a
+  group chat each member's name has one of eight fixed text colours
+  (`memberColour` in `web/src/lib/groups.ts`), to tell senders apart. Icons are Font Awesome Free, generated into
+  `web/src/lib/fa.ts` by `scripts/icons-fa.py` (SVG paths, CSP-safe).
+
+## Client storage and reliability
+
+- **Received messages are stored a batch at a time.** Everything one frame
+  from the inbox brings (up to 200 messages that waited on the server, or 1
+  live one) is first verified and decrypted, then written in **one**
+  IndexedDB transaction, then acked with one frame, then shown with **one**
+  update of the open chat and the chat list. Before, each message cost
+  several transactions and a redraw, which is what made catching up after a
+  while slow (most of all on iPhone).
+  - The transaction reads what the decision needs (seen markers, the
+    messages an edit, delete, reaction, receipt or reply quote points at,
+    the contacts),
+    decides, and writes, with nothing awaited in between: IndexedDB commits a
+    transaction as soon as the code waits for anything else. Decrypting
+    happens before it, everything that isn't storage after it.
+  - Messages are decided in order against the state the batch is building,
+    so a text and a later edit, delete or reaction to it in the same batch
+    work, a repeated id is stored once, and a row or chat entry changed many
+    times is written once, with its final values (unread counts are
+    computed, not added up, so nothing is counted twice).
+  - All or nothing: messages, their seen markers, the chat entries, a used
+    invite. Only then the ack; a storage failure means no ack, so they come
+    again. If a whole batch can't be stored, its messages are tried one by
+    one, in order, so a single bad one doesn't hold back the rest.
+  - Only after the commit: receipts (saved once per batch), pop-ups, photo
+    and audio downloads, "file done" and contact frames, P2P signaling, and
+    what another device of mine asked for (a file upload for "Get it from my
+    other devices" no longer holds up the ack or the next batch).
+  - The rules are in `web/src/lib/batch.ts` (pure, tested by `npm run
+    test:batch`); `batchTx` in `web/src/lib/db.ts` is the transaction.
+  The app remembers every message id for 32 days, so replays and duplicates
+  are dropped.
+- The outbox is updated in a single transaction (several tabs can't lose
+  each other's items) and flushed oldest first; neighbouring items for the
+  same inbox go in one request. If anything is left after a flush (no
+  network, a server error, an inbox that said "slow down") it retries by
+  itself after 5 s, doubling up to a minute. A server error from one inbox
+  (429, 503 daily limit, any 5xx) only pauses that peer for this flush;
+  sending to everyone else goes on. Only "no network" stops the whole flush.
+  A queued reaction is replaced by a newer one for the same message, so a
+  backlog never holds two (see Reactions).
+- **A group message is one outbox job per member** (`g <group> <id>
+  <member>`), each sealed for that member when it leaves and retried by
+  itself under the rules above (429 / 503 / 5xx pause that member's inbox,
+  507 "inbox full", a removed account). The row keeps per member whether the
+  copy is waiting, sent or failed and when they got and read it; the one
+  status the bubble shows is worked out from that. The file of a group
+  message is uploaded with the first copy; if my own inbox says "later",
+  all of that message's copies wait. "N waiting to send" counts a group
+  message once.
+- **Group chats are stored like chats:** a group's row lives in the contact
+  list under its id, with the signed state, the names members gave
+  themselves (former members' too, at most 40, so "Ann removed Cat" still
+  says Cat), who left, who was added and hasn't said yes yet, whether I am
+  out, and a waiting invitation; its messages under that id,
+  each with its sender. So received group messages go through the same one
+  transaction per batch, and lists, search, gallery and export need nothing
+  of their own.
+- **A view-once message is a normal row** with a `once` part (`closed`,
+  `opened`, `expired`, `none` for one that came with a backup or link, `out`
+  for mine). While closed it holds its text and file like any message, on
+  the device only; after that the row holds neither. No new store, no
+  schema change.
+- **Reconnects** back off from 1 s to 30 s. After about 2 minutes of connects
+  that never got through (server down, or the inbox paused at its daily read
+  limit, which closes with code 1013), they slow to every 5–10 minutes, so a
+  paused inbox doesn't cost thousands of requests a day. Opening the app,
+  bringing it to the front or coming back online tries again at once.
+- **Dead connections:** a connection can die without the browser noticing
+  (the phone slept overnight, switched between Wi-Fi and mobile data, or a
+  router dropped it): it still looks open, nothing arrives, and the browser
+  can take minutes to give up, so messages seemed slow and then came all at
+  once. Now every ping (each 50 s) must be answered within 10 s, and when
+  the app comes to the front or the network changes it pings at once and
+  waits 4 s; with no answer, the connection is dropped and a new one opened
+  right away (the server answers pings even while its inbox sleeps, so this
+  costs nothing extra). A probe waits for its own pong, counted (a frame
+  buffered before the connection died doesn't count as "alive"); coming
+  back to the app shortens a probe already running to 4 s. Contact changes,
+  "file done" and "forget device" frames sent since the last pong go out
+  again on the new connection (also when the browser itself reports the
+  close). A probe that runs out while frames are still arriving (a backlog
+  on a slow link, the pong waiting behind it) gets one more round before the
+  connection is called dead.
+- **Hanging connects:** a connect that hasn't opened after 10 s is dropped
+  and tried again with the usual backoff, and coming back to the app replaces
+  one pending over 5 s (wall clock: iOS stops the page's own timer while
+  suspended) and resets the backoff (a night of failed tries in
+  the background no longer leaves a long wait).
+- **App start on a slow network:** the service worker serves the cached app
+  if the network hasn't answered a page load within 2.5 s (a phone whose
+  radio is just waking), or if it answered with a server error; the network
+  answer still updates the cache, but a new app shell replaces the cached one
+  only once all the files it loads are cached too (no blank start offline
+  after a deploy), and an HTML fallback page is never cached as an asset.
+- **Lost database (iOS):** iOS can drop an installed app's IndexedDB
+  connection after a long time in the background. cha7 then opens a new one
+  and retries the failed step once, instead of failing until the app is
+  reloaded (`withDb` in `web/src/lib/db.ts`). A read that already returned
+  rows isn't retried (no duplicates), the outbox list is deduplicated (an
+  update can run twice), a batch of received messages is decided again from
+  what the database then holds (already stored ones are duplicates, so
+  nothing is applied twice), and a database call pending over 5 s or an open
+  slower than 0.3 s is logged.
+- **Connection log** (Settings › Devices › Connection log): on this device
+  only, in localStorage (so it works even when IndexedDB is the problem), the
+  last 400 events with times: page load (and whether as installed app),
+  visible / hidden, network on / off, connect, open and hello times, closes
+  with their code, pings and pong times, dead connections replaced, parking
+  and backoff, and each received batch (how many, live or waiting on the
+  server, how long decrypting and storing took, failures). No message
+  content, names or keys. *Copy*
+  puts it on the clipboard to send to whoever is helping.
+- **Delivery times:** a received message shows them at the bottom of its
+  menu: sent (the sender's clock) and here (when this device got it), and for
+  one that waited on the server, also since when. A long sent → server gap
+  means the sender's phone held it; a long wait on the server means this
+  device's connection did. Only for messages received on this device (not
+  carried in backups or device links); the two phones' clocks can differ a
+  little.
+- Receipts wait up to 3 s to be batched, but go out at once when the app is
+  hidden or closed. Waiting receipts are also saved on the device right away,
+  so an app killed within those 3 s sends them on its next start. Contact changes, "file done" and "forget device" made
+  while offline are sent on the next connect.
+- Signed requests are only accepted within 2 minutes of the server's clock;
+  the app compares its clock with the server's and says so if it is off.
+- Sizes are checked before anything is queued (10 KB text, 2 KB caption), so
+  nothing is "sent" that the other app would refuse.
+- A message of an unknown type from a contact (sent by a newer app) is not
+  acked: it waits on the server and the app asks to be reloaded. At most 20
+  per contact wait, and none longer than 7 days, so a modified app can't park
+  junk in an inbox for 30 days. From anyone else, and garbage (bad
+  signature, undecryptable), it is acked and dropped.
+- Received messages are ordered by when the server got them (the queue key;
+  "now" for a live delivery), so a device that catches up after a while puts
+  them among my own synced messages in the right order, not all at the
+  bottom; contact names are frozen
+  once accepted; a stranger's text never appears in a notification.
+- Backups: the app counts a backup only after you confirm the file was saved
+  (a cancelled download looks the same to the browser): after the download
+  the backup panel turns into one question, "Is the backup saved?", with
+  **Yes, it's saved** and "No, download again"; the yellow reminder goes
+  once you confirm. After a restore or a
+  device link, a note offers to forget the old device (messages are kept for
+  every known device). Messages that were still on their way when the backup
+  was made come back as failed, with a retry button.
+- Send errors show only in the chat they belong to (app-wide ones, such as a
+  wrong device clock, show in any open chat and above the chat list) and say what to do: too big, clock
+  off, sending too fast, or the server's daily limit.
+
+## Staying within the Cloudflare Free plan
+
+Per day: 100,000 Workers requests (Pages Functions count), 100,000 Durable
+Object requests, 5,000,000 SQL rows read, 100,000 rows written. Going over
+makes requests fail until 00:00 UTC; it never costs money.
+
+What keeps usage low:
+- **Hold-and-forward:** live chats write nothing to SQL.
+- **Cursor delivery and sequence-number acks:** connects, deliveries and
+  acks read and write only the rows they touch, never the whole backlog.
+- **Cheap counts:** while an inbox holds fewer than 100 messages, the count
+  is a capped COUNT once per wake (at most 100 rows); from 100 on, the exact
+  total and per-sender counts live in KV (one read per wake).
+- **Few requests per message:** sync copies go as WebSocket frames (20 frames
+  = 1 request), several envelopes to one inbox go in one POST (up to 16), and
+  receipts wait 3 s so a burst gets one receipt and a quick reply carries it.
+- **Rotating keys cost almost nothing:** an account's keys are published 35
+  days ahead in one WebSocket frame, about once a week (one KV write; a new
+  account signs 36 keys once, the inbox checks them once). A sender gets a
+  contact's key from the contact's own messages; a lookup (1 Workers + 1 DO
+  request and a few rows read; not yet measured with `scripts/load.ts`)
+  happens only for a first message or after more
+  than 8 days of silence, and at most every 10 minutes, then up to every 6
+  hours, for someone who has no key published. Rotating itself is local
+  arithmetic: no request, no row.
+- **Fewer connects:** keepalive every 50 s (answered without waking the
+  Durable Object), no reconnect while offline or hidden (unless background
+  pop-ups are on), at most 30 connects a minute per inbox.
+- **Daily read cap per inbox:** every inbox counts the SQL rows it reads
+  (the same meter as in development) and saves the day's total every 10,000.
+  Past the cap (default 300,000, admin-adjustable) it refuses work with 503
+  and closes sockets with "try again later" until 00:00 UTC, so one runaway
+  inbox or an unknown bug can never use up the 5,000,000 rows the whole app
+  shares.
+- **Junk never wakes a Durable Object:** the Pages Functions first check
+  method, required auth fields and their shape, timestamps (within 2 min),
+  origin and declared body size (`shared/src/prefilter.ts`), and refuse with
+  the same status the Durable Object would. Only well-formed requests are
+  forwarded; the Durable Objects still do every real check.
+- `WITHOUT ROWID` for every inbox table except file chunks (one write per
+  change instead of two), the push endpoint written only when it changes, a schema check with one KV
+  read per wake, contact lists written only on change, inboxes created only
+  on activation (random keys leave nothing behind).
+
+Measured with `scripts/load.ts`, which sends the way the app does, against a
+warm Durable Object:
+
+| per chat message (a conversation) | receiver online | receiver has a device offline |
+|---|---|---|
+| Workers requests | 1.02 | 1.02 |
+| Durable Object requests | 1.12 | 1.17 |
+| SQL rows written | 0 | ~4.0 |
+| SQL rows read | ~2.1 | ~4.6 |
+
+In real chats with pauses the Durable Object goes to sleep between messages;
+a wake costs a few reads but no extra request, since membership answers are
+kept for a day (one registry request per sender, inbox and day). Expect
+roughly **1 Workers + 1.2 DO requests per message**.
+Ceilings, roughly:
+
+| Free plan daily limit | ≈ chat messages per day |
+|---|---|
+| 100,000 Workers requests | ~50,000–98,000 |
+| 100,000 Durable Object requests | ~80,000 |
+| 100,000 rows written | no limit while receivers are online; ~25,000 if every receiver keeps a device offline |
+| 5,000,000 rows read | ~1,000,000 |
+
+Fixed costs come on top: each app open or reconnect is 1 Workers + 1 DO
+request and a handful of rows; photos and audio cost a request and a few
+rows per 1.5 MB chunk each way.
+
+**Group chats cost per member.** There is no fan-out on the server: the
+sender's app makes one request per other member, so a message to a group of
+*M* people costs about **(M − 1) × the 1:1 cost above** (≈ (M − 1) Workers +
+1.2 × (M − 1) DO requests, rows as in the table per receiving inbox), not
+yet measured with `scripts/load.ts`. Receipts come on top as in 1:1: each
+of the M − 1 readers sends "delivered" and later "read" to the sender
+(batched for 3 s, riding with replies), so a busy group of 10 can cost
+around 9 sends + up to 18 receipts per message: about 25 times a 1:1
+message. That is why *Max group size* starts at 3 and stops at 10; at 3 a
+group message costs about 2 sends + up to 4 receipts. Every request goes to
+a different inbox, so no inbox's daily read cap is strained more than by
+1:1 traffic, and the 50-subrequests limit is never in play (no request
+fans out). A group state change (`gstate`), a leave and a "yes" to being
+added (`gjoin`) are one envelope per member, like a message. Nobody writes
+to a member who was added and hasn't joined, so an unanswered invitation
+costs nothing after the one state. A view-once message costs what any
+message costs; its `opened` receipt is one more receipt (batched with the
+others), and nothing is added on the server. Group media is cheaper than M − 1 uploads: one
+upload (1 request per 1.5 MB chunk) to the sender's inbox, then one
+download request per chunk and reader, each reading 2 to 3 rows and writing
+one (the reader's chunk mark) in the **sender's** inbox; a membership check
+with the registry at most once per reader, inbox and day. The contact list
+an app sends on connect also names group-only members: one row read each.
+
+Group messages have not been measured under load yet.
+
+```bash
+BASE=http://127.0.0.1:8790 WORKER_LOG=<path to wrangler dev log> node scripts/load.ts 25 online   # or: offline
+```
+
+The dev meter (`[meter]` lines in the worker log, `DEV_MODE=1` only) sums SQL
+rows per request; measure before and after any server change.
+
+## Known limits
+
+- **Forward secrecy is the light version** (see [Rotating keys](#rotating-keys)). A stolen
+  device, account key or backup file does not open messages sent more than
+  about 40 days before (1 day rotation + 7 days of sender slack + up to 30
+  days retention + 2 days margin; less if the admin lowers the retention).
+  It does open the last 40 days and everything after: there is no key per
+  message agreed with the other side and no recovery after a theft, because
+  all devices of an account share one chain of keys. After a theft, make a
+  new account. **No deniability:** envelopes are signed.
+- **Backups and forward secrecy:** a backup file holds the chain as it was
+  that day. With its passphrase it opens everything sent to the account
+  from about 40 days before the backup on, for as long as the account is
+  used. Keep the newest backup, delete older files.
+- **Deleted keys and the browser:** the app overwrites the stored chain key
+  when it moves on, but can't make the browser's storage engine wipe old
+  copies from the disk at once.
+- **A message sealed to a key that is gone** (it waited longer than the
+  retention plus the margins, which the server normally prevents) can't be
+  opened: the app drops it, and the sender sees it as sent, never delivered.
+- **The change to rotating keys (one-time):**
+  - Every device must reload cha7 once. An app from before can neither send
+    (the server answers "refused") nor read what updated apps send.
+  - Messages that were still waiting on the server in the old format when
+    the update went live are lost: the updated app can't read them and
+    clears them from the server. Messages written in an old app after the
+    update fail there and can be sent again after the reload.
+  - A message to someone who hasn't opened the updated app yet waits on the
+    sender's device (shown as sending) and goes out once they have.
+  - With several devices: the first one opened after the update makes the
+    account's keys; each other one waits for them ("This device is waiting
+    for its keys…") until cha7 is opened on a device that has them.
+  - **Backup files made before the update can no longer be restored**
+    (format 1 has no rotating keys). The app asks for a new backup after the
+    update ("No backup yet"); make one on a device that has its keys. A
+    device link needs both devices updated.
+- **Metadata:** the server sees who talks to whom and when, ciphertext sizes,
+  and each member's accept/block list. Response timing can reveal whether a
+  recipient is online. Persisted Worker logs are off (`observability` in
+  `worker/wrangler.jsonc`), so member keys and send times aren't kept in
+  Cloudflare's logs; anyone with access to the Cloudflare account can still
+  watch live traffic metadata (`wrangler tail`), never message content.
+- **Public endpoints:** anyone can send requests to `/inbox/*` and `/api/*`.
+  Junk is refused in the Pages Function before it reaches a Durable Object
+  (see below), so a flood can't use up the Durable Object quota, but every
+  request still counts as a Workers request: a sustained flood could use up
+  the daily 100,000. Only a custom domain with a Cloudflare rate-limiting rule
+  (or the paid plan) closes that.
+- **Edit and delete windows** are checked against the original message's
+  timestamp *and* the time the change really arrived (the server's queue
+  key, or the receiving device's clock for a live delivery), neither of which
+  the sender sets, so a modified client can't edit or delete late.
+- **A stolen invite link** lets one stranger in; the real invitee's link
+  then fails, and the admin sees who invited the stranger.
+- **Losing the admin key** is permanent (no transfer, no second admin).
+- **Older app versions on my other devices:** a device still running a build
+  from before notes and reactions drops synced notes (and the synced name of
+  the notes chat), and shows "A message came from a newer cha7. Reload…" for
+  a reaction from a contact, which waits on the server (at most 20 per
+  contact, 7 days) until that device is updated. Nothing is lost on updated
+  devices.
+- <a id="limits-p2p-chat"></a>**P2P chat:**
+  - Both sides learn each other's IP address (that is what "direct" means),
+    and Cloudflare's STUN server sees each side's address when it starts. The
+    cha7 server sees that two sealed envelopes passed between the two
+    members, not what they were.
+  - Relayed through TURN, each side still offers its own addresses first,
+    so the contact can still learn your IP (direct is tried first). The TURN
+    relay sees both addresses, never the content.
+  - **Relay only** (Settings › General › Privacy, off by default, kept on
+    this device): the browser offers only relay candidates
+    (`iceTransportPolicy: 'relay'`, no STUN), so your IP addresses never reach
+    the contact; theirs can still reach you unless they turn it on too. Every
+    message then goes through the relay (slower to start, billed per GB like
+    any relayed chat). The app doesn't rely on the browser alone: before
+    the setup goes out it drops every candidate that isn't a relay one and
+    blanks the related address (`raddr`, which can be your public IP) and
+    the connection address. It waits up to 10 s for TURN credentials and
+    asks again even after an empty answer; without them (or with no relay
+    candidate) nothing is sent: "Relay only is on, but the relay isn't
+    available right now…" (when joining, the request stays so Join can be
+    tried again). Turning it on ends an open P2P chat; it applies from the
+    next one. The warning before starting or joining says your IP stays
+    hidden.
+  - TURN cost: the daily cap limits credential fetches, not traffic. One
+    credential relays for 4 hours, so a member running a modified app (or
+    one removed less than 4 hours ago) could push large amounts of data
+    through it at $0.05 per GB. Set a billing alert in Cloudflare; credentials
+    aren't revoked when a member is removed.
+  - The offer is a normal envelope: if no device of the contact is open, it
+    waits on the server (sealed) until one opens cha7, which then drops it
+    as too old. Nothing wakes a closed app (no push), and a hidden app
+    shows no pop-up for it: P2P chat is for two people who are both there.
+  - With several devices, one that joins after another already did (or
+    after a Decline from another) waits 20 s and then says it couldn't
+    connect.
+  - An app from before P2P chat doesn't know the `p2p` payload: it shows "A
+    message came from a newer cha7. Reload…" and leaves the offer on the
+    server (at most 20 per contact, 7 days); once reloaded it drops them as
+    too old. The side that asked sees "… didn't join the P2P chat." after a
+    minute.
+  - Messages are only in memory, but not hidden from the device: a
+    screenshot, or anyone looking at the open screen, still sees them.
+- <a id="limits-group-chats"></a>**Group chats** (phase 1):
+  - **Every device must run the updated app.** One from before group chats
+    doesn't know `gstate`: it shows "A message came from a newer cha7.
+    Reload…" and group messages are dropped there (it has no group to put
+    them in). No compatibility layer is built.
+  - **The server sees more metadata, not content:** a group message is
+    M − 1 envelopes leaving one member for M − 1 inboxes at the same moment,
+    and group media names its readers to the sender's inbox. Whoever
+    watches the traffic can guess who is in a group together. Names,
+    texts, the group's name and its state stay encrypted.
+  - **You can only be added by someone you accepted as a contact.** If the
+    owner picked you but you never accepted them, your app drops the group
+    silently: the owner sees you as invited, for good. Add each other
+    first.
+  - **Being added asks first, except for a new group.** A group made with
+    you in it is joined at once; a contact you accepted can still do that
+    with a new group. If you deleted the chat of a group you had left, being
+    added to it again shows the card as "added you" (your device no longer
+    knows it was "back"), still with Join / Ignore.
+  - **What happens while you are out is gone.** Messages sent between your
+    leaving (or the invitation) and your Join are dropped by your app and
+    never fetched later. Senders in the group saw you as invited and did
+    not write to you.
+  - **Ignore is silent.** The owner and the members can't tell an ignored
+    invitation from one not seen yet.
+  - **An invitation is answered per account, shown per device.** A device
+    that was offline past the retention misses the invitation; if another
+    device of yours joined meanwhile, that one stays out until the group
+    changes again (it then shows the card).
+  - **A member who is invited but whose "yes" reaches some members late**
+    is written to by each member from the moment that member's app has the
+    yes (or sees a message from them).
+  - **A member of one of your groups is no stranger to your inbox.** They
+    can also write to you 1:1 without the stranger limits (it still shows
+    as a message request). Block stops both.
+  - **Blocking a member** drops their messages for you, in the group too;
+    they still get yours (they are a member, and you write to the group).
+  - **No history for new members**, no group calls, no P2P chat in a group,
+    no admins besides the one owner, no invite links for groups.
+  - **Cost grows with the group** (see the Free plan section): the reason
+    for the admin's limit.
+  - **Changes by the owner from two devices at the same moment** can get
+    the same version number; members take the first that arrives and drop
+    the other. The owner's next change wins everywhere.
+  - **Two changes of owner in a row** that a member misses both of (offline
+    past the retention) leave that member with an old state until an owner
+    they know of acts again; `via` bridges one step only.
+  - **A racing change and a leave:** if the owner changes the group at the
+    moment a member leaves, that member may be listed again until the
+    owner's app publishes the next version without them (it does so by
+    itself when it sees the leave). The leaver's app can't tell that state
+    from being added back, so it may show the Join / Ignore card for a
+    moment; the owner's next version takes it away again.
+  - **Mentions are fixed when sent:** editing a message doesn't change who
+    is mentioned. A mention is found by the `@Name` in the text: if you
+    know a member under another name than the sender wrote, the mention
+    still counts (badge, notification) but isn't highlighted.
+  - **Receipts are per message and member**, never shown to other members:
+    only the sender sees who read what. With your own read receipts off you
+    see "delivered" only, as in 1:1.
+  - **Group media waits for every reader.** A member who never loads a file
+    (auto-download off, an account that was removed, a member removed from
+    the group right after) keeps it in the sender's inbox until the
+    retention; it counts toward the sender's 200 MB meanwhile. A reader's
+    second device that opens cha7 after the file was let go shows "No
+    longer on the server" and gets it with "Get it from my other devices".
+  - **Deleting a group chat** while you are in it leaves the group first.
+    The owner can't delete the chat before handing the group over (or
+    removing everyone else).
+  - **Messages written just before leaving** and still unsent to a member
+    go out before the leave; a copy that can't be delivered keeps waiting
+    (the bubble says for whom).
+  - **A member who blocked you looks like one who never opens cha7:** their
+    inbox takes your copy and drops it, so no receipt comes and your
+    message stays at one tick. The app can't know (that is the point of a
+    block), so they still count in N/M.
+  - **A receipt can still be missed by a second device of yours** if it
+    gets there before the copy of the message does (the copy is sent
+    right behind the first member's; a member who answers within that
+    moment, or a copy held up by your own inbox, can still win the race).
+    The device that sent the message always has it.
+- <a id="limits-view-once"></a>**View once:**
+  - **It is a promise kept by the app, not a lock.** The app deletes the
+    message after one view. It can't stop a screenshot, a screen recording,
+    a photo of the screen, or someone copying a text by hand; and a
+    modified app can keep whatever it was sent (it has the key, like for
+    any message). Send view once to people you'd trust with the message
+    anyway.
+  - **Every device must run the updated app.** One from before view once
+    ignores the flag and shows the message like any other, as often as its
+    owner likes (and a view-once photo without a thumbnail). No
+    compatibility layer is built.
+  - **Deleted from the app, not wiped from the disk:** the browser's
+    storage engine may keep old copies of a deleted row or file for a
+    while, as for any deleted message.
+  - **Before it is opened it is on the device** like any message (text in
+    the database, the file once it is loaded), for up to 14 days. A backup
+    or device link made in that time doesn't include it.
+  - **A file is saved once, and then it is a normal file** outside cha7.
+    A voice note or photo can be recorded off the speaker or the screen.
+  - **Unopened on one device, opened on another:** the copy on the other
+    device goes when that device next gets its messages; a device that is
+    never opened again keeps the closed message until its 14 days are over
+    (it deletes it the next time the app runs).
+  - **The sender keeps the content while a copy is unsent.** A message that
+    failed for someone (in a group: for one member) stays on the sender's
+    device, unseen, so Retry works; delete the message to drop it.
+  - **"Opened" is always told.** With read receipts off, the sender still
+    learns that a view-once message was opened (not for a message request
+    you haven't accepted). Don't open it if they shouldn't know.
+  - **Group media waits for every reader** as for any group file: a member
+    who never opens a view-once photo keeps it in the sender's inbox until
+    the retention (their app deletes its own copy after 14 days).
+  - **Notifications** say "View once message", never more; a mention inside
+    one still notifies.
+- <a id="limits-voice-calls"></a>**Voice calls** (phase 1):
+  - Both must have cha7 open. Nothing wakes a closed app for a call: no
+    push is sent for it, and Brave on Android has no push at all. A call to
+    someone whose app is closed rings nowhere; the caller sees "No answer",
+    and the other side sees nothing later (the call is dropped as too old
+    when the app opens). An app that is open but hidden counts as away
+    unless pop-ups are on (Settings): it may get the call only when it is
+    shown again, and rings then if that is within a minute.
+  - In the background: a call goes on while the browser keeps the page
+    running. Computers do. iPhone and Android may stop the microphone or
+    freeze the page soon after the app leaves the screen or the phone
+    locks, which cuts the call ("Call lost" on the other side after 20 s).
+    Keep cha7 on screen during a call on a phone.
+  - IP addresses, the relay and its cost: as for P2P chat (above). Audio
+    is about 30 kbit/s each way, so an hour relayed is under 30 MB.
+    Turning "relay only" on ends a running call.
+  - The ring tone needs one tap or click on the page since it was opened
+    (browser rule for sound); before that a call shows silently. Vibration
+    is Android only.
+  - A lost connection is not rebuilt: the browser tries the paths it
+    already has for 20 seconds (a short Wi-Fi drop), but a change of
+    network (Wi-Fi to mobile data) usually ends the call. Call again.
+  - With several devices, one that taps Accept in the same moment as
+    another waits 20 s and then says it couldn't connect. A Decline on one
+    device stops the ringing on all.
+  - If both call each other at once and the microphone is then refused on
+    the side whose call stands, the other side waits out its 40 seconds.
+  - Speaker: phones mostly don't let a web page choose between earpiece
+    and loudspeaker; the button then doesn't show and the system decides.
+  - An app from before voice calls drops the `call` payload silently (it
+    knows the `p2p` type but not the kind): nothing rings there and the
+    caller sees "No answer". One from before P2P chat shows "A message came
+    from a newer cha7. Reload…", as for a P2P chat.
+  - No video, no group calls, no call history.
+- **File sharing needs both apps updated.** An app from before file sharing
+  drops a `media` message of kind `file` without a word (it knows the type
+  but not the kind, so it isn't kept on the server for an update): the sender
+  sees it as sent, never delivered, and the other side sees nothing. The same
+  happens there to a reply that quotes a file, and to the copy of a sent file
+  on one of my own devices that isn't updated. Update both apps (and all my
+  devices), then send it again. No compatibility layer is built for this.
+- **Shared files:** sent unchanged, so whatever is inside (author, location,
+  history of a document) goes along, and so does the file name; only photos
+  and audio are cleaned. cha7 never opens a file, but the device does once
+  it is saved and opened: the usual care with downloads applies. One file at
+  a time, 10 MB at most (the admin can set less); the P2P chat takes 25 MB.
+- **P2P files:** both sides hold every file of the open chat in memory (a
+  25 MB file takes about twice that for a moment on arrival); a phone short
+  of memory may close the page, which ends the chat. A file that is cut off
+  (chat ended, connection lost) is not resumed: send it again. Other files
+  are sent unchanged, metadata included; only photos are cleaned.
+- **A device link on the clipboard:** the app empties the clipboard after a
+  pasted device link, but not the system's clipboard history (Windows,
+  Android keyboards) or a synced clipboard that already took a copy. The link
+  alone opens nothing without the typed code, and it dies with its first
+  download or after 10 minutes.
+- If an inbox can't be reached 10 times in a row (about 10 minutes) when a
+  member is removed, it keeps accepting that key until its daily membership
+  check (at most a day); the registry logs it.
+
+## Repository
+
+| Path | What |
+|---|---|
+| `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, rotating-key rules (`rkey.ts`), invite and link helpers. |
+| `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. |
+| `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
+| `scripts/smoke.ts` | End-to-end test against local dev servers (127 checks). |
+| `scripts/load.ts` | Quota measurement (rows and requests per message). |
+| `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
+| `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
+| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy). |
+| `scripts/demo-chat.ts` | Sends demo messages to a local account. |
+| `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
+| `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
+
+## Development
+
+```bash
+npm install
+cp worker/.dev.vars.example worker/.dev.vars   # local-only secrets, DEV_MODE=1
+npm run dev:worker                              # terminal 1: Worker on 8787
+cd web && npm run build && npx wrangler pages dev --port 8790   # terminal 2
+BASE=http://127.0.0.1:8790 npm run smoke
+```
+
+- Admin: open `http://127.0.0.1:8790/#admin=local-dev-bootstrap-secret-0001`.
+  A second user: open an invite link on `http://localhost:8790` (another
+  origin, so separate storage; it must be listed in `ALLOWED_ORIGINS`).
+- After changing `worker/.dev.vars`, restart both dev servers (hot reload
+  keeps the old values); the first requests after a restart can fail while
+  warming up.
+- `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
+  `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
+  `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`.
+
+## Deploy
+
+Worker first, then Pages:
+
+```bash
+cd worker && npx wrangler deploy
+cd ../web && npm run build && npx wrangler pages deploy dist --project-name cha7 --branch main
+```
+
+Secrets (`CERT_KEY`, `ADMIN_BOOTSTRAP`, `VAPID_PRIVATE_JWK`) are set once with
+`wrangler secret put`. Optional, for the P2P chat relay: create a TURN key in
+the Cloudflare dashboard (Realtime › TURN Server), then set `TURN_KEY_ID` and
+`TURN_KEY_API_TOKEN` the same way (`cd worker`, `npx wrangler secret put
+TURN_KEY_ID`, then `TURN_KEY_API_TOKEN`). Without them P2P chat uses STUN only.
+
+Rotating `CERT_KEY` invalidates every member's
+certificate. The Worker must stay named `cha7-inbox`: Durable Object data is
+tied to the script name.

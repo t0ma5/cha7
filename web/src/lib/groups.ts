@@ -7,7 +7,7 @@
 // A group chat is stored like any chat: a row in `contacts` whose `pub` is the
 // group id (22 characters; a contact's key has 43) and which carries `group`,
 // and message rows whose `peer` is that id. See shared/src/groups.ts for the
-// signed state and README "Group chats".
+// signed state and DOCS.md "Group chats".
 
 import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, type GroupState } from '@cha7/shared';
 import type { ReceiptKind } from '@cha7/shared';

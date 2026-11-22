@@ -6,7 +6,7 @@
 // it one time, and deletes the content from the device: the text from the
 // row, the file from the media store. What stays is a row that says what it
 // was and that it was opened. The sender's app does the same to its own copy
-// once every copy has left. See README "View once".
+// once every copy has left. See DOCS.md "View once".
 //
 // This is the app keeping a promise, not a lock: whoever sees a message can
 // photograph the screen, and a modified app can keep what it was sent.

@@ -2011,7 +2011,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       this.dropUrl(blob);
     }
     const c = await getContact(m.peer);
-    // The sender learns it was opened, whatever my read-receipts setting is (see README).
+    // The sender learns it was opened, whatever my read-receipts setting is (see DOCS.md).
     // Not someone I haven't accepted, and not a group I am out of.
     if (c?.group) {
       if (!c.group.out && now.from) this.queueReceipt(now.from, 'opened', m.id, m.peer);
