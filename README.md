@@ -1,3 +1,5 @@
+<p align="center"><img src="web/public/icon.svg" width="96" height="96" alt="cha7 logo"></p>
+
 # cha7
 
 **📖 Documentation → [DOCS.md](DOCS.md)**
@@ -91,10 +93,16 @@ In order:
   there if it is still ringing (the call payload then has to wait longer
   than today's 60 s, and the caller has to ring longer). Not for Brave on
   Android (no push), and iPhone only with the app on the Home Screen.
+- **White paper.** A standalone document: threat model, what the server and
+  Cloudflare can and cannot see, the crypto (keys, envelopes, rotating keys,
+  groups, media, view once), honest limits, and how it compares to
+  Signal/WhatsApp/Telegram on those points.
+
+Maybe:
+
 - **Voice calls, phase 3: video.** A camera track in the same connection
   (new call kinds, so older apps refuse it cleanly), camera on/off and
   front/back, `camera=(self)` in the Permissions-Policy.
-
 - **Deploy to Cloudflare button** in the repo. Cloudflare's button deploys
   Workers only (not Pages) and doesn't fully support monorepos (the
   subfolder must build on its own, but `web/` and `worker/` share
@@ -104,13 +112,6 @@ In order:
   `ADMIN_BOOTSTRAP`, VAPID keys; TURN optional) so the button prompts for
   them, and Durable Object bindings with default names. A big change to how
   cha7 is hosted.
-- **White paper.** A standalone document: threat model, what the server and
-  Cloudflare can and cannot see, the crypto (keys, envelopes, rotating keys,
-  groups, media, view once), honest limits, and how it compares to
-  Signal/WhatsApp/Telegram on those points.
-
-Maybe:
-
 - **Sealed sender (metadata).** Cloudflare and the inbox server see which
   key sends to which key, and when. Hiding `from` from the server would fix
   that, but the server uses it today for rate limits, blocks, the stranger
