@@ -3428,7 +3428,7 @@
     color: var(--green);
   }
   .mc3 {
-    color: var(--logo-yellow);
+    color: var(--yellow);
   }
   .mc4 {
     color: #c792ea;

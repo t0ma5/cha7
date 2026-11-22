@@ -214,7 +214,7 @@
     color: #0b0d12;
   }
   .avatar.t1 {
-    background: var(--logo-red);
+    background: var(--red);
     color: #fff;
   }
   .avatar.t2 {
@@ -222,7 +222,7 @@
     color: #0b0d12;
   }
   .avatar.t3 {
-    background: var(--logo-yellow);
+    background: var(--yellow);
     color: #0b0d12;
   }
   .avatar.req {

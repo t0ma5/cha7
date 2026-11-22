@@ -2,14 +2,12 @@
   color-scheme: dark;
   /* Neutral ink base; colour from the logo, used as signals:
      blue = brand/action, green = online/ok, yellow = unread/attention, red = danger. */
-  --logo-red: #d81e05;
-  --logo-green: var(--green);
-  --logo-yellow: #fcd116;
+  --red: #d81e05;
+  --yellow: #fcd116;
   /* ONE blue (logo and its palette) and ONE green (the app's action colour:
      buttons, links, ticks, active states, online). */
   --blue: #6c8feb;
   --green: #22b26a;
-  --logo-blue: var(--blue);
   --bg: #0b0d12;
   --panel: #12151c;
   --panel-2: #191d26;
@@ -358,8 +356,8 @@ button.link {
   background: linear-gradient(
     90deg,
     transparent 0 36%,
-    var(--logo-green) 36% 50%,
-    var(--logo-yellow) 50% 64%,
+    var(--green) 36% 50%,
+    var(--yellow) 50% 64%,
     transparent 64%
   );
   flex-shrink: 0;
@@ -369,7 +367,7 @@ button.link {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: linear-gradient(90deg, var(--logo-blue) 50%, var(--logo-red) 50%);
+  background: linear-gradient(90deg, var(--blue) 50%, var(--red) 50%);
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + 0.5px));
   mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + 0.5px));
 }

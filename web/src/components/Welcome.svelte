@@ -707,7 +707,7 @@
     color: var(--green);
   }
   .features li:nth-child(4n + 3) .fi {
-    color: var(--logo-yellow);
+    color: var(--yellow);
   }
   .features li:nth-child(4n + 4) .fi {
     color: #ff7a63;
