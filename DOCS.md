@@ -1035,7 +1035,7 @@ signed envelopes along and deletes them once they're delivered.
 - **Not provided:** a new key agreed with the other side for every message
   and recovery after a theft (a full Double Ratchet: all devices of an
   account share one chain, and it runs forward from whatever a thief got),
-  and deniability (envelopes are signed).
+  and deniability (envelopes are signed; see Known limits).
 
 ## Delivery
 
@@ -1616,7 +1616,16 @@ rows per request; measure before and after any server change.
   It does open the last 40 days and everything after: there is no key per
   message agreed with the other side and no recovery after a theft, because
   all devices of an account share one chain of keys. After a theft, make a
-  new account. **No deniability:** envelopes are signed.
+  new account.
+- **No deniability:** every envelope carries the sender's signature. The
+  app checks it and drops it, so a device (or a backup) holds only the plain
+  text, which anyone could have typed. The signature exists only on the
+  envelope while it travels and waits on the server. So proof of who wrote a
+  message needs both the signed envelope and the key that opens it: a
+  recipient running a modified app that keeps envelopes, or someone who
+  logged envelopes on the server and later gets the recipient's keys. The
+  upside of signing: a stolen account key can't be used to forge messages
+  from your contacts to you.
 - **Backups and forward secrecy:** a backup file holds the chain as it was
   that day. With its passphrase it opens everything sent to the account
   from about 40 days before the backup on, for as long as the account is
