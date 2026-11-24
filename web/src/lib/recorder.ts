@@ -51,7 +51,12 @@ export class VoiceRecorder {
       );
     }
     const mime = pickMime();
-    this.rec = new MediaRecorder(this.stream, mime ? { mimeType: mime, audioBitsPerSecond: VOICE_BITRATE } : undefined);
+    try {
+      this.rec = new MediaRecorder(this.stream, mime ? { mimeType: mime, audioBitsPerSecond: VOICE_BITRATE } : undefined);
+    } catch {
+      this.cleanup(); // the microphone must not stay open
+      throw new Error("This browser can't record audio.");
+    }
     this.parts = [];
     this.bytes = 0;
     this.rec.ondataavailable = (e) => {
@@ -63,6 +68,7 @@ export class VoiceRecorder {
     this.rec.onstop = () => {
       const type = this.rec?.mimeType || mime || 'audio/webm';
       const blob = new Blob(this.parts, { type });
+      this.parts = []; // the recording lives on in `blob` only
       this.cleanup();
       this.done?.(blob);
       this.done = null;
@@ -93,7 +99,9 @@ export class VoiceRecorder {
 
   cancel(): void {
     this.done = null;
+    if (this.rec) this.rec.ondataavailable = this.rec.onstop = null;
     if (this.rec?.state === 'recording') this.rec.stop();
+    this.parts = [];
     this.cleanup();
   }
 
@@ -102,6 +110,7 @@ export class VoiceRecorder {
     this.timer = null;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
+    this.rec = null;
     this.started = 0;
   }
 }

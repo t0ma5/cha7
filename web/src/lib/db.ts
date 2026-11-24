@@ -1,9 +1,29 @@
 // IndexedDB: key-value store (identity), contacts, messages, seen ids, media.
+//
+// With the app lock on (lib/lock.ts) the sensitive part of every row is
+// sealed with the database key on its way in and opened on its way out, right
+// here, so the rest of the app reads and writes rows as it always did. What
+// stays readable: the keys the database orders by (see lockcrypto.ts). With
+// the lock off nothing is sealed and the rows are exactly as before.
 
 import type { BlobRef, GroupState, MediaKind, OnceKind, Quote } from '@cha7/shared';
 import { linkify } from './text.ts';
 import { diag, diagClear } from './diag.ts';
 import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
+import {
+  isSealedRow,
+  isSealedValue,
+  openContact,
+  openMedia,
+  openMessage,
+  openValue,
+  sealContact,
+  sealMedia,
+  sealMessage,
+  sealValue,
+  type SealedContact,
+  type SealedMessage,
+} from './lockcrypto.ts';
 
 const DB_NAME = 'cha7';
 const VERSION = 4;
@@ -185,6 +205,51 @@ export interface Message {
   status: MessageStatus;
 }
 
+// ---------- App lock: sealing rows ----------
+
+/** kv keys that are never sealed: the lock's own record, and lock ids still to be removed from the server. */
+export const LOCK_KEY = 'lock';
+export const LOCK_DROP_KEY = 'lockDrop';
+const PLAIN_KV = new Set([LOCK_KEY, LOCK_DROP_KEY]);
+
+/** A sealed row was read while the app is locked (nothing should read then). */
+export class LockedError extends Error {
+  constructor() {
+    super('cha7 is locked.');
+    this.name = 'LockedError';
+  }
+}
+
+/** The database key while unlocked; null with the lock off, and while locked. */
+let dk: Uint8Array | null = null;
+/** New rows are sealed. Off while the lock is being removed: rows are then written plain, sealed ones still open. */
+let sealing = false;
+
+/** Called by lib/lock.ts on unlock, and with null when the lock is removed. */
+export function setDbKey(key: Uint8Array | null, seal = true): void {
+  dk = key;
+  sealing = key !== null && seal;
+}
+const need = (): Uint8Array => {
+  if (!dk) throw new LockedError();
+  return dk;
+};
+
+type MessageRow = Message | SealedMessage;
+type ContactRow = Contact | SealedContact;
+/** A stored file: as it is (`data`), or sealed (`x`: its type and bytes together). */
+type MediaRow = { id: string; data?: Blob; x?: Blob };
+
+// Rows are told apart by their shape, not by a setting: while the lock is being
+// turned on or off both kinds are in the database (see recryptAll).
+const mIn = (m: Message): MessageRow => (sealing ? sealMessage(need(), m) : m);
+const mOut = (r: unknown): Message => (isSealedRow(r) ? openMessage<Message>(need(), r as SealedMessage) : (r as Message));
+const mOutOpt = (r: unknown): Message | undefined => (r === undefined ? undefined : mOut(r));
+const cIn = (c: Contact): ContactRow => (sealing ? sealContact(need(), c) : c);
+const cOut = (r: unknown): Contact => (isSealedRow(r) ? openContact<Contact>(need(), r as SealedContact) : (r as Contact));
+const vIn = (key: string, v: unknown): unknown => (sealing && !PLAIN_KV.has(key) ? sealValue(need(), key, v) : v);
+const vOut = (key: string, v: unknown): unknown => (isSealedValue(v) ? openValue(need(), key, v) : v);
+
 let dbp: Promise<IDBDatabase> | null = null;
 
 function db(): Promise<IDBDatabase> {
@@ -283,7 +348,7 @@ function run<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore)
   );
 }
 
-export const kvGet = <T>(key: string) => run<T | undefined>('kv', 'readonly', (s) => s.get(key));
+export const kvGet = <T>(key: string) => run<unknown>('kv', 'readonly', (s) => s.get(key)).then((v) => vOut(key, v) as T | undefined);
 
 /**
  * Read-modify-write of one kv key in a single IndexedDB transaction. IndexedDB
@@ -299,14 +364,20 @@ export function kvUpdate<T>(key: string, fn: (v: T | undefined) => T): Promise<T
         const tx = d.transaction('kv', 'readwrite');
         const st = tx.objectStore('kv');
         let next: T;
+        let failure: unknown;
         const g = st.get(key);
         g.onsuccess = () => {
-          next = fn(g.result as T | undefined);
-          st.put(next, key);
+          try {
+            next = fn(vOut(key, g.result) as T | undefined);
+            st.put(vIn(key, next), key);
+          } catch (e) {
+            failure = e;
+            tx.abort();
+          }
         };
         tx.oncomplete = () => resolve(next);
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
+        tx.onerror = () => reject(failure ?? tx.error);
+        tx.onabort = () => reject(failure ?? tx.error);
       }),
   );
 }
@@ -341,15 +412,16 @@ function walk(
       }),
   );
 }
-export const kvSet = (key: string, value: unknown) => run('kv', 'readwrite', (s) => s.put(value, key)).then(() => {});
+export const kvSet = (key: string, value: unknown) => run('kv', 'readwrite', (s) => s.put(vIn(key, value), key)).then(() => {});
 export const kvDel = (key: string) => run('kv', 'readwrite', (s) => s.delete(key)).then(() => {});
 
-export const listContacts = () => run<Contact[]>('contacts', 'readonly', (s) => s.getAll());
-export const getContact = (pub: string) => run<Contact | undefined>('contacts', 'readonly', (s) => s.get(pub));
-export const putContact = (c: Contact) => run('contacts', 'readwrite', (s) => s.put($plain(c))).then(() => {});
+export const listContacts = () => run<unknown[]>('contacts', 'readonly', (s) => s.getAll()).then((all) => all.map(cOut));
+export const getContact = (pub: string) =>
+  run<unknown>('contacts', 'readonly', (s) => s.get(pub)).then((r) => (r === undefined ? undefined : cOut(r)));
+export const putContact = (c: Contact) => run('contacts', 'readwrite', (s) => s.put(cIn($plain(c)))).then(() => {});
 export const deleteContact = (pub: string) => run('contacts', 'readwrite', (s) => s.delete(pub)).then(() => {});
 
-export const putMessage = (m: Message) => run('messages', 'readwrite', (s) => s.put($plain(m))).then(() => {});
+export const putMessage = (m: Message) => run('messages', 'readwrite', (s) => s.put(mIn($plain(m)))).then(() => {});
 
 /**
  * Read-modify-write of one message row in a single IndexedDB transaction.
@@ -370,10 +442,10 @@ export function updateMessage(peer: string, id: string, fn: (m: Message | undefi
         const get = st.get([peer, id]);
         get.onsuccess = () => {
           try {
-            const cur = get.result as Message | undefined;
+            const cur = mOutOpt(get.result);
             const next = fn(cur);
             out = next ?? cur;
-            if (next) st.put($plain(next));
+            if (next) st.put(mIn($plain(next)));
           } catch (e) {
             reject(e);
             tx.abort();
@@ -386,20 +458,28 @@ export function updateMessage(peer: string, id: string, fn: (m: Message | undefi
   );
 }
 
-export const putMedia = (id: string, data: Blob) => run('media', 'readwrite', (s) => s.put({ id, data })).then(() => {});
-export const getMedia = (id: string) =>
-  run<{ id: string; data: Blob } | undefined>('media', 'readonly', (s) => s.get(id)).then((r) => r?.data);
+export async function putMedia(id: string, data: Blob): Promise<void> {
+  const row: MediaRow = sealing
+    ? { id, x: new Blob([sealMedia(need(), id, data.type, new Uint8Array(await data.arrayBuffer()))]) }
+    : { id, data };
+  await run('media', 'readwrite', (s) => s.put(row));
+}
+export async function getMedia(id: string): Promise<Blob | undefined> {
+  const r = await run<MediaRow | undefined>('media', 'readonly', (s) => s.get(id));
+  if (!r?.x) return r?.data;
+  const { type, bytes } = openMedia(need(), id, new Uint8Array(await r.x.arrayBuffer()));
+  return new Blob([bytes as Uint8Array<ArrayBuffer>], { type });
+}
 export const deleteMedia = (id: string) => run('media', 'readwrite', (s) => s.delete(id)).then(() => {});
 export const deleteMessage = (peer: string, id: string) =>
   run('messages', 'readwrite', (s) => s.delete([peer, id])).then(() => {});
-export const getMessage = (peer: string, id: string) =>
-  run<Message | undefined>('messages', 'readonly', (s) => s.get([peer, id]));
+export const getMessage = (peer: string, id: string) => run<unknown>('messages', 'readonly', (s) => s.get([peer, id])).then(mOutOpt);
 
 /** Messages with one peer, oldest first, at most `limit` (newest kept). Reads only those rows. */
 export async function listMessages(peer: string, limit = 500): Promise<Message[]> {
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
-    out.push(v as Message);
+    out.push(mOut(v));
     return out.length < limit;
   });
   return out.reverse();
@@ -420,9 +500,9 @@ export async function listMessagesBefore(
   // Rows sharing the cursor's millisecond are ordered by id (primary key).
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, cursor.ts]), 'prev', (v) => {
-    const m = v as Message;
-    if (m.ts === cursor.ts && m.id >= cursor.id) return true; // the cursor row and its later twins
-    out.push(m);
+    const r = v as MessageRow;
+    if (r.ts === cursor.ts && r.id >= cursor.id) return true; // the cursor row and its later twins
+    out.push(mOut(r));
     return out.length < limit;
   });
   return out.reverse();
@@ -439,9 +519,9 @@ export async function listMessagesAfter(
 ): Promise<Message[]> {
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, cursor.ts], [peer, Infinity]), 'next', (v) => {
-    const m = v as Message;
-    if (m.ts === cursor.ts && m.id <= cursor.id) return true; // the cursor row and its earlier twins
-    out.push(m);
+    const r = v as MessageRow;
+    if (r.ts === cursor.ts && r.id <= cursor.id) return true; // the cursor row and its earlier twins
+    out.push(mOut(r));
     return out.length < limit;
   });
   return out;
@@ -472,7 +552,7 @@ export async function listMessagesAround(
 export async function firstMessageFrom(peer: string, ts: number): Promise<Message | undefined> {
   let hit: Message | undefined;
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, ts], [peer, Infinity]), 'next', (v) => {
-    hit = v as Message;
+    hit = mOut(v);
     return false;
   });
   return hit;
@@ -486,14 +566,14 @@ export async function firstMessageFrom(peer: string, ts: number): Promise<Messag
 export async function listMediaRefs(peer: string): Promise<{ id: string; unloaded: boolean }[]> {
   const out: { id: string; unloaded: boolean }[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'next', (v) => {
-    const m = v as Message;
+    const m = mOut(v);
     if (m.media) out.push({ id: m.media.id, unloaded: !m.out && !m.media.have });
     return true;
   });
   return out;
 }
 
-export const listAllMessages = () => run<Message[]>('messages', 'readonly', (s) => s.getAll());
+export const listAllMessages = () => run<unknown[]>('messages', 'readonly', (s) => s.getAll()).then((all) => all.map(mOut));
 
 /** Does this message match a (lower-case) search? Its text or caption, or a shared file's name. */
 export function searchHit(m: Message, q: string): boolean {
@@ -515,7 +595,7 @@ export async function searchMessages(peer: string, query: string, limit = 5000):
   // Cursor, newest first: no full-history array in memory, stops at `limit` hits.
   const hits: string[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
-    const m = v as Message;
+    const m = mOut(v);
     if (searchHit(m, q)) hits.push(m.id);
     return hits.length < limit;
   });
@@ -530,7 +610,7 @@ export async function listStarred(peer: string, limit = 200): Promise<Message[]>
   // Cursor, newest first: no whole-chat array in memory, stops at `limit`.
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
-    const m = v as Message;
+    const m = mOut(v);
     if (m.starred && !m.deleted) out.push(m);
     return out.length < limit;
   });
@@ -545,7 +625,7 @@ export async function listStarred(peer: string, limit = 200): Promise<Message[]>
 export async function listMedia(peer: string, limit = 1000): Promise<Message[]> {
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
-    const m = v as Message;
+    const m = mOut(v);
     if (m.media && !m.deleted && !m.once) out.push(m); // view once: never in the gallery
     return out.length < limit;
   });
@@ -565,8 +645,9 @@ export async function listOnceClosed(): Promise<Message[]> {
     req.onsuccess = () => {
       const cur = req.result;
       if (!cur) return;
-      const m = cur.value as Message;
-      if (m.once?.st === 'closed' && !m.out) out.push(m);
+      // Only received rows are opened (`out` is readable on a sealed row too).
+      const m = (cur.value as MessageRow).out ? null : mOut(cur.value);
+      if (m?.once?.st === 'closed') out.push(m);
       cur.continue();
     };
     tx.oncomplete = () => resolve();
@@ -583,7 +664,7 @@ export async function listOnceClosed(): Promise<Message[]> {
 export async function listWithLinks(peer: string, limit = 1000): Promise<Message[]> {
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
-    const m = v as Message;
+    const m = mOut(v);
     // The same rule as the chat: full https:// links and bare addresses (cha7.pages.dev).
     if (!m.deleted && !m.once && m.text && linkify(m.text).some((p) => p.kind === 'link')) out.push(m);
     return out.length < limit;
@@ -640,8 +721,11 @@ export function batchTx<P extends { writes: BatchWrites }>(needs: BatchNeeds, pl
           const k = rowKey(m.peer, m.id);
           if (!state.messages.has(k)) state.messages.set(k, m);
         };
-        read(tx.objectStore('contacts').getAll() as IDBRequest<Contact[]>, (all) => {
-          for (const c of all) state.contacts.set(c.pub, c);
+        read(tx.objectStore('contacts').getAll() as IDBRequest<unknown[]>, (all) => {
+          for (const r of all) {
+            const c = cOut(r);
+            state.contacts.set(c.pub, c);
+          }
         });
         if (needs.seen.length) {
           const st = tx.objectStore('seen');
@@ -651,41 +735,43 @@ export function batchTx<P extends { writes: BatchWrites }>(needs: BatchNeeds, pl
             });
           }
         }
-        for (const key of needs.kv) read(tx.objectStore('kv').get(key), (v) => state.kv.set(key, v));
+        for (const key of needs.kv) read(tx.objectStore('kv').get(key), (v) => state.kv.set(key, vOut(key, v)));
         if (needs.rows.length || needs.last.length || needs.unread.length || needs.files.length) {
           const st = tx.objectStore('messages');
           const byTs = st.index('byPeerTs');
           const all = (peer: string) => IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]);
           /** Every row of one chat, through a cursor (a long chat isn't loaded into memory at once). */
-          const scan = (peer: string, visit: (m: Message) => void) => {
+          const scan = (peer: string, visit: (r: MessageRow) => void) => {
             open++;
             const req = byTs.openCursor(all(peer));
             req.onsuccess = () => {
               const cur = req.result;
               if (!cur) return settle();
-              visit(cur.value as Message);
+              visit(cur.value as MessageRow);
               cur.continue();
             };
           };
           for (const [peer, id] of needs.rows) {
-            read(st.get([peer, id]) as IDBRequest<Message | undefined>, (m) => {
-              if (m) hold(m);
+            read(st.get([peer, id]) as IDBRequest<unknown>, (r) => {
+              if (r !== undefined) hold(mOut(r));
             });
           }
           for (const peer of needs.last) {
             read(byTs.openCursor(all(peer), 'prev'), (cur) => {
-              if (cur) hold(cur.value as Message);
+              if (cur) hold(mOut(cur.value));
             });
           }
           for (const peer of needs.unread) {
-            scan(peer, (m) => {
-              if (!m.out && m.status === 'received') hold(m);
+            // `out` and `status` are readable on a sealed row: only the unread ones are opened.
+            scan(peer, (r) => {
+              if (!r.out && r.status === 'received') hold(mOut(r));
             });
           }
           for (const peer of needs.files) {
             const ids: string[] = [];
             state.files.set(peer, ids);
-            scan(peer, (m) => {
+            scan(peer, (r) => {
+              const m = mOut(r);
               if (m.media) ids.push(m.media.id);
             });
           }
@@ -706,13 +792,13 @@ function writeBatch(tx: IDBTransaction, w: BatchWrites): void {
   }
   const messages = tx.objectStore('messages');
   for (const peer of w.cleared) messages.delete(peerRows(peer));
-  for (const m of w.rows) messages.put(m);
+  for (const m of w.rows) messages.put(mIn(m));
   const seen = tx.objectStore('seen');
   for (const s of w.seen) seen.put(s);
   const contacts = tx.objectStore('contacts');
   for (const pub of w.gone) contacts.delete(pub);
-  for (const c of w.contacts) contacts.put(c);
-  for (const [key, value] of w.kv) tx.objectStore('kv').put(value, key);
+  for (const c of w.contacts) contacts.put(cIn(c));
+  for (const [key, value] of w.kv) tx.objectStore('kv').put(vIn(key, value), key);
 }
 
 /** Primary-key range of every message row with one peer. */
@@ -731,9 +817,11 @@ export async function markAllSeen(peer: string): Promise<{ id: string; from?: st
     IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]),
     'prev',
     (v, cur) => {
-      const m = v as Message;
-      if (!m.out && m.status === 'received') {
-        cur.update({ ...m, status: 'seen' });
+      const r = v as MessageRow;
+      // Read off the row as stored; only the unread ones are opened.
+      if (!r.out && r.status === 'received') {
+        const m = mOut(r);
+        cur.update(mIn({ ...m, status: 'seen' }));
         ids.push(m.from ? { id: m.id, from: m.from } : { id: m.id });
       }
       return true;
@@ -774,6 +862,141 @@ export async function deleteMessages(peer: string): Promise<void> {
   }));
 }
 
+// ---------- App lock: sealing or opening everything that is stored ----------
+
+const RECRYPT_PAGE = 200;
+
+/** One row for the lock being turned on (`sealed`) or off (`plain`); undefined: it is that way already. */
+function recryptRow(store: 'kv' | 'contacts' | 'messages', key: IDBValidKey, row: unknown, to: 'sealed' | 'plain', k: Uint8Array): unknown {
+  if (store === 'kv') {
+    const name = String(key);
+    if (PLAIN_KV.has(name)) return undefined;
+    if (isSealedValue(row)) return to === 'plain' ? openValue(k, name, row) : undefined;
+    return to === 'sealed' ? sealValue(k, name, row) : undefined;
+  }
+  if (isSealedRow(row)) {
+    if (to === 'sealed') return undefined;
+    return store === 'contacts' ? openContact<Contact>(k, row as SealedContact) : openMessage<Message>(k, row as SealedMessage);
+  }
+  if (to === 'plain') return undefined;
+  return store === 'contacts' ? sealContact(k, row as Contact) : sealMessage(k, row as Message);
+}
+
+/** Up to RECRYPT_PAGE rows after `after`, in one transaction. `last`: where the next page starts (undefined: the store is done). */
+function recryptPage(
+  store: 'kv' | 'contacts' | 'messages',
+  after: IDBValidKey | undefined,
+  to: 'sealed' | 'plain',
+  k: Uint8Array,
+): Promise<{ last?: IDBValidKey; seen: number; changed: number }> {
+  return withDb(
+    (d) =>
+      new Promise((resolve, reject) => {
+        const tx = d.transaction(store, 'readwrite');
+        const req = tx.objectStore(store).openCursor(after === undefined ? undefined : IDBKeyRange.lowerBound(after, true));
+        let seen = 0;
+        let changed = 0;
+        let last: IDBValidKey | undefined;
+        let more = false;
+        let failure: unknown;
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (!cur) return;
+          try {
+            const next = recryptRow(store, cur.primaryKey, cur.value, to, k);
+            if (next !== undefined) {
+              cur.update(next);
+              changed++;
+            }
+          } catch (e) {
+            failure = e;
+            tx.abort();
+            return;
+          }
+          seen++;
+          last = cur.primaryKey;
+          if (seen < RECRYPT_PAGE) cur.continue();
+          else more = true;
+        };
+        tx.oncomplete = () => resolve({ last: more ? last : undefined, seen, changed });
+        tx.onerror = () => reject(failure ?? tx.error);
+        tx.onabort = () => reject(failure ?? tx.error);
+      }),
+  );
+}
+
+/** The stored files, one at a time (a file is read outside a transaction: reading a Blob is not a database call). */
+async function recryptMedia(to: 'sealed' | 'plain', k: Uint8Array, tick: () => void): Promise<number> {
+  let changed = 0;
+  for (const id of await run<IDBValidKey[]>('media', 'readonly', (s) => s.getAllKeys())) {
+    const row = await run<MediaRow | undefined>('media', 'readonly', (s) => s.get(id));
+    tick();
+    if (!row || (to === 'sealed') === !!row.x) continue;
+    let next: MediaRow;
+    if (row.x) {
+      const { type, bytes } = openMedia(k, row.id, new Uint8Array(await row.x.arrayBuffer()));
+      next = { id: row.id, data: new Blob([bytes as Uint8Array<ArrayBuffer>], { type }) };
+    } else if (row.data) {
+      next = { id: row.id, x: new Blob([sealMedia(k, row.id, row.data.type, new Uint8Array(await row.data.arrayBuffer()))]) };
+    } else continue;
+    // Only if it is still there: a chat cleared meanwhile stays cleared.
+    await withDb(
+      (d) =>
+        new Promise<void>((resolve, reject) => {
+          const tx = d.transaction('media', 'readwrite');
+          const st = tx.objectStore('media');
+          const has = st.getKey(id);
+          has.onsuccess = () => {
+            if (has.result !== undefined) st.put(next);
+          };
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error);
+        }),
+    );
+    changed++;
+  }
+  return changed;
+}
+
+/**
+ * Seals (the lock was turned on) or opens (it is being removed) everything
+ * stored, in small transactions, with the database key set by `setDbKey`.
+ * Safe to stop anywhere and to run again: each row says by its shape which
+ * way it is, and reads take both (lib/lock.ts keeps a flag until this is
+ * through and runs it again after the next unlock). It goes over the data
+ * until a whole pass finds nothing left, so a row another tab wrote the old
+ * way in the meantime is caught too. `onProgress`: 0..1 of the first pass.
+ */
+export async function recryptAll(to: 'sealed' | 'plain', onProgress?: (part: number) => void): Promise<void> {
+  const k = need();
+  const stores = ['kv', 'contacts', 'messages'] as const;
+  let total = 0;
+  for (const st of [...stores, 'media'] as const) total += await run<number>(st, 'readonly', (s) => s.count());
+  for (let pass = 0; pass < 5; pass++) {
+    let done = 0;
+    let changed = 0;
+    const tick = (n: number) => {
+      done += n;
+      if (pass === 0) onProgress?.(total ? Math.min(1, done / total) : 1);
+    };
+    for (const st of stores) {
+      let after: IDBValidKey | undefined;
+      for (;;) {
+        const r = await recryptPage(st, after, to, k);
+        changed += r.changed;
+        tick(r.seen);
+        if (r.last === undefined) break;
+        after = r.last;
+      }
+    }
+    changed += await recryptMedia(to, k, () => tick(1));
+    onProgress?.(1);
+    if (!changed) return;
+  }
+  throw new Error('The data keeps changing. Close other cha7 tabs and try again.');
+}
+
 /** Strips Svelte state proxies before structured cloning. */
 function $plain<T>(x: T): T {
   return JSON.parse(JSON.stringify(x)) as T;
@@ -789,6 +1012,7 @@ export async function wipeLocal(): Promise<void> {
     }
   }
   dbp = null;
+  setDbKey(null); // the database key goes with the data it opened
   await new Promise<void>((resolve, reject) => {
     const req = indexedDB.deleteDatabase(DB_NAME);
     req.onsuccess = () => resolve();

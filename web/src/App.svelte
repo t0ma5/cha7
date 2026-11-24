@@ -3,6 +3,8 @@
   import { inviteFragment, parseFragment, type FragmentAction } from '@cha7/shared';
   import { loadIdentity, type Identity } from './lib/identity.ts';
   import { forgetLink, forgetStaleLink } from './lib/link.ts';
+  import { dropOldLocks, followOtherTabs, readLock, watchAutoLock, type LockRecord } from './lib/lock.svelte.ts';
+  import LockScreen from './components/LockScreen.svelte';
   import Welcome from './components/Welcome.svelte';
   import Home from './components/Home.svelte';
 
@@ -19,6 +21,8 @@
   let inviteIgnored = $state(false);
   let loading = $state(true);
   let loadError = $state('');
+  /** The app lock is on and not opened yet: only the lock screen is shown, nothing stored is read. */
+  let locked = $state.raw<LockRecord | null>(null);
 
   const invite = $derived(
     action?.kind === 'invite'
@@ -37,17 +41,36 @@
   /** Set only when this session created the account from an invite that names its sender. */
   let joinedVia = $state<{ pub: string; name: string; token: string } | null>(null);
 
-  onMount(async () => {
+  /** Reads the account (after the lock, if there is one, was opened). */
+  async function boot() {
     try {
       me = await loadIdentity();
       inviteIgnored = me !== null && (invite !== null || deviceLink !== null);
       // A device-link download kept for a retry: gone once there is an account, or after an hour.
       void (me ? forgetLink() : forgetStaleLink()).catch(() => {});
+      if (me) {
+        watchAutoLock();
+        // Lock records this device stopped using (a changed PIN, a removed lock) leave the server.
+        void dropOldLocks(me).catch(() => {});
+      }
     } catch {
       loadError = 'This browser blocks local storage (private mode?). cha7 needs it to keep your account.';
     } finally {
       loading = false;
     }
+  }
+
+  onMount(async () => {
+    followOtherTabs();
+    try {
+      locked = await readLock();
+    } catch {
+      loadError = 'This browser blocks local storage (private mode?). cha7 needs it to keep your account.';
+      loading = false;
+      return;
+    }
+    if (locked) loading = false;
+    else await boot();
   });
 </script>
 
@@ -56,6 +79,14 @@
   <main class="narrow"><p class="muted">Loading…</p></main>
 {:else if loadError}
   <main class="narrow"><p class="error">{loadError}</p></main>
+{:else if locked}
+  <LockScreen
+    rec={locked}
+    onOpen={() => {
+      locked = null;
+      loading = true;
+      void boot();
+    }} />
 {:else if me}
   {#if inviteIgnored}
     <p class="notice">You already have an account on this device, so the link was ignored.</p>

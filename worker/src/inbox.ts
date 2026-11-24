@@ -77,13 +77,23 @@ import {
   epochOf,
   rkeyGetSigningBytes,
   rkeySigningBytes,
+  LOCK_MAX_TRIES,
+  LOCK_OPENS_PER_MINUTE,
+  MAX_LOCKS,
+  MAX_LOCK_BODY,
+  fromB64url,
+  lockSigningBytes,
+  parseLockRequest,
+  randomBytes,
+  type LockOpenResponse,
+  type LockRequest,
   type ContactState,
   type Envelope,
   type Rkey,
   type RkeyState,
   type ServerFrame,
 } from '@cha7/shared';
-import { SAFE_HEADERS, json, readBodyCapped, readBytesCapped, text, verifyCert, verifyEd25519 } from './util.ts';
+import { SAFE_HEADERS, json, noContent, readBodyCapped, readBytesCapped, sha256b64, text, verifyCert, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
 import { meteredSql } from './meter.ts';
 
@@ -101,7 +111,7 @@ interface Attachment {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 /** Small tables that are rewritten without a rowid (v8). Same columns as in ensureSchema. */
 const SMALL_TABLES: [string, string][] = [
   ['meta', 'k TEXT PRIMARY KEY, v TEXT NOT NULL'],
@@ -156,6 +166,23 @@ const DEVICE_SEEN_GRANULARITY_MS = 60 * 60 * 1000;
 const KEY_LOOKUPS_PER_MINUTE = 20;
 /** `rkeys` frames an owner may send per minute (the app sends about one a week). */
 const KEY_PUBLISHES_PER_MINUTE = 12;
+
+/** Signed lock changes (set, panic PIN, remove) an owner may make per minute. */
+const LOCK_CHANGES_PER_MINUTE = 12;
+
+/** Are two base64url values of the same length equal? Compared in constant time, with nothing awaited. */
+function sameB64(a: string, b: string): boolean {
+  const x = fromB64url(a);
+  const y = fromB64url(b);
+  if (!x || !y || x.length !== y.length) return false;
+  let d = 0;
+  for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
+  return d === 0;
+}
+
+/** An answer to an unlock try: always 200 and never cached. */
+const lockAnswer = (r: LockOpenResponse) =>
+  new Response(JSON.stringify(r), { status: 200, headers: { ...SAFE_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 
 /** The id of a `self` frame whose envelope isn't one this server reads (an older format), or null. */
 function staleSelfId(message: string): string | null {
@@ -286,6 +313,13 @@ export class InboxDO extends DurableObject<Env> {
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
       -- No rowid and no index: one write per connect; the few live rows are scanned to expire.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
+      -- v12: app lock (shared/src/lock.ts), one row per locked device. s: this inbox's half of
+      -- the key that opens the device's data (NULL: deleted after too many wrong PINs).
+      -- proof / panic: SHA-256 of the PIN proof and of the panic PIN's. tries: wrong PINs in a row.
+      CREATE TABLE IF NOT EXISTS locks (
+        id TEXT PRIMARY KEY, device TEXT NOT NULL, s TEXT, proof TEXT NOT NULL, panic TEXT,
+        tries INTEGER NOT NULL, at INTEGER NOT NULL
+      ) WITHOUT ROWID;
     `);
     this.ctx.storage.kv.put('schema', SCHEMA_VERSION);
   }
@@ -623,6 +657,7 @@ export class InboxDO extends DurableObject<Env> {
     if (!route) return text(404);
     if (route.action === 'ws') return this.handleWs(req, url, route.inbox);
     if (route.action === 'key') return this.handleKey(req, route.inbox);
+    if (route.action === 'lock') return this.handleLock(req, route.inbox);
     if (route.action === 'blob') {
       if (req.method === 'PUT') return this.handleBlobPut(req, url, route.inbox, route.blobId, route.idx);
       if (req.method === 'GET') return this.handleBlobGet(req, route.inbox, route.blobId, route.idx);
@@ -769,6 +804,135 @@ export class InboxDO extends DurableObject<Env> {
       status: 200,
       headers: { ...SAFE_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
+  }
+
+  // ---------- App lock: this inbox's half of a device's key ----------
+
+  /**
+   * POST: the app lock of one of the owner's devices (shared/src/lock.ts).
+   * `open` is the only request here that isn't signed (the account key is
+   * locked on that device): it names a lock record by its random id and shows
+   * a proof of the PIN. Everything between reading a record and writing it
+   * back runs without an await, so parallel guesses can't share one try.
+   */
+  private async handleLock(req: Request, inbox: string): Promise<Response> {
+    if (req.method !== 'POST') return text(405);
+    const body = await readBodyCapped(req, MAX_LOCK_BODY);
+    if (body === null) return text(413);
+    let r: LockRequest | null = null;
+    try {
+      r = parseLockRequest(JSON.parse(body));
+    } catch {
+      // not JSON
+    }
+    if (!r) return text(400);
+    const now = Date.now();
+
+    if (r.op === 'open') {
+      const hash = await sha256b64(r.proof);
+      if (this.owner() !== inbox) return lockAnswer({ r: 'gone' });
+      const row = this.sql
+        .exec<{ device: string; s: string | null; proof: string; panic: string | null; tries: number }>(
+          'SELECT device, s, proof, panic, tries FROM locks WHERE id = ?',
+          r.id,
+        )
+        .toArray()[0];
+      // An id nobody registered: nothing is counted or written.
+      if (!row) return lockAnswer({ r: 'gone' });
+      if (!this.rateOk(`lock:${r.id}`, LOCK_OPENS_PER_MINUTE)) return text(429);
+      // Both are always compared; what matched shows only in what was done.
+      const panic = row.panic !== null && sameB64(hash, row.panic);
+      const pin = sameB64(hash, row.proof);
+      if (panic) {
+        // The panic PIN: the record goes, and the device is forgotten as by "Forget device".
+        this.sql.exec('DELETE FROM locks WHERE id = ?', r.id);
+        this.forgetDevice(row.device);
+        return lockAnswer({ r: 'wiped' });
+      }
+      if (row.s === null) return lockAnswer({ r: 'gone' });
+      if (pin) {
+        if (row.tries) this.sql.exec('UPDATE locks SET tries = 0 WHERE id = ?', r.id);
+        return lockAnswer({ r: 'ok', s: row.s });
+      }
+      const tries = row.tries + 1;
+      if (tries >= LOCK_MAX_TRIES) this.sql.exec('UPDATE locks SET s = NULL, tries = ? WHERE id = ?', tries, r.id);
+      else this.sql.exec('UPDATE locks SET tries = ? WHERE id = ?', tries, r.id);
+      return lockAnswer({ r: 'wrong', left: Math.max(0, LOCK_MAX_TRIES - tries) });
+    }
+
+    // Set, panic PIN, remove: signed by the account key, each request good once.
+    if (Math.abs(now - r.ts) > AUTH_SKEW_MS) return text(401);
+    if (!(await verifyEd25519(inbox, r.sig, lockSigningBytes(inbox, r)))) return text(401);
+    if (this.owner() !== inbox) return text(401);
+    if (!this.rateOk('lockset', LOCK_CHANGES_PER_MINUTE)) return text(429);
+    const proof = r.op === 'set' ? await sha256b64(r.proof) : '';
+    const panic = r.op !== 'del' && r.panic !== null ? await sha256b64(r.panic) : null;
+    this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
+    if (this.sql.exec('INSERT OR IGNORE INTO auth_nonces (nonce, exp) VALUES (?, ?)', r.nonce, now + 2 * AUTH_SKEW_MS).rowsWritten === 0)
+      return text(401); // replayed
+
+    if (r.op === 'del') {
+      this.sql.exec('DELETE FROM locks WHERE id = ?', r.id);
+      return noContent();
+    }
+    if (r.op === 'panic') {
+      const cur = this.sql.exec<{ proof: string }>('SELECT proof FROM locks WHERE id = ?', r.id).toArray()[0];
+      if (!cur) return text(404);
+      if (panic !== null && sameB64(panic, cur.proof)) return text(409, 'The panic PIN must differ from the PIN.');
+      this.sql.exec('UPDATE locks SET panic = ? WHERE id = ?', panic, r.id);
+      return noContent();
+    }
+    // set: a new record, with a fresh secret made here.
+    if (this.sql.exec('SELECT 1 FROM locks WHERE id = ?', r.id).toArray().length) return text(409);
+    // A changed PIN is a new record: the panic PIN of the one it replaces comes along.
+    const kept = r.from === null ? null : (this.sql.exec<{ panic: string | null }>('SELECT panic FROM locks WHERE id = ?', r.from).toArray()[0]?.panic ?? null);
+    const panicHash = panic ?? kept;
+    if (panicHash !== null && sameB64(panicHash, proof)) return text(409, 'The panic PIN must differ from the PIN.');
+    if (this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM locks').one().n >= MAX_LOCKS) {
+      // Full: the oldest record of a device this inbox no longer knows makes room.
+      const old = this.sql
+        .exec<{ id: string }>('SELECT id FROM locks WHERE device NOT IN (SELECT id FROM devices) ORDER BY at LIMIT 1')
+        .toArray()[0];
+      if (!old) return text(429, 'Too many locked devices on this account.');
+      this.sql.exec('DELETE FROM locks WHERE id = ?', old.id);
+    }
+    const secret = toB64url(randomBytes(32));
+    this.sql.exec(
+      'INSERT INTO locks (id, device, s, proof, panic, tries, at) VALUES (?, ?, ?, ?, ?, 0, ?)',
+      r.id, r.device, secret, proof, panicHash, now,
+    );
+    return new Response(JSON.stringify({ s: secret }), {
+      status: 200,
+      headers: { ...SAFE_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    });
+  }
+
+  /**
+   * Forgets one device of the owner for good: its sockets are closed, it holds
+   * no messages any more, it is turned away when it connects again (and wipes
+   * itself), and its app lock records go. The other devices get the new list.
+   */
+  private forgetDevice(id: string): void {
+    for (const s of this.ctx.getWebSockets()) {
+      if (this.deviceOf(s) !== id) continue;
+      try {
+        s.close(4003, 'device forgotten');
+      } catch {
+        // already closing
+      }
+    }
+    this.dropDevice(id);
+    this.sql.exec('DELETE FROM locks WHERE device = ?', id);
+    // Remembered, so it can't just reconnect as a new device of this inbox.
+    if (DEVICE_RE.test(id)) this.sql.exec('INSERT OR REPLACE INTO gone (id, at) VALUES (?, ?)', id, Date.now());
+    this.sweep();
+    for (const s of this.ctx.getWebSockets()) {
+      try {
+        s.send(JSON.stringify(this.hello(this.deviceOf(s))));
+      } catch {
+        // closing
+      }
+    }
   }
 
   private deviceOf(ws: WebSocket): string {
@@ -1161,28 +1325,7 @@ export class InboxDO extends DurableObject<Env> {
       return;
     }
     if (frame.t === 'unlink') {
-      if (frame.id !== device) {
-        for (const s of this.ctx.getWebSockets()) {
-          if (this.deviceOf(s) !== frame.id) continue;
-          try {
-            s.close(4003, 'device forgotten');
-          } catch {
-            // already closing
-          }
-        }
-        this.dropDevice(frame.id);
-        // Remembered, so it can't just reconnect as a new device of this inbox.
-        if (DEVICE_RE.test(frame.id))
-          this.sql.exec('INSERT OR REPLACE INTO gone (id, at) VALUES (?, ?)', frame.id, Date.now());
-        this.sweep();
-        for (const s of this.ctx.getWebSockets()) {
-          try {
-            s.send(JSON.stringify(this.hello(this.deviceOf(s))));
-          } catch {
-            // closing
-          }
-        }
-      }
+      if (frame.id !== device) this.forgetDevice(frame.id);
       return;
     }
     if (frame.t === 'self') {

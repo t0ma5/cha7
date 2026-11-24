@@ -460,6 +460,51 @@ signed envelopes along and deletes them once they're delivered.
   chat" stay blurred until tapped. Off, they show as they are. Audio has no
   save button.
 - Push notifications carry no content: "New message", no name, no text.
+- <a id="app-lock"></a>**App lock** (Settings › General › Privacy, off by default): cha7 asks
+  for a PIN, or Face ID / a fingerprint, when it is opened, and what it
+  keeps on the device is encrypted. How it is built:
+  [App lock, how it works](#app-lock-protocol); what it does not do:
+  [Known limits](#limits-app-lock).
+  - **Turn it on** with a PIN of 6 digits or more (typed twice). Everything
+    already stored is then encrypted, with a progress bar; a closed tab or a
+    crash in the middle is finished after the next unlock. Make a backup
+    first: a forgotten PIN can't be reset.
+  - **Face ID / fingerprint** (a button under the PIN settings once the lock
+    is on): saves a passkey named "cha7 app lock" on the device. On some
+    devices a second tap ("Confirm") follows. It then unlocks with one tap,
+    also without the internet. Where the browser's passkeys can't do it,
+    the button is replaced by one line saying why. The PIN always keeps
+    working.
+  - **The PIN is checked with the server's help,** so unlocking with it
+    needs the internet (the lock screen says so when there is none). After a
+    wrong PIN the screen shows how many tries are left. After **10 wrong
+    tries in a row** the server deletes its half of the key: the PIN then
+    never works again, and without biometric unlock what is stored on that
+    device can't be read by anyone. The lock screen warns before the last 3.
+  - **Lock after:** right away when cha7 goes to the background, or after 1
+    minute (the start value), 5 minutes or 1 hour there. Closing or
+    reloading cha7 always locks it. **Lock now** is in the same card, and on
+    wide screens a lock button sits in the top bar; it locks every open tab.
+    A running call or P2P chat is never cut off, and picking a file (which
+    sends the app to the background on phones) gets 5 minutes.
+  - **While locked** there is only the lock screen: no connection to the
+    server, nothing decrypted, nothing in memory. Push still says only "New
+    message"; tapping it opens the lock screen.
+  - **Change PIN**, **Remove the lock** (decrypts everything again, with a
+    progress bar) and **Panic PIN** are in the same card.
+  - **Panic PIN** (optional, must differ from the PIN): typed on the lock
+    screen like the PIN, it deletes everything cha7 keeps on that device,
+    all keys included, at once and without a question, and the server
+    forgets the device as [Forget device](#identity-membership-and-invites)
+    does. What is left is the start page of a fresh install; nothing says
+    that anything was deleted. Other devices of the account and backup
+    files are not touched. It also works without the internet (then only
+    the device is wiped).
+  - **Forgot the PIN?** on the lock screen: "Delete data on this device"
+    (type DELETE), then restore a backup file or link the device again from
+    another one. There is no other way back in.
+  - A backup file and a device link never carry the lock: a restored or
+    newly linked device starts with the lock off.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
 
 ### Accounts and devices
@@ -582,7 +627,8 @@ signed envelopes along and deletes them once they're delivered.
   queue and remembers its id for a year (`gone` table in the inbox). Its open
   socket is closed with 4003, and any later connect from it is turned away
   with 4003 before anything is written; the app then wipes itself and the
-  start page says why. This is a soft lock: every device holds the account
+  start page says why. The device's [app lock](#app-lock) records on the
+  server go too, so its PIN stops working. This is a soft lock: every device holds the account
   key, so a modified app could still connect as a new device. For a stolen
   device, make a new account.
 - **Fragments** (`#invite=`, `#admin=`, `#c=`, `#link=`) are read once and
@@ -1126,6 +1172,109 @@ signed envelopes along and deletes them once they're delivered.
   replaces `accepted` or `blocked` on the server, and when no shared group
   is left the app sets the person back to stranger. The server learns from
   it that two members share some group, not which or with whom else.
+- <a id="app-lock-protocol"></a>**App lock, how it works.** Code: `web/src/lib/lockcrypto.ts`
+  (the crypto, no browser APIs), `web/src/lib/lock.svelte.ts` (the record,
+  unlocking, the passkey, locking again), `web/src/lib/db.ts` (rows sealed on
+  the way in and opened on the way out), `shared/src/lock.ts` (the requests),
+  `handleLock` in `worker/src/inbox.ts`, `LockScreen.svelte`,
+  `LockSettings.svelte`.
+  - **Database key.** A random 32-byte key (DK) made when the lock is turned
+    on. Every sealed thing is XChaCha20-Poly1305 with a random 24-byte nonce
+    in front; the associated data is `cha7-db|<store>|<length>|<key of the
+    row>`, so a sealed row can't be moved to another row or store.
+  - **What is sealed** (the stores of the app's IndexedDB database):
+    - `messages`: everything but `peer` (the chat: a contact's account key
+      or a group id), `id`, `ts` (the time the chat is ordered by), `out`
+      (mine or theirs) and `status` (sent, delivered, read, …). Sealed: the
+      text or caption, the quoted message, who wrote it in a group, mentions,
+      reactions, the file's key, name, size, type and preview, edit and
+      delete marks, stars, view-once state, the lines about a group, the
+      sender's clock.
+    - `contacts` (contacts and groups): everything but `pub` (the account
+      key or group id). Sealed: both names, accepted / blocked / request,
+      the last message and its time, unread count, pin and mute, a group's
+      name, members, owner and signatures.
+    - `kv`: every value but the lock's own record (`lock`) and the list of
+      old lock ids still to be removed from the server (`lockDrop`). Sealed:
+      the account (seed, name, membership certificate), the chain of
+      rotating keys and what is kept of contacts' keys, the outbox, drafts,
+      scroll positions, settings, the device id, invite proofs, the admin's
+      member names. The key names stay readable; some hold a chat's key
+      (`draft:<chat>`, `scroll:<chat>`, a slot per contact).
+    - `media`: each file's bytes and type, sealed in one piece; the file id
+      stays readable.
+    - `seen` (ids of messages already received, with a time) is not sealed:
+      it holds ids and times only.
+    `out` and `status` stay readable so that marking a long chat read, or
+    counting its unread messages, doesn't have to open every row.
+  - **Sealing happens in `db.ts`.** noble's cipher is synchronous, so a row
+    is sealed or opened inside the IndexedDB transaction that writes or
+    reads it; the rest of the app (search, gallery, export, backup, device
+    link, import) calls the same functions as before and gets plain rows. A
+    file is the one thing read outside a transaction first (a Blob can't be
+    read inside one). With the lock off nothing is sealed and the rows are
+    as they always were.
+  - **Turning it on or off** goes over everything stored in pages of 200
+    rows (files one at a time). Rows say by their shape whether they are
+    sealed, and reads take both kinds, so it can stop anywhere: the lock's
+    record carries a flag (`mig`: `on` or `off`) from before the first row
+    changes until the last one is through, and the lock screen finishes the
+    job after the next unlock. The data is gone over until a whole pass
+    finds nothing left to do.
+  - **Two keys open DK;** it is stored wrapped under each (the same cipher):
+    - *PIN.* `P = scrypt(PIN, salt)` with N = 2^15, r = 8, p = 1 (about 32 MB
+      and a fraction of a second on a phone), `proof = HKDF-SHA256(P,
+      "cha7-lock-proof")`, `pinKey = HKDF(P, "cha7-lock-key")`. The account's
+      inbox keeps, per lock id: 32 random bytes `S` it made itself, SHA-256
+      of the proof, and a count of wrong tries. The wrapping key is
+      `HKDF(pinKey || S, "cha7-lock-wrap")`. So the PIN alone (with a copy
+      of the device's data) opens nothing: each guess has to go through the
+      inbox, and the inbox counts.
+    - *Biometric.* A WebAuthn passkey with the PRF extension (`rp.id` = the
+      site's host name, user verification required, discoverable if the
+      device offers it, the device's own authenticator where there is one).
+      The wrapping key is `HKDF(PRF output, "cha7-lock-bio")`. The app
+      checks at setup that the passkey really answers with a PRF value;
+      some platforms only do on use, hence the second tap. Both passkey
+      calls are made directly in the tap, as Safari requires.
+  - **Requests:** `POST /inbox/<account key>/lock`, a small JSON body.
+    - `set`, `panic`, `del` (a new record; set or clear the panic proof;
+      remove a record) are signed by the account key over the inbox, the
+      operation, every field, a timestamp and a single-use nonce. `set`
+      answers with `S`. A changed PIN is a new record with a new id and a
+      new `S` (it names the record it replaces, whose panic proof is kept);
+      the old record is deleted afterwards, and until the server confirmed
+      that, its id waits in `lockDrop`. So there is no moment in which a
+      crash leaves a device whose record and server half don't match.
+    - `open` is not signed (the account key is sealed on that device): it
+      names the lock id (random, 16 bytes, stored on the device) and shows
+      the proof. The answer is always 200: the secret; `wrong` with the
+      tries left; `gone` (no such record, or its secret was deleted);
+      `wiped`. A right PIN sets the count back to 0; the 10th wrong one in a
+      row deletes `S` for good. The row is read, compared (both proofs, in
+      constant time) and written back with nothing awaited in between, so
+      parallel guesses can't share one try. At most 12 tries a minute per
+      lock id; an id nobody registered costs one row read and no write.
+  - **Panic PIN.** Its proof (same salt, so one slow hash covers both) is a
+    second hash on the lock record. When it matches, the inbox deletes the
+    record and forgets the device exactly as the `unlink` frame does (queue
+    dropped, sockets closed, the device id remembered as gone), then answers
+    `wiped`; the app deletes its database and caches and loads the start
+    page. The device also keeps a second slow hash of the panic PIN with its
+    own salt, so the wipe happens without a network too.
+  - **Server table** (inbox schema v12): `locks (id, device, s, proof, panic,
+    tries, at)`, at most 16 rows per inbox. Forgetting a device deletes its
+    rows; a device that just wasn't seen for 30 days keeps them (it may
+    still come back and unlock).
+  - **Locking** is a page reload: the key exists only in the page's memory,
+    so after it there is nothing left to forget. Auto-lock compares the time
+    the page went to the background with the chosen limit, by a timer and
+    again when the page comes back (phones freeze hidden pages). A
+    BroadcastChannel reloads the other tabs when one locks by hand, wipes,
+    or turns the lock on or off.
+  - **Headers:** nothing changed. Passkey calls are allowed for the page's
+    own origin by default (`publickey-credentials-get` / `-create`), and the
+    lock's requests go to the same origin (`connect-src 'self'`).
 - <a id="web-push"></a>**Web Push:** one endpoint per device, only real push services allowed.
   Real messages that had to be stored wake devices that are closed, away, or
   didn't ack a live delivery (at most once every 15 s). The push has no
@@ -1354,6 +1503,19 @@ signed envelopes along and deletes them once they're delivered.
   then a photo shows its small blurred preview. Scrolled far away it is let
   go again (audio that is playing or paused part-way is kept). Up to 40 files
   nobody is looking at stay ready for a quick return.
+
+- <a id="memory"></a>**Memory on phones.** iOS Safari has a hard limit on the canvas memory of
+  a page and keeps a canvas's pixels until it is collected, so sending a
+  photo frees both of its canvases (the 1600 px one and the preview) by
+  setting their size to 0 as soon as they are encoded, and closes the
+  decoded photo on every way out, errors included. Whether the browser can
+  encode WebP is asked once (a one-pixel canvas); Safari can't, and there a
+  photo goes straight to JPEG instead of being encoded twice. Also: an
+  audio file's length is read through an element that is emptied again, a
+  picked file's preview URL is given back when the chat is left, the audio
+  shrinker lets go of its reader and decoders on every way out, and a voice
+  recording that can't start releases the microphone. Not measured yet
+  (heap snapshots in Chrome, Web Inspector for Safari).
 
 - **Received messages are stored a batch at a time.** Everything one frame
   from the inbox brings (up to 200 messages that waited on the server, or 1
@@ -1598,6 +1760,13 @@ one (the reader's chunk mark) in the **sender's** inbox; a membership check
 with the registry at most once per reader, inbox and day. The contact list
 an app sends on connect also names group-only members: one row read each.
 
+The app lock costs requests only when it is used: one request (a few rows)
+to set it, change the PIN or the panic PIN, or remove it, and one per PIN
+unlock (one row read; one row written only for a wrong PIN or after one).
+Biometric unlock makes no request. The Pages Function refuses lock requests
+that aren't a small JSON POST from the app's own origin before any Durable
+Object wakes, and an unlock try with an unknown lock id writes nothing.
+
 Group messages have not been measured under load yet.
 
 ```bash
@@ -1677,6 +1846,59 @@ rows per request; measure before and after any server change.
   a reaction from a contact, which waits on the server (at most 20 per
   contact, 7 days) until that device is updated. Nothing is lost on updated
   devices.
+- <a id="limits-app-lock"></a>**App lock:**
+  - **What it is for:** someone who holds the phone or computer, and someone
+    who gets a copy of what the browser stored. A copy can't be opened by
+    guessing: the biometric secret never leaves the device's secure
+    hardware, and PIN guesses are counted by the server, 10 in all.
+  - **What stays readable** in such a copy: who you talk to (account keys
+    and group ids), when and how often (times and ids of messages, whether
+    each was sent or received and how far it got), how many files there are
+    and how big, the names of stored settings, and the connection log
+    (Settings › Devices; it holds no message content). Not what was said,
+    not the names, not the files, not your keys.
+  - **Old copies on the disk:** turning the lock on rewrites every row, but
+    the browser's storage engine may keep the old, unencrypted bytes on the
+    disk for a while. The app can't make it wipe them. To be sure, turn the
+    lock on before there is anything to protect, or wipe the device and
+    link it again with the lock on first.
+  - **The server operator** (whoever runs this instance, or Cloudflare) has
+    the server half `S` and the hash of the PIN proof. With a copy of the
+    device's data as well, they can try every PIN on their own computers:
+    a 6-digit PIN falls in hours at most. The counter protects against
+    everyone else, not against the server. A long PIN helps; biometric
+    unlock doesn't depend on the server at all.
+  - **Passkeys sync.** The "cha7 app lock" passkey may be copied to iCloud
+    Keychain or Google Password Manager. Whoever can use that account and
+    also has a copy of the device's data can open it.
+  - **A face or a finger can be forced,** and the device may accept its own
+    passcode in place of them: the browser decides how the person is
+    checked, cha7 only asks for "verified".
+  - **The PIN needs the server.** No internet, or the server down, means no
+    PIN unlock (biometric still works). The server could also refuse, or
+    delete its half: then the PIN never works again.
+  - **Someone with a copy of the data can use up the 10 tries** from
+    anywhere (the lock id and the account key are in the copy), which
+    disables the PIN on purpose. Without the copy nobody can: the id is
+    random.
+  - **While unlocked** everything is in memory as before, and JavaScript
+    can't scrub memory. The system's app switcher may show a picture of the
+    last screen.
+  - **Auto-lock is per tab** and needs the page to run or to come back: a
+    frozen background page is locked the moment it is shown again, not
+    before. Every reload locks, also the one after an update.
+  - **Changing the PIN or removing the lock** asks for no PIN: whoever holds
+    the unlocked app can do both (and read everything anyway).
+  - **Panic PIN without a network** wipes the device only. The server still
+    lists it and keeps messages for it until it is forgotten from another
+    device or after 30 days; nobody can read those, the keys are gone. The
+    same goes for "Delete data on this device" on the lock screen, which
+    can't be signed. The panic PIN's local hash lets someone with a copy of
+    the data guess the panic PIN (not the PIN) without the server.
+  - **The passkey stays** in the password manager after biometric unlock or
+    the lock is turned off (the app asks the browser to drop it where that
+    is possible); it opens nothing then and can be deleted there.
+  - The lock screen itself shows that cha7 is installed and locked.
 - <a id="limits-p2p-chat"></a>**P2P chat:**
   - Both sides learn each other's IP address (that is what "direct" means),
     and Cloudflare's STUN server sees each side's address when it starts. The
@@ -1906,6 +2128,7 @@ rows per request; measure before and after any server change.
 | `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
 | `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
 | `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy). |
+| `web/src/lib/lockcrypto.ts`, `lock.svelte.ts`, `shared/src/lock.ts`, `web/src/components/LockScreen.svelte`, `LockSettings.svelte` | App lock: the crypto and sealed rows, the lock's record and unlocking, its requests, the lock screen, its settings. Unit test: `scripts/lock-test.ts`. |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
@@ -1928,7 +2151,7 @@ BASE=http://127.0.0.1:8790 npm run smoke
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
-  `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`.
+  `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`.
 
 ## Deploy
 
@@ -1944,6 +2167,11 @@ Secrets (`CERT_KEY`, `ADMIN_BOOTSTRAP`, `VAPID_PRIVATE_JWK`) are set once with
 the Cloudflare dashboard (Realtime › TURN Server), then set `TURN_KEY_ID` and
 `TURN_KEY_API_TOKEN` the same way (`cd worker`, `npx wrangler secret put
 TURN_KEY_ID`, then `TURN_KEY_API_TOKEN`). Without them P2P chat uses STUN only.
+
+The app lock needs both halves deployed, the Worker first: its inbox gets a
+new table (schema v12) by itself on its next wake, no data is moved, and an
+app from before simply has no lock settings. No new secret, no new binding,
+and `_headers` is unchanged.
 
 Rotating `CERT_KEY` invalidates every member's
 certificate. The Worker must stay named `cha7-inbox`: Durable Object data is

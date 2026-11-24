@@ -1,0 +1,579 @@
+// App lock: the record on this device, unlocking (PIN with the inbox's help,
+// or a passkey), turning it on and off, the panic PIN, and locking again.
+// The crypto is in lockcrypto.ts, the sealing of rows in db.ts, the server's
+// part in worker/src/inbox.ts (handleLock). See DOCS "App lock".
+//
+// Locked means: the database key is nowhere. Locking is a page reload into
+// the lock screen, so nothing decrypted survives in memory, and no part of
+// the app (socket, timers, decryption) runs until the key is back.
+
+import {
+  LOCK_ID_RE,
+  LOCK_PROOF_RE,
+  MAX_PIN_DIGITS,
+  MIN_PIN_DIGITS,
+  fromB64url,
+  lockSigningBytes,
+  randomBytes,
+  toB64url,
+  type LockOpenResponse,
+  type LockRequest,
+} from '@cha7/shared';
+import { LOCK_DROP_KEY, LOCK_KEY, kvDel, kvGet, kvSet, kvUpdate, recryptAll, setDbKey, wipeLocal } from './db.ts';
+import type { Identity } from './identity.ts';
+import { bioWrapKey, newDbKey, panicLocalHash, pinProof, pinStretch, pinWrapKey, sameBytes, unwrapDbKey, wrapDbKey } from './lockcrypto.ts';
+
+/** The lock's record in kv "lock". Never sealed: it is what the lock screen reads. Nothing in it opens the data by itself. */
+export interface LockRecord {
+  v: 1;
+  /** The lock's id at my inbox (random, per device; a new one with every PIN change). */
+  id: string;
+  /** The account key: where the inbox is (the stored identity is sealed while locked). */
+  pub: string;
+  /** scrypt salt of the PIN (and of the panic PIN's proof for the server). */
+  salt: Uint8Array;
+  /** The database key, wrapped for the PIN. */
+  pinWrap: Uint8Array;
+  /** Biometric unlock: the passkey's id, the PRF input, and the database key wrapped for its PRF output. */
+  bio?: { cred: Uint8Array; salt: Uint8Array; wrap: Uint8Array; transports?: string[] };
+  /** The panic PIN, to recognise it without the network: its own salt, and a hash of its slow hash. */
+  panic?: { salt: Uint8Array; hash: Uint8Array };
+  /** Lock after this long in the background, ms (0: right away). */
+  after: number;
+  /** Stored data is still being sealed (`on`) or opened (`off`): finished after the next unlock. */
+  mig?: 'on' | 'off';
+}
+
+export const LOCK_AFTER: { ms: number; label: string }[] = [
+  { ms: 0, label: 'Right away' },
+  { ms: 60_000, label: 'After 1 minute' },
+  { ms: 5 * 60_000, label: 'After 5 minutes' },
+  { ms: 3600_000, label: 'After 1 hour' },
+];
+const DEFAULT_AFTER = 60_000;
+
+/** What the settings and the header show (no key material in here). */
+export const lock = $state({ on: false, after: DEFAULT_AFTER, bio: false, panic: false });
+
+/** The record in use; null while the lock is off. A plain object: it goes into IndexedDB as it is. */
+let cur: LockRecord | null = null;
+/** The database key while unlocked (db.ts has its own reference for the rows). */
+let key: Uint8Array | null = null;
+
+function setCur(rec: LockRecord | null): void {
+  cur = rec;
+  lock.on = rec !== null;
+  lock.after = rec?.after ?? DEFAULT_AFTER;
+  lock.bio = !!rec?.bio;
+  lock.panic = !!rec?.panic;
+}
+
+/** A copy of the record without one of its optional parts. */
+function without(rec: LockRecord, part: 'bio' | 'panic' | 'mig'): LockRecord {
+  const next = { ...rec };
+  delete next[part];
+  return next;
+}
+
+const isBytes = (x: unknown, n?: number): x is Uint8Array => x instanceof Uint8Array && (n === undefined || x.length === n);
+
+/** The lock record, or null when the lock is off (or the record is not one this app wrote). */
+export async function readLock(): Promise<LockRecord | null> {
+  const r = await kvGet<LockRecord>(LOCK_KEY);
+  if (!r || r.v !== 1 || typeof r.id !== 'string' || !LOCK_ID_RE.test(r.id) || typeof r.pub !== 'string') return null;
+  if (!isBytes(r.salt) || !isBytes(r.pinWrap)) return null;
+  return r;
+}
+
+const saveLock = async (rec: LockRecord): Promise<void> => {
+  await kvSet(LOCK_KEY, rec);
+  setCur(rec);
+};
+
+/** Digits only, 6 or more. Returns what is wrong with it, or ''. */
+export function pinProblem(pin: string): string {
+  if (!/^\d*$/.test(pin)) return 'Digits only.';
+  if (pin.length < MIN_PIN_DIGITS) return `At least ${MIN_PIN_DIGITS} digits.`;
+  if (pin.length > MAX_PIN_DIGITS) return `At most ${MAX_PIN_DIGITS} digits.`;
+  return '';
+}
+
+// ---------- The inbox's part ----------
+
+class Offline extends Error {
+  constructor() {
+    super('No connection. The PIN is checked with the server: connect to the internet and try again.');
+  }
+}
+
+async function post(pub: string, body: LockRequest, timeoutMs = 15_000): Promise<Response> {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), timeoutMs);
+  try {
+    return await fetch(`/inbox/${pub}/lock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+      signal: stop.signal,
+    });
+  } catch {
+    throw new Offline();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type Unsigned<T> = T extends unknown ? Omit<T, 'ts' | 'nonce' | 'sig'> : never;
+type SignedRequest = Exclude<LockRequest, { op: 'open' }>;
+
+/** A lock change, signed by the account key (only possible while unlocked). */
+async function signedPost(me: Identity, r: Unsigned<SignedRequest>): Promise<Response> {
+  const full = { ...r, ts: Date.now(), nonce: toB64url(randomBytes(16)), sig: '' } as SignedRequest;
+  full.sig = me.sign(lockSigningBytes(me.pub, full));
+  const res = await post(me.pub, full);
+  if (res.status === 401) throw new Error('Your device clock looks wrong. Fix the time and try again.');
+  if (res.status === 429) throw new Error((await res.text()) || 'Too many changes. Wait a minute and try again.');
+  if (res.status === 409) throw new Error((await res.text()) || 'Not possible. Try again.');
+  if (!res.ok) throw new Error(`Server error (${res.status}). Try again.`);
+  return res;
+}
+
+/** Registers a new lock record at my inbox; the answer is the inbox's half of the key. */
+async function registerLock(me: Identity, device: string, id: string, proof: string, from: string | null): Promise<Uint8Array> {
+  const res = await signedPost(me, { op: 'set', id, proof, panic: null, from, device });
+  const s = fromB64url(((await res.json()) as { s?: string }).s ?? '');
+  if (!s || s.length !== 32) throw new Error('The server answered with something unexpected. Try again.');
+  return s;
+}
+
+/**
+ * Lock records this device no longer uses (a changed PIN, a removed lock) are
+ * deleted at the inbox. Asked again on every start until the inbox said yes:
+ * the first try may have been made offline.
+ */
+export async function dropOldLocks(me: Identity): Promise<void> {
+  const ids = (await kvGet<string[]>(LOCK_DROP_KEY)) ?? [];
+  for (const id of ids) {
+    try {
+      await signedPost(me, { op: 'del', id });
+    } catch {
+      return; // later
+    }
+    await kvUpdate<string[]>(LOCK_DROP_KEY, (l) => (l ?? []).filter((x) => x !== id));
+  }
+  if (ids.length) await kvDel(LOCK_DROP_KEY).catch(() => {});
+}
+const queueDrop = (id: string) => kvUpdate<string[]>(LOCK_DROP_KEY, (l) => [...new Set([...(l ?? []), id])]);
+
+// ---------- Tabs ----------
+
+const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('cha7-lock');
+/** Every other tab of the app reloads: into the lock screen, or out of it. */
+const reloadOthers = () => channel?.postMessage('reload');
+/** Called once at start: this tab follows when another one locks, wipes or changes the lock. */
+export function followOtherTabs(): void {
+  if (channel) channel.onmessage = () => location.reload();
+}
+
+/** Locks every tab now. */
+export function lockNow(): void {
+  if (!cur) return;
+  reloadOthers();
+  location.reload();
+}
+
+// ---------- Unlocking ----------
+
+function opened(rec: LockRecord, dk: Uint8Array): void {
+  key = dk;
+  // While the lock is being removed new rows are written plain; sealed ones still open.
+  setDbKey(dk, rec.mig !== 'off');
+  setCur(rec);
+}
+
+export type PinResult = { r: 'ok' } | { r: 'wrong'; left: number } | { r: 'gone' };
+
+/**
+ * Tries a PIN. The inbox decides: it gives its half of the key for the right
+ * one and counts the wrong ones. The panic PIN wipes this device (and never
+ * returns): it is recognised here as well, so it also works without a network.
+ */
+export async function unlockWithPin(rec: LockRecord, pin: string): Promise<PinResult> {
+  const p = await pinStretch(pin, rec.salt);
+  const panic = !!rec.panic && sameBytes(panicLocalHash(await pinStretch(pin, rec.panic.salt)), rec.panic.hash);
+  let ans: LockOpenResponse | null = null;
+  let failure: unknown = null;
+  try {
+    // The panic PIN is sent too: the inbox then forgets this device. It doesn't wait long for it.
+    const res = await post(rec.pub, { op: 'open', id: rec.id, proof: pinProof(p) }, panic ? 6_000 : 15_000);
+    if (res.status === 429) failure = new Error('Too many tries. Wait a minute.');
+    else if (!res.ok) failure = new Error(`Server error (${res.status}). Try again.`);
+    else ans = (await res.json()) as LockOpenResponse;
+  } catch (e) {
+    failure = e;
+  }
+  if (panic || ans?.r === 'wiped') {
+    await wipeDevice();
+    return new Promise<PinResult>(() => {}); // the page is leaving
+  }
+  if (!ans) throw failure ?? new Offline();
+  if (ans.r === 'ok') {
+    const s = fromB64url(ans.s);
+    const dk = s && s.length === 32 ? unwrapDbKey(pinWrapKey(p, s), 'pin', rec.id, rec.pinWrap) : null;
+    if (!dk) throw new Error("This device's lock record doesn't match the server's. Unlock with biometrics, or delete the data on this device.");
+    opened(rec, dk);
+    return { r: 'ok' };
+  }
+  if (ans.r === 'wrong') return { r: 'wrong', left: Math.max(0, Number(ans.left) || 0) };
+  return { r: 'gone' };
+}
+
+/**
+ * Everything on this device goes, keys included, and the app starts as on a
+ * fresh install. Nothing is kept that says so.
+ */
+export async function wipeDevice(): Promise<void> {
+  await wipeLocal().catch(() => {});
+  reloadOthers();
+  location.replace('/');
+}
+
+// ---------- Biometric (a passkey with the PRF extension) ----------
+
+type PrfOut = { enabled?: boolean; results?: { first?: BufferSource } };
+const prfOf = (c: PublicKeyCredential): PrfOut => (c.getClientExtensionResults() as { prf?: PrfOut }).prf ?? {};
+const bytesOf = (b: BufferSource): Uint8Array<ArrayBuffer> =>
+  new Uint8Array(b instanceof ArrayBuffer ? b.slice(0) : (b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer));
+const prfInput = (salt: Uint8Array) => ({ prf: { eval: { first: salt } } }) as AuthenticationExtensionsClientInputs;
+
+/** Why biometric unlock can't be offered here, or '' when it can be tried. Asked when the settings open, never in a tap. */
+export async function bioProblem(): Promise<string> {
+  if (typeof PublicKeyCredential === 'undefined' || !navigator.credentials?.create) return "This browser has no passkeys, so it can't unlock with Face ID or a fingerprint.";
+  try {
+    const caps = await (PublicKeyCredential as unknown as { getClientCapabilities?: () => Promise<Record<string, boolean>> }).getClientCapabilities?.();
+    if (caps && caps['extension:prf'] === false) return "This browser's passkeys can't hold a key for the lock (no PRF extension), so only the PIN unlocks here.";
+  } catch {
+    // can't tell: trying will show
+  }
+  return '';
+}
+
+/** Does this device have its own screen lock for passkeys (Face ID, fingerprint, Windows Hello)? */
+export async function hasPlatformAuth(): Promise<boolean> {
+  try {
+    return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+  } catch {
+    return false;
+  }
+}
+
+const bioError = (e: unknown): Error => {
+  const name = (e as { name?: string } | null)?.name;
+  if (name === 'NotAllowedError' || name === 'AbortError') return new Error('Cancelled, or it took too long.');
+  if (name === 'SecurityError') return new Error("Passkeys don't work on this address.");
+  return e instanceof Error ? e : new Error('The passkey could not be used.');
+};
+
+/** A passkey that was made but still has to be asked for its key once (some platforms only answer on use). */
+export interface BioPending {
+  cred: Uint8Array;
+  salt: Uint8Array;
+  transports?: string[];
+}
+
+/**
+ * Step 1 of turning biometric unlock on: makes the passkey. MUST be called
+ * straight from a tap: nothing is awaited before the browser's passkey call
+ * (Safari refuses it otherwise). Returns 'done', or what step 2 needs (a
+ * second tap), or throws when this device's passkeys can't do it.
+ */
+export async function bioCreate(platform: boolean): Promise<'done' | BioPending> {
+  const salt = randomBytes(32);
+  holdAutoLock();
+  let c: PublicKeyCredential | null;
+  try {
+    c = (await navigator.credentials.create({
+      publicKey: {
+        rp: { id: location.hostname, name: 'cha7' },
+        user: { id: randomBytes(16), name: 'cha7 app lock', displayName: 'cha7 app lock' },
+        challenge: randomBytes(32),
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 },
+          { type: 'public-key', alg: -257 },
+        ],
+        authenticatorSelection: { residentKey: 'preferred', userVerification: 'required', ...(platform ? { authenticatorAttachment: 'platform' as const } : {}) },
+        attestation: 'none',
+        timeout: 120_000,
+        extensions: prfInput(salt),
+      },
+    })) as PublicKeyCredential | null;
+  } catch (e) {
+    throw bioError(e);
+  }
+  if (!c) throw new Error('No passkey was made.');
+  const prf = prfOf(c);
+  const cred = new Uint8Array(c.rawId);
+  const transports = (c.response as AuthenticatorAttestationResponse).getTransports?.();
+  if (prf.results?.first) {
+    await saveBio({ cred, salt, transports }, bytesOf(prf.results.first));
+    return 'done';
+  }
+  if (!prf.enabled) {
+    forgetPasskey(cred);
+    throw new Error("This device's passkeys can't hold a key for the lock (no PRF support). The PIN still unlocks.");
+  }
+  return { cred, salt, transports };
+}
+
+const getOptions = (b: BioPending): CredentialRequestOptions => ({
+  publicKey: {
+    challenge: randomBytes(32),
+    rpId: location.hostname,
+    allowCredentials: [{ type: 'public-key', id: b.cred as Uint8Array<ArrayBuffer>, ...(b.transports?.length ? { transports: b.transports as AuthenticatorTransport[] } : {}) }],
+    userVerification: 'required',
+    timeout: 120_000,
+    extensions: prfInput(b.salt),
+  },
+});
+
+/** Asks the passkey for its key. The browser call is the first thing that happens (see bioCreate). */
+async function bioAsk(b: BioPending): Promise<Uint8Array> {
+  let c: PublicKeyCredential | null;
+  try {
+    c = (await navigator.credentials.get(getOptions(b))) as PublicKeyCredential | null;
+  } catch (e) {
+    throw bioError(e);
+  }
+  const first = c ? prfOf(c).results?.first : undefined;
+  if (!first) throw new Error("The passkey didn't give its key. Use the PIN.");
+  return bytesOf(first);
+}
+
+/** Step 2 (a second tap), where the new passkey gave no key when it was made. */
+export async function bioConfirm(b: BioPending): Promise<void> {
+  holdAutoLock();
+  const out = await bioAsk(b);
+  await saveBio(b, out);
+}
+
+async function saveBio(b: BioPending, prf: Uint8Array): Promise<void> {
+  const rec = cur;
+  if (!rec || !key) throw new Error('The lock is not on.');
+  const tag = toB64url(b.cred);
+  await saveLock({ ...rec, bio: { cred: b.cred, salt: b.salt, wrap: wrapDbKey(bioWrapKey(prf), 'bio', tag, key), ...(b.transports?.length ? { transports: b.transports } : {}) } });
+}
+
+/** Tells the password manager, where the browser can, that a passkey is no longer used. */
+function forgetPasskey(cred: Uint8Array): void {
+  try {
+    const signal = (PublicKeyCredential as unknown as { signalUnknownCredential?: (o: { rpId: string; credentialId: string }) => Promise<void> }).signalUnknownCredential;
+    void signal?.call(PublicKeyCredential, { rpId: location.hostname, credentialId: toB64url(cred) })?.catch(() => {});
+  } catch {
+    // not supported: the passkey stays listed until the person deletes it
+  }
+}
+
+export async function bioRemove(): Promise<void> {
+  const rec = cur;
+  if (!rec?.bio) return;
+  await saveLock(without(rec, 'bio'));
+  forgetPasskey(rec.bio.cred);
+}
+
+/** Unlocks with the passkey. MUST be called straight from a tap. Works without a network. */
+export async function unlockWithBio(rec: LockRecord): Promise<void> {
+  if (!rec.bio) throw new Error('Biometric unlock is not set up.');
+  const out = await bioAsk(rec.bio);
+  const dk = unwrapDbKey(bioWrapKey(out), 'bio', toB64url(rec.bio.cred), rec.bio.wrap);
+  if (!dk) throw new Error("That passkey doesn't open this device's data. Use the PIN.");
+  opened(rec, dk);
+}
+
+// ---------- Turning the lock on, changing it, removing it ----------
+
+/** After an unlock: finishes sealing or opening the stored data, if that was interrupted. Returns the record now (null: the lock is gone). */
+export async function finishMigration(onProgress?: (part: number) => void): Promise<LockRecord | null> {
+  const rec = cur;
+  if (!rec || !key) return rec;
+  if (rec.mig === 'on') {
+    await recryptAll('sealed', onProgress);
+    const done = without(rec, 'mig');
+    await saveLock(done);
+    return done;
+  }
+  if (rec.mig === 'off') {
+    await openEverything(rec, onProgress);
+    return null;
+  }
+  return rec;
+}
+
+/**
+ * Turns the lock on: a lock record at my inbox, a new database key wrapped
+ * for the PIN, then everything stored is sealed. The record is saved (with a
+ * "still sealing" flag) before the first row changes, so a crash or a closed
+ * tab at any point leaves a device that unlocks and finishes.
+ */
+export async function lockTurnOn(me: Identity, device: string, pin: string, onProgress?: (part: number) => void): Promise<void> {
+  if (cur) throw new Error('The lock is already on.');
+  if (!device) throw new Error('Not ready yet. Try again in a moment.');
+  const salt = randomBytes(16);
+  const p = await pinStretch(pin, salt);
+  const id = toB64url(randomBytes(16));
+  const s = await registerLock(me, device, id, pinProof(p), null);
+  const dk = newDbKey();
+  const rec: LockRecord = { v: 1, id, pub: me.pub, salt, pinWrap: wrapDbKey(pinWrapKey(p, s), 'pin', id, dk), after: DEFAULT_AFTER, mig: 'on' };
+  try {
+    await saveLock(rec);
+  } catch (e) {
+    setCur(null);
+    void signedPost(me, { op: 'del', id }).catch(() => {});
+    throw e;
+  }
+  reloadOthers(); // other tabs have no key: they go to the lock screen before rows change under them
+  opened(rec, dk);
+  await finishMigration(onProgress);
+}
+
+/** A new PIN: a new lock record at the inbox (the panic PIN is kept there), then the old one is removed. */
+export async function lockChangePin(me: Identity, device: string, pin: string): Promise<void> {
+  const rec = cur;
+  if (!rec || !key) throw new Error('The lock is not on.');
+  if (rec.panic && sameBytes(panicLocalHash(await pinStretch(pin, rec.panic.salt)), rec.panic.hash)) throw new Error('The PIN must differ from the panic PIN.');
+  // The same salt: the panic PIN's proof at the inbox depends on it and stays valid.
+  const p = await pinStretch(pin, rec.salt);
+  const id = toB64url(randomBytes(16));
+  const s = await registerLock(me, device, id, pinProof(p), rec.id);
+  await queueDrop(rec.id);
+  await saveLock({ ...rec, id, pinWrap: wrapDbKey(pinWrapKey(p, s), 'pin', id, key) });
+  reloadOthers(); // their copy of the record is old
+  void dropOldLocks(me);
+}
+
+/** Sets or changes the panic PIN. The inbox refuses one that equals the PIN. */
+export async function lockSetPanic(me: Identity, pin: string): Promise<void> {
+  const rec = cur;
+  if (!rec || !key) throw new Error('The lock is not on.');
+  const proof = pinProof(await pinStretch(pin, rec.salt));
+  if (!LOCK_PROOF_RE.test(proof)) throw new Error('Could not use that PIN.');
+  await signedPost(me, { op: 'panic', id: rec.id, panic: proof });
+  const salt = randomBytes(16);
+  await saveLock({ ...rec, panic: { salt, hash: panicLocalHash(await pinStretch(pin, salt)) } });
+}
+
+export async function lockRemovePanic(me: Identity): Promise<void> {
+  const rec = cur;
+  if (!rec?.panic) return;
+  await signedPost(me, { op: 'panic', id: rec.id, panic: null });
+  await saveLock(without(rec, 'panic'));
+}
+
+export async function lockSetAfter(ms: number): Promise<void> {
+  const rec = cur;
+  if (!rec) return;
+  await saveLock({ ...rec, after: ms });
+}
+
+/** Opens every stored row again, then drops the lock record and the key. */
+async function openEverything(rec: LockRecord, onProgress?: (part: number) => void): Promise<void> {
+  if (!key) throw new Error('The lock is not open.');
+  setDbKey(key, false);
+  await recryptAll('plain', onProgress);
+  await queueDrop(rec.id);
+  await kvDel(LOCK_KEY);
+  setCur(null);
+  key = null;
+  setDbKey(null);
+  if (rec.bio) forgetPasskey(rec.bio.cred);
+  reloadOthers();
+}
+
+/**
+ * Removes the lock: the stored data is opened again (the record stays, with a
+ * "being removed" flag, until every row is through), then the record goes
+ * here and at the inbox.
+ */
+export async function lockRemove(me: Identity, onProgress?: (part: number) => void): Promise<void> {
+  const rec = cur;
+  if (!rec || !key) throw new Error('The lock is not on.');
+  const off: LockRecord = { ...rec, mig: 'off' };
+  await saveLock(off);
+  reloadOthers(); // other tabs stop writing sealed rows: they wait at the lock screen
+  await openEverything(off, onProgress);
+  void dropOldLocks(me);
+}
+
+// ---------- Locking again by itself ----------
+
+/** While a file is being picked, or a call is on, the app is in the background on purpose. */
+const HOLD_MS = 5 * 60_000;
+let watching = false;
+let hiddenAt = 0;
+let held = false;
+let heldAt = 0;
+let timer: ReturnType<typeof setTimeout> | null = null;
+/** Set by the app: something runs that must not be cut off (a call, a P2P chat). */
+let busy: () => boolean = () => false;
+export function setLockBusy(fn: () => boolean): void {
+  busy = fn;
+}
+/** The next trip to the background is the app's own doing (a file picker, the passkey sheet): it gets a few minutes. */
+export function holdAutoLock(): void {
+  held = true;
+  heldAt = Date.now();
+}
+
+function due(): boolean {
+  if (!cur || !hiddenAt) return false;
+  if (busy()) return false;
+  const limit = held ? Math.max(cur.after, HOLD_MS) : cur.after;
+  return Date.now() - hiddenAt >= limit;
+}
+/**
+ * This tab was in the background long enough: it locks. Only this tab (a
+ * forgotten background tab must not lock the one in use); the others do the
+ * same on their own time. "Lock now" is what locks them all at once.
+ */
+const lockThisTab = () => location.reload();
+function tick(): void {
+  timer = null;
+  if (!hiddenAt) return;
+  if (due()) return lockThisTab();
+  timer = setTimeout(tick, 15_000);
+}
+function onHidden(): void {
+  if (!cur || hiddenAt) return;
+  hiddenAt = Date.now();
+  // A picker that was opened long ago (and closed without the page ever hiding) excuses nothing now.
+  if (held && hiddenAt - heldAt > 60_000) held = false;
+  if (due()) return lockThisTab();
+  if (timer) clearTimeout(timer);
+  // Phones freeze a hidden page: the time is checked again when it comes back.
+  timer = setTimeout(tick, Math.min(Math.max(cur.after, 1_000), 15_000));
+}
+function onShown(): void {
+  if (!hiddenAt) return;
+  if (due()) return lockThisTab();
+  hiddenAt = 0;
+  held = false;
+  if (timer) clearTimeout(timer);
+  timer = null;
+}
+
+/** Called once the app is open: locks again after the chosen time in the background. Harmless while the lock is off. */
+export function watchAutoLock(): void {
+  if (watching) return;
+  watching = true;
+  document.addEventListener('visibilitychange', () => (document.hidden ? onHidden() : onShown()));
+  window.addEventListener('pagehide', onHidden);
+  window.addEventListener('pageshow', onShown);
+  // A file picker or the camera sends the page to the background on phones.
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (e.target instanceof HTMLInputElement && e.target.type === 'file') holdAutoLock();
+    },
+    true,
+  );
+}

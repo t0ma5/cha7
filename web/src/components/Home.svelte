@@ -17,6 +17,8 @@
   import NewGroup from './NewGroup.svelte';
   import Icon from './Icon.svelte';
   import Devices from './Devices.svelte';
+  import LockSettings from './LockSettings.svelte';
+  import { lock, lockNow, setLockBusy } from '../lib/lock.svelte.ts';
   import { applyUpdate, update } from '../lib/update.svelte.ts';
   import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
   import {
@@ -386,6 +388,8 @@
 
   onMount(() => {
     addEventListener('popstate', onPop);
+    // The app lock never cuts off a call or a P2P chat that runs in the background.
+    setLockBusy(() => chats.calls.call !== null || chats.p2p.session !== null);
     chats.start();
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
     kvGet<boolean>('installDismissed').then((d) => (installDismissed = d === true));
@@ -410,6 +414,7 @@
     };
   });
   onDestroy(() => {
+    setLockBusy(() => false);
     chats.stop();
     document.removeEventListener('visibilitychange', onVisible);
     window.removeEventListener('pagehide', onHide);
@@ -501,6 +506,9 @@
         <button type="button" class="icon-btn" aria-label="Add contact" title="Add contact" aria-pressed={view === 'add'} onclick={() => show('add')}><Icon name="add-user" /></button>
         <button type="button" class="icon-btn" aria-label="New group" title="New group" aria-pressed={view === 'group'} onclick={() => show('group')}><Icon name="group" /></button>
         <button type="button" class="icon-btn" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="gear" /></button>
+        {#if lock.on}
+          <button type="button" class="icon-btn" aria-label="Lock now" title="Lock now" onclick={lockNow}><Icon name="lock" /></button>
+        {/if}
       </div>
     </header>
 
@@ -736,6 +744,7 @@
             little slower, and none starts while the relay is unavailable. Turning it on ends an open P2P chat or
             call. Kept on this device.
           </p>
+          <LockSettings {me} {chats} />
         </section>
         <section class="panel">
           <h2>Photos, audio and files</h2>

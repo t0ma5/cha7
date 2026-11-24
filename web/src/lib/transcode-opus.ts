@@ -30,6 +30,19 @@ export async function encodeOpus(
 ): Promise<Shrunk | null> {
   if (!(await canEncodeAudio('opus'))) return null;
   const input = new Input({ source: new BlobSource(file), formats: [MP3, MP4, WAVE, OGG, FLAC, ADTS, WEBM, MATROSKA] });
+  try {
+    return await encodeFrom(input, file, opt, onProgress);
+  } finally {
+    input.dispose(); // every way out: the reader and its decoders are released
+  }
+}
+
+async function encodeFrom(
+  input: Input,
+  file: Blob,
+  opt: { stereo: number; mono: number; maxSeconds: number },
+  onProgress?: (p: number) => void,
+): Promise<Shrunk | null> {
   const track = await input.getPrimaryAudioTrack();
   if (!track) return null;
   const dur = await input.computeDuration();

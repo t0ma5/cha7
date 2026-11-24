@@ -929,6 +929,8 @@
     if (undoTimer) clearTimeout(undoTimer);
     if (deepTimer) clearTimeout(deepTimer);
     clearHold();
+    // A file picked but never sent: its preview URL would keep the whole file in memory.
+    if (pending) URL.revokeObjectURL(pending.url);
     // Leaving mid-read: remember where, so reopening resumes there.
     if (scrollPub) {
       if (memoId) void kvSet('scroll:' + scrollPub, memoId);

@@ -44,6 +44,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - End-to-end encryption for text, photos, audio, files, receipts and sync between your devices.
 - [Forward secrecy, light version](DOCS.md#rotating-keys): keys rotate daily and old ones are deleted.
 - [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key.
+- [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
 - Push notifications carry no content: "New message", no name, no text.
 - [Link cleaning](DOCS.md#link-cleaning) removes tracking parameters; read receipts can be turned off; photos can stay blurred until tapped.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
@@ -73,27 +74,8 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 In order:
 
-- **Memory pass.** Free photo canvases right after encoding (iOS Safari has a
-  hard limit on total canvas memory), skip the WebP attempt where the browser
-  can't encode it (Safari: every photo is encoded twice today), then measure:
-  heap snapshots in Chrome, Web Inspector on a Mac for Safari.
-- **App lock + panic PIN.** cha7 has no app lock today: anyone holding an
-  unlocked phone or computer can open it. Off by default; set up in
-  Settings › General › Privacy (set, change or remove the PIN; auto-lock
-  after a chosen time).
-  - A random database key encrypts the sensitive parts of the local data
-    (message text, media, contact names, the account seed and key chain);
-    ids, times and peer keys stay readable so paging keeps working. The PIN
-    unlocks that key.
-  - The PIN is checked with the server's help: the device's inbox holds half
-    of the key and counts wrong tries; after 10 it deletes its half and the
-    data can't be opened. A short PIN is then safe even if someone copies
-    the device's data. Unlocking needs the network.
-  - While locked the app stays disconnected; push stays contentless.
-  - A second "panic" PIN wipes this device, throws away all its keys at once
-    (messages still waiting on the server can never be opened after that)
-    and forgets the device on the server, as Forget device does, using a
-    one-time token registered when the panic PIN is set.
+- **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
+  Safari (the fixes themselves are done, see below).
 - **Voice calls, phase 2: ringing when the app is closed.** A Web Push
   message with an encrypted payload (RFC 8291; today's push is a contentless
   wake-up) that carries only "Incoming call", no name and no key: the
@@ -127,6 +109,14 @@ Maybe:
 
 Done from this list:
 
+- **Memory pass**: built; see [Memory on phones](DOCS.md#memory). Photo
+  canvases are freed right after encoding, Safari skips the WebP attempt,
+  and a few other leaks are closed. Measuring is still open (above).
+- **App lock + panic PIN**: built; see [App lock](DOCS.md#app-lock),
+  [how it works](DOCS.md#app-lock-protocol) and its
+  [limits](DOCS.md#limits-app-lock). Different from the plan in two ways:
+  Face ID / fingerprint (a passkey) unlocks next to the server-checked PIN,
+  and the panic PIN is a second proof the inbox checks, not a stored token.
 - **Rotating keys (forward secrecy, light version)**: built; see
   [Rotating keys](DOCS.md#rotating-keys) and [Known limits](DOCS.md#known-limits). Different from the plan in
   three ways: keys rotate daily and come from a one-way chain shared by the

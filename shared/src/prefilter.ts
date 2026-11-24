@@ -11,6 +11,7 @@
 import { H_FROM, H_NONCE, H_READERS, H_SIG, H_TS, MAX_CHUNK_BODY, MAX_READERS_HEADER } from './blob.ts';
 import { LINK_ID_RE, LINK_PART_BYTES, MAX_LINK_PARTS, DEVICE_RE } from './devices.ts';
 import { MEMBER_HEADER } from './membership.ts';
+import { MAX_LOCK_BODY } from './lock.ts';
 import { AUTH_SKEW_MS, MAX_BATCH_BODY_BYTES, NONCE16_RE, PUBKEY_RE, SIG_RE, type ApiAction, type InboxRoute } from './protocol.ts';
 
 /** Registry JSON bodies are small (signed actions, joins). */
@@ -61,6 +62,17 @@ export function prefilterInbox(route: InboxRoute, req: Request, now = Date.now()
     if (req.method !== 'POST') return 405;
     if (!lengthOk(req, MAX_BATCH_BODY_BYTES)) return 413;
     if (!CERT_RE.test(req.headers.get(MEMBER_HEADER) ?? '')) return 403;
+    return null;
+  }
+  if (route.action === 'lock') {
+    // App lock (shared/src/lock.ts): a small JSON body from the app's own page. The
+    // inbox checks the rest (signature or PIN proof) and counts tries.
+    if (req.method !== 'POST') return 405;
+    if (!originOk(req)) return 403;
+    if (!(req.headers.get('Content-Type') ?? '').startsWith('application/json')) return 400;
+    // A declared length must fit (a missing one is left to the inbox, which caps what it reads).
+    const len = req.headers.get('Content-Length');
+    if (len !== null && (!/^\d{1,4}$/.test(len) || Number(len) < 40 || Number(len) > MAX_LOCK_BODY)) return 413;
     return null;
   }
   // blob

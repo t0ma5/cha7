@@ -314,17 +314,17 @@ export function parseApiPath(segments: string[]): ApiAction | null {
 }
 
 export type InboxRoute =
-  | { inbox: string; action: 'ws' | 'send' | 'key' }
+  | { inbox: string; action: 'ws' | 'send' | 'key' | 'lock' }
   | { inbox: string; action: 'blob'; blobId: string; idx: number };
 
 /**
  * Path check used by the Pages Function before any DO is touched:
- * /inbox/<pub>/ws, /inbox/<pub>/send, /inbox/<pub>/key, /inbox/<pub>/blob/<id>/<idx>.
+ * /inbox/<pub>/ws, /inbox/<pub>/send, /inbox/<pub>/key, /inbox/<pub>/lock, /inbox/<pub>/blob/<id>/<idx>.
  */
 export function parseInboxPath(segments: string[]): InboxRoute | null {
   const [inbox, action] = segments;
   if (!inbox || !PUBKEY_RE.test(inbox)) return null;
-  if (segments.length === 2 && (action === 'ws' || action === 'send' || action === 'key')) return { inbox, action };
+  if (segments.length === 2 && (action === 'ws' || action === 'send' || action === 'key' || action === 'lock')) return { inbox, action };
   if (segments.length === 4 && action === 'blob') {
     const [, , blobId, idxRaw] = segments;
     if (!/^[A-Za-z0-9_-]{22}$/.test(blobId) || !/^\d{1,2}$/.test(idxRaw)) return null;

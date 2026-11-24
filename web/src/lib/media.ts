@@ -73,6 +73,33 @@ function canvasBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob
   return new Promise((r) => c.toBlob(r, type, q));
 }
 
+/**
+ * Gives a canvas's pixel memory back at once. iOS Safari has a hard limit on
+ * the total canvas memory of a page and keeps a canvas's backing store until
+ * it is collected, which can be long after the photo was sent.
+ */
+function freeCanvas(c: HTMLCanvasElement): void {
+  c.width = 0;
+  c.height = 0;
+}
+
+/** Can this browser encode WebP from a canvas? Asked once (Safari can't: it answers with a PNG). */
+let webpEncode: boolean | null = null;
+function canEncodeWebp(): boolean {
+  if (webpEncode === null) {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 1;
+      c.height = 1;
+      webpEncode = c.toDataURL('image/webp').startsWith('data:image/webp');
+      freeCanvas(c);
+    } catch {
+      webpEncode = false;
+    }
+  }
+  return webpEncode;
+}
+
 /** Shrinks to 1600 px on the long side and re-encodes (drops metadata like GPS too). */
 export async function prepareImage(file: Blob): Promise<PreparedImage> {
   let bmp: ImageBitmap;
@@ -81,27 +108,42 @@ export async function prepareImage(file: Blob): Promise<PreparedImage> {
   } catch {
     throw new Error("Can't read that image.");
   }
-  const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bmp.width, bmp.height));
-  const w = Math.max(1, Math.round(bmp.width * scale));
-  const h = Math.max(1, Math.round(bmp.height * scale));
   const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  c.getContext('2d')!.drawImage(bmp, 0, 0, w, h);
-  let data = await canvasBlob(c, 'image/webp', 0.82);
-  if (!data || data.type !== 'image/webp') data = await canvasBlob(c, 'image/jpeg', 0.85);
-  if (!data || !(IMAGE_MIMES as readonly string[]).includes(data.type)) throw new Error("Can't encode that image.");
-  if (data.size > MAX_MEDIA_BYTES) throw new Error('Image is too big.');
-
-  const ts = THUMB_SIDE / Math.max(w, h);
   const t = document.createElement('canvas');
-  t.width = Math.max(1, Math.round(w * ts));
-  t.height = Math.max(1, Math.round(h * ts));
-  t.getContext('2d')!.drawImage(bmp, 0, 0, t.width, t.height);
-  bmp.close();
-  const tb = await canvasBlob(t, 'image/jpeg', 0.5);
-  const thumb = tb ? toB64url(new Uint8Array(await tb.arrayBuffer())) : '';
-  return { data, mime: data.type, w, h, thumb };
+  try {
+    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+    c.width = w;
+    c.height = h;
+    c.getContext('2d')!.drawImage(bmp, 0, 0, w, h);
+    // The thumbnail is drawn now, so the decoded photo can go before the slow encodes.
+    const ts = THUMB_SIDE / Math.max(w, h);
+    t.width = Math.max(1, Math.round(w * ts));
+    t.height = Math.max(1, Math.round(h * ts));
+    t.getContext('2d')!.drawImage(bmp, 0, 0, t.width, t.height);
+    bmp.close();
+
+    // Where WebP can't be encoded (Safari) the photo goes straight to JPEG, not through a wasted first encode.
+    let data = canEncodeWebp() ? await canvasBlob(c, 'image/webp', 0.82) : null;
+    if (data && data.type !== 'image/webp') {
+      webpEncode = false; // the one-pixel check was wrong: don't try again
+      data = null;
+    }
+    data ??= await canvasBlob(c, 'image/jpeg', 0.85);
+    freeCanvas(c);
+    if (!data || !(IMAGE_MIMES as readonly string[]).includes(data.type)) throw new Error("Can't encode that image.");
+    if (data.size > MAX_MEDIA_BYTES) throw new Error('Image is too big.');
+
+    const tb = await canvasBlob(t, 'image/jpeg', 0.5);
+    const thumb = tb ? toB64url(new Uint8Array(await tb.arrayBuffer())) : '';
+    return { data, mime: data.type, w, h, thumb };
+  } finally {
+    // Every way out, errors too: the decoded photo and both canvases are released.
+    bmp.close();
+    freeCanvas(c);
+    freeCanvas(t);
+  }
 }
 
 /** Reads an audio file's length in seconds (0 if the browser can't tell). */
@@ -109,14 +151,22 @@ export function audioDuration(data: Blob): Promise<number> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(data);
     const a = new Audio();
+    let over = false;
     const done = (d: number) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      a.onloadedmetadata = a.onerror = null;
+      // Safari keeps a media element's decoder (and the file behind it) until its source is taken away.
+      a.removeAttribute('src');
+      a.load();
       URL.revokeObjectURL(url);
       resolve(Number.isFinite(d) ? Math.round(d) : 0);
     };
     a.preload = 'metadata';
     a.onloadedmetadata = () => done(a.duration);
     a.onerror = () => done(0);
-    setTimeout(() => done(0), 5000);
+    const timer = setTimeout(() => done(0), 5000);
     a.src = url;
   });
 }
