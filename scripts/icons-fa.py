@@ -72,6 +72,7 @@ ICONS = {
     'crown': ('solid', 'crown'),
     'leave': ('solid', 'right-from-bracket'),
     'eye': ('regular', 'eye'),
+    'user-xmark': ('solid', 'user-xmark'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')

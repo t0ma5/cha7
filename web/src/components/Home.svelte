@@ -647,7 +647,7 @@
         <Devices {chats} {me} />
       {:else if mePanel === 'settings'}
         <section class="panel">
-          <h2>Notifications</h2>
+          <h2><Icon name="bell" /> Notifications</h2>
           <label class="check">
             <input
               type="checkbox"
@@ -721,7 +721,7 @@
           {/if}
         </section>
         <section class="panel">
-          <h2>Privacy</h2>
+          <h2><Icon name="eye" /> Privacy</h2>
           <label class="check">
             <input type="checkbox" checked={chats.blurPhotos} onchange={(e) => void chats.setBlurPhotos(e.currentTarget.checked)} />
             Blur photos
@@ -750,7 +750,7 @@
           <LockSettings {me} {chats} />
         </section>
         <section class="panel">
-          <h2>Photos, audio and files</h2>
+          <h2><Icon name="image" /> Photos, audio and files</h2>
           <p class="small">Download received files by themselves:</p>
           {#each AUTO_DL as o (o.v)}
             <label class="check">
@@ -770,7 +770,7 @@
           </p>
         </section>
         <section class="panel">
-          <h2>Delete my account</h2>
+          <h2><Icon name="user-xmark" /> Delete my account</h2>
           {#if me.admin}
             <p class="muted small">The admin account can't be deleted: nobody could invite new members after that.</p>
           {:else}

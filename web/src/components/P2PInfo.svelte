@@ -83,7 +83,7 @@
         Relay only (hide my IP address)
       </label>
       <p class="muted small">
-        On: every P2P chat and call goes through Cloudflare's relay (TURN), so contacts never see your IP address. A
+        On: every P2P chat and call goes through a relay (TURN), so contacts never see your IP address. A
         little slower, and none starts while the relay is unavailable. Turning it on ends an open P2P chat or call.
         For all your contacts; kept on this device (also in Settings › Privacy).
       </p>

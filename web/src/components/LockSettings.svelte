@@ -231,17 +231,23 @@
     width: 100%;
     accent-color: var(--green);
   }
-  /* Side by side on wide screens: a few digits need no full-width field. */
+  /* The PIN and its confirmation side by side, sharing the card's width
+     evenly (phones too). A longer label wraps; the fields stay level. */
   .pins {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 16px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 12px;
   }
   .pins > div {
     display: flex;
     flex-direction: column;
-    flex: 0 1 14rem;
+    justify-content: flex-end;
+    gap: 8px;
     min-width: 0;
+  }
+  .pins input {
+    width: 100%;
+    box-sizing: border-box;
   }
   .row {
     display: flex;
