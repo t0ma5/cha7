@@ -1822,12 +1822,34 @@ rows per request; measure before and after any server change.
     (format 1 has no rotating keys). The app asks for a new backup after the
     update ("No backup yet"); make one on a device that has its keys. A
     device link needs both devices updated.
-- **Metadata:** the server sees who talks to whom and when, ciphertext sizes,
-  and each member's accept/block list. Response timing can reveal whether a
-  recipient is online. Persisted Worker logs are off (`observability` in
-  `worker/wrangler.jsonc`), so member keys and send times aren't kept in
-  Cloudflare's logs; anyone with access to the Cloudflare account can still
-  watch live traffic metadata (`wrangler tail`), never message content.
+- <a id="limits-metadata"></a>**Metadata: content is hidden, the traffic around it is not.**
+  - **What the server (and Cloudflare, which runs it) sees:** which account
+    key sends to which, when, and how big each envelope or file is (sizes
+    are not padded). The IP address of every device that connects. Each
+    member's contact states (accepted, blocked, group) and devices. When a
+    recipient is online, from how fast deliveries are answered. For groups,
+    see [Group chats › Known limits](#group-chats): one message leaving for
+    several inboxes at once hints at who is in a group together.
+  - **What it never sees:** message text, photos, voice notes, files, names,
+    reactions, receipts, group names and members' names, view-once content.
+  - **Why the sender isn't hidden** (no "sealed sender" as in Signal): the
+    server needs to know the sender for rate limits, blocks, the cap on
+    messages from strangers and the member check. Even with `from` hidden,
+    each send is a request from the sender's IP address that comes right
+    after their app writes to their own inbox, so the timing alone still
+    tells who wrote to whom. That holds even more in a small invite-only
+    group on one server. Hiding it for real needs a mix network or random
+    delays, which cost delivery speed; cha7 doesn't do that.
+  - **Who can see it:** whoever runs the server (the admin who deployed it,
+    with access to the Cloudflare account) and Cloudflare. Persisted Worker
+    logs are off (`observability` in `worker/wrangler.jsonc`), so keys, IP
+    addresses and send times aren't stored in Cloudflare's logs; anyone with
+    access to the Cloudflare account can still watch live traffic
+    (`wrangler tail`), never content. Messages are deleted from the server
+    once delivered, so only what is still waiting is stored.
+  - **What you can do:** a VPN or Tor hides your IP address from the server
+    and Cloudflare (not who you write to). Trust the person who runs the
+    server, or run your own (see [Deploy](#deploy)).
 - **Public endpoints:** anyone can send requests to `/inbox/*` and `/api/*`.
   Junk is refused in the Pages Function before it reaches a Durable Object
   (see below), so a flood can't use up the Durable Object quota, but every

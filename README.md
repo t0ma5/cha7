@@ -102,10 +102,6 @@ Maybe:
   `ADMIN_BOOTSTRAP`, VAPID keys; TURN optional) so the button prompts for
   them, and Durable Object bindings with default names. A big change to how
   cha7 is hosted.
-- **Sealed sender (metadata).** Cloudflare and the inbox server see which
-  key sends to which key, and when. Hiding `from` from the server would fix
-  that, but the server uses it today for rate limits, blocks, the stranger
-  cap and membership checks: all of those need new designs first.
 
 Done from this list:
 
