@@ -73,19 +73,27 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 In order:
 
+- **Memory pass.** Free photo canvases right after encoding (iOS Safari has a
+  hard limit on total canvas memory), skip the WebP attempt where the browser
+  can't encode it (Safari: every photo is encoded twice today), then measure:
+  heap snapshots in Chrome, Web Inspector on a Mac for Safari.
 - **App lock + panic PIN.** cha7 has no app lock today: anyone holding an
-  unlocked phone or computer can open it. A PIN that encrypts the local data
-  (IndexedDB), asked for when the app opens. A second "panic" PIN wipes this
-  device and forgets it on the server, as Forget device does.
-- **Deniable messages.** Today every envelope carries the sender's Ed25519
-  signature, so a seized device holds proof of who wrote what. Drop the
-  signature inside the envelope: the message key already comes from both
-  account keys, so only the two people can write or read it, and either of
-  them could have made it (Signal-style deniability). The server checks a
-  signature on the request instead, which never reaches the receiver. A
-  protocol change (no backwards compatibility, all apps update).
-- **"Burn keys now."** One button throws away every past daily key at once:
-  messages still waiting on the server can never be opened after that.
+  unlocked phone or computer can open it. Off by default; set up in
+  Settings › General › Privacy (set, change or remove the PIN; auto-lock
+  after a chosen time).
+  - A random database key encrypts the sensitive parts of the local data
+    (message text, media, contact names, the account seed and key chain);
+    ids, times and peer keys stay readable so paging keeps working. The PIN
+    unlocks that key.
+  - The PIN is checked with the server's help: the device's inbox holds half
+    of the key and counts wrong tries; after 10 it deletes its half and the
+    data can't be opened. A short PIN is then safe even if someone copies
+    the device's data. Unlocking needs the network.
+  - While locked the app stays disconnected; push stays contentless.
+  - A second "panic" PIN wipes this device, throws away all its keys at once
+    (messages still waiting on the server can never be opened after that)
+    and forgets the device on the server, as Forget device does, using a
+    one-time token registered when the panic PIN is set.
 - **Voice calls, phase 2: ringing when the app is closed.** A Web Push
   message with an encrypted payload (RFC 8291; today's push is a contentless
   wake-up) that carries only "Incoming call", no name and no key: the
