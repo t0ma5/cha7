@@ -1340,6 +1340,21 @@ signed envelopes along and deletes them once they're delivered.
 
 ## Client storage and reliability
 
+- **History and media load a piece at a time.** Opening a chat reads only its
+  newest 200 messages; scrolling up adds 200 more each time. At most 600 are
+  held in memory: go further and the rows at the other end are dropped (they
+  stay in the database, and "Earlier messages" / "Later messages" bring them
+  back). Back at the newest message, the list shrinks to the newest 200 again.
+  A jump to an old message (a search hit, a quoted message, a date, "show in
+  chat") loads the 100 messages before and after it, not everything in
+  between; while such an older part is shown, new messages are stored but
+  appear only after "Latest" (sending one goes there by itself). A photo,
+  audio or file is read from the database only when its bubble comes within
+  about one screen of what is visible, in the chat and in the gallery; until
+  then a photo shows its small blurred preview. Scrolled far away it is let
+  go again (audio that is playing or paused part-way is kept). Up to 40 files
+  nobody is looking at stay ready for a quick return.
+
 - **Received messages are stored a batch at a time.** Everything one frame
   from the inbox brings (up to 200 messages that waited on the server, or 1
   live one) is first verified and decrypted, then written in **one**

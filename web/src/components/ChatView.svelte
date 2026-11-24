@@ -10,7 +10,7 @@
   import OnceView from './OnceView.svelte';
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
-  import { kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
+  import { firstMessageFrom, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { cleanLinks, linkify, formatText } from '../lib/text.ts';
   import { runEnd, runStart } from '../lib/group.ts';
   import {
@@ -519,6 +519,11 @@
 
   // Full-screen photo
   let viewer = $state<{ url: string; mime: string } | null>(null);
+  // The open photo keeps its data even if its bubble lets go of it meanwhile.
+  $effect(() => {
+    const u = viewer?.url;
+    if (u) return chats.pinUrl(u);
+  });
   let flashId = $state<string | null>(null);
 
   // Delete-for-me undo (one message, or a whole selection)
@@ -598,6 +603,13 @@
   let quietTail = false;
   /** Ignore scroll-driven auto-loading while the first render settles. */
   let settleUntil = 0;
+  /**
+   * The loaded window is being changed (a page added, rows dropped, another
+   * part of the history loaded): a new last row is then not a new message,
+   * and the list must not be pulled to the bottom.
+   */
+  let paging = 0;
+  let trimTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Scroll memory: the message at the top of the log when the reader leaves,
   // so reopening a chat resumes there instead of at the bottom.
@@ -656,6 +668,7 @@
     if (!chats.active || !last || last === lastSeenId) return;
     const was = lastSeenId;
     lastSeenId = last;
+    if (paging) return;
     if (quietTail) {
       quietTail = false;
       return;
@@ -682,7 +695,7 @@
       if (records.every((r) => (r.target as Element).closest?.('.floatday') ?? r.target.parentElement?.closest('.floatday'))) return;
       const grew = el.scrollHeight > height;
       height = el.scrollHeight;
-      if (grew && stick && Date.now() > settleUntil) el.scrollTop = el.scrollHeight;
+      if (grew && stick && !paging && Date.now() > settleUntil) el.scrollTop = el.scrollHeight;
     });
     mo.observe(el, { childList: true, subtree: true, characterData: true });
     return () => mo.disconnect();
@@ -758,14 +771,18 @@
     if (menuFor && Date.now() - menuOpenedAt > 300 && Math.abs(log.scrollTop - lastTop) > 4 && Math.abs(gap - bottomGap) > 4) menuFor = null;
     lastTop = log.scrollTop;
     bottomGap = gap;
-    stick = bottomGap < 80;
+    // The end of a window that stops before the newest message is not "the bottom".
+    stick = bottomGap < 80 && !chats.hasNewer;
     if (stick) {
       if (unseen) unseen = 0;
       memoId = null;
     } else {
       memoId = topmostVisible();
     }
-    if (chats.hasOlder && jumpedFor === chats.active && Date.now() > settleUntil && log.scrollTop < 120) void loadOlder();
+    const settled = !paging && jumpedFor === chats.active && Date.now() > settleUntil;
+    if (settled && chats.hasOlder && log.scrollTop < 120) void loadOlder();
+    else if (settled && chats.hasNewer && gap < 120) void loadNewer();
+    if (stick && chats.canTrim) queueTrim();
   }
 
   /** Id of the first message mostly visible at the top of the log. */
@@ -778,21 +795,80 @@
     return null;
   }
 
-  /** Prepends a page of history without moving the message the reader is on. */
-  async function loadOlder() {
+  /**
+   * Changes the loaded window (rows added or dropped at either end) without
+   * moving what the reader sees: a row that is visible right before the change
+   * (`mark`) is put back where it was.
+   */
+  async function paged<T>(change: (mark: () => void) => T | Promise<T>): Promise<T> {
     const el = log;
-    if (!el || chats.loadingOlder || !chats.hasOlder) return;
-    const before = el.scrollHeight;
-    const top = el.scrollTop;
-    const added = await chats.loadOlder();
-    if (!added) return;
-    await tick();
-    el.scrollTop = top + (el.scrollHeight - before);
+    const at: { row: Element | null; top: number } = { row: null, top: 0 };
+    const mark = () => {
+      const id = el ? topmostVisible() : null;
+      at.row = id && el ? el.querySelector(`li[data-id="${CSS.escape(id)}"]`) : null;
+      at.top = at.row?.getBoundingClientRect().top ?? 0;
+    };
+    paging++;
+    try {
+      const out = await change(mark);
+      await tick();
+      if (el && at.row?.isConnected) {
+        const moved = at.row.getBoundingClientRect().top - at.top;
+        if (moved) el.scrollTop += moved;
+      }
+      return out;
+    } finally {
+      paging--;
+    }
   }
 
-  function jumpLatest() {
+  /** Prepends a page of history without moving the message the reader is on. */
+  async function loadOlder() {
+    if (!log || paging || chats.loadingOlder || !chats.hasOlder) return;
+    await paged((mark) => chats.loadOlder(mark));
+  }
+
+  /** Appends the next page when the window stops before the newest message. */
+  async function loadNewer() {
+    if (!log || paging || chats.loadingNewer || !chats.hasNewer) return;
+    await paged((mark) => chats.loadNewer(mark));
+    onScroll(); // the real bottom may be reached now
+  }
+
+  // Back at the newest message after reading far up: the rows above the newest
+  // page are dropped from memory. Only once scrolling has come to rest, so
+  // nothing moves under the finger.
+  function queueTrim() {
+    if (trimTimer) clearTimeout(trimTimer);
+    trimTimer = setTimeout(() => {
+      trimTimer = null;
+      // Not while messages are being picked: a pick must not vanish with its row.
+      if (!log || !stick || paging || selecting || !chats.canTrim) return;
+      void paged((mark) => chats.trimToLatest(mark));
+    }, 500);
+  }
+
+  $effect(() => () => {
+    if (trimTimer) clearTimeout(trimTimer);
+  });
+
+  async function jumpLatest() {
     stick = true;
     unseen = 0;
+    if (chats.hasNewer) {
+      // The window stops before the newest message: load the newest page instead of scrolling there.
+      paging++;
+      try {
+        await chats.loadLatest();
+        await tick();
+      } finally {
+        paging--;
+      }
+      lastSeenId = chats.messages.at(-1)?.id ?? null;
+      settleUntil = Date.now() + 400;
+      log?.scrollTo({ top: log.scrollHeight });
+      return;
+    }
     lastSeenId = chats.messages.at(-1)?.id ?? null;
     log?.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
   }
@@ -1430,35 +1506,59 @@
     swipe = null;
   }
 
-  async function jumpTo(id: string) {
+  async function jumpTo(id: string, smooth = true) {
     const el = log?.querySelector(`[data-id="${CSS.escape(id)}"]`);
     if (!el) {
       error = 'That message is no longer here.';
       return;
     }
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.scrollIntoView({ block: 'center', behavior: smooth ? 'smooth' : 'auto' });
     flashId = id;
     setTimeout(() => (flashId = null), 1200);
   }
 
-  /** Pages history in until message `id` is rendered, then scrolls to it. */
+  /**
+   * Makes sure message `id` is rendered. Outside the loaded window: loads the
+   * messages around it (not everything in between). 'here': it was already
+   * shown; 'loaded': the window was replaced; null: no such message.
+   */
+  async function bring(id: string): Promise<'here' | 'loaded' | null> {
+    const sel = `[data-id="${CSS.escape(id)}"]`;
+    if (!log) return null;
+    if (log.querySelector(sel)) return 'here';
+    stick = false;
+    paging++;
+    try {
+      if (!(await chats.loadAround(id))) return null;
+      await tick();
+    } finally {
+      paging--;
+    }
+    unseen = 0;
+    // No paging at either end while the list lands on the message.
+    settleUntil = Date.now() + 400;
+    return log?.querySelector(sel) ? 'loaded' : null;
+  }
+
+  /** Shows message `id` wherever it is in the history, and scrolls to it. */
   async function reveal(id: string) {
     const peer = chats.active;
     await tick();
     if (!log || !peer) return;
-    const sel = `[data-id="${CSS.escape(id)}"]`;
-    while (!log.querySelector(sel) && chats.hasOlder) {
-      if (chats.active !== peer) return;
-      if (!(await chats.loadOlder())) break;
-      await tick();
+    const how = await bring(id);
+    if (chats.active !== peer) return;
+    if (!how) {
+      error = 'That message is no longer here.';
+      return;
     }
     stick = false;
-    await jumpTo(id);
+    // A freshly loaded window: straight there (a smooth scroll would run through unrelated rows).
+    await jumpTo(id, how === 'here');
   }
 
   // ---------- Jump to date ----------
   // The calendar button (or a day separator) opens the browser's date picker.
-  // Older days page history in until that day is loaded.
+  // A day outside the loaded window: the messages around it are loaded.
 
 
   /** The date picker is open (starting at this day): the calendar button shows pressed. */
@@ -1470,16 +1570,14 @@
 
   async function jumpToDay(start: number) {
     const peer = chats.active;
+    if (!peer) return;
     const end = start + 86_400_000;
-    // Load older pages until the window reaches back to that day (or history ends).
-    while (chats.hasOlder && chats.messages.length && chats.messages[0].ts >= start) {
-      if (chats.active !== peer) return;
-      if (!(await chats.loadOlder())) break;
-    }
-    const target = chats.messages.find((m) => m.ts >= start);
+    // The first message of that day (or after it), straight from the database.
+    const target = await firstMessageFrom(peer, start);
+    if (chats.active !== peer) return;
     if (!target) {
       error = 'No messages on or after that day.';
-      jumpLatest();
+      void jumpLatest();
       return;
     }
     error = target.ts >= end ? `No messages that day. Showing ${day(target.ts)}.` : '';
@@ -1488,8 +1586,8 @@
 
   // ---------- Search ----------
   // The loaded window answers instantly; a debounced IndexedDB scan then finds
-  // matches in the whole stored history. Navigating to one pages older
-  // messages in until that row is rendered.
+  // matches in the whole stored history. Navigating to one outside the loaded
+  // window loads the messages around it.
 
   function openSearch() {
     if (selecting) endSelect();
@@ -1581,22 +1679,16 @@
     const id = hitId;
     const peer = chats.active;
     if (!id || !log || !peer) return;
-    const sel = `[data-id="${CSS.escape(id)}"]`;
-    let el = log.querySelector<HTMLElement>(sel);
-    // The hit can be older than the loaded window: page history in until it appears.
-    while (!el && chats.hasOlder) {
-      if (chats.active !== peer || hitId !== id) return;
-      const added = await chats.loadOlder();
-      if (!added) break;
-      await tick();
-      el = log.querySelector<HTMLElement>(sel);
-    }
+    // The hit can be outside the loaded window: the messages around it are loaded then.
+    const how = await bring(id);
+    if (chats.active !== peer || hitId !== id) return;
+    const el = how ? log?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`) : null;
     if (!el) {
       error = 'That message is no longer here.';
       return;
     }
     error = '';
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.scrollIntoView({ block: 'center', behavior: how === 'here' ? 'smooth' : 'auto' });
     flashId = id;
     setTimeout(() => (flashId = null), 1200);
   }
@@ -2258,7 +2350,7 @@
               <div class="text gone"><Icon name="ban" /> {m.out ? 'You deleted this message' : 'This message was deleted'}</div>
             {:else}
               {#if m.reply}
-                <button type="button" class="quote" onclick={() => jumpTo(m.reply!.id)}>
+                <button type="button" class="quote" onclick={() => reveal(m.reply!.id)}>
                   <span class="qname">{authorName(m.reply)}</span>
                   <span class="qtext">
                     {#if m.reply.kind === 'image'}<Icon name="image" />{:else if m.reply.kind === 'audio'}<Icon name="music" />{:else if m.reply.kind === 'file'}<Icon name="file" />{/if}
@@ -2402,6 +2494,13 @@
       {:else}
         <li class="empty">{grp ? 'No messages yet.' : `Say hi to ${displayName(c)}.`}</li>
       {/each}
+      {#if chats.hasNewer}
+        <li class="older">
+          <button type="button" class="ghost small" onclick={loadNewer} disabled={chats.loadingNewer}>
+            {chats.loadingNewer ? 'Loading…' : 'Later messages'}
+          </button>
+        </li>
+      {/if}
     </ol>
 
     {#if !stick && chats.messages.length}

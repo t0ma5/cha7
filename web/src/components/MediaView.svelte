@@ -5,10 +5,14 @@
   // Audio gets a speed toggle. No save button: private chat, nothing to export.
   // Any other file is a row with its name and size and, once loaded, a Save
   // link. It is never shown, played or opened here, whatever it really is.
+  // The file itself is read from the device only while the bubble is near the
+  // visible part of the list (lib/near.ts): until then a photo shows its small
+  // blurred preview. Far away again, it is let go (chats.holdUrl / releaseUrl).
   import { cleanFileName } from '@cha7/shared';
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
   import { fmtDur, thumbUrl } from '../lib/media.ts';
+  import { near } from '../lib/near.ts';
   import Icon from './Icon.svelte';
 
   let {
@@ -55,10 +59,36 @@
     pos = t;
   }
 
+  /** Within about a screen of the visible part of the list. */
+  let isNear = $state(false);
+  const nearby = (v: boolean) => (isNear = v);
+  // Plain values, so the effect below runs only when one really changes (the
+  // message object is replaced on every receipt or reaction).
+  const mediaId = $derived(media.id);
+  /** A file's URL is always typed application/octet-stream: good for saving only. */
+  const plain = $derived(media.kind === 'file');
+  /** Audio that plays, or is paused part-way, keeps its data when scrolled away. */
+  const want = $derived(!!media.have && (isNear || playing || pos > 0));
+
   $effect(() => {
-    // A file's URL is always typed application/octet-stream: good for saving only.
-    if (media.have) chats.mediaUrl(media.id, media.kind === 'file').then((u) => (url = u));
-    else url = null;
+    if (!want) return;
+    const id = mediaId;
+    let held: string | null = null;
+    let over = false;
+    chats
+      .holdUrl(id, plain)
+      .then((u) => {
+        if (!u) return;
+        if (over) return chats.releaseUrl(id, u);
+        held = u;
+        url = u;
+      })
+      .catch(() => {});
+    return () => {
+      over = true;
+      url = null;
+      if (held) chats.releaseUrl(id, held);
+    };
   });
 
   /** Cleaned again here: the name is shown and used as the name to save under. */
@@ -116,6 +146,7 @@
     type="button"
     class="img"
     use:aspect={ratio}
+    use:near={nearby}
     onclick={() => (url ? onOpenImage(url, media.mime) : waiting && load())}
     aria-label={waiting ? `Load photo (${sizeLabel})` : 'Open photo'}
     disabled={!url && !waiting}
@@ -125,6 +156,8 @@
       {#if chats.blurPhotos}<span class="state"><Icon name="image" /> Tap to view</span>{/if}
     {:else}
       {#if media.thumb}<img src={thumbUrl(media.thumb)} alt="" class="blur" />{/if}
+      <!-- On this device but not read yet (far from view): just the preview, no label. -->
+      {#if !media.have}
       <span class="state">
         {#if media.error}
           <Icon name="warn" /> {media.error}
@@ -140,10 +173,11 @@
           Loading…
         {/if}
       </span>
+      {/if}
     {/if}
   </button>
 {:else if media.kind === 'file'}
-  <div class="file">
+  <div class="file" use:near={nearby}>
     {#if !noIcon}<span class="ficon" aria-hidden="true"><Icon name="file" /></span>{/if}
     <span class="fmain">
       <span class="fname" title={fileName}>{fileName}</span>
@@ -155,22 +189,26 @@
     {#if url}<a class="save" href={url} download={fileName}>Save</a>{/if}
   </div>
 {:else}
-  <div class="audio">
-    {#if url}
+  <div class="audio" use:near={nearby}>
+    {#if media.have}
       <!-- Our own small player: play/pause, seek bar, time, speed. The browser's
            player brought a menu (speed again, download) and a volume button
-           that phones ignore. No controls = no download item either. -->
-      <audio
-        bind:this={audioEl}
-        preload="auto"
-        src={url}
-        onloadedmetadata={() => (length = Number.isFinite(audioEl?.duration) ? audioEl!.duration : (media.dur ?? 0))}
-        ontimeupdate={() => (pos = audioEl?.currentTime ?? 0)}
-        onplay={() => (playing = true)}
-        onpause={() => (playing = false)}
-        onended={() => ((playing = false), (pos = 0))}></audio>
+           that phones ignore. No controls = no download item either.
+           The controls are there before the sound is read (same height, so
+           nothing shifts when it arrives); the sound itself only near the view. -->
+      {#if url}
+        <audio
+          bind:this={audioEl}
+          preload="auto"
+          src={url}
+          onloadedmetadata={() => (length = Number.isFinite(audioEl?.duration) ? audioEl!.duration : (media.dur ?? 0))}
+          ontimeupdate={() => (pos = audioEl?.currentTime ?? 0)}
+          onplay={() => (playing = true)}
+          onpause={() => (playing = false)}
+          onended={() => ((playing = false), (pos = 0))}></audio>
+      {/if}
       <div class="ctl">
-        <button type="button" class="play" aria-label={playing ? 'Pause' : 'Play'} onclick={toggle}>
+        <button type="button" class="play" aria-label={playing ? 'Pause' : 'Play'} onclick={toggle} disabled={!url}>
           <Icon name={playing ? 'pause' : 'play'} />
         </button>
         <input

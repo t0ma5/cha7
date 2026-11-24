@@ -428,6 +428,71 @@ export async function listMessagesBefore(
   return out.reverse();
 }
 
+/**
+ * The window of messages just after `cursor`, oldest first, at most `limit`
+ * (the mirror image of `listMessagesBefore`, same ordering rule).
+ */
+export async function listMessagesAfter(
+  peer: string,
+  cursor: { ts: number; id: string },
+  limit = 100,
+): Promise<Message[]> {
+  const out: Message[] = [];
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, cursor.ts], [peer, Infinity]), 'next', (v) => {
+    const m = v as Message;
+    if (m.ts === cursor.ts && m.id <= cursor.id) return true; // the cursor row and its earlier twins
+    out.push(m);
+    return out.length < limit;
+  });
+  return out;
+}
+
+/**
+ * A window around one message: up to `before` rows older, the message, up to
+ * `after` rows newer, oldest first. `older` / `newer` tell whether more is
+ * stored beyond each end. Null: no such message. Reads only those rows, so a
+ * jump far back does not page in everything in between.
+ */
+export async function listMessagesAround(
+  peer: string,
+  id: string,
+  before: number,
+  after: number,
+): Promise<{ rows: Message[]; older: boolean; newer: boolean } | null> {
+  const at = await getMessage(peer, id);
+  if (!at) return null;
+  const cursor = { ts: at.ts, id: at.id };
+  const [a, b] = await Promise.all([listMessagesBefore(peer, cursor, before + 1), listMessagesAfter(peer, cursor, after + 1)]);
+  const older = a.length > before;
+  const newer = b.length > after;
+  return { rows: [...(older ? a.slice(1) : a), at, ...(newer ? b.slice(0, after) : b)], older, newer };
+}
+
+/** The first message with one peer at or after `ts` (jump to a date). One row read. */
+export async function firstMessageFrom(peer: string, ts: number): Promise<Message | undefined> {
+  let hit: Message | undefined;
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, ts], [peer, Infinity]), 'next', (v) => {
+    hit = v as Message;
+    return false;
+  });
+  return hit;
+}
+
+/**
+ * The stored files of one chat (clearing or removing it): the file's id, and
+ * whether it is an incoming one never loaded here. Cursor walk: the chat's
+ * messages are not all held in memory at once.
+ */
+export async function listMediaRefs(peer: string): Promise<{ id: string; unloaded: boolean }[]> {
+  const out: { id: string; unloaded: boolean }[] = [];
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'next', (v) => {
+    const m = v as Message;
+    if (m.media) out.push({ id: m.media.id, unloaded: !m.out && !m.media.have });
+    return true;
+  });
+  return out;
+}
+
 export const listAllMessages = () => run<Message[]>('messages', 'readonly', (s) => s.getAll());
 
 /** Does this message match a (lower-case) search? Its text or caption, or a shared file's name. */
@@ -462,10 +527,14 @@ export async function searchMessages(peer: string, query: string, limit = 5000):
  * Stars are local to this device; deleted rows are skipped.
  */
 export async function listStarred(peer: string, limit = 200): Promise<Message[]> {
-  const range = IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]);
-  const all = await run<Message[]>('messages', 'readonly', (s) => s.index('byPeerTs').getAll(range));
-  const hits = all.filter((m) => m.starred && !m.deleted).reverse();
-  return hits.length > limit ? hits.slice(0, limit) : hits;
+  // Cursor, newest first: no whole-chat array in memory, stops at `limit`.
+  const out: Message[] = [];
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
+    const m = v as Message;
+    if (m.starred && !m.deleted) out.push(m);
+    return out.length < limit;
+  });
+  return out;
 }
 
 /**

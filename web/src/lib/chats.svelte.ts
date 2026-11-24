@@ -53,7 +53,10 @@ import {
   kvSet,
   wipeLocal,
   listContacts,
+  listMediaRefs,
   listMessages,
+  listMessagesAfter,
+  listMessagesAround,
   listMessagesBefore,
   listOnceClosed,
   listStarred,
@@ -104,6 +107,12 @@ const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 60_000;
 /** Messages loaded when a chat opens, and added by each "earlier messages" page. */
 const HISTORY_PAGE = 200;
+/** The loaded window never holds more than this: paging one way drops rows at the other end. */
+const WINDOW_MAX = HISTORY_PAGE * 3;
+/** Back at the newest message with more than this loaded: the window shrinks to one page. */
+const TRIM_ABOVE = HISTORY_PAGE * 2;
+/** Object URLs of photos / audio / files kept ready while nothing shows them (the ones in use don't count). */
+const URL_CACHE = 40;
 // The rules for received messages (and these two helpers) live in batch.ts.
 export { displayName, preview };
 
@@ -173,6 +182,13 @@ export class Chats {
   /** Older messages exist on this device beyond the loaded window. */
   hasOlder = $state(false);
   loadingOlder = $state(false);
+  /**
+   * Newer messages exist on this device beyond the loaded window (after a jump
+   * far back, or after paging far up). New messages are then not shown until
+   * the window reaches the newest again (`loadNewer`, `loadLatest`).
+   */
+  hasNewer = $state(false);
+  loadingNewer = $state(false);
   /** First unread message when the chat was opened, for the "Unread" divider. */
   unreadFrom = $state<string | null>(null);
   /** All devices of this account (from the server), and which one this is. */
@@ -207,8 +223,6 @@ export class Chats {
   private retryDelay = RETRY_MIN_MS;
   private flushing = false;
   private flushAgain = false;
-  /** blob id -> object URL, for the open chat. */
-  private urls = new Map<string, string>();
   private downloading = new Set<string>();
 
   constructor(private me: Identity) {
@@ -595,6 +609,8 @@ export class Chats {
     // Older than the loaded page (e.g. a late receipt for an old message): it
     // lives in the database; splicing it in would leave a hole in the paging.
     if (this.hasOlder && this.messages.length && m.ts < this.messages[0].ts) return;
+    // Newer than a window that doesn't reach the newest message: the same.
+    if (this.hasNewer && this.messages.length && m.ts > this.messages[this.messages.length - 1].ts) return;
     // Late arrivals (e.g. my own message synced from another device) go to
     // their place in time, not to the bottom.
     let at = this.messages.length;
@@ -729,6 +745,7 @@ export class Chats {
     for (const m of fresh) {
       // Older than the loaded page: it lives in the database (see mirror).
       if (this.hasOlder && list.length && m.ts < list[0].ts) continue;
+      if (this.hasNewer && list.length && m.ts > list[list.length - 1].ts) continue;
       // Late arrivals go to their place in time, not to the bottom.
       let pos = list.length;
       while (pos > 0 && list[pos - 1].ts > m.ts) pos--;
@@ -1026,23 +1043,76 @@ export class Chats {
   }
 
   /**
-   * Object URL for a stored photo/audio, or null if not downloaded yet.
+   * Object URLs of stored photos / audio / files, least recently used first.
+   * Each URL keeps its file's bytes reachable, so they are counted: `refs` is
+   * how many views show it right now. One that nobody shows stays for a quick
+   * return, up to URL_CACHE of them; beyond that the oldest is revoked. A URL
+   * in use is never revoked (only when its file is deleted).
+   */
+  private urls = new Map<string, { url: string; refs: number }>();
+
+  /**
+   * Object URL for a stored photo/audio, or null if not downloaded yet. The
+   * caller holds it until it calls `releaseUrl` with the same id and URL.
    * `plain` (a shared file, for its Save link): typed application/octet-stream
    * whatever was stored, so the browser can only save it, never show or run it.
    */
-  async mediaUrl(id: string, plain = false): Promise<string | null> {
-    const hit = this.urls.get(id);
-    if (hit) return hit;
-    const data = await getMedia(id);
-    if (!data) return null;
-    const url = URL.createObjectURL(plain && data.type !== FILE_MIME ? new Blob([data], { type: FILE_MIME }) : data);
-    this.urls.set(id, url);
-    return url;
+  async holdUrl(id: string, plain = false): Promise<string | null> {
+    let e = this.urls.get(id);
+    if (!e) {
+      const data = await getMedia(id);
+      if (!data) return null;
+      // Two views asked at once: the first one's URL serves both.
+      e = this.urls.get(id);
+      if (!e) e = { url: URL.createObjectURL(plain && data.type !== FILE_MIME ? new Blob([data], { type: FILE_MIME }) : data), refs: 0 };
+    }
+    e.refs++;
+    // Most recently used: to the end.
+    this.urls.delete(id);
+    this.urls.set(id, e);
+    this.trimUrls();
+    return e.url;
   }
 
+  /** Gives back a URL from `holdUrl`. It stays cached for a while; see `urls`. */
+  releaseUrl(id: string, url: string): void {
+    const e = this.urls.get(id);
+    // Another URL by now (the file was deleted and loaded again): nothing to give back.
+    if (!e || e.url !== url) return;
+    if (e.refs > 0) e.refs--;
+    this.trimUrls();
+  }
+
+  /**
+   * Holds a URL some view already got from `holdUrl` (the full-screen photo:
+   * it must outlive its bubble). Returns the function that gives it back.
+   */
+  pinUrl(url: string): () => void {
+    for (const [id, e] of this.urls) {
+      if (e.url !== url) continue;
+      e.refs++;
+      return () => this.releaseUrl(id, url);
+    }
+    return () => {};
+  }
+
+  /** Revokes the oldest URLs nobody shows, down to URL_CACHE of them. */
+  private trimUrls(): void {
+    let idle = 0;
+    for (const e of this.urls.values()) if (!e.refs) idle++;
+    if (idle <= URL_CACHE) return;
+    for (const [id, e] of this.urls) {
+      if (e.refs) continue;
+      URL.revokeObjectURL(e.url);
+      this.urls.delete(id);
+      if (--idle <= URL_CACHE) break;
+    }
+  }
+
+  /** The file is gone from this device: its URL too, shown or not. */
   private dropUrl(id: string): void {
-    const u = this.urls.get(id);
-    if (u) URL.revokeObjectURL(u);
+    const e = this.urls.get(id);
+    if (e) URL.revokeObjectURL(e.url);
     this.urls.delete(id);
   }
 
@@ -1136,12 +1206,10 @@ export class Chats {
    * other side already has.
    */
   async clearHistory(pub: string): Promise<void> {
-    for (const m of await listMessages(pub, 100_000)) {
-      if (m.media) {
-        await deleteMedia(m.media.id);
-        if (!m.out && !m.media.have) this.inbox.sendFrame({ t: 'blobdone', id: m.media.id });
-        this.dropUrl(m.media.id);
-      }
+    for (const f of await listMediaRefs(pub)) {
+      await deleteMedia(f.id);
+      if (f.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: f.id });
+      this.dropUrl(f.id);
     }
     await deleteMessages(pub);
     // Queued sends to them (a group: every member's copy), and queued sync copies of those sends for my other devices.
@@ -1163,6 +1231,7 @@ export class Chats {
     if (this.active === pub) {
       this.messages = [];
       this.hasOlder = false;
+      this.hasNewer = false;
       this.unreadFrom = null;
     }
   }
@@ -1172,11 +1241,9 @@ export class Chats {
     if (this.isNotes(pub)) return this.clearHistory(pub); // the notes chat stays
     if (isGroupId(pub)) return this.removeGroup(pub);
     this.dropP2p(pub);
-    for (const m of await listMessages(pub, 100_000)) {
-      if (m.media) {
-        await deleteMedia(m.media.id);
-        if (!m.out && !m.media.have) this.inbox.sendFrame({ t: 'blobdone', id: m.media.id });
-      }
+    for (const f of await listMediaRefs(pub)) {
+      await deleteMedia(f.id);
+      if (f.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: f.id });
     }
     await deleteMessages(pub);
     const c = await getContact(pub);
@@ -1401,11 +1468,9 @@ export class Chats {
     const c = await getContact(gid);
     if (!c?.group) return;
     if (!c.group.out) await this.leaveGroup(gid);
-    for (const m of await listMessages(gid, 100_000)) {
-      if (m.media) {
-        await deleteMedia(m.media.id);
-        this.dropUrl(m.media.id);
-      }
+    for (const f of await listMediaRefs(gid)) {
+      await deleteMedia(f.id);
+      this.dropUrl(f.id);
     }
     await deleteMessages(gid);
     await deleteContact(gid);
@@ -1423,6 +1488,7 @@ export class Chats {
     this.active = pub;
     this.unreadFrom = null;
     this.hasOlder = false;
+    this.hasNewer = false;
     // One extra row tells us whether anything is older than this window.
     const page = await listMessages(pub, HISTORY_PAGE + 1);
     this.hasOlder = page.length > HISTORY_PAGE;
@@ -1435,8 +1501,12 @@ export class Chats {
     for (const m of this.messages.filter((x) => onceExpired(x, now))) void this.expireOnce(m).catch(() => {});
   }
 
-  /** Prepends the previous page of history. Returns how many messages were added. */
-  async loadOlder(): Promise<number> {
+  /**
+   * Prepends the previous page of history. Returns how many messages were added.
+   * A window grown past WINDOW_MAX drops its newest rows (`hasNewer`).
+   * `before` runs right before the list changes (the view notes its place).
+   */
+  async loadOlder(before?: () => void): Promise<number> {
     const pub = this.active;
     const first = this.messages[0];
     if (!pub || !first || !this.hasOlder || this.loadingOlder) return 0;
@@ -1445,26 +1515,111 @@ export class Chats {
       const page = await listMessagesBefore(pub, { ts: first.ts, id: first.id }, HISTORY_PAGE + 1);
       const more = page.length > HISTORY_PAGE;
       const add = more ? page.slice(page.length - HISTORY_PAGE) : page;
+      // The user switched chats, or the window was replaced, while loading.
+      if (this.active !== pub || this.messages[0]?.id !== first.id) return 0;
       if (!add.length) {
-        if (this.active === pub) this.hasOlder = false;
+        this.hasOlder = false;
         return 0;
       }
-      if (this.active !== pub) return 0; // the user switched chats while loading
+      before?.();
       this.hasOlder = more;
-      this.messages = [...add, ...this.messages];
+      const list = [...add, ...this.messages];
+      if (list.length > WINDOW_MAX) {
+        list.length = WINDOW_MAX;
+        this.hasNewer = true;
+      }
+      this.messages = list;
       return add.length;
     } finally {
       this.loadingOlder = false;
     }
   }
 
+  /**
+   * Appends the next page of history when the window doesn't reach the newest
+   * message. Returns how many were added. Past WINDOW_MAX the oldest rows go.
+   */
+  async loadNewer(before?: () => void): Promise<number> {
+    const pub = this.active;
+    const last = this.messages[this.messages.length - 1];
+    if (!pub || !last || !this.hasNewer || this.loadingNewer) return 0;
+    this.loadingNewer = true;
+    try {
+      const page = await listMessagesAfter(pub, { ts: last.ts, id: last.id }, HISTORY_PAGE + 1);
+      const more = page.length > HISTORY_PAGE;
+      const add = more ? page.slice(0, HISTORY_PAGE) : page;
+      if (this.active !== pub || this.messages[this.messages.length - 1]?.id !== last.id) return 0;
+      before?.();
+      this.hasNewer = more;
+      if (!add.length) return 0;
+      // A row that slipped in at the same millisecond while this was read: shown once.
+      const have = new Set(this.messages.map((m) => m.id));
+      let list = [...this.messages, ...add.filter((m) => !have.has(m.id))];
+      if (list.length > WINDOW_MAX) {
+        list = list.slice(list.length - WINDOW_MAX);
+        this.hasOlder = true;
+      }
+      this.messages = list;
+      return add.length;
+    } finally {
+      this.loadingNewer = false;
+    }
+  }
+
+  /**
+   * Replaces the window with the messages around one message (a search hit, a
+   * quoted message, a day): half a page each side, not everything in between.
+   * False: no such message (the window stays).
+   */
+  async loadAround(id: string): Promise<boolean> {
+    const pub = this.active;
+    if (!pub) return false;
+    const half = HISTORY_PAGE / 2;
+    const win = await listMessagesAround(pub, id, half, half);
+    if (!win || this.active !== pub) return false;
+    this.hasOlder = win.older;
+    this.hasNewer = win.newer;
+    this.messages = win.rows;
+    return true;
+  }
+
+  /** Replaces the window with the newest page (back from an older window). */
+  async loadLatest(): Promise<void> {
+    const pub = this.active;
+    if (!pub) return;
+    const page = await listMessages(pub, HISTORY_PAGE + 1);
+    if (this.active !== pub) return;
+    this.hasNewer = false;
+    this.hasOlder = page.length > HISTORY_PAGE;
+    this.messages = this.hasOlder ? page.slice(page.length - HISTORY_PAGE) : page;
+  }
+
+  /** May the window shrink to its newest page now? (It reaches the newest message and has grown.) */
+  get canTrim(): boolean {
+    return !this.hasNewer && !this.loadingOlder && this.messages.length > TRIM_ABOVE;
+  }
+
+  /**
+   * Drops all but the newest page from memory (the reader is back at the
+   * bottom). The rows stay in the database: "earlier messages" brings them back.
+   */
+  trimToLatest(before?: () => void): boolean {
+    if (!this.canTrim) return false;
+    before?.();
+    this.messages = this.messages.slice(this.messages.length - HISTORY_PAGE);
+    this.hasOlder = true;
+    return true;
+  }
+
   close(): void {
     this.active = null;
     this.messages = [];
     this.hasOlder = false;
+    this.hasNewer = false;
     this.loadingOlder = false;
+    this.loadingNewer = false;
     this.unreadFrom = null;
-    for (const u of this.urls.values()) URL.revokeObjectURL(u);
+    for (const e of this.urls.values()) URL.revokeObjectURL(e.url);
     this.urls.clear();
   }
 
@@ -1825,6 +1980,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   private async enqueue(c: Contact, msg: Message): Promise<void> {
+    // Sent while looking at an older window of this chat: back to the newest page, where it shows.
+    if (this.hasNewer && this.active === msg.peer) await this.loadLatest();
     const notes = this.isNotes(msg.peer);
     // A note is done at once: nothing is sent, my other devices get the sync copy.
     if (notes) msg = { ...msg, status: 'sent', ...(msg.media ? { media: { ...msg.media, uploaded: true } } : {}) };
