@@ -4,7 +4,7 @@
   import { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
   import { createInvite, deleteAccount, deleteInvite, listInvites, listMembers, removeMember, serverConfig } from '../lib/api.ts';
-  import { CONFIG_RANGES, cleanName, type ServerConfig } from '@cha7/shared';
+  import { CONFIG_RANGES, MAX_BLOB_BYTES_PER_SENDER, MAX_BLOB_BYTES_TOTAL, cleanName, type ServerConfig } from '@cha7/shared';
   import { MEMBER_LABELS_KEY } from '../lib/backup.ts';
   import { displayName, type AutoDownload } from '../lib/chats.svelte.ts';
   import { canPromptInstall, isIOS, isInstalled, onInstallChange, persistStorage, promptInstall } from '../lib/pwa.ts';
@@ -81,6 +81,9 @@
     }
   }
   /** Days the server keeps a waiting file (admin setting, 1 to 30; known after the first connect). */
+  /** File space of an inbox on the server (fixed in shared/src/blob.ts, not an admin setting). */
+  const inboxMB = MAX_BLOB_BYTES_TOTAL / 1048576;
+  const contactMB = MAX_BLOB_BYTES_PER_SENDER / 1048576;
   const keepDays = $derived(Math.max(1, Math.round(chats.retention / 86_400_000)));
   const AUTO_DL: { v: AutoDownload; label: string }[] = [
     { v: 'always', label: 'Always' },
@@ -740,7 +743,7 @@
             P2P chat and calls: relay only
           </label>
           <p class="muted small">
-            On: P2P chats and calls always go through Cloudflare's relay, so contacts never see your IP address. A
+            On: P2P chats and calls always go through a relay, so contacts never see your IP address. A
             little slower, and none starts while the relay is unavailable. Turning it on ends an open P2P chat or
             call. Kept on this device.
           </p>
@@ -762,7 +765,7 @@
           <p class="muted small">
             Files that wait show their size; tap to load them. Useful on mobile data: browsers on iPhone can't tell
             Wi-Fi from mobile data, so this is a choice, not automatic. A waiting file stays on the server for up
-            to {keepDays} {keepDays === 1 ? 'day' : 'days'} and uses your inbox's space (200 MB in all, 50 MB per contact; when it's full, contacts
+            to {keepDays} {keepDays === 1 ? 'day' : 'days'} and uses your inbox's space ({inboxMB} MB in all, {contactMB} MB per contact; when it's full, contacts
             can't send you files). After that it's gone.
           </p>
         </section>

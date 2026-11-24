@@ -136,15 +136,17 @@
   <p class="muted small">
     Off. With the lock on, cha7 asks for a PIN (or Face ID / fingerprint) when it is opened, and what it keeps on this
     device is encrypted: message text, photos and files, names, your account key. The PIN is checked with the server's
-    help, so unlocking with it needs the internet; after 10 wrong tries the PIN stops working for good.
+    help, so unlocking needs internet; after 10 wrong tries the PIN stops working for good.
   </p>
-  <label for="lockp1">PIN ({MIN_PIN_DIGITS} digits or more)</label>
-  <input id="lockp1" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin1} disabled={busy} />
-  <label for="lockp2">PIN again</label>
-  <input id="lockp2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin2} disabled={busy} />
+  <div class="pins">
+    <div><label for="lockp1">PIN ({MIN_PIN_DIGITS} digits or more)</label>
+    <input id="lockp1" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin1} disabled={busy} /></div>
+    <div><label for="lockp2">PIN confirmation</label>
+    <input id="lockp2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin2} disabled={busy} /></div>
+  </div>
   <button type="button" disabled={busy || !pin1 || !pin2} onclick={turnOn}>{busy ? 'Turning on…' : 'Turn on the lock'}</button>
   <p class="muted small">
-    Keep a backup first. A forgotten PIN can't be reset: without it (or biometric unlock) the data on this device is lost.
+    A forgotten PIN can't be reset: without it (or biometric unlock) the data on this device is lost.
   </p>
 {:else}
   <p class="muted small">On. What cha7 keeps on this device is encrypted and opens with your PIN{lock.bio ? ' or Face ID / fingerprint' : ''}.</p>
@@ -178,10 +180,12 @@
   {/if}
 
   {#if form === 'pin'}
-    <label for="lockp1">New PIN ({MIN_PIN_DIGITS} digits or more)</label>
-    <input id="lockp1" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin1} disabled={busy} />
-    <label for="lockp2">New PIN again</label>
-    <input id="lockp2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin2} disabled={busy} />
+    <div class="pins">
+      <div><label for="lockp1">New PIN ({MIN_PIN_DIGITS} digits or more)</label>
+      <input id="lockp1" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin1} disabled={busy} /></div>
+      <div><label for="lockp2">New PIN confirmation</label>
+      <input id="lockp2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin2} disabled={busy} /></div>
+    </div>
     <button type="button" disabled={busy || !pin1 || !pin2} onclick={changePin}>{busy ? 'Changing…' : 'Change PIN'}</button>
     <button type="button" class="ghost" disabled={busy} onclick={() => openForm(null)}>Cancel</button>
   {:else if form === 'panic'}
@@ -190,10 +194,12 @@
       and without asking, and the server forgets this device. The screen then looks like a new install. It must differ
       from your PIN. Other devices of yours and a backup file are not touched.
     </p>
-    <label for="lockp1">Panic PIN ({MIN_PIN_DIGITS} digits or more)</label>
-    <input id="lockp1" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin1} disabled={busy} />
-    <label for="lockp2">Panic PIN again</label>
-    <input id="lockp2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin2} disabled={busy} />
+    <div class="pins">
+      <div><label for="lockp1">Panic PIN ({MIN_PIN_DIGITS} digits or more)</label>
+      <input id="lockp1" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin1} disabled={busy} /></div>
+      <div><label for="lockp2">Panic PIN confirmation</label>
+      <input id="lockp2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin2} disabled={busy} /></div>
+    </div>
     <button type="button" disabled={busy || !pin1 || !pin2} onclick={setPanic}>{busy ? 'Saving…' : lock.panic ? 'Change panic PIN' : 'Set panic PIN'}</button>
     {#if lock.panic}
       <button type="button" class="ghost danger" disabled={busy} onclick={() => void run(() => lockRemovePanic(me), 'Panic PIN removed.')}>Remove panic PIN</button>
@@ -224,6 +230,18 @@
   progress {
     width: 100%;
     accent-color: var(--green);
+  }
+  /* Side by side on wide screens: a few digits need no full-width field. */
+  .pins {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+  .pins > div {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 14rem;
+    min-width: 0;
   }
   .row {
     display: flex;
