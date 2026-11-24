@@ -207,13 +207,13 @@
     <button type="button" class="ghost" disabled={busy} onclick={() => openForm(null)}>Cancel</button>
   {:else if form === 'remove'}
     <p class="small">Removes the lock: what is stored on this device is decrypted again, and anyone holding it can open cha7.</p>
-    <button type="button" class="ghost danger" disabled={busy} onclick={remove}>{busy ? 'Removing…' : 'Remove the lock'}</button>
+    <button type="button" class="ghost danger" disabled={busy} onclick={remove}>{busy ? 'Removing…' : 'Remove PIN'}</button>
     <button type="button" class="ghost" disabled={busy} onclick={() => openForm(null)}>Cancel</button>
   {:else}
     <div class="row">
       <button type="button" class="ghost" disabled={busy} onclick={() => openForm('pin')}>Change PIN</button>
-      <button type="button" class="ghost" disabled={busy} onclick={() => openForm('panic')}>{lock.panic ? 'Panic PIN: on' : 'Panic PIN'}</button>
-      <button type="button" class="ghost danger" disabled={busy} onclick={() => openForm('remove')}>Remove the lock</button>
+      <button type="button" class="ghost danger" disabled={busy} onclick={() => openForm('remove')}>Remove PIN</button>
+      <button type="button" class="ghost" disabled={busy} onclick={() => openForm('panic')}>{lock.panic ? 'Change Panic PIN' : 'Add Panic PIN'}</button>
     </div>
   {/if}
 {/if}

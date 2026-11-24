@@ -503,15 +503,15 @@
 <div class="shell" class:pane-open={view !== 'list'} class:in-chat={view === 'chat'}>
   <aside class="side">
     <header class="top">
-      <div class="brand"><span class="logo" aria-hidden="true"></span>cha7 <span class="tag">beta</span></div>
+      <div class="brand"><span class="logo" aria-hidden="true"></span>cha7</div>
       <div class="status {chats.status}" aria-live="polite"><span class="dot"></span>{chats.status}</div>
       <div class="side-actions">
-        <button type="button" class="icon-btn" aria-label="Add contact" title="Add contact" aria-pressed={view === 'add'} onclick={() => show('add')}><Icon name="add-user" /></button>
-        <button type="button" class="icon-btn" aria-label="New group" title="New group" aria-pressed={view === 'group'} onclick={() => show('group')}><Icon name="group" /></button>
-        <button type="button" class="icon-btn" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="gear" /></button>
         {#if lock.on}
           <button type="button" class="icon-btn" aria-label="Lock now" title="Lock now" onclick={lockNow}><Icon name="lock" /></button>
         {/if}
+        <button type="button" class="icon-btn" aria-label="Add contact" title="Add contact" aria-pressed={view === 'add'} onclick={() => show('add')}><Icon name="add-user" /></button>
+        <button type="button" class="icon-btn" aria-label="New group" title="New group" aria-pressed={view === 'group'} onclick={() => show('group')}><Icon name="group" /></button>
+        <button type="button" class="icon-btn" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="gear" /></button>
       </div>
     </header>
 
@@ -623,7 +623,7 @@
 
       {#if mePanel === 'link'}
         <section class="panel">
-          <h2>My contact link</h2>
+          <h2><Icon name="link" /> My contact link</h2>
           <LinkCard
             link={myLink}
             label="My contact link"
@@ -788,7 +788,7 @@
         </section>
       {:else if mePanel === 'invite'}
         <section class="panel">
-          <h2>Invite someone</h2>
+          <h2><Icon name="add-user" /> Invite someone</h2>
           <p class="small">
             One link does it all: it creates their account and connects you two. Each link works once and expires
             in 7 days. Send it privately to one person.{#if !me.admin} You can have 3 open invites, 5 a day; the admin
@@ -1127,9 +1127,6 @@
     font-size: 1.2rem;
     letter-spacing: -0.03em;
     margin-right: auto;
-  }
-  .brand .tag {
-    letter-spacing: 0.02em;
   }
   .cfg {
     display: flex;

@@ -484,14 +484,15 @@ signed envelopes along and deletes them once they're delivered.
   - **Lock after:** right away when cha7 goes to the background, or after 1
     minute (the start value), 5 minutes or 1 hour there. Closing or
     reloading cha7 always locks it. **Lock now** is in the same card, and on
-    wide screens a lock button sits in the top bar; it locks every open tab.
+    wide screens a lock button sits first in the top bar; it locks every open tab.
     A running call or P2P chat is never cut off, and picking a file (which
     sends the app to the background on phones) gets 5 minutes.
   - **While locked** there is only the lock screen: no connection to the
     server, nothing decrypted, nothing in memory. Push still says only "New
     message"; tapping it opens the lock screen.
-  - **Change PIN**, **Remove the lock** (decrypts everything again, with a
-    progress bar) and **Panic PIN** are in the same card.
+  - **Change PIN**, **Remove PIN** (turns the lock off and decrypts
+    everything again, with a progress bar) and **Add Panic PIN** are in the
+    same card.
   - **Panic PIN** (optional, must differ from the PIN): typed on the lock
     screen like the PIN, it deletes everything cha7 keeps on that device,
     all keys included, at once and without a question, and the server
