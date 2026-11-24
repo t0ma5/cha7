@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { MEMBER_LABELS_KEY, backupFileName, createBackup, passphraseProblem } from '../lib/backup.ts';
   import { saveIdentity, type Identity } from '../lib/identity.ts';
   import { kvGet, listAllMessages, listContacts } from '../lib/db.ts';
@@ -70,7 +71,7 @@
   </section>
 {:else}
 <form class="panel" onsubmit={save}>
-  <h2>Save a backup</h2>
+  <h2><Icon name="download" /> Save a backup</h2>
   <p class="small">
     Your account exists only on this device. If this browser's data is cleared or the device is lost,
     the backup file is the <strong>only</strong> way back. Nobody, including the admin, can recover it.

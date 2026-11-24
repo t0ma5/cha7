@@ -69,7 +69,7 @@
 </script>
 
 <section class="panel">
-  <h2>Devices</h2>
+  <h2><Icon name="device" /> Devices</h2>
   <ul class="devs">
     {#each chats.devices as d (d.id)}
       <li>
@@ -99,7 +99,7 @@
 </section>
 
 <section class="panel">
-  <h2>Link a new device</h2>
+  <h2><Icon name="qr" /> Link a new device</h2>
   {#if link}
     <LinkCard link={link.link} label="Device link" />
     <p class="muted small">The link works for one download. If you copy it, paste it right away: the app clears the clipboard after pasting.</p>

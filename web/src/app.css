@@ -60,6 +60,12 @@ h1 {
   letter-spacing: -0.02em;
 }
 
+/* An icon in front of a card title: a little air before the words. */
+h2 > svg.fa:first-child,
+h3 > svg.fa:first-child {
+  margin-right: 0.35em;
+}
+
 h2 {
   margin: 0;
   font-size: 1rem;
