@@ -249,6 +249,18 @@
     width: 100%;
     box-sizing: border-box;
   }
+  /* Same as the other settings cards: the radio before its label, on one line. */
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    font-size: 0.9rem;
+    color: var(--text);
+  }
+  .check input {
+    width: auto;
+    accent-color: var(--accent);
+  }
   .row {
     display: flex;
     flex-wrap: wrap;
