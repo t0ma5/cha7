@@ -2,13 +2,63 @@
   // Full-screen photo viewer. Opens fitted to the screen; double-tap /
   // double-click (or the zoom button) shows full size, then drag/scroll to
   // pan. Tap the dark area, the X, or press Esc to close.
+  // A photo of an album: the arrows (buttons, or the arrow keys) and a swipe
+  // left / right go to the album's other photos (`onPrev` / `onNext`).
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { trapFocus } from '../lib/focus.ts';
 
-  let { url, mime, onClose }: { url: string; mime: string; onClose: () => void } = $props();
+  let {
+    url,
+    mime,
+    onClose,
+    onPrev,
+    onNext,
+    position = '',
+  }: {
+    url: string;
+    mime: string;
+    onClose: () => void;
+    /** Set when there is a photo before / after this one in its album. */
+    onPrev?: () => void;
+    onNext?: () => void;
+    /** "2 / 5" for a photo of an album. */
+    position?: string;
+  } = $props();
 
   let zoom = $state(false);
+  // Another photo of the album: fitted to the screen again.
+  $effect(() => {
+    void url;
+    zoom = false;
+  });
+
+  function onKey(e: KeyboardEvent) {
+    if (zoom || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'ArrowLeft' && onPrev) {
+      e.preventDefault();
+      onPrev();
+    } else if (e.key === 'ArrowRight' && onNext) {
+      e.preventDefault();
+      onNext();
+    }
+  }
+
+  // Swipe left / right with a finger (only while fitted to the screen: a full-size photo pans).
+  let sw: { id: number; x: number; y: number } | null = null;
+  function swipeDown(e: PointerEvent) {
+    sw = !zoom && e.pointerType !== 'mouse' && e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null;
+  }
+  function swipeUp(e: PointerEvent) {
+    const s = sw;
+    sw = null;
+    if (!s || s.id !== e.pointerId || zoom) return;
+    const dx = e.clientX - s.x;
+    const dy = e.clientY - s.y;
+    if (Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx) * 0.6) return;
+    if (dx > 0) onPrev?.();
+    else onNext?.();
+  }
   let stage: HTMLDivElement | undefined = $state();
   let img: HTMLImageElement | undefined = $state();
   let closeBtn: HTMLButtonElement | undefined = $state();
@@ -46,8 +96,16 @@
   const up = () => (drag = null);
 </script>
 
+<svelte:window onkeydown={onKey} />
+
 <div class="ov" role="dialog" aria-modal="true" aria-label="Photo" use:trapFocus>
   <div class="bar">
+    {#if position}
+      <button type="button" class="icon-btn" aria-label="Previous photo" disabled={!onPrev} onclick={() => onPrev?.()}><Icon name="left" /></button>
+      <span class="pos" aria-live="polite">{position}</span>
+      <button type="button" class="icon-btn" aria-label="Next photo" disabled={!onNext} onclick={() => onNext?.()}><Icon name="right" /></button>
+      <span class="gap"></span>
+    {/if}
     <a class="icon-btn" href={url} download={fileName} aria-label="Save photo"><Icon name="download" /></a>
     <button type="button" class="icon-btn" aria-label={zoom ? 'Fit to screen' : 'Full size'} onclick={() => toggle()}>
       <Icon name={zoom ? 'zoom-out' : 'zoom-in'} />
@@ -62,9 +120,10 @@
     class:zoom
     bind:this={stage}
     onclick={(e) => e.target === stage && onClose()}
-    onpointerdown={down}
+    onpointerdown={(e) => (down(e), swipeDown(e))}
     onpointermove={move}
-    onpointerup={up}
+    onpointerup={(e) => (up(), swipeUp(e))}
+    onpointercancel={() => (sw = null)}
     onpointerleave={up}
   >
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -92,6 +151,16 @@
     border-color: rgba(255, 255, 255, 0.25);
     background: rgba(0, 0, 0, 0.4);
     text-decoration: none;
+  }
+  /* Album: "2 / 5" between the arrows, at the left end of the bar. */
+  .pos {
+    align-self: center;
+    color: #fff;
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .gap {
+    flex: 1;
   }
   .stage {
     flex: 1;

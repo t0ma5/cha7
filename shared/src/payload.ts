@@ -105,6 +105,84 @@ export interface MediaPayload {
   once?: true;
   /** Disappearing message (see TextPayload). */
   ttl?: number;
+  /**
+   * Album: photos picked and sent together carry the same id (22 chars, like a
+   * message id; made by the sender's app). Each photo is still its own message
+   * with its own file and key; the id only tells the app to draw them as one
+   * grid. Photos only, never with `once`.
+   */
+  al?: string;
+}
+
+/** At most this many photos are picked (and drawn as one album) at once. */
+export const MAX_ALBUM = 10;
+
+/**
+ * A contact shared in a chat: someone's account key and the name they gave
+ * themselves (as the sender knows it; untrusted). The receiving app shows a
+ * card with "Add"; it never adds anyone by itself.
+ */
+export interface ContactCardPayload {
+  t: 'contact';
+  /** The shared contact's account key. */
+  pub: string;
+  /** The shared contact's name (cleaned; may be empty). */
+  cname: string;
+  /** Sender's display name (see TextPayload). */
+  name: string;
+  reply?: Quote;
+  fwd?: true;
+  g?: string;
+  ttl?: number;
+}
+
+/**
+ * A place, sent once (never a live location): where the sender's device said
+ * it was. `lat` / `lon`: degrees, at most 5 decimals (about a metre).
+ * `acc`: how far off the device said it may be, in whole metres.
+ */
+export interface LocationPayload {
+  t: 'loc';
+  lat: number;
+  lon: number;
+  acc: number;
+  /** Sender's display name (see TextPayload). */
+  name: string;
+  reply?: Quote;
+  g?: string;
+  ttl?: number;
+}
+
+/** A shared contact as a message row and a sync copy carry it. */
+export interface CardInfo {
+  pub: string;
+  name: string;
+}
+/** A shared place as a message row and a sync copy carry it. */
+export interface LocInfo {
+  lat: number;
+  lon: number;
+  acc: number;
+}
+/** The largest `acc` a location may carry (metres): beyond it the fix says nothing. */
+export const MAX_LOC_ACC = 10_000_000;
+/** Coordinates are rounded to this many decimals before they are sent. */
+export const LOC_DECIMALS = 5;
+/** A coordinate as it is sent: rounded to LOC_DECIMALS decimals. */
+export const roundCoord = (x: number): number => Math.round(x * 10 ** LOC_DECIMALS) / 10 ** LOC_DECIMALS;
+
+/**
+ * The pinned message of a chat was changed: from one side of a 1:1 chat to
+ * the other, or (`g`) from a member of a group to every other member.
+ * `id`: the message that is pinned now; without it, the chat has no pinned
+ * message any more. `at`: when it was changed (the sender's clock); a chat
+ * keeps the newest change it has heard of.
+ */
+export interface PinPayload {
+  t: 'pin';
+  id?: string;
+  at: number;
+  g?: string;
 }
 
 /** What a view-once message is, for its closed bubble ("Photo · view once"): the only thing kept once its content is gone. */
@@ -207,6 +285,12 @@ export type SyncPayload =
         once?: OnceKind; blob?: string;
         /** Disappearing message: its timer in seconds (see TextPayload). */
         ttl?: number;
+        /** A photo of an album (see MediaPayload `al`). */
+        al?: string;
+        /** A shared contact (kind 'text', no text). */
+        card?: CardInfo;
+        /** A shared place (kind 'text', no text). */
+        loc?: LocInfo;
       };
     }
   | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string }
@@ -230,10 +314,12 @@ export type SyncPayload =
   /** I pinned / unpinned or archived / unarchived this chat. */
   | { t: 'sync'; op: 'chat'; peer: string; pin: boolean; arch: boolean }
   /** I marked this chat as unread (opening it on any device takes the mark away again: `read`). */
-  | { t: 'sync'; op: 'unread'; peer: string };
+  | { t: 'sync'; op: 'unread'; peer: string }
+  /** I pinned a message in this chat (`id`), or unpinned (no `id`); see PinPayload. */
+  | { t: 'sync'; op: 'pinmsg'; peer: string; id?: string; at: number };
 
 /** The media part of a synced message: the payload without what the message row carries itself. */
-export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions' | 'once' | 'ttl'>;
+export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions' | 'once' | 'ttl' | 'al'>;
 
 /** `opened`: a view-once message was opened (sent whatever the read-receipts setting is). */
 export type ReceiptKind = 'delivered' | 'read' | 'opened';
@@ -284,10 +370,10 @@ export type KeysPayload = { t: 'keys'; op: 'ask'; hx: string } | { t: 'keys'; op
 
 export type Payload =
   | TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload
-  | KeysPayload | GroupStatePayload | GroupLeavePayload | GroupJoinPayload | TimerPayload;
+  | KeysPayload | GroupStatePayload | GroupLeavePayload | GroupJoinPayload | TimerPayload | ContactCardPayload | LocationPayload | PinPayload;
 
 /** Every payload type this app knows (anything else decrypts as "from a newer cha7"). */
-export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin', 'timer'];
+export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin', 'timer', 'contact', 'loc', 'pin'];
 
 /** A data-channel SDP with a dozen candidates is about 2 KB, a call's (Opus only) about 3 KB; this leaves room and still fits one envelope. */
 export const MAX_SDP_CHARS = 8000;
@@ -377,6 +463,28 @@ function parseTtl(x: unknown): { ttl?: number } | null {
   return isTtl(x) ? { ttl: x } : null;
 }
 
+/** Album id of a photo: {} without one; null if malformed, on anything but a photo, or on a view-once message. */
+function parseAl(x: unknown, kind: unknown, once: boolean): { al?: string } | null {
+  if (x === undefined) return {};
+  return typeof x === 'string' && MSG_ID_RE.test(x) && kind === 'image' && !once ? { al: x } : null;
+}
+
+/** A shared contact: a key and a clean name (the sender's app cleans it; one that isn't clean didn't come from it). */
+export function parseCard(pub: unknown, name: unknown): CardInfo | null {
+  if (typeof pub !== 'string' || !PUBKEY_RE.test(pub)) return null;
+  if (typeof name !== 'string' || name.length > MAX_NAME_CHARS * 4 || cleanName(name) !== name) return null;
+  return { pub, name };
+}
+
+/** A shared place: real coordinates, rounded as the app sends them, and a whole number of metres. */
+export function parseLoc(lat: unknown, lon: unknown, acc: unknown): LocInfo | null {
+  if (typeof lat !== 'number' || !Number.isFinite(lat) || lat < -90 || lat > 90 || roundCoord(lat) !== lat) return null;
+  if (typeof lon !== 'number' || !Number.isFinite(lon) || lon < -180 || lon > 180 || roundCoord(lon) !== lon) return null;
+  if (typeof acc !== 'number' || !Number.isInteger(acc) || acc < 0 || acc > MAX_LOC_ACC) return null;
+  // (Never -0: JSON would not keep it.)
+  return { lat: lat === 0 ? 0 : lat, lon: lon === 0 ? 0 : lon, acc };
+}
+
 /** Members who haven't said yes yet, as a group state's owner tells it: a few different keys. null if malformed. */
 function parsePending(x: unknown): string[] | undefined | null {
   if (x === undefined) return undefined;
@@ -452,6 +560,8 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (!g || !mentions || !once || !ttl) return null;
     // View once: no preview picture travels with it.
     if (once.once && o.thumb !== undefined) return null;
+    const al = parseAl(o.al, o.kind, !!once.once);
+    if (!al) return null;
     return {
       t: 'media', kind: o.kind, name: cleanName(o.name), blob, mime: o.mime,
       ...(o.w !== undefined ? { w: o.w as number } : {}),
@@ -466,7 +576,32 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
       ...mentions,
       ...once,
       ...ttl,
+      ...al,
     };
+  }
+  if (o.t === 'contact' || o.t === 'loc') {
+    // A message like a text: never view once, no mentions, no text of its own.
+    if (typeof o.name !== 'string' || o.name.length > MAX_NAME_CHARS * 4) return null;
+    if (o.once !== undefined || o.mentions !== undefined || o.text !== undefined) return null;
+    const reply = parseQuote(o.reply);
+    const g = parseG(o.g);
+    const ttl = parseTtl(o.ttl);
+    if (reply === null || !g || !ttl) return null;
+    const tail = { name: cleanName(o.name), ...(reply ? { reply } : {}) };
+    if (o.t === 'contact') {
+      const card = parseCard(o.pub, o.cname);
+      if (!card || (o.fwd !== undefined && o.fwd !== true)) return null;
+      return { t: 'contact', pub: card.pub, cname: card.name, ...tail, ...(o.fwd === true ? { fwd: true as const } : {}), ...g, ...ttl };
+    }
+    const loc = parseLoc(o.lat, o.lon, o.acc);
+    if (!loc || o.fwd !== undefined) return null; // a place is never a forward
+    return { t: 'loc', ...loc, ...tail, ...g, ...ttl };
+  }
+  if (o.t === 'pin') {
+    if (o.id !== undefined && (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id))) return null;
+    if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
+    const g = parseG(o.g);
+    return g && { t: 'pin', ...(o.id !== undefined ? { id: o.id as string } : {}), at: o.at, ...g };
   }
   if (o.t === 'edit') {
     if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
@@ -558,8 +693,27 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       const mentions = parseMentions(m.mentions, inGroup);
       const ttl = parseTtl(m.ttl);
       if (!mentions || !ttl) return null;
+      if (m.card !== undefined || m.loc !== undefined) {
+        // A contact or a place I shared: a row without text or file, never view once, never both.
+        if (m.kind !== 'text' || m.text !== '' || m.media !== undefined || m.once !== undefined || m.blob !== undefined || m.al !== undefined) return null;
+        if (m.card !== undefined && m.loc !== undefined) return null;
+        const c = m.card as Record<string, unknown> | null;
+        const l = m.loc as Record<string, unknown> | null;
+        const card = m.card !== undefined ? (typeof c === 'object' && c !== null ? parseCard(c.pub, c.name) : null) : undefined;
+        const loc = m.loc !== undefined ? (typeof l === 'object' && l !== null ? parseLoc(l.lat, l.lon, l.acc) : null) : undefined;
+        if (card === null || loc === null || mentions.mentions) return null;
+        if (m.fwd !== undefined && (m.fwd !== true || loc)) return null;
+        return {
+          t: 'sync', op: 'msg', peer,
+          msg: {
+            id: m.id, ts: m.ts, kind: 'text', text: '', ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...ttl,
+            ...(card ? { card } : {}), ...(loc ? { loc } : {}),
+          },
+        };
+      }
       if (m.once !== undefined) {
         // A view-once message I sent: what kind it was, and nothing of its content.
+        if (m.al !== undefined) return null;
         if (!onceFits(m.once, m.kind) || m.text !== '' || m.media !== undefined || m.fwd !== undefined) return null;
         if (m.blob !== undefined && (typeof m.blob !== 'string' || !BLOB_ID_RE.test(m.blob) || m.kind === 'text')) return null;
         return {
@@ -574,12 +728,14 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
         const mp = decodePayload(utf8(JSON.stringify({ ...(m.media as object), t: 'media', kind: m.kind, name: '' })));
         if (!mp || mp.t !== 'media') return null;
         if (mp.once) return null; // the copy of a view-once message has no media at all (above)
-        const { t: _t, name: _n, caption: _c, reply: _r, fwd: _f, g: _g, mentions: _m, once: _o, ttl: _tl, ...rest } = mp;
+        const { t: _t, name: _n, caption: _c, reply: _r, fwd: _f, g: _g, mentions: _m, once: _o, ttl: _tl, al: _al, ...rest } = mp;
         media = rest;
       }
+      const al = parseAl(m.al, m.kind, false);
+      if (!al) return null;
       return {
         t: 'sync', op: 'msg', peer,
-        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...mentions, ...(media ? { media } : {}), ...ttl },
+        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...mentions, ...(media ? { media } : {}), ...ttl, ...al },
       };
     }
     case 'edit':
@@ -615,6 +771,10 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (o.ttl !== 0 && !isTtl(o.ttl)) return null;
       if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
       return { t: 'sync', op: 'timer', peer, ttl: o.ttl as number, at: o.at };
+    case 'pinmsg':
+      if (o.id !== undefined && (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id))) return null;
+      if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
+      return { t: 'sync', op: 'pinmsg', peer, ...(o.id !== undefined ? { id: o.id as string } : {}), at: o.at };
     case 'verify':
       if (inGroup || typeof o.on !== 'boolean') return null; // only a person's key can be verified
       return { t: 'sync', op: 'verify', peer, on: o.on };

@@ -11,7 +11,7 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, isTtl, parseGroupState, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, GroupInfo, GroupInvite, MemberState, Message, SysLine } from './db.ts';
 import type { Chain } from './e2e.ts';
@@ -217,19 +217,25 @@ export function cleanContacts(list: unknown): Contact[] {
   return (list as Contact[])
     .filter(validContact)
     .map((c) => {
-      const { ttl: _t, ttlAt: _ta, verified: _v, pinned: _p, archived: _a, ...rest } = c;
+      const { ttl: _t, ttlAt: _ta, verified: _v, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, ...rest } = c;
       return { ...rest, pub: canonB64url(c.pub, 32) ?? c.pub, name: cleanName(c.name), alias: cleanName(c.alias), ...chatFlags(c), ...(c.verified === true ? { verified: true } : {}) };
     });
 }
 
-/** What a chat's row carries on top of the contact or group: pin, archive, and the disappearing-messages timer. Checked. */
-function chatFlags(c: Contact): Pick<Contact, 'pinned' | 'archived' | 'ttl' | 'ttlAt'> {
-  const at = typeof c.ttlAt === 'number' && Number.isFinite(c.ttlAt) && c.ttlAt > 0 ? c.ttlAt : 0;
+/** What a chat's row carries on top of the contact or group: pin, archive, the disappearing-messages timer and the pinned message. Checked. */
+function chatFlags(c: Contact): Pick<Contact, 'pinned' | 'archived' | 'ttl' | 'ttlAt' | 'pinMsg' | 'pinMsgAt'> {
+  const stamp = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0);
+  const at = stamp(c.ttlAt);
+  const pinAt = stamp(c.pinMsgAt);
+  const pm = c.pinMsg as { id?: unknown; by?: unknown } | undefined;
+  const pin = pm && typeof pm === 'object' && typeof pm.id === 'string' && ID_RE.test(pm.id) && typeof pm.by === 'string' && KEY_RE.test(pm.by) ? { id: pm.id, by: pm.by } : null;
   return {
     ...(c.pinned === true ? { pinned: true } : {}),
     ...(c.archived === true ? { archived: true } : {}),
     ...(isTtl(c.ttl) ? { ttl: c.ttl } : {}),
     ...(at ? { ttlAt: at } : {}),
+    ...(pin && pinAt ? { pinMsg: pin } : {}),
+    ...(pinAt ? { pinMsgAt: pinAt } : {}),
   };
 }
 
@@ -315,7 +321,7 @@ function cleanInvite(x: unknown, gid: string): GroupInvite | null {
   };
 }
 
-const SYS_KINDS = ['create', 'add', 'invite', 'join', 'remove', 'leave', 'rename', 'owner', 'timer'];
+const SYS_KINDS = ['create', 'add', 'invite', 'join', 'remove', 'leave', 'rename', 'owner', 'timer', 'pin'];
 
 /** A line about the chat itself, reduced to what it may hold. undefined: malformed. */
 function cleanSys(s: unknown): SysLine | undefined {
@@ -401,14 +407,19 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
   const now = Date.now();
   for (const m of (list as Message[]).filter((x) => validMessage(x) && (KEY_RE.test(x.peer) || gids.has(x.peer)))) {
     // `rcv` (when this device got it) is the other device's own clock: not carried over.
-    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, ...rest } = m;
+    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, al: _al, card: _cd, loc: _lc, ...rest } = m;
+    // A shared contact or place: checked like a received one (a malformed one drops the row). An album id: kept if it is one.
+    const card = m.card === undefined || m.deleted ? undefined : typeof m.card === 'object' && m.card !== null ? parseCard(m.card.pub, m.card.name) : null;
+    const loc = m.loc === undefined || m.deleted ? undefined : typeof m.loc === 'object' && m.loc !== null ? parseLoc(m.loc.lat, m.loc.lon, m.loc.acc) : null;
+    if (card === null || loc === null || (card && loc)) continue;
+    const al = typeof m.al === 'string' && ID_RE.test(m.al) && m.kind === 'image' && !m.once ? m.al : undefined;
     const once = m.once === undefined || m.deleted ? undefined : cleanOnce(m.once, m.out);
     if (once === null) continue;
     // A disappearing message: kept with its time, unless that has passed (or the row is malformed).
     if (m.exp !== undefined && (typeof m.exp !== 'number' || !Number.isFinite(m.exp) || m.exp <= now)) continue;
-    // A 1:1 chat has one kind of line: the disappearing-messages timer was changed.
+    // A 1:1 chat has two kinds of line: the disappearing-messages timer was changed, a message was pinned.
     const line = m.sys !== undefined && !gids.has(m.peer) ? cleanSys(m.sys) : undefined;
-    if (m.sys !== undefined && !gids.has(m.peer) && line?.t !== 'timer') continue;
+    if (m.sys !== undefined && !gids.has(m.peer) && line?.t !== 'timer' && line?.t !== 'pin') continue;
     const media = rest.media && typeof rest.media === 'object' ? cleanMediaMeta(rest.media) : undefined;
     const row: Message = {
       ...rest,
@@ -419,6 +430,9 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
       ...(isReaction(reactMe) && !m.deleted ? { reactMe } : {}),
       ...(isReaction(reactThem) && !m.deleted ? { reactThem } : {}),
       ...(once ? { once } : {}),
+      ...(al ? { al } : {}),
+      ...(card ? { card } : {}),
+      ...(loc ? { loc } : {}),
     };
     out.push(carryOnce(row));
   }

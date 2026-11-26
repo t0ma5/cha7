@@ -10,7 +10,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { FILE_MIME, cleanFileName } from '@cha7/shared';
   import type { OnceContent } from '../lib/chats.svelte.ts';
-  import { formatText } from '../lib/text.ts';
+  import FormattedText from './FormattedText.svelte';
   import { fmtDur } from '../lib/media.ts';
   import { onceName } from '../lib/once.ts';
   import { trapFocus } from '../lib/focus.ts';
@@ -158,7 +158,7 @@
       </div>
     {/if}
     {#if content.text}
-      <div class="text" class:cap={!!content.data}>{#each formatText(content.text) as p}{#if p.href}<a href={p.href} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.code}<code class="fc">{p.text}</code>{:else if p.b || p.i || p.s}<span class:fb={p.b} class:fi={p.i} class:fs={p.s}>{p.text}</span>{:else}{p.text}{/if}{/each}</div>
+      <div class="text" class:cap={!!content.data}><FormattedText text={content.text} /></div>
     {/if}
   </div>
   <p class="foot">
@@ -259,25 +259,7 @@
     font-size: 0.95rem;
     text-align: center;
   }
-  .text a {
-    color: var(--green);
-    text-decoration: none;
-  }
-  .fb {
-    font-weight: 700;
-  }
-  .fi {
-    font-style: italic;
-  }
-  .fs {
-    text-decoration: line-through;
-  }
-  .fc {
-    font-family: ui-monospace, monospace;
-    background: rgba(255, 255, 255, 0.12);
-    border-radius: 4px;
-    padding: 0 4px;
-  }
+
   .player {
     display: flex;
     align-items: center;

@@ -19,10 +19,12 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 **Messaging**
 - 1:1 chats with delivered / read ticks, quote replies, edit (15 min) and delete.
-- [Reactions](DOCS.md#reactions), `*bold*` / `_italic_` / `~strike~` formatting, clickable links.
+- [Reactions](DOCS.md#reactions), [formatting](DOCS.md#formatting): `*bold*` / `_italic_` / `~strike~`, inline code, code blocks and `||spoilers||`; clickable links.
+- [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
+- Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).
 - [Forward](DOCS.md#forward), search across the whole history, Saved Messages (a chat with yourself).
 - [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
-- [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices.
+- [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices; [All / Unread / Groups tabs](DOCS.md#chat-filters) above the chat list.
 - [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, and a [text size](DOCS.md#text-size) setting.
 - Offline queue: messages wait on the device and go out when the connection is back.
 - Message requests: a stranger can send up to 10 messages until you accept.
@@ -35,6 +37,8 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 **Media & files**
 - Photos, [animated GIFs](DOCS.md#gif), voice notes and audio files up to 10 MB, with a per-chat gallery.
+- [Several photos at once](DOCS.md#albums) (up to 10), shown as an album; [listen to a voice note](DOCS.md#voice-preview) before sending it.
+
 - [Clean up](DOCS.md#clean-up): free a chat's photos, audio or files from this device; the messages stay.
 - [Auto clean-up](DOCS.md#auto-clean-up) of files older than 30 or 90 days, and a [storage](DOCS.md#storage) page with the chats that use the most.
 - [File sharing](DOCS.md#file-sharing): any other file up to 10 MB.

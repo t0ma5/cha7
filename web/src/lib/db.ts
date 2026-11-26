@@ -6,8 +6,8 @@
 // stays readable: the keys the database orders by (see lockcrypto.ts). With
 // the lock off nothing is sealed and the rows are exactly as before.
 
-import type { BlobRef, GroupState, MediaKind, OnceKind, Quote } from '@cha7/shared';
-import { linkify } from './text.ts';
+import type { BlobRef, CardInfo, GroupState, LocInfo, MediaKind, OnceKind, Quote } from '@cha7/shared';
+import { linksOf } from './text.ts';
 import { diag, diagClear } from './diag.ts';
 import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
 import {
@@ -103,8 +103,11 @@ export interface OnceInfo {
 
 /** A line in a group chat about the group itself (nobody wrote it). `who`: whom it is about; `by`: who did it. */
 export interface SysLine {
-  /** `timer` (also in a 1:1 chat): `by` changed the disappearing-messages timer to `ttl` seconds (none: off). */
-  t: 'create' | 'add' | 'invite' | 'join' | 'remove' | 'leave' | 'rename' | 'owner' | 'timer';
+  /**
+   * `timer` (also in a 1:1 chat): `by` changed the disappearing-messages timer to `ttl` seconds (none: off).
+   * `pin` (also in a 1:1 chat): `by` pinned a message.
+   */
+  t: 'create' | 'add' | 'invite' | 'join' | 'remove' | 'leave' | 'rename' | 'owner' | 'timer' | 'pin';
   who?: string;
   by?: string;
   name?: string;
@@ -142,6 +145,10 @@ export interface Contact {
   ttlTell?: boolean;
   /** I marked the chat as unread: a dot in the chat list until it is opened (synced to my devices). */
   marked?: boolean;
+  /** The chat's pinned message (one per chat): its id and who pinned it. Shown in a bar at the top of the chat. */
+  pinMsg?: { id: string; by: string };
+  /** When the pinned message was last changed (pinned or unpinned; the changer's clock): an older change that arrives late is ignored. */
+  pinMsgAt?: number;
   /** Muted chats make no notifications and don't count in the badge. */
   muted?: boolean;
   /** Set on a group chat. */
@@ -206,6 +213,12 @@ export interface Message {
   fwd?: boolean;
   /** A view-once message: shown closed, opened one time, then only this is left. */
   once?: OnceInfo;
+  /** A photo of an album: the id its photos share (they were picked and sent together). */
+  al?: string;
+  /** A shared contact (the message has no text): the key and the name that came with it. */
+  card?: CardInfo;
+  /** A shared place (the message has no text). */
+  loc?: LocInfo;
   /** A disappearing message: the timer it was sent under, in seconds (it goes out again with a retry). */
   ttl?: number;
   /** A disappearing message: when this device deletes it (the row and its file). Indexed (`byExp`). */
@@ -619,11 +632,12 @@ export async function listMediaRefs(peer: string): Promise<{ id: string; unloade
 
 export const listAllMessages = () => run<unknown[]>('messages', 'readonly', (s) => s.getAll()).then((all) => all.map(mOut));
 
-/** Does this message match a (lower-case) search? Its text or caption, or a shared file's name. */
+/** Does this message match a (lower-case) search? Its text or caption, a shared file's name, or a shared contact's name. */
 export function searchHit(m: Message, q: string): boolean {
   // A view-once message is never found: not its text, not its file's name.
   if (m.deleted || m.sys || m.once) return false;
   if (m.text && m.text.toLowerCase().includes(q)) return true;
+  if (m.card?.name && m.card.name.toLowerCase().includes(q)) return true;
   return m.media?.kind === 'file' && !!m.media.fname && m.media.fname.toLowerCase().includes(q);
 }
 
@@ -944,7 +958,7 @@ export async function listWithLinks(peer: string, limit = 1000): Promise<Message
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
     const m = mOut(v);
     // The same rule as the chat: full https:// links and bare addresses (cha7.pages.dev).
-    if (!m.deleted && !m.once && m.text && linkify(m.text).some((p) => p.kind === 'link')) out.push(m);
+    if (!m.deleted && !m.once && m.text && linksOf(m.text).length) out.push(m);
     return out.length < limit;
   });
   return out;

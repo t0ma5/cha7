@@ -514,5 +514,159 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   check('the whole batch run again (after a lost connection) changes nothing: unread is not counted twice', d.dump() === once && d.contacts.get(ANN)!.unread === 2 && second.writes.rows.length === 0);
 }
 
-console.log(failures === 0 ? '\nAll batch checks passed.' : `\n${failures} failed.`);
+// ---------- shared contact, shared place, album ----------
+{
+  const CARL = 'carl'.padEnd(43, 'C');
+  const d = fresh(contact(ANN, 'accepted'));
+  d.ctx = { ...d.ctx, hidden: true };
+  const card = env(ANN, { t: 'contact', pub: CARL, cname: 'Carl C', name: 'Ann' });
+  let p = d.run([card]);
+  let row = d.messages.get(rowKey(ANN, card.id));
+  check('a contact card is stored as a message without text', row?.kind === 'text' && row.text === '' && row.card?.pub === CARL && row.card.name === 'Carl C' && row.status === 'received');
+  check('nobody is added by a card', !d.contacts.has(CARL) && d.contacts.size === 1);
+  check('the chat list and the pop-up say whose card it is', d.contacts.get(ANN)!.lastText === 'Contact: Carl C' && eff(p, 'notify')[0]?.body === 'Contact: Carl C' && d.contacts.get(ANN)!.unread === 1);
+  check('it gets a receipt like any message', eff(p, 'receipt')[0]?.id === card.id);
+  const loc = env(ANN, { t: 'loc', lat: 60.16952, lon: 24.93545, acc: 12, name: 'Ann' });
+  p = d.run([loc]);
+  row = d.messages.get(rowKey(ANN, loc.id));
+  check('a location is stored with its numbers', row?.loc?.lat === 60.16952 && row.loc.lon === 24.93545 && row.loc.acc === 12 && row.text === '');
+  check('the chat list and the pop-up never show the coordinates', d.contacts.get(ANN)!.lastText === 'Location' && eff(p, 'notify')[0]?.body === 'Location');
+  // An edit can't turn a card or a place into a text.
+  d.run([env(ANN, { t: 'edit', id: card.id, text: 'gotcha' }), env(ANN, { t: 'edit', id: loc.id, text: 'gotcha' })]);
+  check('a card or a place is never edited', d.messages.get(rowKey(ANN, card.id))?.text === '' && d.messages.get(rowKey(ANN, loc.id))?.text === '' && !d.messages.get(rowKey(ANN, card.id))?.edited);
+  d.run([env(ANN, { t: 'delete', id: card.id })]);
+  row = d.messages.get(rowKey(ANN, card.id));
+  check('deleted for everyone: the card is gone from the row', row?.deleted === true && row.card === undefined);
+  // A disappearing place that is past its time is never stored.
+  const late = env(ANN, { t: 'loc', lat: 1, lon: 2, acc: 3, name: 'Ann', ttl: 3600 }, { ts: NOW - 2 * 3600_000, at: NOW - 2 * 3600_000 });
+  d.run([late]);
+  check('a disappearing place past its time is not stored', !d.messages.has(rowKey(ANN, late.id)));
+  const timed = env(ANN, { t: 'loc', lat: 1, lon: 2, acc: 3, name: 'Ann', ttl: 3600 });
+  d.run([timed]);
+  check('one in time carries its expiry', d.messages.get(rowKey(ANN, timed.id))?.exp === timed.ts + 3600_000);
+}
+{
+  // A stranger may send a card or a place like any first message: it waits as a request, nothing pops up with content.
+  const d = fresh();
+  d.ctx = { ...d.ctx, hidden: true };
+  const m = env(BOB, { t: 'loc', lat: 1, lon: 2, acc: 3, name: 'Bob' });
+  const p = d.run([m]);
+  check('a place from a stranger is a message request', d.contacts.get(BOB)?.status === 'request' && !!d.messages.get(rowKey(BOB, m.id))?.loc);
+  check('with no receipt and no content in the pop-up', eff(p, 'receipt').length === 0 && eff(p, 'notify')[0]?.body === '');
+  const blocked = fresh(contact(BOB, 'blocked'));
+  const m2 = env(BOB, { t: 'contact', pub: ANN, cname: 'Ann', name: 'Bob' });
+  blocked.run([m2]);
+  check('a card from someone blocked is dropped', !blocked.messages.has(rowKey(BOB, m2.id)));
+}
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const AL = 'album'.padEnd(22, 'a');
+  const a = env(ANN, { t: 'media', kind: 'image', name: 'Ann', blob: blob('p1'.padEnd(22, '1')), mime: 'image/jpeg', caption: 'trip', al: AL });
+  const b = env(ANN, { t: 'media', kind: 'image', name: 'Ann', blob: blob('p2'.padEnd(22, '2')), mime: 'image/jpeg', al: AL });
+  const p = d.run([a, b]);
+  check('the photos of an album are two messages with the same album id', d.messages.get(rowKey(ANN, a.id))?.al === AL && d.messages.get(rowKey(ANN, b.id))?.al === AL && d.contacts.get(ANN)!.unread === 2);
+  check('each has its own file to fetch', eff(p, 'fetch').length === 2 && d.messages.get(rowKey(ANN, a.id))?.media?.id !== d.messages.get(rowKey(ANN, b.id))?.media?.id);
+  check('the caption is on the first one', d.messages.get(rowKey(ANN, a.id))?.text === 'trip' && d.messages.get(rowKey(ANN, b.id))?.text === '');
+  d.run([env(ANN, { t: 'delete', id: a.id })]);
+  check('a deleted photo of an album is no longer part of it', d.messages.get(rowKey(ANN, a.id))?.al === undefined && d.messages.get(rowKey(ANN, b.id))?.al === AL);
+  // My own album, synced from another device of mine.
+  const OWN = 'own'.padEnd(22, 'o');
+  const CRD = 'crd'.padEnd(22, 'c');
+  const LOC = 'loc'.padEnd(22, 'l');
+  d.run([env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: OWN, ts: NOW - 1000, kind: 'image', text: '', media: { kind: 'image', mime: 'image/jpeg', blob: blob('p3'.padEnd(22, '3')) }, al: AL } })]);
+  check('my own album photo from another device keeps its album id', d.messages.get(rowKey(ANN, OWN))?.al === AL);
+  d.run([
+    env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: CRD, ts: NOW - 900, kind: 'text', text: '', card: { pub: BOB, name: 'Bob' } } }),
+    env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: LOC, ts: NOW - 800, kind: 'text', text: '', loc: { lat: 1, lon: 2, acc: 3 } } }),
+  ]);
+  check('a card and a place I sent on another device arrive here as mine', d.messages.get(rowKey(ANN, CRD))?.card?.pub === BOB && d.messages.get(rowKey(ANN, LOC))?.loc?.acc === 3 && d.messages.get(rowKey(ANN, LOC))?.out === true);
+  check('and the chat list says so', d.contacts.get(ANN)!.lastText === 'Location' && d.contacts.get(ANN)!.lastOut === true);
+}
+
+// ---------- pinned message ----------
+{
+  const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'request'));
+  const m1 = text(ANN, 'the door code is ||1234||');
+  const m2 = text(ANN, 'second');
+  d.run([m1, m2]);
+  check('a spoiler never shows in the chat list', d.contacts.get(ANN)!.lastText === 'second' && !JSON.stringify(d.run([text(ANN, 'x ||hidden|| y')]).contacts).includes('hidden'));
+  const pinOf = (from: string, id: string | undefined, at: number, g?: string) => env(from, { t: 'pin', ...(id ? { id } : {}), at, ...(g ? { g } : {}) });
+  const p = d.run([pinOf(ANN, m1.id, NOW - 50_000)]);
+  let ann = d.contacts.get(ANN)!;
+  const line = d.of(ANN).find((m) => m.sys?.t === 'pin');
+  check('a pin sets the chat\'s pinned message', ann.pinMsg?.id === m1.id && ann.pinMsg.by === ANN && ann.pinMsgAt === NOW - 50_000);
+  check('and writes a line "X pinned a message"', line?.sys?.by === ANN && line.status === 'seen' && ann.lastText === 'Message pinned');
+  check('the line is no unread message and sends no receipt', ann.unread === 3 && eff(p, 'receipt').length === 0 && eff(p, 'notify').length === 0);
+  // An older change that arrives late changes nothing.
+  d.run([pinOf(ANN, m2.id, NOW - 70_000)]);
+  check('an older pin is ignored', d.contacts.get(ANN)!.pinMsg?.id === m1.id);
+  // A newer one replaces it.
+  d.run([pinOf(ANN, m2.id, NOW - 40_000)]);
+  ann = d.contacts.get(ANN)!;
+  check('a newer pin replaces it (one pinned message per chat)', ann.pinMsg?.id === m2.id && ann.pinMsgAt === NOW - 40_000 && d.of(ANN).filter((m) => m.sys?.t === 'pin').length === 2);
+  // The same message again only moves the stamp.
+  d.run([pinOf(ANN, m2.id, NOW - 35_000)]);
+  check('the same pin again writes no second line', d.contacts.get(ANN)!.pinMsgAt === NOW - 35_000 && d.of(ANN).filter((m) => m.sys?.t === 'pin').length === 2);
+  // Unpin: no line.
+  const before = d.of(ANN).length;
+  d.run([pinOf(ANN, undefined, NOW - 30_000)]);
+  check('an unpin clears it and writes no line', d.contacts.get(ANN)!.pinMsg === undefined && d.contacts.get(ANN)!.pinMsgAt === NOW - 30_000 && d.of(ANN).length === before);
+  // A stamp from the future counts as now.
+  d.run([pinOf(ANN, m1.id, NOW + 9_000_000)]);
+  check('a pin stamped in the future counts as now', d.contacts.get(ANN)!.pinMsg?.id === m1.id && d.contacts.get(ANN)!.pinMsgAt === NOW);
+  // From someone I haven't accepted: nothing.
+  const b1 = text(BOB, 'hi');
+  d.run([b1]);
+  d.run([pinOf(BOB, b1.id, NOW - 10)]);
+  check('a stranger pins nothing', d.contacts.get(BOB)!.pinMsg === undefined && !d.of(BOB).some((m) => m.sys));
+}
+{
+  // What can't be pinned is not pinned, whatever the other app says; deleting the pinned message unpins.
+  const d = fresh(contact(ANN, 'accepted'));
+  const once = env(ANN, { t: 'text', text: 'peek', name: 'Ann', once: true });
+  const plain = text(ANN, 'keep this');
+  d.run([once, plain]);
+  d.run([env(ANN, { t: 'pin', id: once.id, at: NOW - 30_000 })]);
+  check('a view-once message is never pinned', d.contacts.get(ANN)!.pinMsg === undefined);
+  d.run([env(ANN, { t: 'pin', id: plain.id, at: NOW - 20_000 })]);
+  check('a normal message is', d.contacts.get(ANN)!.pinMsg?.id === plain.id);
+  d.run([env(ANN, { t: 'delete', id: plain.id })]);
+  check('deleting the pinned message for everyone clears the pin', d.contacts.get(ANN)!.pinMsg === undefined && d.contacts.get(ANN)!.pinMsgAt === NOW - 20_000);
+  d.run([env(ANN, { t: 'pin', id: plain.id, at: NOW - 10_000 })]);
+  check('a deleted message is not pinned again', d.contacts.get(ANN)!.pinMsg === undefined);
+  // A message this device doesn't hold can still be the chat's pinned one (the bar says it isn't here).
+  d.run([env(ANN, { t: 'pin', id: 'elsewhere', at: NOW - 5_000 })]);
+  check('a pin of a message that is not on this device is kept', d.contacts.get(ANN)!.pinMsg?.id === 'elsewhere');
+  // My own change from another device of mine.
+  const mine = text(ANN, 'mine to pin');
+  d.run([mine]);
+  d.run([env(ME, { t: 'sync', op: 'pinmsg', peer: ANN, id: mine.id, at: NOW - 1_000 })]);
+  const c = d.contacts.get(ANN)!;
+  check('a pin from my other device is taken, with a line by me', c.pinMsg?.id === mine.id && c.pinMsg.by === ME && d.of(ANN).some((m) => m.sys?.t === 'pin' && m.sys.by === ME));
+  d.run([env(ME, { t: 'sync', op: 'pinmsg', peer: ANN, at: NOW - 500 })]);
+  check('and so is my unpin', d.contacts.get(ANN)!.pinMsg === undefined);
+  d.run([env(ANN, { t: 'sync', op: 'pinmsg', peer: ANN, id: mine.id, at: NOW - 100 })]);
+  check('a "sync" from someone else is not mine', d.contacts.get(ANN)!.pinMsg === undefined);
+}
+{
+  // Groups: any member may pin; nobody else.
+  const GID = 'grp'.padEnd(22, 'g');
+  const group = { members: [ME, ANN, BOB], owner: ANN, ver: 1, sig: 's' };
+  const d = fresh(contact(ANN, 'accepted'), contact(GID, 'accepted', { group }));
+  const gm = env(BOB, { t: 'text', text: 'meet at 8', name: 'Bob', g: GID });
+  d.run([gm]);
+  d.run([env(ANN, { t: 'pin', id: gm.id, at: NOW - 30_000, g: GID })]);
+  check('a member pins another member\'s message in a group', d.contacts.get(GID)!.pinMsg?.id === gm.id && d.contacts.get(GID)!.pinMsg?.by === ANN && d.of(GID).some((m) => m.sys?.t === 'pin'));
+  const EVE = 'eve'.padEnd(43, 'E');
+  d.run([env(EVE, { t: 'pin', at: NOW - 20_000, g: GID })]);
+  check('someone who is not a member changes nothing', d.contacts.get(GID)!.pinMsg?.id === gm.id);
+  d.run([env(ANN, { t: 'pin', id: gm.id, at: NOW - 10_000 })]);
+  check('a pin without the group id is about the 1:1 chat, not the group', d.contacts.get(GID)!.pinMsgAt === NOW - 30_000);
+  d.contacts.set(GID, { ...d.contacts.get(GID)!, group: { ...group, out: 'left' } });
+  d.run([env(ANN, { t: 'pin', at: NOW - 5_000, g: GID })]);
+  check('out of the group: its pin no longer changes here', d.contacts.get(GID)!.pinMsg?.id === gm.id);
+}
+
+console.log(failures === 0 ? '\nAll batch checks passed.'
+ : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

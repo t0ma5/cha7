@@ -27,6 +27,11 @@ import {
   MAX_CONTACTS,
   MAX_GROUP_MEMBERS,
   MIN_GROUP_CREATE,
+  MAX_ALBUM,
+  parseCard,
+  parseLoc,
+  type CardInfo,
+  type LocInfo,
   type ContactState,
   type GroupState,
   type UnsignedGroupState,
@@ -88,7 +93,7 @@ import { MY_INVITES_KEY, turnServers } from './api.ts';
 import { verify, type Identity, type StoredIdentity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
-import { RANK, batchNeeds, blankContact, chatLine, displayName, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
+import { RANK, batchNeeds, blankContact, chatLine, displayName, pinnable, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
 import { diag } from './diag.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import {
@@ -912,8 +917,9 @@ export class Chats {
       this.dropUrl(m.media.id);
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
-    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, once: _o, ...rest } = m;
+    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, once: _o, al: _al, card: _cd, loc: _lc, ...rest } = m;
     await this.store({ ...rest, text: '', deleted: true });
+    await this.unpinGone(m.peer, [m.id]);
   }
 
   /** Recomputes the chat-list preview from the newest message. */
@@ -1237,6 +1243,70 @@ export class Chats {
     return { bytes: u.bytes, files: u.files, top };
   }
 
+  // ---------- Pinned message ----------
+  // One message per chat can be pinned: a bar at the top of the chat shows it.
+  // The chat's row holds which (`pinMsg`) and when that last changed
+  // (`pinMsgAt`); a change travels like a timer change, inside encrypted
+  // messages, and the newest one wins on every device (batch.ts `pin`).
+
+  /** Pins this message in its chat (it replaces the one pinned before). The other side (a group: every member) and my other devices follow. */
+  async pinMessage(m: Message): Promise<void> {
+    if (!pinnable(m)) throw new Error("This message can't be pinned.");
+    await this.putPin(m.peer, m.id);
+  }
+
+  /** Takes the chat's pinned message away, for everyone in the chat. */
+  async unpinMessage(pub: string): Promise<void> {
+    await this.putPin(pub, undefined);
+  }
+
+  private async putPin(pub: string, id: string | undefined): Promise<void> {
+    const c = await getContact(pub);
+    if (!c || c.pinMsg?.id === id) return;
+    const me = this.me.pub;
+    const notes = this.isNotes(pub);
+    // Where nothing can be sent (a group I am out of, someone blocked or not accepted, account removed):
+    // nothing is pinned; a pin that is there can still be taken off this device.
+    const tell = !notes && !this.inbox.ended && (c.group ? !c.group.out : c.status === 'accepted');
+    if (id && !tell && !notes) throw new Error(c.group ? 'You are not in this group.' : 'Accept this contact first.');
+    const now = Date.now();
+    // Newer than the change this device knows of, or the others would ignore it.
+    const at = Math.max(now, (c.pinMsgAt ?? 0) + 1);
+    const { pinMsg: _old, ...rest } = c;
+    if (id) {
+      const line: SysLine = { t: 'pin', by: me };
+      await this.save({ ...rest, pinMsg: { id, by: me }, pinMsgAt: at, lastTs: Math.max(c.lastTs, now), lastText: sysPreview(line), lastOut: false });
+      await this.store({ peer: pub, id: toB64url(randomBytes(16)), out: false, kind: 'text', text: '', sys: line, ts: now, status: 'seen' });
+    } else await this.save({ ...rest, pinMsgAt: at });
+    if (this.inbox.ended) return;
+    const payload: Payload = { t: 'pin', ...(id ? { id } : {}), at, ...(c.group ? { g: pub } : {}) };
+    if (tell) for (const p of c.group ? otherMembers(c.group, me) : [pub]) await this.queueControl(p, payload, false);
+    if (this.multi && (tell || notes)) await this.queueControl(me, { t: 'sync', op: 'pinmsg', peer: pub, ...(id ? { id } : {}), at }, false);
+    await this.flushOutbox();
+  }
+
+  /** The chat's pinned message as this device holds it (undefined: nothing pinned, or the message isn't here). */
+  async pinnedMessage(pub: string): Promise<Message | undefined> {
+    const id = (await getContact(pub))?.pinMsg?.id;
+    return id ? getMessage(pub, id) : undefined;
+  }
+
+  /**
+   * Messages are gone from this device (deleted, or their time ran out): if
+   * one of them was the chat's pinned message, the chat has none here now.
+   * Nobody is told: every device that loses the message does the same.
+   */
+  private async unpinGone(peer: string, ids: Iterable<string>): Promise<void> {
+    const c = await getContact(peer);
+    if (!c?.pinMsg) return;
+    for (const id of ids) {
+      if (id !== c.pinMsg.id) continue;
+      const { pinMsg: _p, ...rest } = c;
+      await this.save(rest);
+      return;
+    }
+  }
+
   // ---------- Disappearing messages ----------
   // lib/expire.ts has the rules. Here: changing a chat's timer, and the sweep
   // that deletes what is due on this device (rows, files, queued sends).
@@ -1338,6 +1408,10 @@ export class Chats {
   private async afterExpired(rows: ExpiredRow[]): Promise<void> {
     const unread = new Map<string, number>();
     const shown = new Set<string>();
+    // A pinned message whose time ran out is no longer pinned.
+    const byPeer = new Map<string, string[]>();
+    for (const r of rows) byPeer.set(r.peer, [...(byPeer.get(r.peer) ?? []), r.id]);
+    for (const [peer, ids] of byPeer) await this.unpinGone(peer, ids).catch(() => {});
     for (const r of rows) {
       unread.set(r.peer, (unread.get(r.peer) ?? 0) + (r.unread ? 1 : 0));
       if (r.peer === this.active) shown.add(r.id);
@@ -1605,7 +1679,11 @@ export class Chats {
     if (drop.size) await this.mutateOutbox((k) => k.filter((x) => !drop.has(x)));
     void kvDel(`scroll:${pub}`);
     const c = await getContact(pub);
-    if (c) await this.save({ ...c, lastText: '', lastTs: 0, lastOut: false, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
+    if (c) {
+      // (The pinned message went with the rest: nothing is pinned here now.)
+      const { pinMsg: _pm, ...rest } = c;
+      await this.save({ ...rest, lastText: '', lastTs: 0, lastOut: false, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
+    }
     if (this.active === pub) {
       this.messages = [];
       this.hasOlder = false;
@@ -1626,8 +1704,8 @@ export class Chats {
     await deleteMessages(pub);
     const c = await getContact(pub);
     if (c?.status === 'blocked') {
-      // The block stays; what I knew of them as a contact (verified, the timer, pin, archive) goes.
-      const { verified: _v, ttl: _t, ttlAt: _ta, ttlTell: _tt, marked: _mk, pinned: _p, archived: _a, ...rest } = c;
+      // The block stays; what I knew of them as a contact (verified, the timer, pin, archive, the pinned message) goes.
+      const { verified: _v, ttl: _t, ttlAt: _ta, ttlTell: _tt, marked: _mk, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, ...rest } = c;
       await this.save({ ...rest, lastText: '', lastTs: 0, lastOut: false, unread: 0 });
     } else {
       await deleteContact(pub);
@@ -2125,8 +2203,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   canEdit(m: Message): boolean {
-    // A view-once message is never edited (the other app would refuse it).
-    return m.out && !m.deleted && !m.imported && !m.once && Date.now() - m.ts <= EDIT_WINDOW_MS;
+    // A view-once message is never edited (the other app would refuse it). A shared contact or place has no text.
+    return m.out && !m.deleted && !m.imported && !m.once && !m.card && !m.loc && Date.now() - m.ts <= EDIT_WINDOW_MS;
   }
 
   canDeleteForAll(m: Message): boolean {
@@ -2235,6 +2313,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   async deleteForMe(m: Message): Promise<void> {
     await this.removeLocal(m);
     this.messages = this.messages.filter((x) => x.id !== m.id);
+    await this.unpinGone(m.peer, [m.id]);
     await this.refreshLast(m.peer);
   }
 
@@ -2245,6 +2324,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const ids = new Set(ms.map((m) => m.id));
     for (const m of ms) await this.removeLocal(m);
     this.messages = this.messages.filter((x) => !ids.has(x.id));
+    await this.unpinGone(peer, ids);
     await this.refreshLast(peer);
   }
 
@@ -2367,7 +2447,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     return c!;
   }
 
-  private async enqueue(c: Contact, msg: Message): Promise<void> {
+  /** `flush`: send it right away (false: the caller queues more and flushes once, e.g. the photos of an album). */
+  private async enqueue(c: Contact, msg: Message, flush = true): Promise<void> {
     // Sent while looking at an older window of this chat: back to the newest page, where it shows.
     if (this.hasNewer && this.active === msg.peer) await this.loadLatest();
     const notes = this.isNotes(msg.peer);
@@ -2428,6 +2509,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
             ...(msg.fwd ? { fwd: true as const } : {}),
             ...(msg.reply ? { reply: msg.reply } : {}),
             ...(msg.mentions?.length ? { mentions: msg.mentions } : {}),
+            ...(msg.al && md ? { al: msg.al } : {}),
+            ...(msg.card ? { card: msg.card } : {}),
+            ...(msg.loc ? { loc: msg.loc } : {}),
             ...(md
               ? {
                   media: {
@@ -2446,7 +2530,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // Re-read: the row on hand may be older than a group change that came in meanwhile.
     const { ttlTell: _tt, ...row } = (c.group ? await getContact(c.pub) : null) ?? c;
     await this.save({ ...row, lastTs: msg.ts, lastText: preview(msg).slice(0, 120), lastOut: true });
-    await this.flushOutbox();
+    if (flush) await this.flushOutbox();
     // View once with nobody to send it to (a group of one): nothing will ever leave, so it goes now.
     if (msg.once) await this.onceLeft(msg.peer, msg.id);
   }
@@ -2489,8 +2573,13 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     });
   }
 
-  async sendMedia(pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false, mentions?: string[], once = false): Promise<void> {
+  /**
+   * `al`: the photo is part of an album (the id its photos share; photos only, never view once).
+   * `flush` false: only queued; the caller flushes once everything is (see `sendAlbum`).
+   */
+  async sendMedia(pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false, mentions?: string[], once = false, al?: string, flush = true): Promise<void> {
     caption = cleanLinks(caption);
+    if (al && (a.kind !== 'image' || once)) al = undefined;
     if (once) {
       this.onceOk(pub, fwd);
       // No preview picture is made of a view-once photo: not sent, not kept.
@@ -2519,6 +2608,71 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       ts, status: 'sending', ...this.timerOf(c, ts), ...(reply ? { reply } : {}), ...(fwd ? { fwd: true } : {}),
       ...(named.length ? { mentions: named } : {}),
       ...(once ? { once: { st: 'out' as const, k: onceKindOf(a.kind, a.fname) } } : {}),
+      ...(al ? { al } : {}),
+    }, flush);
+  }
+
+  /**
+   * Sends photos picked together (2 to MAX_ALBUM) as an album: each is its
+   * own message with its own file and key, in the order given, and all carry
+   * the same album id, so every app draws them as one grid. The caption (and
+   * a reply quote) goes on the first photo. `once`: each photo is its own
+   * view-once message instead (no album, no caption on the others): each is
+   * opened, and gone, by itself.
+   * All of them are queued first and then sent, one upload after another.
+   */
+  async sendAlbum(pub: string, photos: Attachment[], caption: string, reply?: Quote, mentions?: string[], once = false): Promise<void> {
+    const list = photos.filter((a) => a.kind === 'image').slice(0, MAX_ALBUM);
+    if (!list.length) return;
+    if (once) this.onceOk(pub, false);
+    if (utf8(cleanLinks(caption)).length > MAX_CAPTION_BYTES) throw new Error('Caption is over 2 KB.');
+    const al = list.length > 1 && !once ? toB64url(randomBytes(16)) : undefined;
+    try {
+      for (let i = 0; i < list.length; i++) {
+        await this.sendMedia(pub, list[i], i === 0 ? caption : '', i === 0 ? reply : undefined, false, i === 0 ? mentions : undefined, once, al, false);
+        // Messages are ordered by time: never two photos in the same millisecond.
+        await new Promise((r) => setTimeout(r, 2));
+      }
+    } finally {
+      await this.flushOutbox();
+    }
+  }
+
+  // ---------- Shared contact, shared place ----------
+  // Messages without text or file: a card with someone's key and name, or
+  // coordinates. Stored, sent, synced, quoted and deleted like a text.
+
+  /**
+   * Shares one of my contacts in a chat: their key and the name they gave
+   * themselves (not the name I gave them on this device: that one is mine).
+   * The receiving app shows a card; adding is up to whoever gets it.
+   */
+  async shareContact(pub: string, who: string, reply?: Quote): Promise<void> {
+    const person = this.people.find((x) => x.pub === who);
+    if (!person) throw new Error('Only your contacts can be shared.');
+    await this.sendCard(pub, { pub: person.pub, name: cleanName(person.name) }, reply, false);
+  }
+
+  private async sendCard(pub: string, card: CardInfo, reply: Quote | undefined, fwd: boolean): Promise<void> {
+    const ok = parseCard(card.pub, cleanName(card.name));
+    if (!ok) throw new Error("That contact can't be shared.");
+    const c = await this.ready(pub);
+    const ts = Date.now();
+    await this.enqueue(c, {
+      peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text: '', card: ok, ts, status: 'sending',
+      ...this.timerOf(c, ts), ...(reply ? { reply } : {}), ...(fwd ? { fwd: true } : {}),
+    });
+  }
+
+  /** Sends a place: coordinates (already rounded, see shared `roundCoord`) and how exact the device said they are. One time, never live. */
+  async sendLocation(pub: string, loc: LocInfo, reply?: Quote): Promise<void> {
+    const ok = parseLoc(loc.lat, loc.lon, loc.acc);
+    if (!ok) throw new Error("That location can't be sent.");
+    const c = await this.ready(pub);
+    const ts = Date.now();
+    await this.enqueue(c, {
+      peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text: '', loc: ok, ts, status: 'sending',
+      ...this.timerOf(c, ts), ...(reply ? { reply } : {}),
     });
   }
 
@@ -2622,8 +2776,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * same photo / audio / file from this device (`data`, already read here),
    * marked "Forwarded". Who wrote it is not sent along.
    */
-  private async forwardWith(m: Message, pub: string, data: Blob | null): Promise<void> {
+  private async forwardWith(m: Message, pub: string, data: Blob | null, al?: string): Promise<void> {
     const md = m.media;
+    if (m.card) return this.sendCard(pub, m.card, undefined, true);
     if (!md) return this.send(pub, m.text, undefined, true);
     await this.sendMedia(
       pub,
@@ -2635,6 +2790,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       m.text,
       undefined,
       true,
+      undefined,
+      false,
+      al,
     );
   }
 
@@ -2642,7 +2800,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * Forwards several messages, in the order given, to each of up to
    * MAX_FORWARD_CHATS chats (one message is a list of one). What can't be forwarded
    * is left out and counted in `skipped`: deleted messages, lines about a
-   * group, and photos / audio / files not loaded on this device.
+   * group, shared places (someone's location is not passed on), and photos /
+   * audio / files not loaded on this device. A shared contact is forwarded as
+   * the same card. Photos of one album that are forwarded together stay an album.
    */
   async forwardMany(ms: Message[], pubs: string[]): Promise<{ sent: number; skipped: number }> {
     if (ms.length > MAX_FORWARD_MESSAGES) throw new Error(`Forward at most ${MAX_FORWARD_MESSAGES} messages at once.`);
@@ -2650,14 +2810,24 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const ok: { m: Message; data: Blob | null }[] = [];
     for (const m of ms) {
       // A view-once message is never forwarded (mine or theirs, opened or not).
-      if (m.deleted || m.sys || m.once || (!m.text && !m.media)) continue;
+      if (m.deleted || m.sys || m.once || m.loc || (!m.text && !m.media && !m.card)) continue;
       const data = m.media?.have ? ((await getMedia(m.media.id)) ?? null) : null;
       if (m.media && !data) continue;
       ok.push({ m, data });
     }
+    // An album id is only worth sending when at least two of its photos go.
+    const albums = new Map<string, number>();
+    for (const { m } of ok) if (m.al && m.media?.kind === 'image') albums.set(m.al, (albums.get(m.al) ?? 0) + 1);
     for (const pub of pubs) {
+      // A new id per chat: the forwarded album is not the original one.
+      const ids = new Map<string, string>();
       for (const { m, data } of ok) {
-        await this.forwardWith(m, pub, data);
+        let al: string | undefined;
+        if (m.al && (albums.get(m.al) ?? 0) > 1) {
+          al = ids.get(m.al) ?? toB64url(randomBytes(16));
+          ids.set(m.al, al);
+        }
+        await this.forwardWith(m, pub, data, al);
         // Messages are ordered by time: never two forwards in the same millisecond.
         await new Promise((r) => setTimeout(r, 2));
       }
@@ -2693,6 +2863,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const grp = isGroupId(msg.peer) ? { g: msg.peer, ...(msg.mentions?.length ? { mentions: msg.mentions } : {}) } : {};
     const once = { ...(msg.once ? { once: true as const } : {}), ...(msg.ttl ? { ttl: msg.ttl } : {}) };
     if (msg.once && !hasOnceContent(msg)) throw new SendError('This view once message is no longer on this device.', false);
+    // A shared contact or place: its own payload type, never view once, no mentions.
+    const g = isGroupId(msg.peer) ? { g: msg.peer } : {};
+    const ttl = msg.ttl ? { ttl: msg.ttl } : {};
+    if (msg.card) return { t: 'contact', pub: msg.card.pub, cname: msg.card.name, name: this.me.name, ...reply, ...fwd, ...g, ...ttl };
+    if (msg.loc) return { t: 'loc', lat: msg.loc.lat, lon: msg.loc.lon, acc: msg.loc.acc, name: this.me.name, ...reply, ...g, ...ttl };
     if (!msg.media) return { t: 'text', text: msg.text, name: this.me.name, ...reply, ...fwd, ...grp, ...once };
     const m = msg.media;
     const ref = { id: m.id, key: m.key, nb: m.nb, n: m.n, size: m.size, ...(m.at ? { at: m.at } : {}) };
@@ -2719,6 +2894,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       ...(m.w ? { w: m.w } : {}), ...(m.h ? { h: m.h } : {}), ...(m.dur ? { dur: m.dur } : {}),
       ...(m.thumb ? { thumb: m.thumb } : {}), ...(m.fname ? { fname: m.fname } : {}),
       ...(msg.text ? { caption: msg.text } : {}), ...reply, ...fwd, ...grp, ...once,
+      ...(msg.al && m.kind === 'image' && !msg.once ? { al: msg.al } : {}),
     };
   }
 

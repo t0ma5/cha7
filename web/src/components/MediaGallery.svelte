@@ -9,7 +9,7 @@
   // server, not my other devices, not the other side.
   import type { Chats } from '../lib/chats.svelte.ts';
   import { listMedia, listWithLinks, type CleanKind, type Message } from '../lib/db.ts';
-  import { linkify } from '../lib/text.ts';
+  import { linksOf } from '../lib/text.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
   import { trapFocus } from '../lib/focus.ts';
@@ -106,9 +106,8 @@
   /** One row per link (a message can hold several). */
   const links = $derived(
     linkMsgs.flatMap((m) =>
-      linkify(m.text)
-        .filter((p) => p.kind === 'link')
-        .map((p, k) => ({ key: `${m.id}:${k}`, id: m.id, href: p.href ?? p.text, ts: m.ts, out: m.out, from: m.from })),
+      // (Not a link inside code or a spoiler: the chat doesn't show those as links either.)
+      linksOf(m.text).map((href, k) => ({ key: `${m.id}:${k}`, id: m.id, href, ts: m.ts, out: m.out, from: m.from })),
     ),
   );
 

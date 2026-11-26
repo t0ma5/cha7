@@ -80,6 +80,10 @@ ICONS = {
     'text-size': ('solid', 'text-height'),
     'storage': ('solid', 'hard-drive'),
     'unread': ('solid', 'envelope'),
+    'location': ('solid', 'location-dot'),
+    'contact': ('solid', 'address-card'),
+    'left': ('solid', 'chevron-left'),
+    'right': ('solid', 'chevron-right'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')

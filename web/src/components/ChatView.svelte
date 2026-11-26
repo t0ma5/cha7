@@ -1,10 +1,16 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import {
+    MAX_ALBUM,
     MAX_MEDIA_BYTES,
     REACTIONS,
+    type CardInfo,
+    type LocInfo,
     type Reaction,
   } from '@cha7/shared';
+  import { pinnable } from '../lib/batch.ts';
+  import { accText, coordsText, currentPosition, locationSupported, mapsLink, mapsTarget } from '../lib/location.ts';
+  import FormattedText from './FormattedText.svelte';
   import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, type Attachment, type Chats, type OnceContent } from '../lib/chats.svelte.ts';
   import { ONCE_HINT, canOpenOnce, onceIcon, onceLabel, onceState, quoteText } from '../lib/once.ts';
   import { TTL_CHOICES, isExpired, ttlLabel } from '../lib/expire.ts';
@@ -12,14 +18,14 @@
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
   import { firstMessageFrom, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
-  import { cleanLinks, linkify, formatText } from '../lib/text.ts';
-  import { runEnd, runStart } from '../lib/group.ts';
+  import { cleanLinks } from '../lib/text.ts';
+  import { logRows, runEnd, runStart } from '../lib/group.ts';
   import {
-    activeMembers, countedMem, groupStatus, groupTally, insertMention, listedMembers, memberColour, mentionMatches, mentionParts, mentionQuery, mentionsIn, sysText, unreached, waitingFor,
+    activeMembers, countedMem, groupStatus, groupTally, insertMention, listedMembers, memberColour, mentionMatches, mentionQuery, mentionsIn, sysText, unreached, waitingFor,
   } from '../lib/groups.ts';
   import type { MemberState } from '../lib/db.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
-  import { fileAttachment, fmtDur, isGifFile, isImageFile, normalizeAudioMime, prepareAudio, prepareGif, prepareImage, stripId3 } from '../lib/media.ts';
+  import { fileAttachment, fmtDur, isGifFile, isImageFile, normalizeAudioMime, prepareAudio, prepareGif, prepareImage, stripId3, thumbUrl } from '../lib/media.ts';
   import { shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
@@ -513,6 +519,15 @@
 
   // Attachment preview
   let pending = $state<{ a: Attachment; url: string } | null>(null);
+  /**
+   * Several files picked at once, ready to send: the photos (they go as one
+   * album) and whatever else was among them (each goes as its own audio or
+   * file message). Shown with the small previews made while preparing: the
+   * photos themselves are not decoded again for it.
+   */
+  let album = $state.raw<{ photos: Attachment[]; files: Attachment[] } | null>(null);
+  /** While several picked files are prepared, one after another: how far it is. */
+  let prepProgress = $state<{ done: number; of: number } | null>(null);
   let captionBox: HTMLInputElement | undefined = $state();
 
   /** "Photo · 1600 × 1200 · 312 KB" / "Audio · 2:41 · 1.4 MB" / "File · 2.3 MB" under the preview. */
@@ -526,7 +541,7 @@
   // A picked photo, audio or file: the caption is ready to type (not on touch
   // screens, where the keyboard would cover the preview).
   $effect(() => {
-    if (pending && !touchKeyboard) void tick().then(() => captionBox?.focus({ preventScroll: true }));
+    if ((pending || album) && !touchKeyboard) void tick().then(() => captionBox?.focus({ preventScroll: true }));
   });
   let caption = $state('');
   let preparing = $state(false);
@@ -539,14 +554,249 @@
   let recording = $state(false);
   let recSeconds = $state(0);
   let recTimer: ReturnType<typeof setInterval> | null = null;
+  /** A recording that was stopped to listen to it first: it waits here for Send or Delete (only in memory). */
+  let voice = $state.raw<{ data: Blob; mime: string; dur: number; url: string } | null>(null);
+  let voiceEl: HTMLAudioElement | undefined = $state();
+  let voicePlaying = $state(false);
+  let voicePos = $state(0);
 
-  // Full-screen photo
-  let viewer = $state<{ url: string; mime: string } | null>(null);
+  // The log as rows: a message by itself, or the photos of one album as one grid (lib/group.ts).
+  const rows = $derived(logRows(chats.messages, chats.unreadFrom));
+
+  // Full-screen photo. `album`: the photo is one of an album; the ids of its
+  // photos that are on this device, and which one is showing.
+  let viewer = $state<{ url: string; mime: string; album?: { ids: string[]; at: number } } | null>(null);
   // The open photo keeps its data even if its bubble lets go of it meanwhile.
   $effect(() => {
     const u = viewer?.url;
     if (u) return chats.pinUrl(u);
   });
+
+  /** Opens a photo full screen. `m`: its message; a photo of an album can then be swiped to the album's others. */
+  function openViewer(url: string, mime: string, m?: Message) {
+    const row = m?.al ? rows.find((r) => r.n > 1 && chats.messages.slice(r.i, r.i + r.n).some((x) => x.id === m.id)) : undefined;
+    const items = row ? chats.messages.slice(row.i, row.i + row.n).filter((x) => x.media?.have) : [];
+    const at = m ? items.findIndex((x) => x.id === m.id) : -1;
+    viewer = items.length > 1 && at >= 0 ? { url, mime, album: { ids: items.map((x) => x.id), at } } : { url, mime };
+  }
+
+  let viewerBusy = false;
+  /** The album's previous / next photo, read from this device (one at a time; the one before is let go). */
+  async function viewerStep(dir: 1 | -1) {
+    const v = viewer;
+    if (!v?.album || viewerBusy) return;
+    const at = v.album.at + dir;
+    const md = chats.messages.find((x) => x.id === v.album!.ids[at])?.media;
+    if (!md?.have) return;
+    viewerBusy = true;
+    try {
+      const url = await chats.holdUrl(md.id);
+      if (!url) return;
+      if (viewer === v) {
+        viewer = { url, mime: md.mime, album: { ids: v.album.ids, at } };
+        await tick(); // the viewer holds it itself now (the effect above)
+      }
+      chats.releaseUrl(md.id, url);
+    } finally {
+      viewerBusy = false;
+    }
+  }
+
+  // ---------- Pinned message ----------
+  // One per chat, in a bar under the header: a tap goes to the message, the x
+  // unpins (for everyone in the chat). See Chats.pinMessage.
+  const pin = $derived(c?.pinMsg);
+  /** The pinned message when it is in the loaded part of the chat. */
+  const pinLoaded = $derived(pin ? chats.messages.find((x) => x.id === pin.id) : undefined);
+  /** Read from the database when it is not (`row` null: this device doesn't hold it). */
+  let pinFetched = $state.raw<{ key: string; row: Message | null } | null>(null);
+  const pinKey = $derived(c && pin ? `${c.pub} ${pin.id}` : '');
+  $effect(() => {
+    const key = pinKey;
+    const pub = c?.pub;
+    if (!key || !pub) {
+      pinFetched = null;
+      return;
+    }
+    if (pinLoaded || pinFetched?.key === key) return;
+    void chats
+      .pinnedMessage(pub)
+      .then((row) => {
+        if (pinKey === key) pinFetched = { key, row: row ?? null };
+      })
+      .catch(() => {});
+  });
+  const pinRow = $derived(pinLoaded ?? (pinFetched && pinFetched.key === pinKey ? pinFetched.row : undefined));
+  /** One line of the pinned message (spoilers stay hidden), or that it isn't on this device. */
+  const pinText = $derived(pinRow ? preview(pinRow) || 'Message' : pinRow === null ? 'Not on this device' : '');
+  /** May this message be pinned here? Not where nothing can be sent, and not an imported message (it exists only on my devices). */
+  const canPin = (m: Message) =>
+    pinnable(m) && !m.imported && !frozen && chats.status !== 'removed' && !!c && (notes || c.status === 'accepted');
+
+  async function pinMsg(m: Message) {
+    menuFor = null;
+    error = '';
+    try {
+      await chats.pinMessage($state.snapshot(m) as Message);
+    } catch (err) {
+      fail(err, 'Could not pin it.');
+    }
+  }
+
+  async function unpin() {
+    if (!c) return;
+    menuFor = null;
+    error = '';
+    try {
+      await chats.unpinMessage(c.pub);
+    } catch (err) {
+      fail(err, 'Could not unpin it.');
+    }
+  }
+
+  // ---------- Attach menu: photo or file, a contact, a location ----------
+  let attOpen = $state(false);
+  $effect(() => {
+    if (!attOpen) return;
+    const away = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest('.attwrap')) attOpen = false;
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation(); // only the menu closes
+      attOpen = false;
+    };
+    addEventListener('pointerdown', away, true);
+    addEventListener('keydown', esc, true);
+    return () => {
+      removeEventListener('pointerdown', away, true);
+      removeEventListener('keydown', esc, true);
+    };
+  });
+
+  // Share a contact: one of my contacts, as a card in this chat.
+  /** The picker is open. */
+  let sharing = $state(false);
+  let shareWho = $state<string | null>(null);
+  let shareBusy = $state(false);
+  /** My contacts, without the person this chat is with (they know themselves). */
+  const shareable = $derived(c ? chats.people.filter((p) => p.pub !== c.pub) : []);
+
+  function openShare() {
+    attOpen = false;
+    error = '';
+    shareWho = null;
+    sharing = true;
+  }
+
+  async function shareGo() {
+    if (!c || !shareWho || shareBusy) return;
+    const reply = replyTo ? $state.snapshot(replyTo) : undefined;
+    shareBusy = true;
+    try {
+      await chats.shareContact(c.pub, shareWho, reply);
+      sharing = false;
+      replyTo = null;
+      stick = true;
+    } catch (err) {
+      sharing = false;
+      fail(err, 'Could not share the contact.');
+    } finally {
+      shareBusy = false;
+    }
+  }
+
+  const contactOf = (pub: string) => chats.contacts.find((x) => x.pub === pub && !x.group);
+  /** The name on a contact card: mine for someone I know (a card can't rename my contacts), else the one that came with it. */
+  function cardName(card: CardInfo): string {
+    if (card.pub === myPub) return chats.myName;
+    const known = contactOf(card.pub);
+    return known && known.status !== 'request' ? displayName(known) : displayName({ alias: '', name: card.name, pub: card.pub });
+  }
+  let cardBusy = $state(false);
+  /** "Add" on a card: the usual way of adding a contact, as from their link. Never by itself. */
+  async function addCard(card: CardInfo) {
+    if (cardBusy) return;
+    error = '';
+    cardBusy = true;
+    try {
+      await chats.add(card.pub, card.name);
+      say(`${card.name || 'Contact'} added.`);
+    } catch (err) {
+      fail(err, 'Could not add the contact.');
+    } finally {
+      cardBusy = false;
+    }
+  }
+
+  // Share a location: one reading of where this device is, then Send. Nothing is sent before that tap.
+  let locDraft = $state.raw<{ st: 'asking' } | { st: 'ready'; loc: LocInfo } | { st: 'error'; msg: string } | null>(null);
+  let locSeq = 0;
+  const canLocate = locationSupported();
+  /** Which maps link fits this device (lib/location.ts). */
+  const mapsFor = mapsTarget(typeof navigator === 'undefined' ? '' : navigator.userAgent);
+
+  async function askLocation() {
+    attOpen = false;
+    error = '';
+    const seq = ++locSeq;
+    locDraft = { st: 'asking' };
+    try {
+      const loc = await currentPosition();
+      if (seq === locSeq) locDraft = { st: 'ready', loc };
+    } catch (err) {
+      if (seq === locSeq) locDraft = { st: 'error', msg: err instanceof Error ? err.message : "Couldn't find your position." };
+    }
+  }
+
+  function cancelLocation() {
+    locSeq++; // a reading still on its way is dropped
+    locDraft = null;
+  }
+
+  async function sendLocation() {
+    const d = locDraft;
+    if (!c || d?.st !== 'ready') return;
+    const reply = replyTo ? $state.snapshot(replyTo) : undefined;
+    locDraft = null;
+    replyTo = null;
+    stick = true;
+    try {
+      await chats.sendLocation(c.pub, d.loc, reply);
+    } catch (err) {
+      fail(err, 'Send failed.');
+    }
+  }
+
+  async function copyCoords(m: Message) {
+    if (!m.loc) return;
+    menuFor = null;
+    try {
+      await navigator.clipboard.writeText(coordsText(m.loc));
+      say('Coordinates copied.');
+    } catch {
+      error = 'Copy failed.';
+    }
+  }
+
+  // ---------- Albums in the log ----------
+  /** The one status of an album of mine: the furthest-behind of its photos (failed, then sending, then the least far tick). */
+  function albumStatus(items: Message[]): string {
+    const order = ['failed', 'sending', 'sent', 'delivered', 'read'];
+    let worst = order.length - 1;
+    for (const x of items) worst = Math.min(worst, Math.max(0, order.indexOf(statusOf(x))));
+    return order[worst];
+  }
+  function retryAlbum(items: Message[]) {
+    for (const x of items) if (statusOf(x) === 'failed' || (x.mem && unreached(counts(x)).length)) void retry(x);
+  }
+  /** A press on a photo of an album: remember the pointer, and (touch) a long press opens that photo's menu. */
+  function tileDown(e: PointerEvent, m: Message) {
+    lastPointer = e.pointerType;
+    suppressClick = false;
+    if (e.pointerType !== 'mouse' && !selecting) armHold(e, m);
+  }
   let flashId = $state<string | null>(null);
 
   // Delete-for-me undo (one message, or a whole selection)
@@ -954,6 +1204,9 @@
     clearHold();
     // A file picked but never sent: its preview URL would keep the whole file in memory.
     if (pending) URL.revokeObjectURL(pending.url);
+    // A recording kept to listen to, never sent: gone with the chat view. A position still being found: dropped.
+    dropVoice();
+    locSeq++;
     // Leaving mid-read: remember where, so reopening resumes there.
     if (scrollPub) {
       if (memoId) void kvSet('scroll:' + scrollPub, memoId);
@@ -997,6 +1250,8 @@
     if (onceShown) onceShown = null; // the view-once message is gone with it
     else if (p2pShown) p2pOpen = false; // back to the normal chat; the P2P chat stays connected
     else if (viewer) viewer = null;
+    else if (sharing) sharing = shareBusy;
+    else if (locDraft) cancelLocation();
     else if (picker !== null) picker = null;
     else if (gallery) gallery = false;
     else if (p2pInfo) p2pInfo = false;
@@ -1004,7 +1259,8 @@
     else if (searching) closeSearch();
     else if (forwarding) forwarding = fwdBusy ? forwarding : null;
     else if (selecting) endSelect();
-    else if (pending) cancelPending();
+    else if (pending || album) cancelPending();
+    else if (voice) dropVoice();
     else if (editing) cancelEdit();
     else if (replyTo) replyTo = null;
     else onBack();
@@ -1443,7 +1699,7 @@
 
   function doubleTap(e: MouseEvent, m: Message) {
     if (lastPointer !== 'touch' || m.deleted || m.sys || frozen) return;
-    if ((e.target as HTMLElement).closest('a, button, input, audio')) return;
+    if ((e.target as HTMLElement).closest('a, button, [role="button"], input, audio')) return;
     const now = Date.now();
     if (lastTap?.id === m.id && now - lastTap.t < 350) {
       lastTap = null;
@@ -1760,52 +2016,171 @@
 
   // ---------- Attachments ----------
 
+  /**
+   * Turns a picked file into what is sent: a photo (shrunk, re-encoded), an
+   * animated GIF, audio (compressed where it pays), or any other file as it
+   * is. Throws with a line for the screen.
+   */
+  async function prepareFile(f: File): Promise<Attachment> {
+    if (f.size === 0) throw new Error('That file is empty.');
+    let a: Attachment | null = null;
+    // An animated GIF goes as the file it is (re-encoded like a photo it would stand still).
+    // Told by its first bytes, not its name. Over the size limit: an error, not a still picture.
+    const gif = (await isGifFile(f)) ? await prepareGif(f, chats.maxFile) : null;
+    if (gif) {
+      a = { kind: 'image', data: gif.data, mime: gif.mime, w: gif.w, h: gif.h, thumb: gif.thumb };
+    } else if (isImageFile(f)) {
+      try {
+        const p = await prepareImage(f);
+        a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
+      } catch {
+        // Not a picture this browser can read (HEIC, a camera raw file): as a plain file below.
+      }
+    } else if (f.type.startsWith('audio/')) {
+      // The original file name can say a lot about the sender: never sent.
+      const fname = 'Audio';
+      // Re-encode to Opus first: smaller, and tags are gone (see lib/transcode.ts).
+      const small = wantsShrink(f) && f.size <= MAX_AUDIO_INPUT ? await shrinkWithProgress(f) : null;
+      if (small) {
+        if (small.data.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB even after compressing.');
+        a = { kind: 'audio', data: small.data, mime: small.mime, dur: small.dur, fname };
+      } else if (normalizeAudioMime(f.type)) {
+        if (f.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
+        const p = await prepareAudio(await stripId3(f), fname);
+        a = { kind: 'audio', data: p.data, mime: p.mime, dur: p.dur, fname: p.fname };
+      }
+      // An audio type the app doesn't play: as a plain file below.
+    }
+    // Anything else goes as it is, as a file that is only ever saved (never shown or played).
+    a ??= fileAttachment(f);
+    // The admin may set a lower limit than 10 MB.
+    if (a.data.size > chats.maxFile)
+      throw new Error(`Files can be at most ${Math.round(chats.maxFile / 1048576)} MB here (this one is ${(a.data.size / 1048576).toFixed(1)} MB).`);
+    return a;
+  }
+
+  /** What was typed in the message box becomes the caption of what is about to be sent. */
+  function draftToCaption() {
+    caption = editing ? '' : draft;
+    if (!editing) draft = '';
+  }
+
   async function takeFile(f: File) {
     error = '';
     preparing = true;
     try {
-      if (f.size === 0) throw new Error('That file is empty.');
-      let a: Attachment | null = null;
-      // An animated GIF goes as the file it is (re-encoded like a photo it would stand still).
-      // Told by its first bytes, not its name. Over the size limit: an error, not a still picture.
-      const gif = (await isGifFile(f)) ? await prepareGif(f, chats.maxFile) : null;
-      if (gif) {
-        a = { kind: 'image', data: gif.data, mime: gif.mime, w: gif.w, h: gif.h, thumb: gif.thumb };
-      } else if (isImageFile(f)) {
-        try {
-          const p = await prepareImage(f);
-          a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
-        } catch {
-          // Not a picture this browser can read (HEIC, a camera raw file): as a plain file below.
-        }
-      } else if (f.type.startsWith('audio/')) {
-        // The original file name can say a lot about the sender: never sent.
-        const fname = 'Audio';
-        // Re-encode to Opus first: smaller, and tags are gone (see lib/transcode.ts).
-        const small = wantsShrink(f) && f.size <= MAX_AUDIO_INPUT ? await shrinkWithProgress(f) : null;
-        if (small) {
-          if (small.data.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB even after compressing.');
-          a = { kind: 'audio', data: small.data, mime: small.mime, dur: small.dur, fname };
-        } else if (normalizeAudioMime(f.type)) {
-          if (f.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
-          const p = await prepareAudio(await stripId3(f), fname);
-          a = { kind: 'audio', data: p.data, mime: p.mime, dur: p.dur, fname: p.fname };
-        }
-        // An audio type the app doesn't play: as a plain file below.
-      }
-      // Anything else goes as it is, as a file that is only ever saved (never shown or played).
-      a ??= fileAttachment(f);
-      // The admin may set a lower limit than 10 MB.
-      if (a.data.size > chats.maxFile)
-        throw new Error(`Files can be at most ${Math.round(chats.maxFile / 1048576)} MB here (this one is ${(a.data.size / 1048576).toFixed(1)} MB).`);
+      const a = await prepareFile(f);
       cancelPending();
       pending = { a, url: URL.createObjectURL(a.data) };
-      caption = editing ? '' : draft;
-      if (!editing) draft = '';
+      draftToCaption();
     } catch (err) {
       fail(err, "Can't use that file.");
     } finally {
       preparing = false;
+    }
+  }
+
+  /** What an album waiting to be sent may hold in memory at most (animated GIFs go as they are, up to 10 MB each). */
+  const ALBUM_MAX_BYTES = 40 * 1024 * 1024;
+
+  /**
+   * Several files picked, pasted or dropped at once (up to MAX_ALBUM). They
+   * are prepared one after another, so only one photo is ever decoded at a
+   * time; what is kept of each is the small encoded result. The photos then
+   * wait as one album, the rest as files next to it.
+   */
+  async function takeFiles(list: File[]) {
+    if (preparing) return;
+    if (list.length === 1) return takeFile(list[0]);
+    if (!list.length) return;
+    error = '';
+    const notes: string[] = [];
+    if (list.length > MAX_ALBUM) {
+      notes.push(`Only the first ${MAX_ALBUM} were taken.`);
+      list = list.slice(0, MAX_ALBUM);
+    }
+    const photos: Attachment[] = [];
+    const files: Attachment[] = [];
+    let bytes = 0;
+    let bad = 0;
+    let over = 0;
+    let why = '';
+    preparing = true;
+    prepProgress = { done: 0, of: list.length };
+    try {
+      for (let i = 0; i < list.length; i++) {
+        try {
+          const a = await prepareFile(list[i]);
+          if (bytes + a.data.size > ALBUM_MAX_BYTES) over++;
+          else {
+            bytes += a.data.size;
+            (a.kind === 'image' ? photos : files).push(a);
+          }
+        } catch (err) {
+          bad++;
+          why = err instanceof Error ? err.message : '';
+        }
+        prepProgress = { done: i + 1, of: list.length };
+      }
+    } finally {
+      preparing = false;
+      prepProgress = null;
+    }
+    if (bad) notes.push(bad === 1 ? `One couldn't be used${why ? ` (${why.replace(/\.$/, '')})` : ''}.` : `${bad} couldn't be used.`);
+    if (over) notes.push(`${over === 1 ? 'One was' : `${over} were`} left out: too much to send in one go.`);
+    const n = photos.length + files.length;
+    if (!n) {
+      error = bad === 1 && why ? why : "Can't use those files.";
+      return;
+    }
+    cancelPending();
+    if (n === 1) {
+      const a = photos[0] ?? files[0];
+      pending = { a, url: URL.createObjectURL(a.data) };
+    } else album = { photos, files };
+    draftToCaption();
+    if (notes.length) say(notes.join(' '), 6000);
+  }
+
+  /** Takes one photo or file out of the album that waits to be sent. */
+  function dropFromAlbum(kind: 'photos' | 'files', k: number) {
+    if (!album) return;
+    const next = { photos: [...album.photos], files: [...album.files] };
+    next[kind].splice(k, 1);
+    if (next.photos.length + next.files.length === 0) return cancelPending();
+    album = next;
+  }
+
+  const sizeText = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  /** "4 photos · 2 files · 1.3 MB" under the album's preview. */
+  const albumInfo = $derived.by(() => {
+    if (!album) return '';
+    const p = album.photos.length;
+    const f = album.files.length;
+    const size = [...album.photos, ...album.files].reduce((s, a) => s + a.data.size, 0);
+    return [p ? `${p} ${p === 1 ? 'photo' : 'photos'}` : '', f ? `${f} ${f === 1 ? 'file' : 'files'}` : '', sizeText(size)].filter(Boolean).join(' · ');
+  });
+
+  /** Sends what was picked together: the photos as one album (the caption on its first photo), then the other files. */
+  async function sendAlbum() {
+    if (!album || !c) return;
+    const to = c.pub;
+    const { photos, files } = album;
+    const reply = replyTo ? $state.snapshot(replyTo) : undefined;
+    const cap = caption;
+    const once = takeOnce();
+    cancelPending();
+    replyTo = null;
+    stick = true;
+    try {
+      if (photos.length) await chats.sendAlbum(to, photos, cap, reply, namedIn(cap), once);
+      for (let k = 0; k < files.length; k++) {
+        // Without photos, the caption and the quote go on the first file.
+        const lead = !photos.length && k === 0;
+        await chats.sendMedia(to, files[k], lead ? cap : '', lead ? reply : undefined, false, lead ? namedIn(cap) : undefined, once);
+      }
+    } catch (err) {
+      fail(err, 'Send failed.');
     }
   }
 
@@ -1824,6 +2199,7 @@
   function cancelPending() {
     if (pending) URL.revokeObjectURL(pending.url);
     pending = null;
+    album = null;
     caption = '';
   }
 
@@ -1846,10 +2222,10 @@
   }
 
   function onPaste(e: ClipboardEvent) {
-    const f = [...(e.clipboardData?.files ?? [])][0];
-    if (f) {
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (files.length) {
       e.preventDefault();
-      void takeFile(f);
+      void takeFiles(files);
       return;
     }
     pasteClean(e);
@@ -1873,8 +2249,8 @@
   function onDrop(e: DragEvent) {
     e.preventDefault();
     dragging = false;
-    const f = e.dataTransfer?.files?.[0];
-    if (f && !frozen) void takeFile(f);
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (files.length && !frozen && !editing) void takeFiles(files);
   }
 
   function onDragOver(e: DragEvent) {
@@ -1888,8 +2264,9 @@
 
   async function startRecording() {
     error = '';
+    dropVoice();
     rec = new VoiceRecorder();
-    rec.onAutoStop = () => void stopRecording(true);
+    rec.onAutoStop = () => void stopRecording('send');
     try {
       await rec.start();
     } catch (err) {
@@ -1902,14 +2279,19 @@
     recTimer = setInterval(() => (recSeconds = rec?.seconds ?? 0), 250);
   }
 
-  async function stopRecording(send: boolean) {
+  /**
+   * Ends the recording. 'send': it goes out at once. 'cancel': it is thrown
+   * away. 'keep': it stops and waits in a small player, to be listened to
+   * before Send or Delete.
+   */
+  async function stopRecording(how: 'send' | 'cancel' | 'keep') {
     if (recTimer) clearInterval(recTimer);
     recTimer = null;
     recording = false;
     const r = rec;
     rec = null;
     if (!r) return;
-    if (!send) {
+    if (how === 'cancel') {
       r.cancel();
       return;
     }
@@ -1921,6 +2303,49 @@
       return;
     }
     if (out.dur < 1) return; // accidental tap
+    if (how === 'keep') {
+      dropVoice();
+      voicePos = 0;
+      voice = { ...out, url: URL.createObjectURL(out.data) };
+      return;
+    }
+    await sendVoice(to, out);
+  }
+
+  /** Lets go of the kept recording: the player stops and forgets it, its object URL is revoked. */
+  function dropVoice() {
+    const v = voice;
+    if (!v) return;
+    const el = voiceEl;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load(); // the element drops the data it had read
+    }
+    voice = null;
+    voicePlaying = false;
+    voicePos = 0;
+    URL.revokeObjectURL(v.url);
+  }
+
+  function toggleVoice() {
+    const el = voiceEl;
+    if (!el) return;
+    if (!el.paused) return el.pause();
+    voicePlaying = true;
+    el.play().catch(() => (voicePlaying = false));
+  }
+
+  /** Send on the kept recording. */
+  async function sendKept() {
+    const v = voice;
+    if (!v || !c) return;
+    const to = c.pub;
+    dropVoice(); // the Blob itself lives on in `v` until it is stored
+    await sendVoice(to, { data: v.data, mime: v.mime, dur: v.dur });
+  }
+
+  async function sendVoice(to: string, out: { data: Blob; mime: string; dur: number }) {
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     const once = takeOnce();
@@ -1938,7 +2363,7 @@
 
 {#if c}
   <section class="chat" class:selecting ondragover={onDragOver} ondragleave={() => (dragging = false)} ondrop={onDrop} aria-label="Chat">
-    {#if dragging}<div class="drop">Drop a file to send</div>{/if}
+    {#if dragging}<div class="drop">Drop files to send</div>{/if}
     {#if picker !== null}
       <DatePicker start={picker} onClose={() => (picker = null)} onPick={(d) => ((picker = null), void jumpToDay(d))} />
     {/if}
@@ -1955,7 +2380,7 @@
         cleanFirst={galleryClean}
         onClose={() => ((gallery = false), (galleryClean = false))}
         onShow={(id) => ((gallery = false), (galleryClean = false), void reveal(id))}
-        onOpenImage={(url, mime) => (viewer = { url, mime })} />
+        onOpenImage={(url, mime) => openViewer(url, mime)} />
     {/if}
 
     {#if selecting}
@@ -2381,6 +2806,103 @@
       </div>
     {/if}
 
+    {#if pin}
+      <!-- The chat's pinned message: a tap goes to it, the x unpins it for everyone in the chat. -->
+      <div class="pinbar">
+        <button type="button" class="pinmain" title="Go to the pinned message" onclick={() => reveal(pin.id)}>
+          <Icon name="pin" />
+          <span class="pinbody">
+            <span class="pinlabel">Pinned message</span>
+            <span class="pintext">{pinText}</span>
+          </span>
+        </button>
+        <button type="button" class="icon-btn" aria-label="Unpin" title="Unpin" onclick={unpin}><Icon name="close" /></button>
+      </div>
+    {/if}
+
+    <!-- A message's menu (under its bubble; for a photo of an album, under the album). -->
+    {#snippet msgMenu(m: Message)}
+              <div class="menu" role="menu" use:menuKeys>
+                {#if !m.deleted && !m.imported && !frozen}
+                  <div class="reactrow" role="group" aria-label="React">
+                    {#each REACTIONS as e (e)}
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        class="emo"
+                        aria-checked={m.reactMe === e}
+                        aria-label={m.reactMe === e ? `Remove ${e}` : `React ${e}`}
+                        onclick={() => reactTo(m, e)}>{e}</button>
+                    {/each}
+                  </div>
+                {/if}
+                <!-- Mine: Edit first. Theirs: Reply first. -->
+                {#if chats.canEdit(m) && !frozen}
+                  <button type="button" role="menuitem" onclick={() => startEdit(m)}><Icon name="edit" /> {m.media ? 'Edit caption' : 'Edit'}</button>
+                {/if}
+                {#if !m.deleted && !frozen}
+                  <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
+                {/if}
+                <!-- In a group, on a contact's message: answer them alone, in the chat with them. -->
+                {#if grp && !m.out && m.from && !m.deleted && !m.sys && isContact(m.from)}
+                  <button type="button" role="menuitem" onclick={() => replyPrivately(m)}><Icon name="user" /> Reply privately</button>
+                {/if}
+                <!-- One pinned message per chat: pinning another one replaces it. -->
+                {#if pin?.id === m.id}
+                  <button type="button" role="menuitem" onclick={unpin}><Icon name="pin" /> Unpin</button>
+                {:else if canPin(m)}
+                  <button type="button" role="menuitem" onclick={() => pinMsg(m)}><Icon name="pin" /> Pin</button>
+                {/if}
+                <!-- A view-once message: no copy, no forward (and no edit: canEdit). -->
+                {#if !m.deleted && m.text && !m.once}
+                  <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy text</button>
+                {/if}
+                {#if !m.deleted && m.loc}
+                  <button type="button" role="menuitem" onclick={() => copyCoords(m)}><Icon name="copy" /> Copy coordinates</button>
+                {/if}
+                <!-- (A shared place is not forwarded: where someone is doesn't get passed on with one tap.) -->
+                {#if !m.deleted && !m.once && (m.text || m.media || m.card)}
+                  <button type="button" role="menuitem" onclick={() => openForward([m])}><Icon name="forward" /> Forward</button>
+                {/if}
+                <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
+                {#if !m.out && !m.imported && m.rcv}
+                  <!-- Where a delay came from: their phone (sent → server) or this one (server → here). -->
+                  <span class="muted small hint stamps" role="note">{stamps(m)}</span>
+                {/if}
+                {#if m.out && m.mem && !m.deleted && Object.keys(m.mem).length}
+                  <!-- My message in a group: how many got and read it, then each member with the time. -->
+                  <!-- N/M: of the members in the group now (not me, not who left or was removed, not someone I blocked). -->
+                  {@const counted = counts(m)}
+                  {#if Object.keys(counted).length}
+                    <span class="muted small hint stamps" role="note">{groupTally(counted, chats.readReceipts)}</span>
+                  {/if}
+                  {#each Object.entries(m.mem) as [p, s] (p)}
+                    <span class="muted small hint stamps" role="note">{chats.memberName(p, c.pub)}: {memberLine(s)}{counted[p] ? '' : isBlocked(p) ? ' · blocked, not counted' : ' · no longer in the group'}</span>
+                  {/each}
+                {/if}
+                <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
+                {#if chats.canDeleteForAll(m)}
+                  {#if confirmAll === m.id}
+                    <button type="button" role="menuitem" class="danger" onclick={() => delForAll(m)}>Yes, delete for everyone</button>
+                    <span class="muted small hint">Their app hides it. If they already saw it or saved a copy, that can't be undone.</span>
+                  {:else}
+                    <button type="button" role="menuitem" class="danger" onclick={() => (confirmAll = m.id)}><Icon name="trash" /> Delete for everyone</button>
+                  {/if}
+                {/if}
+              </div>
+    {/snippet}
+
+    <!-- The quote above a reply: a tap goes to the quoted message. -->
+    {#snippet quoteOf(q: Quote)}
+                <button type="button" class="quote" onclick={() => reveal(q.id)}>
+                  <span class="qname">{authorName(q)}</span>
+                  <span class="qtext">
+                    {#if q.kind === 'image'}<Icon name="image" />{:else if q.kind === 'audio'}<Icon name="music" />{:else if q.kind === 'file'}<Icon name="file" />{/if}
+                    <span>{quoteText(q, onceIds.has(q.id))}</span>
+                  </span>
+                </button>
+    {/snippet}
+
     <ol class="log" bind:this={log} onscroll={onScroll}>
       <!-- The one floating day label (the separators below repeat it for screen readers and the keyboard). -->
       <li class="floatday" aria-hidden="true">
@@ -2395,15 +2917,119 @@
           </button>
         </li>
       {/if}
-      {#each chats.messages as m, i (m.id)}
+      {#each rows as r (chats.messages[r.i].id)}
+        {@const i = r.i}
+        {@const m = chats.messages[i]}
         {@const first = startsRun(i)}
-        {@const last = endsRun(i)}
+        {@const last = endsRun(i + r.n - 1)}
         {@const showMeta = last || needsMeta(m)}
         {#if newDay(i)}<li class="day" data-ts={m.ts}><button type="button" title="Jump to date" onclick={() => pickDate(m.ts)}>{day(m.ts)}</button></li>{/if}
         {#if m.id === chats.unreadFrom}<li class="unread"><span>Unread messages</span></li>{/if}
         {#if m.sys}
         <!-- A line about the group itself (someone joined, left, a new name): not a message. -->
         <li class="sysline" data-id={m.id}><span>{sysLine(m)}</span></li>
+        {:else if r.n > 1}
+        <!-- An album: photos sent together, as one grid. Each photo is still its own message:
+             its menu opens with a long-press, a right-click or the button in its corner. -->
+        {@const items = chats.messages.slice(i, i + r.n)}
+        {@const tail = items[items.length - 1]}
+        {@const opened = items.find((x) => x.id === menuFor)}
+        <li
+          class="msg"
+          class:out={m.out}
+          data-id={m.id}
+          class:g-cont={!first}
+          class:g-first={first && !last}
+          class:g-mid={!first && !last}
+          class:g-last={!first && last}>
+          <div class="wrap">
+          {#if grp && !m.out && m.from && first}
+            <span class="sender mc{memberColour(m.from)}">{chats.memberName(m.from, c.pub)}</span>
+          {/if}
+          <div
+            class="bubble pic"
+            class:hit={searching && items.some((x) => hitSet.has(x.id))}
+            class:cur={searching && items.some((x) => x.id === hitId)}
+            role="group"
+            aria-label={`Album, ${items.length} photos`}>
+            {#if m.reply}{@render quoteOf(m.reply)}{/if}
+            <div class="albgrid" class:odd={items.length % 2 === 1}>
+              {#each items as it, k (it.id)}
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <div
+                  class="tile"
+                  class:flash={flashId === it.id}
+                  class:on={selecting && picked.includes(it.id)}
+                  data-id={k ? it.id : undefined}
+                  onpointerdown={(e) => tileDown(e, it)}
+                  onpointermove={swipeMove}
+                  onpointerup={swipeEnd}
+                  onpointercancel={swipeCancel}
+                  onclickcapture={(e) => {
+                    if (suppressClick) {
+                      suppressClick = false;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      return;
+                    }
+                    if (!selecting) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    togglePick(it.id);
+                  }}
+                  oncontextmenu={(e) => {
+                    e.preventDefault();
+                    // Android fires contextmenu for the same long-press that just opened the menu.
+                    if (Date.now() - holdFiredAt < 800) return;
+                    if (selecting) {
+                      togglePick(it.id);
+                      return;
+                    }
+                    menuFor = it.id;
+                    confirmAll = null;
+                  }}>
+                  <MediaView {chats} m={it} tile onOpenImage={(url, mime) => openViewer(url, mime, it)} />
+                  {#if it.reactMe || it.reactThem || it.reacts}
+                    <span class="treact" aria-label="Reactions">{#each reactSummary(it) as x (x.e)}{x.e}{#if x.n > 1}<span class="rn">{x.n}</span>{/if}{/each}</span>
+                  {/if}
+                  {#if !selecting}
+                    <button
+                      type="button"
+                      class="more tmore"
+                      class:open={menuFor === it.id}
+                      aria-label="Photo options"
+                      aria-expanded={menuFor === it.id}
+                      onclick={() => ((menuFor = menuFor === it.id ? null : it.id), (confirmAll = null))}><Icon name="more" /></button>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+            {#if m.text}<div class="text"><FormattedText text={m.text} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} /></div>{/if}
+          </div>
+          {#if last || items.some(needsMeta)}
+            <div class="time">
+              {time(tail.ts)}
+              {#if m.edited}<span class="edited">edited {time(m.edited)}</span>{/if}
+              {#if tail.exp}<span class="edited" title={`Disappears ${new Date(tail.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span>{/if}
+              {#if m.out && !notes}
+                <!-- One status for the album: that of the photo that is furthest behind. -->
+                {@const shown = albumStatus(items)}
+                {#if shown === 'failed' || items.some((x) => x.mem && unreached(counts(x)).length)}
+                  <button type="button" class="link retry" onclick={() => retryAlbum(items)}><Icon name="warn" /> Not sent · retry</button>
+                {:else if shown === 'sending'}
+                  <span class="tick" title={label(shown)}><Icon name="clock" label={label(shown)} /></span>
+                {:else}
+                  {@const st = shown === 'read' && !chats.readReceipts ? 'delivered' : shown}
+                  <span class="tick" class:read={st === 'read'} title={label(st)}>
+                    <Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} />
+                  </span>
+                {/if}
+              {/if}
+            </div>
+          {/if}
+          {#if opened}{@render msgMenu(opened)}{/if}
+          </div>
+        </li>
         {:else}
         <li
           class="msg"
@@ -2474,15 +3100,7 @@
             {#if m.deleted}
               <div class="text gone"><Icon name="ban" /> {m.out ? 'You deleted this message' : 'This message was deleted'}</div>
             {:else}
-              {#if m.reply}
-                <button type="button" class="quote" onclick={() => reveal(m.reply!.id)}>
-                  <span class="qname">{authorName(m.reply)}</span>
-                  <span class="qtext">
-                    {#if m.reply.kind === 'image'}<Icon name="image" />{:else if m.reply.kind === 'audio'}<Icon name="music" />{:else if m.reply.kind === 'file'}<Icon name="file" />{/if}
-                    <span>{quoteText(m.reply, onceIds.has(m.reply.id))}</span>
-                  </span>
-                </button>
-              {/if}
+              {#if m.reply}{@render quoteOf(m.reply)}{/if}
               {#if m.fwd}<span class="fwd"><Icon name="forward" /> Forwarded</span>{/if}
               {#if m.once}
                 <!-- View once: a closed bubble, never the content. A tap opens a received one, one time. -->
@@ -2499,8 +3117,40 @@
                   </div>
                 {/if}
               {:else}
-              {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => (viewer = { url, mime })} />{/if}
-              {#if m.text}<div class="text">{#each formatText(m.text) as p}{#if p.href}<a href={p.href} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.code}<code class="fc">{p.text}</code>{:else if p.b || p.i || p.s}<span class:fb={p.b} class:fi={p.i} class:fs={p.s}>{p.text}</span>{:else if m.mentions?.length}{#each mentionParts(p.text, mentionNames(m)) as q}{#if q.mention}<span class="mention" class:me={m.mentions.includes(myPub)}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}</div>{/if}
+              {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => openViewer(url, mime, m)} />{/if}
+              {#if m.card}
+                <!-- A shared contact: a name and a button. Nobody is added without a tap on "Add". -->
+                {@const known = contactOf(m.card.pub)}
+                <div class="card">
+                  <span class="cardicon" aria-hidden="true"><Icon name="contact" /></span>
+                  <span class="cardmain">
+                    <span class="cardname">{cardName(m.card)}</span>
+                    <span class="muted small">Contact</span>
+                  </span>
+                  {#if m.card.pub === myPub}
+                    <span class="muted small">You</span>
+                  {:else if known?.status === 'blocked'}
+                    <span class="muted small">Blocked</span>
+                  {:else if known?.status === 'accepted'}
+                    <button type="button" class="ghost small" onclick={() => onOpenChat(m.card!.pub)}>Open chat</button>
+                  {:else}
+                    <button type="button" class="small" disabled={cardBusy || chats.status === 'removed'} onclick={() => addCard(m.card!)}>Add</button>
+                  {/if}
+                </div>
+              {:else if m.loc}
+                <!-- A shared place: numbers only. No map is drawn and nothing is loaded; "Open in …" is a link the person taps. -->
+                {@const link = mapsLink(m.loc, mapsFor)}
+                <div class="locb">
+                  <span class="lochead"><Icon name="location" /> Location</span>
+                  <span class="loccoords">{coordsText(m.loc)}</span>
+                  <span class="muted small">{accText(m.loc.acc)}</span>
+                  <span class="locbtns">
+                    <a href={link.href} target={link.href.startsWith('https:') ? '_blank' : undefined} rel="noopener noreferrer">{link.label}</a>
+                    <button type="button" class="link" onclick={() => copyCoords(m)}>Copy coordinates</button>
+                  </span>
+                </div>
+              {/if}
+              {#if m.text}<div class="text"><FormattedText text={m.text} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} /></div>{/if}
               {/if}
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
@@ -2558,66 +3208,7 @@
               {/if}
             </div>
           {/if}
-            {#if menuFor === m.id}
-              <div class="menu" role="menu" use:menuKeys>
-                {#if !m.deleted && !m.imported && !frozen}
-                  <div class="reactrow" role="group" aria-label="React">
-                    {#each REACTIONS as e (e)}
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        class="emo"
-                        aria-checked={m.reactMe === e}
-                        aria-label={m.reactMe === e ? `Remove ${e}` : `React ${e}`}
-                        onclick={() => reactTo(m, e)}>{e}</button>
-                    {/each}
-                  </div>
-                {/if}
-                <!-- Mine: Edit first. Theirs: Reply first. -->
-                {#if chats.canEdit(m) && !frozen}
-                  <button type="button" role="menuitem" onclick={() => startEdit(m)}><Icon name="edit" /> Edit</button>
-                {/if}
-                {#if !m.deleted && !frozen}
-                  <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
-                {/if}
-                <!-- In a group, on a contact's message: answer them alone, in the chat with them. -->
-                {#if grp && !m.out && m.from && !m.deleted && !m.sys && isContact(m.from)}
-                  <button type="button" role="menuitem" onclick={() => replyPrivately(m)}><Icon name="user" /> Reply privately</button>
-                {/if}
-                <!-- A view-once message: no copy, no forward (and no edit: canEdit). -->
-                {#if !m.deleted && m.text && !m.once}
-                  <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy text</button>
-                {/if}
-                {#if !m.deleted && !m.once && (m.text || m.media)}
-                  <button type="button" role="menuitem" onclick={() => openForward([m])}><Icon name="forward" /> Forward</button>
-                {/if}
-                <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
-                {#if !m.out && !m.imported && m.rcv}
-                  <!-- Where a delay came from: their phone (sent → server) or this one (server → here). -->
-                  <span class="muted small hint stamps" role="note">{stamps(m)}</span>
-                {/if}
-                {#if m.out && m.mem && !m.deleted && Object.keys(m.mem).length}
-                  <!-- My message in a group: how many got and read it, then each member with the time. -->
-                  <!-- N/M: of the members in the group now (not me, not who left or was removed, not someone I blocked). -->
-                  {@const counted = counts(m)}
-                  {#if Object.keys(counted).length}
-                    <span class="muted small hint stamps" role="note">{groupTally(counted, chats.readReceipts)}</span>
-                  {/if}
-                  {#each Object.entries(m.mem) as [p, s] (p)}
-                    <span class="muted small hint stamps" role="note">{chats.memberName(p, c.pub)}: {memberLine(s)}{counted[p] ? '' : isBlocked(p) ? ' · blocked, not counted' : ' · no longer in the group'}</span>
-                  {/each}
-                {/if}
-                <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
-                {#if chats.canDeleteForAll(m)}
-                  {#if confirmAll === m.id}
-                    <button type="button" role="menuitem" class="danger" onclick={() => delForAll(m)}>Yes, delete for everyone</button>
-                    <span class="muted small hint">Their app hides it. If they already saw it or saved a copy, that can't be undone.</span>
-                  {:else}
-                    <button type="button" role="menuitem" class="danger" onclick={() => (confirmAll = m.id)}><Icon name="trash" /> Delete for everyone</button>
-                  {/if}
-                {/if}
-              </div>
-            {/if}
+            {#if menuFor === m.id}{@render msgMenu(m)}{/if}
           </div>
         </li>
         {/if}
@@ -2682,6 +3273,102 @@
     {/if}
     {#if chats.status !== 'online' && chats.queued}
       <p class="note" role="status"><span>Offline · {chats.queued} waiting to send</span></p>
+    {/if}
+
+    {#if sharing}
+      <!-- Share a contact: pick one of my contacts, then Send. -->
+      <div class="panel fwdpick" role="dialog" aria-label="Share a contact" use:trapFocus>
+        <div class="fwdhead">
+          <h2>Share a contact</h2>
+          <button type="button" class="icon-btn" aria-label="Cancel" disabled={shareBusy} onclick={() => (sharing = false)}><Icon name="close" /></button>
+        </div>
+        <ul class="fwdlist">
+          {#each shareable as p (p.pub)}
+            <li>
+              <label class="pick">
+                <input type="radio" name="sharewho" checked={shareWho === p.pub} disabled={shareBusy} onchange={() => (shareWho = p.pub)} />
+                <span class="fwdname">{displayName(p)}</span>
+              </label>
+            </li>
+          {:else}
+            <li class="muted small">No contacts to share.</li>
+          {/each}
+        </ul>
+        <div class="fwdfoot">
+          <span class="muted small">Sends their name and key. {grp ? 'Members' : notes ? 'You' : displayName(c)} can then add them.</span>
+          <button type="button" disabled={!shareWho || shareBusy} onclick={shareGo}><Icon name="send" /> {shareBusy ? 'Sending…' : 'Send'}</button>
+        </div>
+      </div>
+    {/if}
+
+    {#if locDraft}
+      <!-- Share a location: one reading of this device's position; nothing leaves before Send. -->
+      <div class="panel preview" role="group" aria-label="Location to send">
+        <div class="paudio">
+          <Icon name="location" />
+          {#if locDraft.st === 'asking'}
+            <span class="pname" role="status">Finding where you are…</span>
+          {:else if locDraft.st === 'error'}
+            <span class="pname" role="alert">{locDraft.msg}</span>
+          {:else}
+            <span class="pname loccoords">{coordsText(locDraft.loc)}</span>
+          {/if}
+        </div>
+        {#if locDraft.st === 'ready'}
+          <span class="pinfo">Your position now, {accText(locDraft.loc.acc)}. Sent once: it doesn't follow you.</span>
+        {/if}
+        <div class="pcap locrow">
+          {#if locDraft.st === 'error'}
+            <button type="button" class="ghost small" onclick={askLocation}>Try again</button>
+          {/if}
+          <span class="grow"></span>
+          <button type="button" class="icon-btn" aria-label="Cancel" title="Cancel" onclick={cancelLocation}><Icon name="close" /></button>
+          <button type="button" class="icon-btn solid" aria-label="Send location" title="Send" disabled={locDraft.st !== 'ready'} onclick={sendLocation}><Icon name="send" /></button>
+        </div>
+      </div>
+    {/if}
+
+    {#if album}
+      <!-- Several files picked at once: the photos as an album (their small previews), other files by name. -->
+      <div class="panel preview" role="group" aria-label="Photos and files to send">
+        {#if album.photos.length}
+          <div class="palbum">
+            {#each album.photos as a, k (a)}
+              <span class="pthumb">
+                {#if a.thumb}<img src={thumbUrl(a.thumb)} alt="" />{:else}<Icon name="image" />{/if}
+                <button type="button" class="px" aria-label={`Remove photo ${k + 1}`} onclick={() => dropFromAlbum('photos', k)}><Icon name="close" /></button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+        {#each album.files as a, k (a)}
+          <div class="paudio">
+            <Icon name={a.kind === 'audio' ? 'music' : 'file'} />
+            <span class="pname">{a.fname ?? 'Audio'}</span>
+            <button type="button" class="icon-btn" aria-label="Remove file" onclick={() => dropFromAlbum('files', k)}><Icon name="close" /></button>
+          </div>
+        {/each}
+        <span class="pinfo">{albumInfo}</span>
+        <div class="pcap">
+          <input
+            bind:this={captionBox}
+            bind:value={caption}
+            onpaste={pasteClean}
+            placeholder="Add a caption"
+            maxlength="1000"
+            aria-label="Caption"
+            onkeydown={(e) => {
+              if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
+                void sendAlbum();
+              }
+            }} />
+          {@render onceToggle()}
+          <button type="button" class="icon-btn" aria-label="Cancel" title="Cancel" onmousedown={(e) => e.preventDefault()} onclick={cancelPending}><Icon name="close" /></button>
+          <button type="button" class="icon-btn solid" aria-label="Send" title="Send" onmousedown={(e) => e.preventDefault()} onclick={sendAlbum}><Icon name="send" /></button>
+        </div>
+        {#if onceOn && canOnce}<span class="pinfo oncenote"><Icon name="eye" /> View once: each one is shown one time, then deleted (no album)</span>{/if}
+      </div>
     {/if}
 
     {#if pending}
@@ -2760,10 +3447,29 @@
         <span class="dot-rec" aria-hidden="true"></span>
         <span class="rectime">Recording {fmtDur(recSeconds)}{onceOn && canOnce ? ' · view once' : ''}</span>
         {@render onceToggle()}
-        <button type="button" class="icon-btn" aria-label="Cancel recording" onclick={() => stopRecording(false)}><Icon name="trash" /></button>
-        <button type="button" class="icon-btn solid" aria-label="Send voice message" onclick={() => stopRecording(true)}><Icon name="send" /></button>
+        <button type="button" class="icon-btn" aria-label="Delete recording" title="Delete" onclick={() => stopRecording('cancel')}><Icon name="trash" /></button>
+        <!-- Stop: the recording waits in a small player, to be listened to before it is sent. -->
+        <button type="button" class="icon-btn" aria-label="Stop and listen" title="Stop and listen" onclick={() => stopRecording('keep')}><Icon name="stop" /></button>
+        <button type="button" class="icon-btn solid" aria-label="Send voice message" title="Send" onclick={() => stopRecording('send')}><Icon name="send" /></button>
       </div>
-    {:else if !pending}
+    {:else if voice}
+      <!-- A recording that was stopped: play it, then Send or Delete. It is only in memory until it is sent. -->
+      <div class="composer rec" role="group" aria-label="Recorded voice message">
+        <audio
+          bind:this={voiceEl}
+          src={voice.url}
+          preload="auto"
+          onplay={() => (voicePlaying = true)}
+          onpause={() => (voicePlaying = false)}
+          onended={() => ((voicePlaying = false), (voicePos = 0))}
+          ontimeupdate={() => (voicePos = voiceEl?.currentTime ?? 0)}></audio>
+        <button type="button" class="icon-btn" aria-label="Delete recording" title="Delete" onclick={dropVoice}><Icon name="trash" /></button>
+        <button type="button" class="icon-btn" aria-label={voicePlaying ? 'Pause' : 'Play recording'} title={voicePlaying ? 'Pause' : 'Play'} onclick={toggleVoice}><Icon name={voicePlaying ? 'pause' : 'play'} /></button>
+        <span class="rectime">{fmtDur(Math.min(voice.dur, Math.floor(voicePos)))} / {fmtDur(voice.dur)}{onceOn && canOnce ? ' · view once' : ''}</span>
+        {@render onceToggle()}
+        <button type="button" class="icon-btn solid" aria-label="Send voice message" title="Send" onclick={sendKept}><Icon name="send" /></button>
+      </div>
+    {:else if !pending && !album && !locDraft}
       <!-- Hidden while a photo, audio or file waits in the preview: its caption is the one field. -->
       {#if mq && mentionList.length}
         <!-- Typing "@" in a group: pick a member (arrows, Enter; Esc closes). -->
@@ -2782,22 +3488,40 @@
       {/if}
       <form class="composer" onsubmit={send}>
         {#if !editing}
+          <!-- Up to ten files at once: several photos go as one album. -->
           <input
             bind:this={fileInput}
             type="file"
+            multiple
             hidden
             onchange={(e) => {
-              const f = e.currentTarget.files?.[0];
+              const files = [...(e.currentTarget.files ?? [])];
               e.currentTarget.value = '';
-              if (f) void takeFile(f);
+              if (files.length) void takeFiles(files);
             }}
           />
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label="Attach photo, audio or file"
-            disabled={c.status === 'blocked' || preparing}
-            onclick={() => fileInput?.click()}>{#if preparing}…{:else}<Icon name="attach" />{/if}</button>
+          <span class="attwrap">
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="Attach"
+              title="Attach"
+              aria-haspopup="menu"
+              aria-expanded={attOpen}
+              disabled={c.status === 'blocked' || preparing}
+              onclick={() => (attOpen = !attOpen)}>{#if preparing}<span class="prep">{prepProgress ? `${prepProgress.done}/${prepProgress.of}` : '…'}</span>{:else}<Icon name="attach" />{/if}</button>
+            {#if attOpen}
+              <div class="attmenu" role="menu" use:menuKeys>
+                <button type="button" role="menuitem" onclick={() => ((attOpen = false), fileInput?.click())}><Icon name="photos" /> Photos or files</button>
+                {#if shareable.length}
+                  <button type="button" role="menuitem" onclick={openShare}><Icon name="contact" /> Contact</button>
+                {/if}
+                {#if canLocate}
+                  <button type="button" role="menuitem" onclick={askLocation}><Icon name="location" /> Location</button>
+                {/if}
+              </div>
+            {/if}
+          </span>
           {@render onceToggle()}
         {/if}
         <textarea
@@ -2835,7 +3559,14 @@
 {/if}
 
 {#if viewer}
-  <ImageViewer url={viewer.url} mime={viewer.mime} onClose={() => (viewer = null)} />
+  <ImageViewer
+    url={viewer.url}
+    mime={viewer.mime}
+    onClose={() => (viewer = null)}
+    onPrev={viewer.album && viewer.album.at > 0 ? () => void viewerStep(-1) : undefined}
+    onNext={viewer.album && viewer.album.at < viewer.album.ids.length - 1 ? () => void viewerStep(1) : undefined}
+    position={viewer.album ? `${viewer.album.at + 1} / ${viewer.album.ids.length}` : ''} />
+
 {/if}
 
 {#if onceShown}
@@ -3511,22 +4242,264 @@
   .menu .reactrow .emo[aria-checked='true'] {
     background: color-mix(in srgb, var(--green) 30%, var(--bg));
   }
-  /* *bold*, _italic_, ~strike~, `code` in message text. */
-  .fb {
-    font-weight: 700;
+  /* (Message text itself, with its formatting, is drawn by FormattedText.) */
+
+  /* The chat's pinned message: one line under the header. */
+  .pinbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--green);
+    border-radius: var(--radius-ctl);
+    padding: 2px 4px 2px 0;
   }
-  .fi {
-    font-style: italic;
+  .pinmain {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: none;
+    color: var(--text);
+    text-align: left;
+    font-weight: 400;
+    padding: 4px 10px;
   }
-  .fs {
-    text-decoration: line-through;
+  .pinmain :global(svg) {
+    color: var(--green);
   }
-  .fc {
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 0.88em;
-    background: rgba(255, 255, 255, 0.08);
+  .pinbody {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .pinlabel {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--green);
+  }
+  .pintext {
+    font-size: 0.85rem;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* An album: two columns of square photos (an odd one out: the first is as wide as both). */
+  .albgrid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+    width: min(264px, 62vw);
+  }
+  .albgrid.odd .tile:first-child {
+    grid-column: span 2;
+  }
+  .tile {
+    position: relative;
+    min-width: 0;
     border-radius: 4px;
-    padding: 1px 4px;
+  }
+  .tile.flash {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .tile.on {
+    box-shadow: 0 0 0 3px var(--accent);
+    opacity: 0.75;
+  }
+  .selecting .tile {
+    cursor: pointer;
+  }
+  /* A photo's reactions, in its corner. */
+  .treact {
+    position: absolute;
+    left: 4px;
+    bottom: 4px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.6);
+    font-size: 0.8rem;
+    pointer-events: none;
+  }
+  .treact .rn {
+    font-size: 0.7rem;
+    color: #fff;
+    margin-left: 2px;
+  }
+  /* A photo's options button: like a bubble's, only there for the keyboard (long-press and right-click open the menu). */
+  .tile > .tmore {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    padding: 6px 8px;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.6);
+    color: #fff;
+  }
+  .tile > .tmore:not(:focus-visible):not(.open) {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* A shared contact: an icon, the name, one button. */
+  .card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: min(280px, 64vw);
+  }
+  .cardicon {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: var(--panel-2);
+    color: var(--green);
+  }
+  .cardmain {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .cardname {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card button {
+    flex-shrink: 0;
+  }
+  /* A shared place: text only (no map). */
+  .locb {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: min(220px, 60vw);
+  }
+  .lochead {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+  }
+  .lochead :global(svg) {
+    color: var(--green);
+  }
+  .loccoords {
+    font-variant-numeric: tabular-nums;
+    user-select: all;
+    -webkit-user-select: all;
+  }
+  .locbtns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin-top: 4px;
+    font-size: 0.85rem;
+  }
+  .locbtns a,
+  .locbtns button {
+    color: var(--green);
+    font-weight: 600;
+    text-decoration: none;
+    padding: 0;
+  }
+  .locrow {
+    padding-left: 6px;
+  }
+  .locrow .grow {
+    flex: 1;
+  }
+
+  /* The attach menu: opens upwards from the attach button. */
+  .attwrap {
+    position: relative;
+    display: inline-flex;
+  }
+  .attmenu {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 6px);
+    z-index: 7;
+    min-width: 190px;
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--border);
+    background: var(--panel);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  }
+  .attmenu button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    background: none;
+    border: none;
+    border-radius: var(--radius-ctl);
+    color: var(--text);
+    text-align: left;
+    font-size: 0.95rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .attmenu button:hover,
+  .attmenu button:focus-visible {
+    background: var(--panel-2);
+  }
+  /* "3/10" on the attach button while several picked files are prepared. */
+  .prep {
+    font-size: 0.7rem;
+    font-variant-numeric: tabular-nums;
+  }
+  /* Photos about to be sent as an album: a row of small previews, each with an x. */
+  .palbum {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pthumb {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--muted);
+  }
+  .pthumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .pthumb .px {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: rgb(0 0 0 / 0.65);
+    color: #fff;
+    font-size: 0.65rem;
+  }
+  .paudio .icon-btn {
+    margin-left: auto;
   }
   .edited {
     font-style: italic;
@@ -3692,16 +4665,7 @@
   .mc7 {
     color: #f48fb1;
   }
-  /* An @mention in a message; one of me stands out more. */
-  .mention {
-    color: var(--green);
-    font-weight: 600;
-  }
-  .mention.me {
-    background: var(--panel-2);
-    border-radius: 4px;
-    padding: 0 3px;
-  }
+
   /* The member list while typing "@". */
   .mpick {
     display: flex;
@@ -3783,12 +4747,7 @@
     width: auto;
     flex: none;
   }
-  /* Links in messages: the app green, no underline. */
-  .text a {
-    color: var(--green);
-    text-decoration: none;
-    overflow-wrap: anywhere;
-  }
+
   /* Photo, audio or file about to be sent: the picture (or a name) on a dark frame, a line of
      details, then the caption with Cancel and Send at its right end. */
   .preview {

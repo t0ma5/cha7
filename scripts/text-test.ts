@@ -1,6 +1,6 @@
 // Unit test for web/src/lib/text.ts. Run: node scripts/text-test.ts
 
-import { MAX_FORMAT_LINE, cleanLinks, formatText, linkify, plainText, trimUrl, type Span } from '../web/src/lib/text.ts';
+import { MAX_FORMAT_LINE, SPOILER_MASK, cleanLinks, formatText, linkify, linksOf, plainText, trimUrl, type Span } from '../web/src/lib/text.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -92,6 +92,65 @@ check('plainText strips nested markers', plainText('*_both_*') === 'both');
 check('plainText keeps what is not formatting', plainText('my_var_name 2*3*4 __init__ * no *') === 'my_var_name 2*3*4 __init__ * no *');
 check('plainText keeps links whole', plainText('see https://a.example/_x_/ *now*') === 'see https://a.example/_x_/ now');
 check('plainText leaves plain text alone', plainText('hola mundo') === 'hola mundo' && plainText('') === '');
+
+// Code blocks, inline code and spoilers
+/** Like `show`, with <pre:…> for a code block and a spoiler's number in front (0~…). */
+const show2 = (spans: Span[]) =>
+  spans
+    .map((p) => {
+      const sp = p.sp !== undefined ? `${p.sp}~` : '';
+      if (p.pre) return `${sp}<pre:${p.text}>`;
+      if (p.href) return `${sp}[${p.text}]`;
+      if (p.code) return `${sp}{${p.text}}`;
+      return `${sp}${p.b ? 'B' : ''}${p.i ? 'I' : ''}${p.s ? 'S' : ''}:${p.text}`;
+    })
+    .join('|');
+check('a code block keeps its text as typed', show2(formatText('```a *b* _c_```')) === '<pre:a *b* _c_>');
+check('a code block spans lines and keeps its whitespace', show2(formatText('```\nif (x) {\n    y();\n}\n```')) === '<pre:if (x) {\n    y();\n}>');
+check('the line breaks around a block are not drawn twice', show2(formatText('see:\n```\nx\n```\ndone')) === ':see:|<pre:x>|:done');
+check('text on the same line as a block stays', show2(formatText('a ```b``` c')) === ':a |<pre:b>|: c');
+check('no link inside a code block', show2(formatText('```https://a.example/x```')) === '<pre:https://a.example/x>' && linksOf('```https://a.example/x```').length === 0);
+check('no link inside inline code', show2(formatText('`https://a.example/x`')) === '{https://a.example/x}' && linksOf('run `cha7.pages.dev` now').length === 0);
+check('no spoiler inside code', show2(formatText('`a||b||c` and ```x ||y|| z```')) === '{a||b||c}|: and |<pre:x ||y|| z>');
+check('an unclosed fence is text', show2(formatText('```not closed *b*')) === ':```not closed |B:b');
+check('an empty fence is text', show2(formatText('``````')) === ':``````');
+check('a block of only blank lines is kept as typed', formatText('```\n\n```')[0]?.pre === true);
+check('two blocks', show2(formatText('```a```\n```b```')) === '<pre:a>|<pre:b>');
+check('inline code next to a block', show2(formatText('`a` ```b```')) === '{a}|: |<pre:b>');
+check('a spoiler is one numbered span', show2(formatText('the ||killer|| did it')) === ':the |0~:killer|: did it');
+check('two spoilers get two numbers', show2(formatText('||a|| and ||b||')) === '0~:a|: and |1~:b');
+check('formatting, links and code inside a spoiler share its number', show2(formatText('||see *this* https://a.example/x `y`||')) === '0~:see |0~B:this|0~: |0~[https://a.example/x]|0~: |0~{y}');
+check('a spoiler may span lines', show2(formatText('||a\nb||')) === '0~:a\nb');
+check('"a || b || c" is not a spoiler', show2(formatText('a || b || c')) === ':a || b || c');
+check('bars with a space inside are not a spoiler', show2(formatText('|| a||')) === ':|| a||' && show2(formatText('||a ||')) === ':||a ||');
+check('empty bars are text', show2(formatText('||||')) === ':||||');
+check('an unclosed spoiler is text', show2(formatText('||never closed')) === ':||never closed');
+check('a rejected opener does not eat a later spoiler', show2(formatText('x || y ||z|| w')) === ':x || y |0~:z|: w');
+check('a backtick pair wins over bars that start inside it', show2(formatText('`||` then ||x||')) === '{||}|: then |0~:x');
+check('markup-looking text stays text (one span, nothing interpreted)', (() => {
+  const t = '<img src=x onerror=alert(1)> <b>hi</b> &lt;';
+  const f = formatText(t);
+  return f.length === 1 && f[0].text === t && !f[0].href && !f[0].pre && !f[0].code;
+})());
+check('a javascript: address inside a spoiler or code is never a link', linksOf('||javascript:alert(1)|| `javascript:x`').length === 0 && formatText('||javascript:alert(1)||').every((p) => !p.href));
+check('spans rebuild the text minus the markers (code and spoilers)', formatText('a `b` ||c|| ```d``` e').map((p) => p.text).join('') === 'a b c d e');
+// plainText: spoilers are hidden, code is plain
+check('plainText hides each spoiler', plainText('the ||killer|| is ||*the* butler||') === `the ${SPOILER_MASK} is ${SPOILER_MASK}`);
+check('plainText hides a spoiler that is the whole text', plainText('||secret||') === SPOILER_MASK);
+check('plainText keeps code blocks as text', plainText('run:\n```\nnpm i\n```') === 'run:\nnpm i');
+check('plainText leaves lone bars alone', plainText('a || b') === 'a || b');
+// linksOf: what the chat's Links list shows
+check('linksOf finds the links the chat draws', linksOf('see https://a.example/x and cha7.pages.dev').join() === 'https://a.example/x,https://cha7.pages.dev');
+check('linksOf leaves out a link inside a spoiler', linksOf('||https://a.example/secret|| https://b.example').join() === 'https://b.example');
+// One pass: unclosed markers in bulk must not take long
+{
+  const t0 = Date.now();
+  formatText('||a '.repeat(3000));
+  formatText('`\n'.repeat(5000));
+  formatText('```'.repeat(3001));
+  formatText('||a|| `b` '.repeat(1000));
+  check('many unclosed markers are parsed quickly', Date.now() - t0 < 1500);
+}
 
 // Link cleaning: known trackers and AMP wrappers go, the page's own parameters stay
 const cl = (a: string, b: string, name: string) => check(name, cleanLinks(a) === b);

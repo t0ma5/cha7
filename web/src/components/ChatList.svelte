@@ -1,6 +1,7 @@
 <script lang="ts">
   import { displayName, type Chats } from '../lib/chats.svelte.ts';
-  import type { Contact } from '../lib/db.ts';
+  import { kvGet, kvSet, type Contact } from '../lib/db.ts';
+  import { TAB_MIN_CHATS, inTab, isChatTab, isUnreadChat, type ChatTab } from '../lib/chatfilter.ts';
   import Icon from './Icon.svelte';
 
   let { chats, onOpen }: { chats: Chats; onOpen: (pub: string) => void } = $props();
@@ -13,11 +14,40 @@
     // A group that waits for my answer shows nothing of its chat, so its last line doesn't match either.
     // Nor does any last line while previews are hidden: a search must not tell what they say.
     (!c.group?.invite && !chats.hidePreviews && (c.lastText ?? '').toLowerCase().includes(q));
-  const requestsShown = $derived(chats.requests.filter(hit));
-  const chatsShown = $derived(chats.sorted.filter(hit));
+
+  // ---------- Tabs: All / Unread / Groups (lib/chatfilter.ts) ----------
+  // Only on this device, and remembered here. Shown once there are enough
+  // chats for a filter to be worth it; with fewer, the list is just the list.
+  const TAB_KEY = 'chatTab';
+  let picked = $state<ChatTab>('all');
+  void kvGet<string>(TAB_KEY)
+    .then((v) => {
+      if (isChatTab(v)) picked = v;
+    })
+    .catch(() => {});
+  function pickTab(t: ChatTab) {
+    picked = t;
+    void kvSet(TAB_KEY, t).catch(() => {});
+  }
+  const tabsShown = $derived(chats.sorted.length + chats.archived.length >= TAB_MIN_CHATS);
+  /** The tab in use: the remembered one only while the tabs are on screen. */
+  const tab = $derived<ChatTab>(tabsShown ? picked : 'all');
+  /** In the tab? (The open chat stays in "Unread" while it is open: reading it must not make it jump away.) */
+  const inView = (c: Contact) => inTab(c, tab, chats.active);
+  const unreadChats = $derived([...chats.sorted, ...chats.archived].filter((c) => isUnreadChat(c)).length);
+  const TABS: readonly { id: ChatTab; label: string }[] = [
+    { id: 'all', label: 'All' },
+    { id: 'unread', label: 'Unread' },
+    { id: 'groups', label: 'Groups' },
+  ];
+
+  // Requests wait for an answer: they show in "All" and "Unread"; in "Groups", only the groups that ask.
+  const requestsShown = $derived(chats.requests.filter((c) => hit(c) && (tab !== 'groups' || !!c.group)));
+  const chatsShown = $derived(chats.sorted.filter((c) => hit(c) && inView(c)));
   // Archived chats: out of the list, behind one "Archived" entry at its end.
   // A new message doesn't bring a chat back; the entry shows how many are unread.
-  const archivedAll = $derived(chats.archived);
+  // Inside a tab, the entry holds the archived chats of that tab only (and is gone when there are none).
+  const archivedAll = $derived(chats.archived.filter(inView));
   const archivedShown = $derived(archivedAll.filter(hit));
   const archivedUnread = $derived(archivedAll.reduce((n, c) => n + (c.status === 'blocked' ? 0 : c.unread || (c.marked ? 1 : 0)), 0));
   let showArchived = $state(false);
@@ -96,6 +126,16 @@
   {/if}
 </div>
 
+{#if tabsShown}
+  <div class="tabs" role="group" aria-label="Show chats">
+    {#each TABS as t (t.id)}
+      <button type="button" aria-pressed={tab === t.id} onclick={() => pickTab(t.id)}>
+        {t.label}{#if t.id === 'unread' && unreadChats}<span class="n">{unreadChats}</span>{/if}
+      </button>
+    {/each}
+  </div>
+{/if}
+
 {#if requestsShown.length}
   <h3 class="section">Requests</h3>
   <ul class="list">
@@ -139,6 +179,8 @@
   </ul>
 {:else if q && !archivedShown.length}
   <p class="empty">No chats match “{filter.trim()}”.</p>
+{:else if !q && tab !== 'all' && !requestsShown.length && !archivedAll.length}
+  <p class="empty">{tab === 'unread' ? 'No unread chats.' : 'No group chats yet.'}</p>
 {:else if !q && !requestsShown.length && !archivedAll.length}
   <p class="empty">
     No chats yet. Tap <strong>Add</strong> and paste a friend's contact link, or share yours from
@@ -194,6 +236,35 @@
   }
   .filter:focus-within {
     border-color: var(--accent);
+  }
+  /* All / Unread / Groups: small pills under the search field. */
+  .tabs {
+    display: flex;
+    gap: 6px;
+    margin: 0 0 6px;
+  }
+  .tabs button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    color: var(--muted);
+    font-size: 0.85rem;
+    font-weight: 500;
+  }
+  .tabs button:hover {
+    color: var(--text);
+  }
+  .tabs button[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--green) 22%, var(--panel-2));
+    color: var(--text);
+  }
+  .tabs .n {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--attn);
   }
   .you {
     color: var(--muted);

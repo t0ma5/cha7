@@ -16,8 +16,9 @@ export interface GroupNames {
   member(pub: string): string;
   sys(m: Message): string;
   /**
-   * A 1:1 chat after all: only `sys` is used (its one kind of line: the
-   * disappearing-messages timer was changed), the rest is as without names.
+   * A 1:1 chat after all: only `sys` is used (its two kinds of line: the
+   * disappearing-messages timer was changed, a message was pinned), the rest
+   * is as without names.
    */
   solo?: boolean;
 }
@@ -36,6 +37,9 @@ function body(m: Message): string {
   if (m.once) return '[view once]';
   // Nor is a disappearing message: an export would keep it past its time.
   if (m.exp !== undefined) return '[disappearing message]';
+  // A shared contact: the name that came with it (its key is in the JSON export). A shared place: its coordinates.
+  if (m.card) return `[contact: ${m.card.name || 'no name'}]`;
+  if (m.loc) return `[location ${m.loc.lat}, ${m.loc.lon}]`;
   if (m.kind === 'image') return m.text ? `[photo] ${m.text}` : '[photo]';
   if (m.kind === 'audio') return m.text ? `[audio] ${m.text}` : '[audio]';
   if (m.kind === 'file') {
@@ -108,6 +112,11 @@ export function chatToJson(
         ...(m.exp !== undefined ? { disappearing: true } : {}),
         ...(m.edited ? { editedAt: new Date(m.edited).toISOString() } : {}),
         ...(m.deleted ? { deleted: true } : {}),
+        // A shared contact / place (not of a disappearing message: that one leaves nothing).
+        ...(m.card && !m.deleted && m.exp === undefined ? { contact: { name: m.card.name, key: m.card.pub } } : {}),
+        ...(m.loc && !m.deleted && m.exp === undefined ? { location: { lat: m.loc.lat, lon: m.loc.lon, accuracyMeters: m.loc.acc } } : {}),
+        // Photos that were sent together as one album share this id.
+        ...(m.al && m.media && !m.deleted ? { album: m.al } : {}),
         ...(m.media && !m.once && m.exp === undefined ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size, ...(m.media.kind === 'file' ? { name: m.media.fname ?? 'file' } : {}) } } : {}),
         ...(m.reply ? { replyTo: { id: m.reply.id, kind: m.reply.kind, snippet: quoteText(m.reply, onceIds.has(m.reply.id)) } } : {}),
         ...(!m.deleted && (m.reactMe || m.reactThem || Object.keys(m.reacts ?? {}).length)

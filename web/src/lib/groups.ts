@@ -222,6 +222,8 @@ export function sysText(s: SysLine, nameOf: (pub: string) => string, me: string)
       return s.who === me ? 'You are now the owner' : `${who} is now the owner`;
     case 'timer':
       return timerText(by, s.ttl);
+    case 'pin':
+      return `${by} pinned a message`;
   }
 }
 
@@ -231,6 +233,7 @@ export function sysPreview(s: SysLine): string {
     create: 'Group created', add: 'Member added', invite: 'Member invited', join: 'Member joined', remove: 'Member removed',
     leave: 'Member left', rename: 'Group renamed', owner: 'New owner',
     timer: s.ttl ? 'Disappearing messages on' : 'Disappearing messages off',
+    pin: 'Message pinned',
   }[s.t];
 }
 

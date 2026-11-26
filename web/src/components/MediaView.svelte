@@ -23,7 +23,10 @@
     m,
     onOpenImage,
     noIcon = false,
+    tile = false,
   }: {
+    /** A photo as one square of an album's grid: it fills the square, and a tap also does what the links under a single photo do. */
+    tile?: boolean;
     chats: Chats;
     m: Message;
     onOpenImage: (url: string, mime: string) => void;
@@ -115,7 +118,7 @@
     return { update: (v: string) => (node.style.aspectRatio = v) };
   }
 
-  const ratio = $derived(media.w && media.h ? `${media.w} / ${media.h}` : '4 / 3');
+  const ratio = $derived(tile ? '1 / 1' : media.w && media.h ? `${media.w} / ${media.h}` : '4 / 3');
   /** Tapped "load" (the download runs; an error brings the button back). */
   let asked = $state(false);
   /** Not downloaded because of the auto-download setting: waits for a tap. */
@@ -145,17 +148,26 @@
   const askedDevices = $derived(!media.have && !!media.asked && !media.error);
 
   const sizeLabel = $derived(media.size > 1024 * 1024 ? `${(media.size / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(media.size / 1024)} KB`);
+
+  /** In a grid there is no room for links under the photo: the square itself loads, retries or asks my other devices. */
+  const tileTap = $derived(tile && !url && !waiting ? (canAsk ? 'ask' : !expired && !removed && !m.out && !media.have && !askedDevices && !!media.error ? 'load' : '') : '');
+  function tapImage() {
+    if (url) onOpenImage(url, media.mime);
+    else if (waiting || tileTap === 'load') load();
+    else if (tileTap === 'ask') void chats.askDevices(m);
+  }
 </script>
 
 {#if media.kind === 'image'}
   <button
     type="button"
     class="img"
+    class:tile
     use:aspect={ratio}
     use:near={nearby}
-    onclick={() => (url ? onOpenImage(url, media.mime) : waiting && load())}
-    aria-label={waiting ? `Load photo (${sizeLabel})` : 'Open photo'}
-    disabled={!url && !waiting}
+    onclick={tapImage}
+    aria-label={waiting ? `Load photo (${sizeLabel})` : tileTap === 'ask' ? 'Get photo from my other devices' : tileTap === 'load' ? 'Try loading the photo again' : 'Open photo'}
+    disabled={!url && !waiting && !tileTap}
   >
     {#if url}
       <img src={url} alt="" class:blur={chats.blurPhotos} />
@@ -244,7 +256,9 @@
   </div>
 {/if}
 
-{#if canAsk}
+{#if tile}
+  <!-- A square of an album: nothing under it (the square takes the tap). -->
+{:else if canAsk}
   <button type="button" class="link small" onclick={() => chats.askDevices(m)}>Get it from my other devices</button>
 {:else if askedDevices}
   <p class="muted small hint">It loads by itself once one of your devices that has it opens cha7.</p>
@@ -265,6 +279,16 @@
     overflow: hidden;
     background: var(--panel-2);
     cursor: zoom-in;
+  }
+  /* One square of an album's grid: as wide as its cell. */
+  .img.tile {
+    width: 100%;
+    max-height: none;
+    border-radius: 4px;
+  }
+  .img.tile .state {
+    font-size: 0.68rem;
+    padding: 0 2px;
   }
   .img:disabled {
     cursor: default;

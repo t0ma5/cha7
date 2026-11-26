@@ -63,12 +63,32 @@ export const WINDOW_SLACK_MS = 60_000;
 export const displayName = (c: Pick<Contact, 'alias' | 'name' | 'pub'>) =>
   c.alias || c.name || `${c.pub.slice(0, 6)}…${c.pub.slice(-4)}`;
 
-/** One-line summary for the chat list, notifications and quotes (formatting markers taken out). */
-export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys' | 'once'>): string {
+/** What stands for a shared contact / a shared place in one line (chat list, quote, notification). Never the coordinates. */
+export const cardPreview = (name: string): string => (name ? `Contact: ${name}` : 'Contact');
+export const LOC_PREVIEW = 'Location';
+
+/** A message, as a received payload carries one. */
+export type MsgPayload = Extract<Payload, { t: 'text' | 'media' | 'contact' | 'loc' }>;
+
+/** What a message payload says, as the row holds it. */
+export function contentOf(p: MsgPayload): Pick<Message, 'kind' | 'text' | 'media' | 'al' | 'card' | 'loc'> {
+  if (p.t === 'text') return { kind: 'text', text: p.text };
+  if (p.t === 'media') return { kind: p.kind, text: p.caption ?? '', media: metaFrom(p), ...(p.al ? { al: p.al } : {}) };
+  if (p.t === 'contact') return { kind: 'text', text: '', card: { pub: p.pub, name: p.cname } };
+  return { kind: 'text', text: '', loc: { lat: p.lat, lon: p.lon, acc: p.acc } };
+}
+
+/** May this message be the chat's pinned one? Not a deleted one, a line about the chat, or a view-once message. */
+export const pinnable = (m: Pick<Message, 'deleted' | 'sys' | 'once'>): boolean => !m.deleted && !m.sys && !m.once;
+
+/** One-line summary for the chat list, notifications and quotes (formatting markers taken out, spoilers hidden). */
+export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys' | 'once' | 'card' | 'loc'>): string {
   if (m.sys) return sysPreview(m.sys);
   if (m.deleted) return 'Message deleted';
   // View once: never its text, its caption or a file's name.
   if (m.once) return ONCE_PREVIEW;
+  if (m.card) return cardPreview(m.card.name);
+  if (m.loc) return LOC_PREVIEW;
   if (m.kind === 'image') return m.text ? `Photo: ${plainText(m.text)}` : 'Photo';
   if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
   if (m.kind === 'file') return m.media?.fname ? `File: ${m.media.fname}` : 'File';
@@ -246,6 +266,11 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       else if (p.op === 'remove') files.add(p.peer);
       // The line "You set disappearing messages to …" takes the envelope's id: is it free?
       else if (p.op === 'timer') row(p.peer, m.id);
+      // "You pinned a message": the same, and the message itself (can it be pinned?).
+      else if (p.op === 'pinmsg') {
+        row(p.peer, m.id);
+        if (p.id) row(p.peer, p.id);
+      }
       else if (p.op !== 'contact' && p.op !== 'gignore' && p.op !== 'verify' && p.op !== 'chat' && p.op !== 'unread') row(p.peer, p.id);
       if (p.op === 'edit' || p.op === 'delete') last.add(p.peer);
       if (p.op === 'delete' || p.op === 'remove' || p.op === 'opened') media = true;
@@ -257,8 +282,12 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
     } else if (p.t === 'react') row(p.g ?? m.from, p.id);
     else if (p.t === 'hello') hello = true;
     else if (p.t === 'timer') row(p.g ?? m.from, m.id);
+    else if (p.t === 'pin') {
+      row(p.g ?? m.from, m.id);
+      if (p.id) row(p.g ?? m.from, p.id);
+    }
     // A group message must not reuse an id its chat already has (another member's, or mine).
-    else if (p.t === 'text' || p.t === 'media') {
+    else if (p.t === 'text' || p.t === 'media' || p.t === 'contact' || p.t === 'loc') {
       if (p.g) row(p.g, m.id);
       // A reply: is the quoted message a view-once one? One more row read, for replies only (see Planner.quote).
       if (p.reply && !p.reply.once && !p.reply.exp) row(p.g ?? m.from, p.reply.id);
@@ -396,6 +425,7 @@ class Planner {
       // nothing
     } else if (p.t === 'hello') this.hello(m.from, p);
     else if (p.t === 'timer') this.timer(p.g ?? m.from, m.from, p.ttl, p.at, m, !!p.g);
+    else if (p.t === 'pin') this.pin(p.g ?? m.from, m.from, p.id, p.at, m, !!p.g);
     else if (p.t === 'edit' || p.t === 'delete') this.change(m.from, m.ts, p, m.at);
     else if (p.t === 'react') {
       if (p.g) this.groupReact(m.from, p.g, p.id, p.e);
@@ -406,8 +436,8 @@ class Planner {
     return false;
   }
 
-  /** A text, photo, audio or file from someone else. */
-  private message(m: Incoming, p: Extract<Payload, { t: 'text' | 'media' }>): void {
+  /** A text, photo, audio, file, shared contact or shared place from someone else. */
+  private message(m: Incoming, p: MsgPayload): void {
     if (p.g) return this.groupMessage(m, p, p.g);
     const { now, hidden } = this.ctx;
     const known = this.s.contacts.get(m.from);
@@ -431,14 +461,12 @@ class Planner {
     const msg: Message = {
       peer: m.from, id: m.id, out: false, ts: arrived, sts: m.ts, rcv: now,
       ...(exp !== undefined ? { ttl: p.ttl, exp } : {}),
-      ...(p.fwd ? { fwd: true } : {}),
+      ...(p.t !== 'loc' && p.fwd ? { fwd: true } : {}),
       status: viewing && accepted ? 'seen' : 'received',
-      ...(p.t === 'text'
-        ? { kind: 'text' as const, text: p.text }
-        : { kind: p.kind, text: p.caption ?? '', media: metaFrom(p) }),
+      ...contentOf(p),
       ...(p.reply ? { reply: this.quote(m.from, p.reply) } : {}),
       // View once: kept closed until it is opened (lib/once.ts).
-      ...(p.once ? { once: { st: 'closed' as const, k: onceKindOf(p.t === 'text' ? 'text' : p.kind, p.t === 'media' ? p.fname : undefined) } } : {}),
+      ...this.onceOf(p),
     };
     c.lastTs = Math.max(c.lastTs, arrived);
     c.lastText = preview(msg).slice(0, 120);
@@ -461,8 +489,61 @@ class Planner {
    * shown. Its file, if it lies in my own inbox, is let go (this device will
    * never fetch it).
    */
-  private late(p: Extract<Payload, { t: 'text' | 'media' }>): void {
+  private late(p: MsgPayload): void {
     if (p.t === 'media' && (!p.blob.at || p.blob.at === this.ctx.me)) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.blob.id } });
+  }
+
+  /** The `once` part of a received message's row (only a text, photo, audio or file can be view once). */
+  private onceOf(p: MsgPayload): Pick<Message, 'once'> {
+    if ((p.t !== 'text' && p.t !== 'media') || !p.once) return {};
+    return { once: { st: 'closed', k: onceKindOf(p.t === 'text' ? 'text' : p.kind, p.t === 'media' ? p.fname : undefined) } };
+  }
+
+  /**
+   * The pinned message of a chat was changed (`pin`, or the copy of my own
+   * change from another device of mine). `id`: the message pinned now; none:
+   * unpinned. The newest change wins (`at`, never one from this device's
+   * future). Writes the chat's row and, for a pin, a line in the chat
+   * ("X pinned a message"). A message this device holds and that can't be
+   * pinned (deleted, view once, a line) is not pinned, whatever the other
+   * app says; one this device doesn't hold is (the bar then says so).
+   * `m`: the envelope (its id becomes the line's id).
+   */
+  private pin(peer: string, by: string, id: string | undefined, at: number, m: Incoming, inGroup: boolean): void {
+    const { me, now } = this.ctx;
+    const c = this.s.contacts.get(peer);
+    if (!c) return;
+    if (by !== me) {
+      // From the other side of a 1:1 chat I accepted (a stranger pins nothing), or a member of a group I am in.
+      if (inGroup ? !this.member(peer, by) : !!c.group || c.status !== 'accepted') return;
+    } else if (c.group?.out) return;
+    if (!!c.group !== inGroup && by !== me) return;
+    const when = Math.min(at, now);
+    if (when <= (c.pinMsgAt ?? 0)) return;
+    const { pinMsg: old, ...rest } = c;
+    if (!id) {
+      this.save({ ...rest, pinMsgAt: when });
+      return;
+    }
+    const target = this.row(peer, id);
+    if (target && !pinnable(target)) return;
+    if (old?.id === id) {
+      this.save({ ...c, pinMsgAt: when });
+      return;
+    }
+    if (this.row(peer, m.id)) return; // never over a row the chat already has
+    const arrived = Math.min(m.at, now);
+    const line: SysLine = { t: 'pin', by };
+    this.save({ ...rest, pinMsg: { id, by }, pinMsgAt: when, lastTs: Math.max(c.lastTs, arrived), lastText: sysPreview(line), lastOut: false });
+    this.store({ peer, id: m.id, out: false, kind: 'text', text: '', sys: line, ts: arrived, status: 'seen' });
+  }
+
+  /** A message is gone (deleted for everyone): if it was the chat's pinned one, the chat has none now. */
+  private unpinIf(peer: string, id: string): void {
+    const c = this.s.contacts.get(peer);
+    if (c?.pinMsg?.id !== id) return;
+    const { pinMsg: _p, ...rest } = c;
+    this.save(rest);
   }
 
   /**
@@ -515,8 +596,8 @@ class Planner {
     return chatLine(m, c, (pub) => this.s.contacts.get(pub));
   }
 
-  /** A text, photo, audio or file in a group chat, from another member. */
-  private groupMessage(m: Incoming, p: Extract<Payload, { t: 'text' | 'media' }>, gid: string): void {
+  /** A text, photo, audio, file, shared contact or shared place in a group chat, from another member. */
+  private groupMessage(m: Incoming, p: MsgPayload, gid: string): void {
     const { now, hidden, me } = this.ctx;
     const hit = this.member(gid, m.from);
     // Not a group of mine, or not from one of its members: dropped without a word.
@@ -530,18 +611,16 @@ class Planner {
     // Their "yes" didn't get here (or comes later): a message says the same.
     const known = hit.g.pending?.includes(m.from) ? this.joined(hit.c, m.from, arrived - 1) : hit.c;
     const g = known.group!;
-    const mentions = validMentions(p.mentions, g.members);
+    const mentions = validMentions(p.t === 'text' || p.t === 'media' ? p.mentions : undefined, g.members);
     const msg: Message = {
       peer: gid, id: m.id, out: false, from: m.from, ts: arrived, sts: m.ts, rcv: now,
       ...(exp !== undefined ? { ttl: p.ttl, exp } : {}),
-      ...(p.fwd ? { fwd: true } : {}),
+      ...(p.t !== 'loc' && p.fwd ? { fwd: true } : {}),
       status: viewing ? 'seen' : 'received',
-      ...(p.t === 'text'
-        ? { kind: 'text' as const, text: p.text }
-        : { kind: p.kind, text: p.caption ?? '', media: metaFrom(p) }),
+      ...contentOf(p),
       ...(p.reply ? { reply: this.quote(gid, p.reply) } : {}),
       ...(mentions.length ? { mentions } : {}),
-      ...(p.once ? { once: { st: 'closed' as const, k: onceKindOf(p.t === 'text' ? 'text' : p.kind, p.t === 'media' ? p.fname : undefined) } } : {}),
+      ...this.onceOf(p),
     };
     const mine = mentions.includes(me);
     // The name they give themselves: shown where they are no contact of mine.
@@ -780,7 +859,8 @@ class Planner {
     if (p.t === 'edit') {
       const max = EDIT_WINDOW_MS + WINDOW_SLACK_MS;
       // A view-once message is never edited: what was sent is what is shown, once.
-      if (orig.once) return;
+      // Nor is a shared contact or place: there is no text to edit.
+      if (orig.once || orig.card || orig.loc) return;
       if (age > max || realAge > max || (!p.text && !orig.media)) return;
       this.store({ ...orig, text: p.text, edited: this.ctx.now });
     } else {
@@ -799,8 +879,9 @@ class Planner {
       this.effects.push({ t: 'dropUrl', id: m.media.id });
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
-    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, once: _o, ...rest } = m;
+    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, once: _o, al: _al, card: _cd, loc: _lc, ...rest } = m;
     this.store({ ...rest, text: '', deleted: true });
+    this.unpinIf(m.peer, m.id);
   }
 
   /**
@@ -908,7 +989,7 @@ class Planner {
         if (c && c.alias !== p.alias) this.save({ ...c, alias: p.alias });
         return;
       }
-      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready' && p.op !== 'chat') return;
+      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready' && p.op !== 'chat' && p.op !== 'pinmsg') return;
     }
     // A group chat: only one this device holds (its state comes as `gstate`, never through sync).
     const grp = isGroupId(peer) ? this.s.contacts.get(peer) : undefined;
@@ -920,8 +1001,9 @@ class Planner {
       return;
     }
     // Out of the group: nothing is added to the chat or changed in it, also not by a copy from another device of mine.
-    if (grp?.group?.out && (p.op === 'msg' || p.op === 'edit' || p.op === 'react')) return;
+    if (grp?.group?.out && (p.op === 'msg' || p.op === 'edit' || p.op === 'react' || p.op === 'pinmsg')) return;
     if (p.op === 'timer') return this.timer(peer, me, p.ttl, p.at, m, isGroupId(peer));
+    if (p.op === 'pinmsg') return this.pin(peer, me, p.id, p.at, m, isGroupId(peer));
     if (p.op === 'verify') {
       const c = this.s.contacts.get(peer);
       if (!c || c.group || !!c.verified === p.on) return;
@@ -1010,6 +1092,9 @@ class Planner {
           : {}),
         // A view-once message I sent: the copy has no content, only what it was.
         ...(p.msg.once ? { once: { st: 'out' as const, k: p.msg.once } } : {}),
+        ...(p.msg.al && p.msg.media ? { al: p.msg.al } : {}),
+        ...(p.msg.card ? { card: p.msg.card } : {}),
+        ...(p.msg.loc ? { loc: p.msg.loc } : {}),
       };
       // Its file lies in my own inbox for the group's readers: this device will never fetch it.
       if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob } });
@@ -1021,7 +1106,7 @@ class Planner {
     const orig = this.row(peer, p.id);
     if (!orig || !orig.out || orig.sys) return;
     if (p.op === 'edit') {
-      if (orig.once) return; // never edited
+      if (orig.once || orig.card || orig.loc) return; // never edited
       this.store({ ...orig, text: p.text, edited: now });
     } else this.wipe(orig);
     this.refreshLast(peer);

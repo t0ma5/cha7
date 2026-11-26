@@ -32,3 +32,41 @@ export function runStart(list: readonly Groupable[], i: number): boolean {
 export function runEnd(list: readonly Groupable[], i: number): boolean {
   return i === list.length - 1 || !sameRun(list[i], list[i + 1]);
 }
+
+// ---------- Albums ----------
+// Photos picked and sent together carry the same album id (`al`). In the chat
+// log they are drawn as one grid: the photos of one album that stand next to
+// each other, from the same sender, on the same day. Each is still a message
+// of its own (its own menu, reactions, ticks).
+
+/** What the album grouping looks at. */
+export type AlbumRow = Groupable & { id: string; al?: string; once?: unknown; media?: { kind: string } };
+
+/** At most this many photos in one grid (the most that are sent as one album). */
+export const ALBUM_MAX = 10;
+
+const albumPhoto = (m: AlbumRow | undefined): m is AlbumRow => !!m && !!m.al && !m.deleted && !m.sys && !m.once && m.media?.kind === 'image';
+
+/** Do `a` and `b` (neighbours in the log) belong in the same grid? */
+export function sameAlbum(a: AlbumRow | undefined, b: AlbumRow | undefined): boolean {
+  if (!albumPhoto(a) || !albumPhoto(b)) return false;
+  if (a.al !== b.al || a.out !== b.out || (a.from ?? '') !== (b.from ?? '')) return false;
+  return new Date(a.ts).toDateString() === new Date(b.ts).toDateString();
+}
+
+/**
+ * The log as rows: `i` is where a row starts in the list, `n` how many
+ * messages it holds (1: a message by itself; 2 or more: an album).
+ * `breakAt`: the id of a message that always starts a new row (the first
+ * unread one: the "Unread messages" line stands above it).
+ */
+export function logRows(list: readonly AlbumRow[], breakAt: string | null = null): { i: number; n: number }[] {
+  const rows: { i: number; n: number }[] = [];
+  for (let i = 0; i < list.length; ) {
+    let n = 1;
+    while (n < ALBUM_MAX && i + n < list.length && list[i + n].id !== breakAt && sameAlbum(list[i + n - 1], list[i + n])) n++;
+    rows.push({ i, n });
+    i += n;
+  }
+  return rows;
+}

@@ -30,7 +30,8 @@
     "test:link": "node scripts/link-test.ts",
     "test:import": "node scripts/import-test.ts",
     "test:media": "node --experimental-transform-types --no-warnings scripts/media-test.ts",
-    "test:lock": "node scripts/lock-test.ts"
+    "test:lock": "node scripts/lock-test.ts",
+    "test:share": "node scripts/share-test.ts"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",

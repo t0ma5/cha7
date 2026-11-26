@@ -25,7 +25,7 @@ export const SWIPE_DELETE_TRIGGER = 104;
  * the speed button, a quote), so a swipe may start on them: photo, audio and
  * file messages swipe like text ones.
  */
-export const SWIPE_NO_START = 'a, input, textarea, select, audio, video, .menu, .more';
+export const SWIPE_NO_START = 'a, input, textarea, select, audio, video, pre, .menu, .more';
 
 /** What the bubble is allowed to do, derived from the message and contact. */
 export type SwipeAllowed = {
@@ -84,7 +84,7 @@ export function swipeClamp(dx: number, action: SwipeAction): number {
  * controls, fields, the menu. The closed bubble of a view-once message is a
  * button too, but it counts as the bubble (`.once`).
  */
-export const DBL_NO_REPLY = 'a, button:not(.once), input, textarea, select, audio, video, img, .menu';
+export const DBL_NO_REPLY = 'a, button:not(.once), [role="button"], input, textarea, select, audio, video, img, .menu';
 
 /** Does a double-click start a reply? `pointer`: the kind of pointer that pressed the bubble last. */
 export function dblReply(pointer: string, selecting: boolean, allowed: SwipeAllowed): boolean {

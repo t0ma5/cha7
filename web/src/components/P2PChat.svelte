@@ -7,7 +7,7 @@
   import type { P2pFile } from '../lib/p2p.svelte.ts';
   import { fmtDur } from '../lib/media.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
-  import { formatText } from '../lib/text.ts';
+  import FormattedText from './FormattedText.svelte';
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
 
@@ -237,7 +237,7 @@
               {/if}
             </div>
           {:else}
-          <div class="bubble"><div class="text">{#each formatText(m.text) as p}{#if p.href}<a href={p.href} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.code}<code class="fc">{p.text}</code>{:else if p.b || p.i || p.s}<span class:fb={p.b} class:fi={p.i} class:fs={p.s}>{p.text}</span>{:else}{p.text}{/if}{/each}</div></div>
+          <div class="bubble"><div class="text"><FormattedText text={m.text} /></div></div>
           {/if}
           <span class="time">{time(m.ts)}</span>
         </div>
@@ -404,11 +404,7 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .text a {
-    color: var(--green);
-    text-decoration: none;
-    overflow-wrap: anywhere;
-  }
+
   /* A photo, audio or file in a bubble. */
   .bubble.media {
     display: flex;
@@ -509,22 +505,7 @@
     text-align: center;
     padding: 24px 12px;
   }
-  .fb {
-    font-weight: 700;
-  }
-  .fi {
-    font-style: italic;
-  }
-  .fs {
-    text-decoration: line-through;
-  }
-  .fc {
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 0.88em;
-    background: rgba(255, 255, 255, 0.08);
-    border-radius: 4px;
-    padding: 1px 4px;
-  }
+
   .composer {
     display: flex;
     gap: 6px;

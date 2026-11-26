@@ -164,12 +164,14 @@ export function cleanLinks(text: string): string {
   return changed ? out : text;
 }
 
-// ---------- Formatting (*bold*, _italic_, ~strike~, `code`) ----------
+// ---------- Formatting (*bold*, _italic_, ~strike~, `code`, ```block```, ||spoiler||) ----------
 //
 // The same light markup as WhatsApp and Telegram. Only the app draws it: the
-// text sent is exactly what was typed, so an older app shows the markers.
+// text sent is exactly what was typed.
 // Links are found first and never formatted inside, so `https://a/_b_/` stays
-// one link.
+// one link. Code (inline or a block) is shown exactly as typed: no links, no
+// other formatting inside. The result is a list of plain strings with flags;
+// the views draw them as text nodes (never as HTML).
 
 export interface Span {
   text: string;
@@ -177,8 +179,20 @@ export interface Span {
   b?: boolean;
   i?: boolean;
   s?: boolean;
+  /** Inline code: monospace, as typed. */
   code?: boolean;
+  /** A code block: monospace, whitespace kept, scrolls sideways. */
+  pre?: boolean;
+  /**
+   * Part of a spoiler: hidden until tapped. The number is which spoiler of the
+   * message it is (0, 1, …): a spoiler with a link or bold text inside is
+   * several spans with the same number, shown together.
+   */
+  sp?: number;
 }
+
+/** What one plain line (chat list, quote, notification) shows instead of a spoiler. */
+export const SPOILER_MASK = '▒▒▒';
 
 type Style = Pick<Span, 'b' | 'i' | 's'>;
 
@@ -228,21 +242,144 @@ function emphasis(text: string, style: Style, out: Span[]): void {
   }
 }
 
-/** Splits message text into spans: links, code and *bold* / _italic_ / ~strike~ runs. */
-export function formatText(text: string): Span[] {
-  const out: Span[] = [];
+/** Links and *bold* / _italic_ / ~strike~ runs of a stretch without code or spoilers. */
+function inline(text: string, out: Span[]): void {
+  for (const p of linkify(text)) {
+    if (p.kind === 'link') out.push({ text: p.text, href: p.href });
+    else emphasis(p.text, {}, out);
+  }
+}
+
+/** A stretch without code blocks or spoilers: inline code, and `inline` around it. */
+function withCode(text: string, out: Span[]): void {
   let rest = text;
   for (;;) {
     const m = CODE_RE.exec(rest);
-    const before = m ? rest.slice(0, m.index) : rest;
-    for (const p of linkify(before)) {
-      if (p.kind === 'link') out.push({ text: p.text, href: p.href });
-      else emphasis(p.text, {}, out);
-    }
+    inline(m ? rest.slice(0, m.index) : rest, out);
     if (!m) break;
     out.push({ text: m[1], code: true });
     rest = rest.slice((m.index ?? 0) + m[0].length);
   }
+}
+
+type Piece = { kind: 'text' | 'pre' | 'code' | 'sp'; text: string };
+
+const FENCE = '```';
+const BAR = '||';
+
+/**
+ * Cuts the text at code blocks, inline code and spoilers, left to right:
+ * whichever starts first wins, so a `||` inside code is code and a backtick
+ * inside a spoiler belongs to the spoiler. A marker without its closing twin
+ * is plain text. One pass: a marker kind that has no closer left is not
+ * looked for again.
+ *   ```block```   anything but nothing, newlines too
+ *   `code`        one line, not empty
+ *   ||spoiler||   not empty, no space right inside the bars (so `a || b || c` stays text)
+ */
+function pieces(text: string): Piece[] {
+  const out: Piece[] = [];
+  let from = 0; // start of the plain stretch being collected
+  let at = 0; // where the search for the next marker goes on
+  let fences = true;
+  let ticks = true;
+  let bars = true;
+  const flush = (to: number) => {
+    if (to > from) out.push({ kind: 'text', text: text.slice(from, to) });
+  };
+  while (at < text.length) {
+    const t = ticks || fences ? text.indexOf('`', at) : -1;
+    const b = bars ? text.indexOf(BAR, at) : -1;
+    if (t < 0) ticks = fences = false;
+    if (b < 0) bars = false;
+    if (t < 0 && b < 0) break;
+    if (t >= 0 && (b < 0 || t < b)) {
+      if (fences && text.startsWith(FENCE, t)) {
+        const end = text.indexOf(FENCE, t + 3);
+        if (end < 0) fences = false;
+        else if (end > t + 3) {
+          flush(t);
+          out.push({ kind: 'pre', text: text.slice(t + 3, end) });
+          from = at = end + 3;
+          continue;
+        }
+      }
+      if (ticks) {
+        const end = text.indexOf('`', t + 1);
+        if (end < 0) ticks = false;
+        else if (end > t + 1 && !text.slice(t + 1, end).includes('\n')) {
+          flush(t);
+          out.push({ kind: 'code', text: text.slice(t + 1, end) });
+          from = at = end + 1;
+          continue;
+        }
+      }
+      at = t + 1; // a lone backtick: text
+      continue;
+    }
+    const end = text.indexOf(BAR, b + 2);
+    if (end < 0) {
+      bars = false;
+      continue;
+    }
+    if (end > b + 2 && !/\s/.test(text[b + 2]) && !/\s/.test(text[end - 1])) {
+      flush(b);
+      out.push({ kind: 'sp', text: text.slice(b + 2, end) });
+      from = at = end + 2;
+      continue;
+    }
+    at = b + 2; // not an opener; the next pair of bars may be one
+  }
+  flush(text.length);
+  return out;
+}
+
+/**
+ * Splits message text into spans: code blocks, inline code, spoilers, links
+ * and *bold* / _italic_ / ~strike~ runs. A code block stands on its own
+ * lines: the line break right before and after it (and right inside its
+ * fences) is not drawn twice.
+ */
+export function formatText(text: string): Span[] {
+  const out: Span[] = [];
+  // Nothing that could be code or a spoiler: the common case.
+  if (!text.includes('`') && !text.includes(BAR)) {
+    inline(text, out);
+    return out;
+  }
+  const list = pieces(text);
+  let spoilers = 0;
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i];
+    if (p.kind === 'pre') {
+      const body = p.text.replace(/^[^\S\n]*\n/, '').replace(/\n[^\S\n]*$/, '');
+      // (Only spaces and line breaks between the fences: shown as typed.)
+      out.push({ text: body || p.text, pre: true });
+    } else if (p.kind === 'code') out.push({ text: p.text, code: true });
+    else if (p.kind === 'sp') {
+      const inner: Span[] = [];
+      withCode(p.text, inner);
+      const n = spoilers++;
+      for (const s of inner) out.push({ ...s, sp: n });
+    } else {
+      let t = p.text;
+      // The block is drawn as a block: its own line breaks would add empty lines.
+      if (list[i - 1]?.kind === 'pre') t = t.replace(/^\n/, '');
+      if (list[i + 1]?.kind === 'pre') t = t.replace(/\n$/, '');
+      if (t) inline(t, out);
+    }
+  }
+  return out;
+}
+
+/**
+ * The links of a message as a list (the chat's "Links"): what the chat itself
+ * draws as a link, so nothing inside code, and nothing inside a spoiler (a
+ * list must not show what the message hides).
+ */
+export function linksOf(text: string): string[] {
+  const out: string[] = [];
+  for (const p of formatText(text)) if (p.href && p.sp === undefined) out.push(p.href);
   return out;
 }
 
@@ -250,10 +387,16 @@ export function formatText(text: string): Span[] {
  * The text without its formatting markers (`*bold*` -> `bold`), for places
  * that show one plain line: the chat list, reply quotes, notifications.
  * Same parser as `formatText`, so what is plain there keeps its characters.
+ * A spoiler is not shown there: each one becomes SPOILER_MASK.
  */
 export function plainText(text: string): string {
-  if (!/[*_~`]/.test(text)) return text;
-  return formatText(text)
-    .map((p) => p.text)
-    .join('');
+  if (!/[*_~`|]/.test(text)) return text;
+  let out = '';
+  let last = -1;
+  for (const p of formatText(text)) {
+    if (p.sp === undefined) out += p.pre && out && !out.endsWith('\n') ? `\n${p.text}` : p.text;
+    else if (p.sp !== last) out += SPOILER_MASK;
+    last = p.sp ?? -1;
+  }
+  return out;
 }

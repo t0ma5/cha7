@@ -187,7 +187,7 @@ signed envelopes along and deletes them once they're delivered.
     stop a screenshot, a screen recording or another camera, and it only
     binds apps that play by the rules (see Known limits). The app says so
     the first time the button is used.
-- **Formatting:** `*bold*`, `_italic_`, `~strike~` and `` `code` `` like
+- <a id="formatting"></a>**Formatting:** `*bold*`, `_italic_`, `~strike~` and `` `code` `` like
   WhatsApp / Telegram. Only the app draws it (`formatText` in
   `web/src/lib/text.ts`); the text sent is what was typed. Markers must touch
   the words (`* no *` stays plain), `snake_case` and `2*3*4` stay plain, and
@@ -197,6 +197,29 @@ signed envelopes along and deletes them once they're delivered.
   line longer than 2,048 characters is shown as typed. Where a message is
   shown as one plain line (chat list, reply quote, notification) the markers
   are taken out with the same parser (`plainText`).
+  - *Inline code* (`` `like this` ``, one line): monospace, shown exactly
+    as typed. Nothing inside it is formatted and nothing inside it becomes
+    a link.
+  - *Code blocks:* three backticks before and after (` ```like this``` `,
+    over as many lines as needed). Monospace, spaces and line breaks kept,
+    no wrapping: a long line scrolls sideways inside the bubble. No
+    formatting, no links and no spoilers inside. The line break right after
+    the opening fence and right before the closing one is not drawn. A
+    fence without its closing twin is plain text.
+  - *Spoilers:* `||hidden||` shows as a grey block until it is tapped (or
+    Enter / Space with the keyboard); each spoiler of a message opens by
+    itself and stays open until the chat is left or the message is edited.
+    Bold, italic, strike, inline code and links work inside (a link can't
+    be followed before the spoiler is open). The bars must touch the text
+    (`a || b || c` stays plain). What a spoiler hides is **not shown
+    anywhere a message is one line**: the chat list, notifications, reply
+    quotes, the pinned-message bar and the "Editing" bar show `▒▒▒`
+    instead, and the chat's Links list leaves out a link that is inside a
+    spoiler. Before it is tapped the hidden text is not in the page at all
+    (so the browser's "find in page" or a screen reader doesn't read it).
+  - The same formatting is drawn in the P2P chat and in the view-once
+    viewer (one component, `FormattedText.svelte`).
+  - See [Known limits](#limits-sharing) for what a spoiler is not.
 - **Saved Messages** (was "Notes to self"): a chat with my own key, pinned at the top of the list
   the first time. Notes are never sent to anyone: they're stored here and
   copied to my other devices as `sync` messages (photos, audio and files too). No
@@ -370,6 +393,9 @@ signed envelopes along and deletes them once they're delivered.
     chat. What can't be forwarded is left out and counted in the line shown
     after ("2 skipped"): deleted messages, and photos / audio / files not
     loaded on this device. Selection mode ends after forwarding.
+  - *What else:* a contact card is forwarded as the same card; a shared
+    location is never forwarded (skipped); photos of one album that are
+    forwarded together arrive as an album.
   - *Limit:* at most 30 messages at once (a bigger selection gets a message
     saying so and nothing is sent), so one forward stays under the default
     "messages per minute per sender" limit in every chat. Code:
@@ -475,6 +501,116 @@ signed envelopes along and deletes them once they're delivered.
 - Search the whole history (Ctrl/Cmd+F, from 2 letters; message text, captions and the names
   of shared files), jump to a date, per-chat drafts and
   scroll position, pin, archive and mute, chat-list filter, unread badge.
+- <a id="albums"></a>**Several photos at once (albums):** the attach button's **Photos or
+  files** lets you pick **up to 10 files** in one go; pasting or dropping
+  several works the same. They are prepared **one after another** (the
+  attach button counts "3/10"), then wait in a preview: the photos as a row
+  of small pictures (an ✕ on each takes it out), anything else by name, one
+  caption field, Send.
+  - *Photos* (animated GIFs too) go through the usual photo pipeline and
+    are sent **as an album**: each photo is its own message with its own
+    encrypted file and key, sent in the order picked, and all of them carry
+    the same album id inside the encrypted message. The chat draws the
+    photos of an album that stand together as **one grid**: two columns of
+    square pictures (with an odd number, the first one is as wide as both).
+  - *A tap* on a photo opens the full-screen viewer; **swipe left / right**
+    (or the arrow buttons, or the arrow keys) goes through the album's
+    photos that are on this device; "2 / 5" shows where you are.
+  - *The caption* (and a reply quote) is on the **first** photo and shows
+    under the grid. Editing the first photo edits it.
+  - *Each photo stays a message:* long-press (touch) or right-click a photo
+    for its own menu: react (the reaction shows in the photo's corner),
+    reply, pin, forward, select, delete for me / for everyone. One line of
+    time and ticks stands under the album: the ticks of the photo that is
+    furthest behind, "Not sent · retry" if any of them failed.
+  - *Mixed picks:* files that aren't photos go as they would one by one
+    (audio as audio, anything else as a file to save), each its own
+    message, right after the album. With no photo among them, the caption
+    goes on the first file.
+  - *View once:* with the view-once toggle on, **each photo is sent as its
+    own view-once message** (no album, no grid): each is opened, and gone,
+    by itself.
+  - Works in 1:1 chats, groups and Saved Messages; the chat's disappearing
+    timer applies to every photo as usual. Forwarding several photos of one
+    album together keeps them an album in the chat they go to. More than 10
+    picked: the first 10 are taken and the app says so.
+- <a id="voice-preview"></a>**Listen before sending a voice note:** while recording there are
+  three buttons: **Delete** (bin), **Stop** (square) and **Send**. Send
+  works as before (stop and send in one tap). **Stop** ends the recording
+  and puts it in a small player where the message box was: Play / Pause,
+  "0:04 / 0:23", then **Send** or **Delete**. The stopped recording is only
+  in memory; Delete, sending it, starting a new recording or leaving the
+  chat lets go of it (the player is emptied and its object URL revoked).
+  The view-once toggle works on it as on any voice note.
+- <a id="share-contact"></a>**Share a contact:** attach button › **Contact** › pick one of your
+  accepted contacts › **Send**. The chat gets a **contact card**: the name
+  and one button.
+  - *What is sent:* the contact's account key and **the name they gave
+    themselves**, never the name you gave them on your device (a rename is
+    your own note). Nothing else: no chat, no verified mark.
+  - *What the other side sees:* **Add** (they aren't a contact yet),
+    **Open chat** (they already are), **Blocked** (they blocked that
+    person), or **You** (it is their own card). **Add** does what adding
+    from a contact link does: the person becomes a contact on that device
+    and, with the first message, a message request on the other side as
+    usual. **Nobody is ever added by a card alone.** For someone who is
+    already a contact the card shows the name that device knows them by,
+    not the name in the card.
+  - Works in groups (every member gets the card) and in Saved Messages. A
+    card can be replied to, pinned, forwarded (as the same card), deleted;
+    it can't be edited or sent as view once.
+- <a id="share-location"></a>**Share a location:** attach button › **Location**. The browser asks
+  for permission (the first time), the app takes **one** reading of the
+  device's position (as exact as the device gives, nothing cached, 20 s at
+  most) and shows the coordinates and how exact they are. **Nothing is sent
+  until you tap Send**; ✕ drops it.
+  - *What is sent:* latitude and longitude rounded to 5 decimals (about a
+    metre) and the accuracy in whole metres, inside an encrypted message
+    like any other. **Never a live location:** it is where you were when
+    you tapped, and it doesn't follow you.
+  - *The bubble* shows "Location", the coordinates and the accuracy **as
+    text. No map is drawn and nothing is loaded from anywhere.** Two
+    actions: **Copy coordinates**, and **Open in …**, a plain link that
+    hands the coordinates to a maps app or site **only when you tap it**:
+    the phone's maps app on Android (a `geo:` link), Apple Maps on iPhone,
+    iPad and Mac (`maps.apple.com`), OpenStreetMap everywhere else. The
+    button says which. **Opening it shows the place to that maps service**
+    (and, for a website, your IP address): that is outside cha7.
+  - Works in groups and Saved Messages; the disappearing timer applies. A
+    location can be replied to, pinned and deleted, but **not forwarded**
+    (where someone is doesn't get passed on with one tap), not edited and
+    not sent as view once. The chat list, notifications and quotes say
+    "Location", never the coordinates.
+- <a id="pinned-message"></a>**Pinned message in a chat:** **Pin** in a message's menu puts that
+  message in a bar at the top of the chat: "Pinned message" and one line of
+  it. A tap on the bar jumps to the message (also when it is far back in
+  the history); the **✕** unpins.
+  - *One per chat:* pinning another message replaces the one before.
+  - *For everyone in the chat:* the other side of a 1:1 chat, every member
+    of a group (**any member may pin or unpin**), and my other devices all
+    get the change inside encrypted messages. Two changes that cross: the
+    newest wins (by its time stamp), on every device. The chat gets a line
+    "X pinned a message" (unpinning writes none). Saved Messages can have a
+    pinned message too (it follows to my devices).
+  - *What can be pinned:* text, photos, audio, files, contact cards,
+    locations, also a disappearing message (the pin ends when the message
+    does). **Not** a view-once message, a deleted one, an imported one, or
+    a line about the chat.
+  - *When the message goes, the pin goes:* deleted for everyone, deleted
+    for me, expired, or the history cleared, each device that loses the
+    message drops the pin by itself.
+  - The one line in the bar hides spoilers like every one-line preview.
+- <a id="chat-filters"></a>**Chat list tabs:** **All / Unread / Groups** above the chat list,
+  under the search field, once there are **6 or more chats** (archived
+  ones count; with fewer there is nothing worth filtering and the tabs
+  stay away). **Unread** holds chats with unread messages, an unread
+  mention, or your own "Mark as unread" (never a blocked contact) and shows
+  how many there are; the chat you have open stays in it until you leave
+  it. **Groups** holds group chats. Requests stay on top in All and Unread
+  (in Groups: only groups that ask you to join). **Archived** keeps
+  working inside a tab: the entry holds the archived chats of that tab and
+  is gone when there are none. The search field searches within the tab.
+  The choice is this device's own (not synced) and is remembered.
 - <a id="pin-archive"></a>**Pinned and archived chats** (chat info page): **Pin to top** keeps a chat
   above the rest of the list (at most 5; Saved Messages is pinned the first
   time and counts). **Archive** moves a chat out of the list into
@@ -570,7 +706,11 @@ signed envelopes along and deletes them once they're delivered.
   See Media.
 - Export a chat as .txt or .json (with reactions: a `(reactions: …)` line in
   the text, a `reactions: { me, them }` field in the JSON; a shared file as
-  `[file: name]` in the text and with its name in the JSON); clear history.
+  `[file: name]` in the text and with its name in the JSON; a contact card
+  as `[contact: Name]` and `contact: { name, key }`; a location as
+  `[location 60.16952, 24.93545]` and `location: { lat, lon,
+  accuracyMeters }`; photos of one album share an `album` id in the JSON;
+  "X pinned a message" is a line like the timer's); clear history.
 
 ### Privacy
 
@@ -843,8 +983,11 @@ signed envelopes along and deletes them once they're delivered.
   view-once message), `sync` (to my own devices), `hello`
   (onboarding), `p2p` (setting up a P2P chat or a voice call), `keys` (a
   device of mine asks my other devices for the chain of rotating keys),
-  `gstate`, `gleave` and `gjoin` (group chats, below). `text` and `media`
-  may carry `once: true` (View once, below).
+  `gstate`, `gleave` and `gjoin` (group chats, below), `timer`
+  (disappearing messages, below), `contact` (a shared contact), `loc` (a
+  shared place) and `pin` (the chat's pinned message; all three below).
+  `text` and `media` may carry `once: true` (View once, below); a photo
+  may carry `al` (its album).
   Every one of them, the envelopes from me to me included (sync copies, Saved
   Messages), is sealed the same way, so all of them are forward secret. A
   file's key is random per file and travels only inside the `media` payload,
@@ -1039,6 +1182,81 @@ signed envelopes along and deletes them once they're delivered.
   - *Backups and device links* carry the chat's timer and each message's
     `exp`; a message that is past its time is left out when the file or
     link is made, and dropped again when it is read.
+- <a id="sharing-protocol"></a>**Albums, shared contacts, shared places and the pinned message, how
+  they work** (code: `shared/src/payload.ts` for the payloads and their
+  parsers; `batch.ts` for what a received one does; `chats.svelte.ts`
+  `sendAlbum`, `shareContact`, `sendLocation`, `pinMessage`;
+  `web/src/lib/group.ts` `logRows` for the grid; `web/src/lib/location.ts`).
+  No server part in any of them: the server sees sealed envelopes of the
+  usual size and nothing else. All clients must be up to date (an app from
+  before these types drops them as "from a newer cha7").
+  - *Album:* a `media` payload of kind `image` may carry `al`, 22
+    base64url characters made by the sender's app, the same on every photo
+    picked together. That is all an album is on the wire: every photo is a
+    normal `media` message with its own blob, key, receipt and ticks. The
+    parser refuses `al` on audio or files and together with `once`. The
+    row keeps it (`Message.al`), the sync copy to my devices carries it,
+    and a deleted photo loses it. The log draws consecutive rows with the
+    same `al`, same sender, same day as one grid (at most 10; the first
+    unread message always starts a new row, so the "Unread messages" line
+    never sits inside a grid).
+  - *Contact card:* `{ t: 'contact', pub, cname, name, reply?, fwd?, g?,
+    ttl? }`. `pub`: an account key (43 base64url characters). `cname`: the
+    shared contact's name, which must already be clean (`cleanName(cname)
+    === cname`, so no control or direction characters, no stray spaces, at
+    most 32 characters); anything else is refused. Never `once`, no
+    `mentions`, no `text`. Stored as a row of kind `text` with no text and
+    `card: { pub, name }`.
+  - *Location:* `{ t: 'loc', lat, lon, acc, name, reply?, g?, ttl? }`.
+    `lat` in [-90, 90], `lon` in [-180, 180], both finite numbers with **at
+    most 5 decimals** (a value that isn't its own rounding is refused);
+    `acc` a whole number of metres from 0 to 10,000,000 (the top value
+    means "unknown"). Never `fwd`, never `once`, no `text`. Stored as a
+    row of kind `text` with no text and `loc: { lat, lon, acc }`. The maps
+    link is built from these numbers alone, so nothing a sender writes can
+    end up in a link.
+  - *Both are messages:* they go through the outbox like a text (1:1: one
+    envelope; group: one per member; Saved Messages: nothing is sent), get
+    receipts and ticks, count as unread, can be quoted (the quote's snippet
+    is "Contact: Name" / "Location"), reacted to, deleted for everyone and
+    pinned, carry `ttl` under a disappearing timer, and are copied to my
+    other devices (`sync` `msg` with `card` or `loc`, kind `text`, empty
+    text). An `edit` for one is ignored. **From a stranger** they count as
+    any first message does: they wait as a message request (within the
+    stranger limits), with no receipt and no content in a pop-up; from
+    someone blocked they are dropped.
+  - *Pinned message:* `{ t: 'pin', id?, at, g? }`: `id` is the message
+    that is pinned now, no `id` means unpinned; `at` is the changer's
+    clock. To the other side of a 1:1 chat, or with `g` to every member of
+    the group, and as `sync` `pinmsg` `{ peer, id?, at }` to my own
+    devices. The chat's row holds `pinMsg: { id, by }` and `pinMsgAt`. A
+    change is taken only if its `at` (never later than this device's
+    "now") is **newer than `pinMsgAt`**, so the newest change wins on
+    every device whatever order they arrive in. Taken only from: the
+    accepted contact of a 1:1 chat (never a message request), a listed
+    member of a group I am in (not one I blocked), or my own key (`sync`).
+    A message this device holds and that can't be pinned (view once,
+    deleted, a line) is not pinned whatever the other app says; one this
+    device doesn't hold is (the bar then says "Not on this device"). A pin
+    writes a line row (`sys: { t: 'pin', by }`) under the envelope's id; an
+    unpin writes none. The pin is cleared locally, without telling anyone,
+    when its message is deleted (for me or for everyone), expires, or the
+    history is cleared. New members of a group are not told an existing
+    pin (they don't have the message).
+  - *Backups and device links* carry all of it: `al`, `card` and `loc` on
+    rows (checked again when read: a malformed card or place drops the
+    row), `pinMsg` / `pinMsgAt` on the chat's row, and "pinned a message"
+    lines. With the app lock on, all of these are inside the sealed part
+    of their row like the text is.
+  - *Location and the browser:* the page's `Permissions-Policy` header
+    (`web/public/_headers`) is `geolocation=(self)` (camera stays off,
+    microphone was already `self`), so the app itself may ask for the
+    position and nothing embedded could. The position is read once with
+    `getCurrentPosition` (`enableHighAccuracy`, `maximumAge: 0`, a 20 s
+    timeout); `watchPosition` is never used. Where the browser gets a
+    position from (GPS, Wi-Fi names, the operating system's or the browser
+    vendor's location service) is the browser's business: see
+    [Known limits](#limits-sharing).
 - <a id="view-once-protocol"></a>**View once** (code: `web/src/lib/once.ts` for the states, the view-once
   parts of `web/src/lib/batch.ts` and `chats.svelte.ts`,
   `web/src/components/OnceView.svelte`). No server part: the server can't
@@ -1779,13 +1997,22 @@ signed envelopes along and deletes them once they're delivered.
 - **Settings** (gear icon): my contact link (QR), backup, devices, invite,
   General (notifications, photos, audio and files, delete account); Admin for the
   admin (server settings, members).
-- **Attach** (square-plus button left of the message box; also drag and
-  drop, and paste): a photo, an audio file or any other file, one at a time.
-  The preview shows the photo (or the audio's name and player, or a file's
-  icon and name)
+- **Attach** (square-plus button left of the message box): a small menu
+  that opens upwards: **Photos or files**, **Contact** (when there is a
+  contact to share), **Location** (when the browser can tell it). Photos or
+  files opens the file picker, where up to 10 can be picked at once; drag
+  and drop and paste take files directly. One file: the preview shows the
+  photo (or the audio's name and player, or a file's icon and name)
   with its size, and a caption field with the view-once button, Cancel (✕)
-  and Send at its right end; Enter sends, Esc cancels. The message box hides
-  meanwhile.
+  and Send at its right end; Enter sends, Esc cancels. Several: the same
+  panel with the photos as small pictures (see [albums](#albums)). The
+  message box hides meanwhile. Contact opens a list of my contacts with
+  Send; Location shows the position found, then Send.
+- **Chat list:** a search field, the All / Unread / Groups tabs (from 6
+  chats on, see [Chat list tabs](#chat-filters)), Requests, the chats,
+  Archived.
+- **Pinned message:** a bar between the header and the messages (see
+  [Pinned message](#pinned-message)).
 - **View once button** (the eye, right of Attach; not in Saved Messages, not
   while editing): see Features › View once.
 - **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
@@ -1846,8 +2073,13 @@ signed envelopes along and deletes them once they're delivered.
   audio file's length is read through an element that is emptied again, a
   picked file's preview URL is given back when the chat is left, the audio
   shrinker lets go of its reader and decoders on every way out, and a voice
-  recording that can't start releases the microphone. Not measured yet
-  (heap snapshots in Chrome, Web Inspector for Safari).
+  recording that can't start releases the microphone. Several photos picked
+  at once are prepared one after another, so only one is ever decoded; the
+  album's preview uses the tiny previews made on the way (the photos are
+  not decoded again for it), and the full-screen viewer holds one photo of
+  an album at a time. A voice note stopped to listen to it has one object
+  URL, revoked (and the player emptied) when it is sent or deleted. Not
+  measured yet (heap snapshots in Chrome, Web Inspector for Safari).
 
 - **Received messages are stored a batch at a time.** Everything one frame
   from the inbox brings (up to 200 messages that waited on the server, or 1
@@ -2438,6 +2670,72 @@ rows per request; measure before and after any server change.
     what the sender picked (no shrinking: a 9 MB GIF is 9 MB for everyone
     in the chat). Comments and editor data are stripped, the pictures are
     not looked into. A very large GIF can be slow on an old phone.
+- <a id="limits-sharing"></a>**Albums, voice preview, contact cards, locations, pinned message,
+  formatting, chat list tabs:**
+  - **An album is ten messages, not one.** Each photo is uploaded and sent
+    by itself, one after another: on a slow connection the album fills in
+    photo by photo on the other side, and each photo counts toward the
+    "messages per minute per sender" limit (and a stranger's 10 messages).
+    A message sent or received in the middle splits the grid in two. The
+    grid shows square crops; the full photo is one tap away.
+  - **Picking several files keeps their encoded results in memory until
+    they are sent** (photos: a few hundred KB each; an animated GIF goes as
+    it is, up to 10 MB). A pick whose prepared files pass 40 MB together
+    leaves the rest out and says so. Photos are decoded one at a time.
+  - **A file that can't be used in a multi-pick is skipped** (the app says
+    how many); the rest still go.
+  - **A voice note stopped to listen to it is lost if the chat is left or
+    the app reloads:** it is in memory only, never written to the device.
+    The small player has no seek bar (a fresh recording has no length in
+    its file, so seeking is unreliable); it plays from the start.
+  - **A contact card is not an introduction the app vouches for.** The
+    name in it is whatever the sender's device had for that key; only the
+    key is what "Add" adds. Compare safety numbers with the person if it
+    matters. The shared contact is not told that their card was sent, and
+    whoever gets it can pass it on.
+  - **Sharing a contact tells the chat that you know that person.**
+  - **A location is exactly as true as the sender's device** (or a
+    modified app): it can be wrong, coarse (a computer often only knows
+    its city: the accuracy line says so) or made up. It is one moment; it
+    never updates.
+  - **Asking the browser for a position may itself use the network:**
+    browsers find a position with the operating system's or the browser
+    vendor's location service (Wi-Fi and cell data sent to Apple, Google
+    or Mozilla). That happens when you tap **Location**, before anything
+    is sent to the chat, and is outside cha7. The permission is asked by
+    the browser and can be taken back in its site settings.
+  - **"Open in …" leaves cha7.** The coordinates go to the maps app or
+    maps website named on the button, which then knows that someone at
+    your IP address looked at that place. On a computer that is neither
+    Android nor Apple the link goes to openstreetmap.org. Copy the
+    coordinates instead to use any other map.
+  - **A shared location can't be taken back** once it was seen ("Delete
+    for everyone" removes the bubble within 2 days, not the knowledge),
+    and although it can't be forwarded, the coordinates can be copied.
+  - **Pinning is not a permission system.** In a group any member can
+    replace or remove the pin; there is no "admins only". A modified app
+    can send a pin with a time stamp of "now" again and again; the newest
+    still wins, nothing else happens.
+  - **The pin can differ between devices for a while:** a device that
+    doesn't have the pinned message (linked later, history cleared, or the
+    message never arrived) shows "Not on this device"; a device that
+    deleted the message for itself has no pin while the others still do.
+    Someone who joins a group later doesn't get an older pin.
+  - **A spoiler is a courtesy, not a secret.** The text is sent like any
+    other and is on the device: search finds it, export, "Copy text" and
+    forward include it (with its bars), and an app from before spoilers
+    would show it with the bars around it. It only keeps the text off the
+    screen until tapped, and out of previews.
+  - **Formatting markers are part of the text:** ` ``` ` or `||` typed for
+    another reason can format a message (three backticks need a closing
+    three; the bars must touch the text). There is no way to switch
+    formatting off for one message; inline code or a code block shows
+    anything exactly as typed.
+  - **Code blocks have no syntax colours** and no "copy" button of their
+    own (Copy text copies the whole message with its fences).
+  - **The chat list tabs are per device** and not synced; "Unread" is
+    what this device counts as unread (a muted chat with unread messages
+    is in it too).
 - <a id="limits-auto-clean-up"></a>**Auto clean-up, storage, mark as unread, previews:**
   - **Auto clean-up can't be undone on a single device,** like Clean up:
     a removed file comes back only from another device of mine that still
@@ -2582,6 +2880,9 @@ rows per request; measure before and after any server change.
 | `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy), disappearing messages (timer changes, also from a message request, expiry, late arrivals, quotes, sync, backup), verified / pin / archive / marked as unread from another device, the new-chat notice for the default timer, GIF blocks (`media-test.ts`: frames, what is stripped). |
 | `web/src/lib/lockcrypto.ts`, `lock.svelte.ts`, `shared/src/lock.ts`, `web/src/components/LockScreen.svelte`, `LockSettings.svelte` | App lock: the crypto and sealed rows, the lock's record and unlocking, its requests, the lock screen, its settings. Unit test: `scripts/lock-test.ts`. |
 | `web/src/lib/cover.ts`, `textsize.ts` | The app-switcher cover; the text size (applied before the first paint). |
+| `web/src/lib/text.ts`, `web/src/components/FormattedText.svelte` | Links, link cleaning and formatting (bold, italic, strike, inline code, code blocks, spoilers) as a list of spans; the one component that draws them (text nodes only). Test: `scripts/text-test.ts`. |
+| `web/src/lib/location.ts`, `chatfilter.ts` | A shared place: rounding, the text of a bubble, the maps link per platform, the one position reading. The chat list's All / Unread / Groups tabs. Test: `scripts/share-test.ts` (also: the `contact`, `loc`, `pin` and album payloads, album rows of the log, export lines, backup rows). Received cards, places, albums and pins: `scripts/batch-test.ts`. |
+
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
@@ -2625,6 +2926,15 @@ The app lock needs both halves deployed, the Worker first: its inbox gets a
 new table (schema v12) by itself on its next wake, no data is moved, and an
 app from before simply has no lock settings. No new secret, no new binding,
 and `_headers` is unchanged.
+
+Albums, contact cards, locations, the pinned message, code blocks, spoilers
+and the chat list tabs are in the web app only: deploy Pages, the Worker is
+unchanged. `web/public/_headers` changed in one place (`Permissions-Policy`
+now has `geolocation=(self)`), so the location button only works once that
+file is deployed. Every device has to run the new app: an older one drops
+the new message types ("A message came from a newer cha7"), and shows code
+blocks and spoilers with their markers.
+
 
 Rotating `CERT_KEY` invalidates every member's
 certificate. The Worker must stay named `cha7-inbox`: Durable Object data is
