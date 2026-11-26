@@ -26,8 +26,8 @@ import {
 } from './lockcrypto.ts';
 
 const DB_NAME = 'cha7';
-/** 5: the `byExp` index on messages (disappearing messages). */
-const VERSION = 5;
+/** 6: the `byMedia` index on messages (rows whose file is stored here: the old-media clean-up, the storage page). */
+const VERSION = 6;
 
 export type ContactStatus = 'accepted' | 'blocked' | 'request';
 
@@ -135,6 +135,13 @@ export interface Contact {
   ttlAt?: number;
   /** I compared the safety number with this contact and marked it verified (synced to my devices). */
   verified?: boolean;
+  /**
+   * The timer came from my "default timer for new chats" and the other side
+   * may not have heard of it (it didn't know me yet): my first message tells it again.
+   */
+  ttlTell?: boolean;
+  /** I marked the chat as unread: a dot in the chat list until it is opened (synced to my devices). */
+  marked?: boolean;
   /** Muted chats make no notifications and don't count in the badge. */
   muted?: boolean;
   /** Set on a group chat. */
@@ -203,6 +210,12 @@ export interface Message {
   ttl?: number;
   /** A disappearing message: when this device deletes it (the row and its file). Indexed (`byExp`). */
   exp?: number;
+  /**
+   * Set by this file on every write, never by the app: the message's `ts`
+   * while its file is stored on this device (`media.have`), else absent.
+   * Indexed (`byMedia`), and readable on a sealed row like `exp`.
+   */
+  mts?: number;
   /** Imported from a WhatsApp or Telegram export: only on my devices, never sent. */
   imported?: 'whatsapp' | 'telegram';
   /** My reaction (one of REACTIONS), synced to my devices and sent to the other side. */
@@ -259,7 +272,14 @@ type MediaRow = { id: string; data?: Blob; x?: Blob };
 
 // Rows are told apart by their shape, not by a setting: while the lock is being
 // turned on or off both kinds are in the database (see recryptAll).
-const mIn = (m: Message): MessageRow => (sealing ? sealMessage(need(), m) : m);
+/** The row with its `mts` index key put right (see Message.mts); the same object when it already is. */
+function keyed(m: Message): Message {
+  const want = m.media?.have ? m.ts : undefined;
+  if (m.mts === want) return m;
+  const { mts: _old, ...rest } = m;
+  return want === undefined ? rest : { ...rest, mts: want };
+}
+const mIn = (m: Message): MessageRow => (sealing ? sealMessage(need(), keyed(m)) : keyed(m));
 const mOut = (r: unknown): Message => (isSealedRow(r) ? openMessage<Message>(need(), r as SealedMessage) : (r as Message));
 const mOutOpt = (r: unknown): Message | undefined => (r === undefined ? undefined : mOut(r));
 const cIn = (c: Contact): ContactRow => (sealing ? sealContact(need(), c) : c);
@@ -290,6 +310,9 @@ function db(): Promise<IDBDatabase> {
       // so the sweep reads the rows that are due and nothing else.
       const msgs = req.transaction!.objectStore('messages');
       if (!msgs.indexNames.contains('byExp')) msgs.createIndex('byExp', 'exp');
+      // Rows whose file is stored on this device, by the message's time (`mts`).
+      // Rows written before this index get the key from `indexMedia`, once.
+      if (!msgs.indexNames.contains('byMedia')) msgs.createIndex('byMedia', 'mts');
       // Every message id ever received, kept even when a chat is deleted, so a
       // replayed old envelope never shows up again.
       if (!d.objectStoreNames.contains('seen')) d.createObjectStore('seen', { keyPath: ['peer', 'id'] });
@@ -770,6 +793,123 @@ export function cleanMedia(peer: string, kinds: CleanKind[]): Promise<string[]> 
   );
 }
 
+/** A file the old-media clean-up removed: its chat, its message, the file's id. */
+export interface CleanedRow {
+  peer: string;
+  id: string;
+  media: string;
+}
+
+/**
+ * The old-media clean-up: removes the stored files of messages older than
+ * `before` from this device, in all chats, like "Clean up" does (the rows
+ * stay, `media.removed`), and by the same rules; a starred message keeps its
+ * file. Reads only rows that have a file here (the `byMedia` index), from
+ * `from` on, and stops after `limit` removals: `next` is where to go on
+ * (undefined: done).
+ */
+export function cleanOldMedia(before: number, from = -Infinity, limit = 200): Promise<{ rows: CleanedRow[]; next?: number }> {
+  if (from >= before) return Promise.resolve({ rows: [] });
+  return withDb(
+    (d) =>
+      new Promise((resolve, reject) => {
+        const rows: CleanedRow[] = []; // a retry after a lost connection starts over
+        let next: number | undefined;
+        let failure: unknown;
+        const tx = d.transaction(['messages', 'media'], 'readwrite');
+        const media = tx.objectStore('media');
+        const req = tx.objectStore('messages').index('byMedia').openCursor(IDBKeyRange.bound(from, before, false, true));
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (!cur) return;
+          try {
+            const m = mOut(cur.value);
+            if (rows.length >= limit) {
+              next = m.ts;
+              return;
+            }
+            if (cleanable(m) && !m.starred) {
+              const { error: _e, asked: _a, ...meta } = m.media!;
+              cur.update(mIn({ ...m, media: { ...meta, have: false, removed: true } }));
+              media.delete(meta.id);
+              rows.push({ peer: m.peer, id: m.id, media: meta.id });
+            }
+          } catch (e) {
+            failure = e;
+            tx.abort();
+            return;
+          }
+          cur.continue();
+        };
+        tx.oncomplete = () => resolve({ rows, next });
+        tx.onerror = () => reject(failure ?? tx.error);
+        tx.onabort = () => reject(failure ?? tx.error);
+      }),
+  );
+}
+
+/**
+ * How much room the stored photos, audio and files take, in all and per chat
+ * (the sizes the messages name). Reads only rows that have a file here (the
+ * `byMedia` index), one at a time: what is kept is one number per chat.
+ */
+export async function mediaUsage(): Promise<{ bytes: number; files: number; chats: Map<string, number> }> {
+  const out = { bytes: 0, files: 0, chats: new Map<string, number>() };
+  await walk('messages', 'byMedia', IDBKeyRange.lowerBound(-Infinity), 'next', (v) => {
+    const m = mOut(v);
+    const size = m.media?.have ? m.media.size : 0;
+    if (size > 0) {
+      out.bytes += size;
+      out.files++;
+      out.chats.set(m.peer, (out.chats.get(m.peer) ?? 0) + size);
+    }
+    return true;
+  });
+  return out;
+}
+
+/**
+ * Gives the rows written before the `byMedia` index their key (`mts`), in
+ * small transactions over the whole message store. Run once per device (the
+ * caller keeps a flag); safe to stop anywhere and to run again.
+ */
+export async function indexMedia(): Promise<void> {
+  let after: IDBValidKey | undefined;
+  for (;;) {
+    const from = after;
+    after = await withDb(
+      (d) =>
+        new Promise<IDBValidKey | undefined>((resolve, reject) => {
+          const tx = d.transaction('messages', 'readwrite');
+          const req = tx.objectStore('messages').openCursor(from === undefined ? undefined : IDBKeyRange.lowerBound(from, true));
+          let seen = 0;
+          let last: IDBValidKey | undefined;
+          let more = false;
+          let failure: unknown;
+          req.onsuccess = () => {
+            const cur = req.result;
+            if (!cur) return;
+            try {
+              const m = mOut(cur.value);
+              if (keyed(m) !== m) cur.update(mIn(m));
+            } catch (e) {
+              failure = e;
+              tx.abort();
+              return;
+            }
+            last = cur.primaryKey;
+            if (++seen < RECRYPT_PAGE) cur.continue();
+            else more = true;
+          };
+          tx.oncomplete = () => resolve(more ? last : undefined);
+          tx.onerror = () => reject(failure ?? tx.error);
+          tx.onabort = () => reject(failure ?? tx.error);
+        }),
+    );
+    if (after === undefined) return;
+  }
+}
+
 /**
  * Every received view-once message that is still closed, over all chats (the
  * expiry sweep, at most once a day: a walk over the whole message store).
@@ -1159,4 +1299,9 @@ export async function wipeLocal(): Promise<void> {
   });
   for (const key of (await caches?.keys?.()) ?? []) await caches.delete(key);
   diagClear(); // the connection log goes too
+  try {
+    localStorage.removeItem('cha7-text-size'); // the text size (lib/textsize.ts): back to the default
+  } catch {
+    // storage blocked: nothing was kept there
+  }
 }

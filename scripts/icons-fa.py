@@ -77,6 +77,9 @@ ICONS = {
     'timer': ('solid', 'stopwatch'),
     'archive': ('solid', 'box-archive'),
     'broom': ('solid', 'broom'),
+    'text-size': ('solid', 'text-height'),
+    'storage': ('solid', 'hard-drive'),
+    'unread': ('solid', 'envelope'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')

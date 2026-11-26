@@ -191,6 +191,8 @@ export type Effect =
   | { t: 'syncContact'; pub: string }
   /** Someone joined a group I own: tell them its disappearing-messages timer. */
   | { t: 'gtimer'; g: string; who: string }
+  /** A chat with this contact began on this device (they joined with my invite): it gets my default timer, if I set one. */
+  | { t: 'started'; pub: string }
   | { t: 'p2p'; from: string; payload: P2pPayload };
 
 export interface BatchPlan {
@@ -244,7 +246,7 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       else if (p.op === 'remove') files.add(p.peer);
       // The line "You set disappearing messages to …" takes the envelope's id: is it free?
       else if (p.op === 'timer') row(p.peer, m.id);
-      else if (p.op !== 'contact' && p.op !== 'gignore' && p.op !== 'verify' && p.op !== 'chat') row(p.peer, p.id);
+      else if (p.op !== 'contact' && p.op !== 'gignore' && p.op !== 'verify' && p.op !== 'chat' && p.op !== 'unread') row(p.peer, p.id);
       if (p.op === 'edit' || p.op === 'delete') last.add(p.peer);
       if (p.op === 'delete' || p.op === 'remove' || p.op === 'opened') media = true;
     } else if (m.from === ctx.me) continue;
@@ -475,8 +477,10 @@ class Planner {
     let c = this.s.contacts.get(peer);
     if (!c) return;
     if (by !== me) {
-      // From the other side of a 1:1 chat I accepted, or a member of a group I am in.
-      if (inGroup ? !this.member(peer, by) : !!c.group || c.status !== 'accepted') return;
+      // From the other side of a 1:1 chat (accepted, or still a request: the
+      // timer of someone who just added me comes right behind their first
+      // message; never from someone I blocked), or a member of a group I am in.
+      if (inGroup ? !this.member(peer, by) : !!c.group || c.status === 'blocked') return;
     } else if (c.group?.out || peer === me) return;
     if (!!c.group !== inGroup && by !== me) return;
     const when = Math.min(at, now);
@@ -887,6 +891,7 @@ class Planner {
     this.save(c);
     this.effects.push({ t: 'frame', frame: { t: 'contact', pub: from, state: 'accepted' } });
     this.effects.push({ t: 'syncContact', pub: from });
+    if (existing?.status !== 'accepted') this.effects.push({ t: 'started', pub: from });
     if (this.ctx.hidden && !c.muted) this.effects.push({ t: 'notify', title: displayName(c), body: 'Joined with your invite', pub: from });
   }
 
@@ -931,6 +936,13 @@ class Planner {
       this.save({ ...rest, ...(p.pin ? { pinned: true } : {}), ...(p.arch ? { archived: true } : {}) });
       return;
     }
+    if (p.op === 'unread') {
+      // Marked as unread on another device of mine. Not a chat that is open in front here.
+      const c = this.s.contacts.get(peer);
+      if (!c || c.marked || c.status !== 'accepted' || (this.active === peer && !this.ctx.hidden)) return;
+      this.save({ ...c, marked: true });
+      return;
+    }
     if (p.op === 'opened') {
       const m = this.row(peer, p.id);
       if (m && !m.out && !m.deleted && m.once?.st === 'closed') this.consume(m);
@@ -957,7 +969,10 @@ class Planner {
     if (p.op === 'remove') return this.remove(peer);
     if (p.op === 'read') {
       const c = this.s.contacts.get(peer);
-      if (c && (c.unread || c.group?.mentions)) this.save({ ...c, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
+      if (c && (c.unread || c.group?.mentions || c.marked)) {
+        const { marked: _mk, ...rest } = c;
+        this.save({ ...rest, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
+      }
       // Every unread row of this chat is in the state (`needs.unread`), and the ones this batch added.
       for (const m of this.s.messages.values()) {
         if (m.peer === peer && !m.out && m.status === 'received') this.store({ ...m, status: 'seen' });

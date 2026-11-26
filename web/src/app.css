@@ -29,7 +29,9 @@
   --radius-ctl: 8px;
   font-family: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   font-feature-settings: 'cv11', 'ss03';
-  font-size: 16px;
+  /* Text size (Settings > General, lib/textsize.ts): everything sized in rem follows this one number. */
+  --text-scale: 1;
+  font-size: calc(16px * var(--text-scale));
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
@@ -85,10 +87,17 @@ textarea {
   color: inherit;
 }
 
-/* 16px keeps iOS Safari from zooming into fields on focus. */
+:root[data-text='small'] {
+  --text-scale: 0.9;
+}
+:root[data-text='large'] {
+  --text-scale: 1.15;
+}
+
+/* At least 16px keeps iOS Safari from zooming into fields on focus; larger with "Large" text. */
 input,
 textarea {
-  font-size: 16px;
+  font-size: max(16px, 1rem);
 }
 
 input,
@@ -387,4 +396,17 @@ button.link {
   width: 88px;
   height: 88px;
   margin-bottom: 14px;
+}
+
+/* "Hide cha7 in the app switcher" (lib/cover.ts): over everything while the app is in the background. */
+.app-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+.app-cover .logo.big {
+  margin: 0;
 }

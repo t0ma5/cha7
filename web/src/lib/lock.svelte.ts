@@ -524,6 +524,11 @@ export function holdAutoLock(): void {
   heldAt = Date.now();
 }
 
+/** A call or a P2P chat is on (for the app-switcher cover, lib/cover.ts). */
+export const lockBusy = (): boolean => busy();
+/** A file picker or the passkey sheet was opened a moment ago: the window losing focus now is the app's own doing. */
+export const lockHeld = (): boolean => held && Date.now() - heldAt < 5_000;
+
 function due(): boolean {
   if (!cur || !hiddenAt) return false;
   if (busy()) return false;

@@ -143,6 +143,10 @@ check('the readable fields win on open', openMessage<typeof msg>(dk, { ...sm, st
 const smExp = sealMessage(dk, { ...msg, exp: 99, ttl: 3600 });
 check('a disappearing message keeps `exp` readable too', Object.keys(smExp).sort().join(',') === 'exp,id,out,peer,status,ts,x' && smExp.exp === 99);
 check('and opens with it', openMessage<typeof msg & { exp?: number; ttl?: number }>(dk, smExp).exp === 99 && openMessage<typeof msg & { ttl?: number }>(dk, smExp).ttl === 3600);
+// A row whose file is stored here: the message's time once more (`mts`), for the old-media index. No size, no name.
+const smMedia = sealMessage(dk, { ...msg, mts: msg.ts });
+check('a row with a stored file keeps `mts` readable too', Object.keys(smMedia).sort().join(',') === 'id,mts,out,peer,status,ts,x' && smMedia.mts === msg.ts);
+check('and opens with it', openMessage<typeof msg & { mts?: number }>(dk, smMedia).mts === msg.ts);
 
 const contact = { pub: 'CONTACTKEY', name: 'Grace', alias: 'G.', lastText: 'see you', lastTs: 7, unread: 2, group: { members: ['M1', 'M2'], owner: 'M1' } };
 const sc = sealContact(dk, contact);

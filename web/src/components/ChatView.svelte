@@ -34,7 +34,18 @@
   import { readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
   import type { Quote } from '@cha7/shared';
 
-  let { chats, myPub, onBack }: { chats: Chats; myPub: string; onBack: () => void } = $props();
+  let {
+    chats,
+    myPub,
+    onBack,
+    onOpenChat,
+  }: {
+    chats: Chats;
+    myPub: string;
+    onBack: () => void;
+    /** Go to another chat ("Reply privately" in a group). */
+    onOpenChat: (pub: string) => void;
+  } = $props();
 
   const c = $derived(chats.activeContact);
   /** My "Saved Messages" chat: nothing is sent, no ticks, no block or safety number. */
@@ -442,14 +453,20 @@
     // A request has a minute: don't let the chat info page hide its banner.
     if (p2pInvite) menu = false;
   });
-  let gallery = $state(false);
+  // From Settings > General > Storage: this chat opens on "Shared in this chat", with Clean up showing.
+  // svelte-ignore state_referenced_locally
+  const cleanAsked = chats.cleanUpFor !== null && chats.cleanUpFor === chats.active;
+  // svelte-ignore state_referenced_locally
+  chats.cleanUpFor = null;
+  let galleryClean = $state(cleanAsked);
+  let gallery = $state(cleanAsked);
   /** Phones: the header's tool list (⋯) is open. */
   let toolsOpen = $state(false);
   /** The header tools, in this order on every screen: Search, Media, P2P Chat, P2P Call, Calendar. */
   const tools = $derived.by(() => {
     const list: { id: string; label: string; icon: 'search' | 'image' | 'p2p' | 'phone' | 'calendar'; on?: boolean; pressed?: boolean; run: () => void }[] = [
       { id: 'search', label: 'Search', icon: 'search', pressed: searching, run: () => (searching ? closeSearch() : openSearch()) },
-      { id: 'media', label: 'Media', icon: 'image', run: () => ((gallery = true), (menu = false)) },
+      { id: 'media', label: 'Media', icon: 'image', run: () => ((galleryClean = false), (gallery = true), (menu = false)) },
     ];
     // A group chat has Search, Media and Calendar only (P2P chat and calls are between two people).
     if (c && !notes && !grp) list.push({ id: 'p2p', label: 'P2P Chat', icon: 'p2p', on: p2pHere || p2pInvite, run: () => ((p2pInfo = true), (menu = false)) });
@@ -484,7 +501,12 @@
   let stick = $state(true);
 
   // Composer modes
-  let replyTo = $state<Quote | null>(null);
+  // "Reply privately" in a group brought me here: the quote of that message is waiting.
+  // svelte-ignore state_referenced_locally
+  const waitingReply = chats.replyDraft?.peer === chats.active ? chats.replyDraft.quote : null;
+  // svelte-ignore state_referenced_locally
+  chats.replyDraft = null;
+  let replyTo = $state<Quote | null>(waitingReply);
   let editing = $state<Message | null>(null);
   let menuFor = $state<string | null>(null);
   let confirmAll = $state<string | null>(null);
@@ -1103,6 +1125,12 @@
   });
 
   function onKey(e: KeyboardEvent) {
+    // Ctrl+Enter (Cmd+Enter on a Mac) always sends, also where Enter alone makes a new line.
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+      e.preventDefault();
+      (e.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+      return;
+    }
     // The @mention list is open: arrows move in it, Enter or Tab takes one, Esc closes it.
     if (mq && mentionList.length && !e.isComposing) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1214,6 +1242,31 @@
     cancelEdit();
     replyTo = chats.quoteOf(m);
     box?.focus();
+  }
+
+  /**
+   * "Reply privately" on another member's message in a group: opens the 1:1
+   * chat with them, with that message quoted in the message box. The quote is
+   * the usual one (nothing of a view-once or disappearing message).
+   */
+  function replyPrivately(m: Message) {
+    if (!m.from) return;
+    menuFor = null;
+    chats.replyDraft = { peer: m.from, quote: $state.snapshot(chats.quoteOf(m)) };
+    onOpenChat(m.from);
+  }
+
+  /** "Mark as unread": the chat closes (an open chat counts as read) and shows a dot in the list. */
+  async function markUnread() {
+    if (!c) return;
+    const pub = c.pub;
+    menu = false;
+    onBack();
+    try {
+      await chats.setMarked(pub, true);
+    } catch {
+      // not saved: the chat just stays read
+    }
   }
 
   /** What was typed before an edit started; it comes back after the edit. */
@@ -1899,8 +1952,9 @@
       <MediaGallery
         {chats}
         peer={c.pub}
-        onClose={() => (gallery = false)}
-        onShow={(id) => ((gallery = false), void reveal(id))}
+        cleanFirst={galleryClean}
+        onClose={() => ((gallery = false), (galleryClean = false))}
+        onShow={(id) => ((gallery = false), (galleryClean = false), void reveal(id))}
         onOpenImage={(url, mime) => (viewer = { url, mime })} />
     {/if}
 
@@ -2005,11 +2059,15 @@
             <button type="button" aria-pressed={!!c.archived} onclick={() => gDo(() => chats.setArchived(c.pub, !c.archived))}>
               <Icon name="archive" /> {c.archived ? 'Unarchive' : 'Archive'}
             </button>
+            {#if !notes && c.status === 'accepted'}
+              <button type="button" onclick={markUnread}><Icon name="unread" /> Mark as unread</button>
+            {/if}
           </div>
           <p class="muted small">
             A muted group sends no pop-ups or badge count, except for messages that mention you with @. An archived chat
             moves under “Archived” in the chat list and stays there when new messages come. Mute applies to this device
-            only; pin and archive follow to your other devices.
+            only; pin, archive and “Mark as unread” (a dot in the chat list until you open the chat) follow to your other
+            devices.
           </p>
         </div>
         {#if !gOut}
@@ -2147,12 +2205,15 @@
             <button type="button" aria-pressed={!!c.archived} onclick={() => gDo(() => chats.setArchived(c.pub, !c.archived))}>
               <Icon name="archive" /> {c.archived ? 'Unarchive' : 'Archive'}
             </button>
+            {#if !notes && c.status === 'accepted'}
+              <button type="button" onclick={markUnread}><Icon name="unread" /> Mark as unread</button>
+            {/if}
           </div>
           <p class="muted small">
             Muted chats send no pop-ups or badge count. If cha7 is closed, a general “New message” alert can still
             arrive: for privacy, it doesn't say which chat it's from. An archived chat moves under “Archived” in the
-            chat list and stays there when new messages come. Mute applies to this device only; pin and archive follow
-            to your other devices.
+            chat list and stays there when new messages come. Mute applies to this device only; pin, archive and
+            “Mark as unread” (a dot in the chat list until you open the chat) follow to your other devices.
           </p>
         </div>
         {#if !notes && c.status === 'accepted'}
@@ -2518,6 +2579,10 @@
                 {/if}
                 {#if !m.deleted && !frozen}
                   <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
+                {/if}
+                <!-- In a group, on a contact's message: answer them alone, in the chat with them. -->
+                {#if grp && !m.out && m.from && !m.deleted && !m.sys && isContact(m.from)}
+                  <button type="button" role="menuitem" onclick={() => replyPrivately(m)}><Icon name="user" /> Reply privately</button>
                 {/if}
                 <!-- A view-once message: no copy, no forward (and no edit: canEdit). -->
                 {#if !m.deleted && m.text && !m.once}

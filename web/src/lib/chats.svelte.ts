@@ -64,6 +64,9 @@ import {
   markAllSeen,
   batchTx,
   cleanMedia,
+  cleanOldMedia,
+  indexMedia,
+  mediaUsage,
   kvUpdate,
   mediaStats,
   pruneSeen,
@@ -141,6 +144,29 @@ const READ_RECEIPTS_KEY = 'readReceipts';
 export type PushTestAnswer = Extract<ServerFrame, { t: 'pushtest' }>;
 /** Show received photos blurred until opened (Settings › Privacy). Off by default. */
 const BLUR_PHOTOS_KEY = 'blurPhotos';
+/** Settings › General, all kept on this device: the timer new chats start with (seconds), */
+const DEFAULT_TTL_KEY = 'defaultTtl';
+/** after how many days stored files are removed by themselves (0: never), */
+const AUTO_CLEAN_KEY = 'autoClean';
+/** no message previews in the chat list, and the cover in the app switcher (unset: on while the app lock is on). */
+const HIDE_PREVIEWS_KEY = 'hidePreviews';
+const HIDE_SWITCHER_KEY = 'hideSwitcher';
+/** Rows written before the `byMedia` index have their key (db.ts `indexMedia` ran through). */
+const MEDIA_INDEXED_KEY = 'mediaIndexed';
+/** The choices for "Remove local copies … older than" (days; 0: never). */
+export const AUTO_CLEAN_DAYS: readonly { days: number; label: string }[] = [
+  { days: 0, label: 'Never' },
+  { days: 30, label: '30 days' },
+  { days: 90, label: '90 days' },
+];
+/** The old-media clean-up looks at most this often (it rides on the disappearing-messages timer). */
+const AUTO_CLEAN_EVERY_MS = 3600_000;
+/** What the storage page shows: this device's stored files in all, and the chats that hold the most. */
+export interface StorageUse {
+  bytes: number;
+  files: number;
+  top: { pub: string; name: string; bytes: number }[];
+}
 /** P2P chat through the TURN relay only, so the contact never learns my IP. */
 const P2P_RELAY_ONLY_KEY = 'p2pRelayOnly';
 /** The admin's "Max group size", as the inbox last said it (kept for a start without a connection). */
@@ -315,9 +341,9 @@ export class Chats {
   get unreadTotal(): number {
     // A muted chat still shows its own badge; it just doesn't nag from outside.
     // (A muted group still counts the messages that mention me.)
-    // A group that waits for my Join or Ignore counts as one.
+    // A group that waits for my Join or Ignore counts as one; so does a chat I marked as unread.
     return this.contacts.reduce(
-      (n, c) => n + (c.status === 'blocked' ? 0 : c.muted ? (c.group?.mentions ?? 0) : c.unread + (c.group?.invite ? 1 : 0)),
+      (n, c) => n + (c.status === 'blocked' ? 0 : c.muted ? (c.group?.mentions ?? 0) : c.unread + (c.group?.invite ? 1 : 0) + (c.marked && !c.unread ? 1 : 0)),
       0,
     );
   }
@@ -373,6 +399,14 @@ export class Chats {
     const mg = await kvGet<number>(MAX_GROUP_KEY);
     if (typeof mg === 'number' && mg >= MIN_GROUP_CREATE && mg <= MAX_GROUP_MEMBERS) this.maxGroup = mg;
     this.blurPhotos = (await kvGet<boolean>(BLUR_PHOTOS_KEY)) === true;
+    const dt = await kvGet<number>(DEFAULT_TTL_KEY);
+    if (isTtl(dt)) this.defaultTtl = dt;
+    const ac = await kvGet<number>(AUTO_CLEAN_KEY);
+    if (AUTO_CLEAN_DAYS.some((x) => x.days === ac)) this.autoClean = ac as number;
+    this.hidePreviews = (await kvGet<boolean>(HIDE_PREVIEWS_KEY)) === true;
+    const hs = await kvGet<boolean>(HIDE_SWITCHER_KEY);
+    this.hideSwitcher = typeof hs === 'boolean' ? hs : null;
+    this.indexed = this.indexOnce();
     this.p2p.relayOnly = (await kvGet<boolean>(P2P_RELAY_ONLY_KEY)) === true;
     const ad = await kvGet<AutoDownload>(AUTO_DOWNLOAD_KEY);
     if (ad === 'small' || ad === 'never') this.autoDownload = ad;
@@ -391,7 +425,11 @@ export class Chats {
     await this.keys.load();
     // Disappearing messages that ran out while the app was closed go before anything is shown.
     await this.sweepExpired().catch(() => {});
-    this.expireTimer = setInterval(() => void this.sweepExpired().catch(() => {}), EXPIRE_SWEEP_MS);
+    this.expireTimer = setInterval(() => {
+      void this.sweepExpired().catch(() => {});
+      void this.sweepOldMedia().catch(() => {}); // looks once an hour
+    }, EXPIRE_SWEEP_MS);
+    void this.sweepOldMedia().catch(() => {});
     this.inbox.start();
     // View-once messages nobody opened in 14 days go, also in chats that are never opened.
     void this.sweepOnce().catch(() => {});
@@ -467,6 +505,18 @@ export class Chats {
   readReceipts = $state(true);
   /** Photos in chats and the gallery shown blurred until tapped (privacy over the shoulder). */
   blurPhotos = $state(false);
+  /** The disappearing-messages timer a new chat starts with, in seconds (0: none). Kept on this device. */
+  defaultTtl = $state(0);
+  /** Stored photos, audio and files older than this many days are removed from this device by themselves (0: never). */
+  autoClean = $state(0);
+  /** The chat list shows names and "New message" only: no text, no "Photo", no file names. Kept on this device. */
+  hidePreviews = $state(false);
+  /** Cover the app while it is in the background (lib/cover.ts). null: not chosen, so it follows the app lock. */
+  hideSwitcher = $state<boolean | null>(null);
+  /** A reply waiting for the chat it belongs in ("Reply privately"): the chat view takes it when it opens. */
+  replyDraft: { peer: string; quote: Quote } | null = null;
+  /** The chat whose "Shared in this chat" opens with Clean up, as soon as the chat does (from the storage page). */
+  cleanUpFor: string | null = null;
 
   private pushTestDone: ((f: PushTestAnswer) => void) | null = null;
 
@@ -494,6 +544,31 @@ export class Chats {
   async setBlurPhotos(on: boolean): Promise<void> {
     this.blurPhotos = on;
     await kvSet(BLUR_PHOTOS_KEY, on);
+  }
+
+  /** The timer new chats start with (one of TTL_OPTIONS; 0: none). Chats that exist are not changed. */
+  async setDefaultTtl(ttl: number): Promise<void> {
+    if (ttl !== 0 && !isTtl(ttl)) return;
+    this.defaultTtl = ttl;
+    await kvSet(DEFAULT_TTL_KEY, ttl);
+  }
+
+  async setHidePreviews(on: boolean): Promise<void> {
+    this.hidePreviews = on;
+    await kvSet(HIDE_PREVIEWS_KEY, on);
+  }
+
+  async setHideSwitcher(on: boolean): Promise<void> {
+    this.hideSwitcher = on;
+    await kvSet(HIDE_SWITCHER_KEY, on);
+  }
+
+  /** Files older than `days` go from this device by themselves (0: never). Turning it on cleans up right away. */
+  async setAutoClean(days: number): Promise<void> {
+    if (!AUTO_CLEAN_DAYS.some((x) => x.days === days)) return;
+    this.autoClean = days;
+    await kvSet(AUTO_CLEAN_KEY, days);
+    if (days) await this.sweepOldMedia(true);
   }
 
   /**
@@ -732,6 +807,7 @@ export class Chats {
         }
         else if (e.t === 'share') this.later(() => this.shareFile(e.peer, e.id));
         else if (e.t === 'gtimer') this.later(() => this.tellTimer(e.g, e.who));
+        else if (e.t === 'started') this.later(() => this.startTimer(e.pub, true));
         else this.later(() => this.syncContact(e.pub));
       } catch {
         // one failed pop-up or frame must not stop the rest
@@ -950,8 +1026,9 @@ export class Chats {
   private async readAll(pub: string): Promise<void> {
     const c = await getContact(pub);
     if (!c || document.hidden) return;
-    if (c.unread || c.group?.mentions) {
-      await this.save({ ...c, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
+    if (c.unread || c.group?.mentions || c.marked) {
+      const { marked: _mk, ...rest } = c; // "marked as unread" ends when the chat is opened
+      await this.save({ ...rest, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
       await this.syncOut({ t: 'sync', op: 'read', peer: pub });
     }
     if (c.status !== 'accepted') return;
@@ -1083,16 +1160,81 @@ export class Chats {
    */
   async cleanMedia(peer: string, kinds: CleanKind[]): Promise<number> {
     const ids = await cleanMedia(peer, kinds);
-    if (!ids.length) return 0;
-    const gone = new Set(ids);
-    // Their object URLs too, shown or not: each one keeps the file's bytes in memory.
-    for (const id of ids) this.dropUrl(id);
-    if (this.active === peer) {
-      this.messages = this.messages.map((m) =>
-        m.media && gone.has(m.media.id) ? { ...m, media: { ...m.media, have: false, removed: true, error: undefined, asked: undefined } } : m,
-      );
-    }
+    this.mediaGone(ids.map((media) => ({ peer, media })));
     return ids.length;
+  }
+
+  /** Files that were removed from this device (the rows stay): their URLs go, and the open chat shows it. */
+  private mediaGone(rows: { peer: string; media: string }[]): void {
+    const shown = new Set<string>();
+    for (const r of rows) {
+      // Their object URLs too, shown or not: each one keeps the file's bytes in memory.
+      this.dropUrl(r.media);
+      if (r.peer === this.active) shown.add(r.media);
+    }
+    if (!shown.size) return;
+    this.messages = this.messages.map((m) =>
+      m.media && shown.has(m.media.id) ? { ...m, media: { ...m.media, have: false, removed: true, error: undefined, asked: undefined } } : m,
+    );
+  }
+
+  // ---------- Old media and storage ----------
+
+  /** Resolves once the rows from before the `byMedia` index are in it (db.ts `indexMedia`; once per device). */
+  private indexed: Promise<void> = Promise.resolve();
+  private async indexOnce(): Promise<void> {
+    try {
+      if ((await kvGet<boolean>(MEDIA_INDEXED_KEY)) === true) return;
+      await indexMedia();
+      await kvSet(MEDIA_INDEXED_KEY, true);
+    } catch {
+      // Tried again at the next start; until then old files are just not counted.
+    }
+  }
+
+  private cleaning = false;
+  private cleanedAt = 0;
+
+  /**
+   * Settings › General › "Remove local copies … older than": every stored
+   * photo, audio and file of a message older than that goes from this device,
+   * in all chats, exactly like "Clean up" (the messages stay; view once, files
+   * of mine still uploading and starred messages are left alone). Through an
+   * index: no chat is read. Runs at the start and then at most once an hour
+   * (`force`: now, the setting was just changed).
+   */
+  async sweepOldMedia(force = false): Promise<void> {
+    const now = Date.now();
+    if (!this.autoClean || this.cleaning || (!force && now - this.cleanedAt < AUTO_CLEAN_EVERY_MS)) return;
+    this.cleaning = true;
+    this.cleanedAt = now;
+    try {
+      await this.indexed;
+      const before = now - this.autoClean * 86_400_000;
+      let from = -Infinity;
+      for (;;) {
+        const { rows, next } = await cleanOldMedia(before, from);
+        this.mediaGone(rows);
+        if (next === undefined) break;
+        from = next;
+      }
+    } finally {
+      this.cleaning = false;
+    }
+  }
+
+  /** What the storage page shows: the stored files' size in all, and the ten chats that hold the most. Read on demand. */
+  async storageUse(): Promise<StorageUse> {
+    await this.indexed;
+    const u = await mediaUsage();
+    const top = [...u.chats]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([pub, bytes]) => {
+        const c = this.contacts.find((x) => x.pub === pub);
+        return { pub, name: c ? displayName(c) : 'Unknown chat', bytes };
+      });
+    return { bytes: u.bytes, files: u.files, top };
   }
 
   // ---------- Disappearing messages ----------
@@ -1113,17 +1255,53 @@ export class Chats {
     if (!c) return;
     if (c.group ? !!c.group.out : c.status !== 'accepted') throw new Error(c.group ? 'You are not in this group.' : 'Accept this contact first.');
     if ((c.ttl ?? 0) === ttl) return;
+    await this.putTimer(c, ttl, true);
+  }
+
+  /**
+   * Writes a timer change of mine: the chat's row, the line in the chat, the
+   * copy for my other devices and, with `tell`, the message for the other
+   * side. `first`: it is the default timer of a new chat (see `startTimer`).
+   */
+  private async putTimer(c: Contact, ttl: number, tell: boolean, first = false): Promise<void> {
+    const pub = c.pub;
     const now = Date.now();
     // Newer than the change this device knows of, or the others would ignore it.
     const at = Math.max(now, (c.ttlAt ?? 0) + 1);
     const line: SysLine = { t: 'timer', by: this.me.pub, ...(ttl ? { ttl } : {}) };
-    const { ttl: _old, ...rest } = c;
-    await this.save({ ...rest, ...(ttl ? { ttl } : {}), ttlAt: at, lastTs: Math.max(c.lastTs, now), lastText: sysPreview(line), lastOut: false });
+    const { ttl: _old, ttlTell: _tt, ...rest } = c;
+    // A 1:1 chat that just began: the other side may not know me yet, so my first message says it again.
+    const again = !c.group && (first || !!c.ttlTell);
+    await this.save({
+      ...rest, ...(ttl ? { ttl } : {}), ttlAt: at, ...(again ? { ttlTell: true } : {}),
+      lastTs: Math.max(c.lastTs, now), lastText: sysPreview(line), lastOut: false,
+    });
     await this.store({ peer: pub, id: toB64url(randomBytes(16)), out: false, kind: 'text', text: '', sys: line, ts: now, status: 'seen' });
     const payload: Payload = { t: 'timer', ttl, at, ...(c.group ? { g: pub } : {}) };
-    for (const p of c.group ? otherMembers(c.group, this.me.pub) : [pub]) await this.queueControl(p, payload, false);
+    if (tell) for (const p of c.group ? otherMembers(c.group, this.me.pub) : [pub]) await this.queueControl(p, payload, false);
     if (this.multi) await this.queueControl(this.me.pub, { t: 'sync', op: 'timer', peer: pub, ttl, at }, false);
     await this.flushOutbox();
+  }
+
+  /**
+   * A chat began on this device (a contact I added or accepted, someone who
+   * joined with my invite, a group I made): it starts with my default timer
+   * (Settings › General › Privacy), set like any timer change, so the other
+   * side and my other devices get the usual notice. Never a chat whose timer
+   * was ever set (by them, or on another device of mine). `tell`: the other
+   * side knows me already, so the notice goes out now; otherwise it goes
+   * right behind my first message (`ttlTell`, see `enqueue`).
+   */
+  private async startTimer(pub: string, tell: boolean): Promise<void> {
+    const ttl = this.defaultTtl;
+    if (!isTtl(ttl) || this.isNotes(pub) || this.inbox.ended) return;
+    try {
+      const c = await getContact(pub);
+      if (!c || c.ttlAt || (c.group ? !!c.group.out : c.status !== 'accepted')) return;
+      await this.putTimer(c, ttl, tell, true);
+    } catch {
+      // Not worth failing the new chat for: the timer can be set by hand.
+    }
   }
 
   /** Someone joined a group I own: they learn its timer (it is not part of the signed group state). */
@@ -1270,12 +1448,15 @@ export class Chats {
     if (!pub) throw new Error('That is not a valid contact key.');
     if (pub === this.me.pub) throw new Error("That's your own link.");
     const existing = await getContact(pub);
+    const before = existing?.status;
     const c = existing ?? this.blank(pub, name, 'accepted');
     c.status = 'accepted';
     if (!c.name && name) c.name = cleanName(name);
     await this.save({ ...c });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
     await this.syncContact(pub);
+    // A new chat starts with my default timer. Someone whose request I answer knows me; someone I just added may not.
+    if (!before || before === 'request') await this.startTimer(pub, before === 'request');
     return pub;
   }
 
@@ -1285,6 +1466,7 @@ export class Chats {
     await this.save({ ...c, status: 'accepted' });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
     await this.syncContact(pub);
+    if (c.status === 'request') await this.startTimer(pub, true);
     if (this.active === pub) {
       await this.readAll(pub);
       void this.retryDownloads();
@@ -1293,7 +1475,8 @@ export class Chats {
 
   async block(pub: string): Promise<void> {
     const c = (await getContact(pub)) ?? this.blank(pub, '', 'blocked');
-    await this.save({ ...c, status: 'blocked', unread: 0 });
+    const { marked: _mk, ...rest } = c;
+    await this.save({ ...rest, status: 'blocked', unread: 0 });
     this.dropP2p(pub);
     this.inbox.sendFrame({ t: 'contact', pub, state: 'blocked' });
     await this.syncContact(pub);
@@ -1375,6 +1558,19 @@ export class Chats {
     await this.syncOut({ t: 'sync', op: 'verify', peer: pub, on });
   }
 
+  /**
+   * Marks a chat as unread: a dot in the chat list (and one more in the badge)
+   * until the chat is opened, here or on another device of mine. Nothing of
+   * it reaches the other side: no receipt is taken back.
+   */
+  async setMarked(pub: string, on: boolean): Promise<void> {
+    const c = await getContact(pub);
+    if (!c || !!c.marked === on || this.isNotes(pub) || c.status !== 'accepted') return;
+    const { marked: _mk, ...rest } = c;
+    await this.save(on ? { ...rest, marked: true } : rest);
+    await this.syncOut(on ? { t: 'sync', op: 'unread', peer: pub } : { t: 'sync', op: 'read', peer: pub });
+  }
+
   /** Mutes a chat: no notifications, and it stops counting in the badge (this device only). */
   async setMuted(pub: string, muted: boolean): Promise<void> {
     const c = await getContact(pub);
@@ -1431,7 +1627,7 @@ export class Chats {
     const c = await getContact(pub);
     if (c?.status === 'blocked') {
       // The block stays; what I knew of them as a contact (verified, the timer, pin, archive) goes.
-      const { verified: _v, ttl: _t, ttlAt: _ta, pinned: _p, archived: _a, ...rest } = c;
+      const { verified: _v, ttl: _t, ttlAt: _ta, ttlTell: _tt, marked: _mk, pinned: _p, archived: _a, ...rest } = c;
       await this.save({ ...rest, lastText: '', lastTs: 0, lastOut: false, unread: 0 });
     } else {
       await deleteContact(pub);
@@ -1508,6 +1704,7 @@ export class Chats {
     if (this.inbox.ended) throw new Error('Account removed, sorry.');
     const id = toB64url(randomBytes(16));
     await this.publishState(this.signState({ id, name: nm, members, owner: this.me.pub, ver: 1 }), members, undefined);
+    await this.startTimer(id, true); // a group I made starts with my default timer
     return id;
   }
 
@@ -2190,6 +2387,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       if (!notes) {
         await this.queueReceipts(msg.peer); // ride along with this message
         await this.mutateOutbox((k) => [...k, messageKey(msg.peer, msg.id)]);
+        // The default timer of a new chat, once more: an app that didn't know me when I set it knows me by this message.
+        if (c.ttlTell && c.ttlAt) await this.queueControl(msg.peer, { t: 'timer', ttl: c.ttl ?? 0, at: c.ttlAt }, false);
       }
     }
     // A group message: the copy for my other devices leaves right behind the
@@ -2245,7 +2444,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       );
     }
     // Re-read: the row on hand may be older than a group change that came in meanwhile.
-    const row = (c.group ? await getContact(c.pub) : null) ?? c;
+    const { ttlTell: _tt, ...row } = (c.group ? await getContact(c.pub) : null) ?? c;
     await this.save({ ...row, lastTs: msg.ts, lastText: preview(msg).slice(0, 120), lastOut: true });
     await this.flushOutbox();
     // View once with nobody to send it to (a group of one): nothing will ever leave, so it goes now.

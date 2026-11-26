@@ -343,6 +343,18 @@ signed envelopes along and deletes them once they're delivered.
   - *My other devices* follow the timer and delete their own copies by
     themselves. A device that was off deletes what is due the next time
     cha7 is opened on it.
+  - <a id="default-timer"></a>*Default timer for new chats* (Settings › General › Privacy ›
+    **Disappearing messages**: Off, 1 hour, 1 day, 1 week; off at first):
+    a chat that starts on this device from then on begins with that timer.
+    That is a contact I add or accept, someone who joins with my invite,
+    and a group I make. It is set like any timer change: the chat gets the
+    line "You set disappearing messages to …", my first message already
+    carries the timer, the other side gets the usual notice and can change
+    it. Chats I already have are not touched, nor is a chat whose timer
+    was ever set (by the other side, or on another device of mine). The
+    setting is **kept on this device**: there is no settings sync between
+    my devices, so each device has its own default (the timer of a chat
+    itself does follow to my other devices, as always).
 - <a id="forward"></a>**Forward:** "Forward" in the message menu sends the same text, or the same
   photo / audio / file from this device, to other chats or to Saved Messages. It's
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
@@ -473,6 +485,41 @@ signed envelopes along and deletes them once they're delivered.
   for any chat (to silence it, mute it; archive and mute are separate).
   Archiving unpins, pinning unarchives. Both follow to my other devices
   (mute stays per device).
+- <a id="mark-unread"></a>**Mark as unread** (chat info page, next to Mute, Pin and Archive; in
+  1:1 chats and groups, not in Saved Messages): closes the chat and puts a
+  yellow dot where the unread count would be, and one more on the app
+  badge, until the chat is opened again. It follows to my other devices,
+  and opening the chat on any of them takes it away everywhere. It is a
+  note to myself: nothing is sent to the other side, and a read receipt
+  that already went out stays out. (The chat list has no long-press menu,
+  so the button is on the chat info page only.)
+- <a id="reply-privately"></a>**Reply privately** (message menu, on another member's message in a
+  group): opens the 1:1 chat with that member with the message quoted in
+  the message box, ready to answer. Shown only for a member who is one of
+  my accepted contacts (not for a blocked one, and not for someone who is
+  only in the group with me). The quote is the usual one: the first
+  characters of the text, or the kind of file; of a view-once or a
+  disappearing message it carries nothing ("View once message",
+  "Disappearing message"). Cancel it with the ✕ like any reply.
+- <a id="keyboard-shortcuts"></a>**Keyboard shortcuts** (computers):
+
+  | Keys | What |
+  |---|---|
+  | Esc | Closes what is on top: a message menu, the photo viewer, the calendar, "Shared in this chat", the chat info page, search, a selection, an attachment preview, an edit, a reply. With nothing open: back from the chat to the list. In Add, New group and Settings: back to the list. |
+  | Ctrl+F (Cmd+F) | Search in the open chat. Only with a chat open; elsewhere it is the browser's own find. |
+  | Alt+↑ / Alt+↓ | The previous / next chat in the chat list's order (pinned first; not the archived ones). With no chat open: the last / first one. |
+  | Ctrl+Enter (Cmd+Enter) | Sends the message, also where Enter alone makes a new line (touch keyboards). |
+  | Enter / Shift+Enter | Send / new line (computers). |
+  | ↑ in an empty message box | Edits my last message. |
+
+  Typing is left alone: Alt+↑ / Alt+↓ do nothing while a field has text in
+  it (on a Mac they move the cursor there), and Esc in a rename or search
+  field only closes that. None of them does anything on the lock screen,
+  or under a page or sheet that is open over the app (chat info, media, a
+  photo, a call, the forward list).
+- <a id="text-size"></a>**Text size** (Settings › General › Text size): Small, Normal or
+  Large, for the whole app, kept on this device. It is applied before the
+  first frame is drawn, on the lock screen too.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
   photos, audio, files and links. Received files download by themselves, only up to
   1 MB, or on a tap (Settings › General › Photos, audio and files).
@@ -494,6 +541,26 @@ signed envelopes along and deletes them once they're delivered.
   devices or on the server, and nobody is told. With several devices, a
   removed file can be asked back ("Get it from my other devices"). Left
   alone: view-once messages, and files of mine that are still being sent.
+- <a id="auto-clean-up"></a>**Auto clean-up of old media** (Settings › General › Photos, audio
+  and files › "Remove local copies of photos, audio and files older
+  than": **Never**, **30 days**, **90 days**; Never at first): Clean up
+  for all chats, by itself. Choosing 30 or 90 days asks once, removes what
+  is older right away, and from then on looks at every start of the app
+  and about once an hour while it is open. The effect is exactly Clean
+  up's: the messages stay and say "Removed from this device", only this
+  device is touched, nobody is told. Left alone: view-once messages, files
+  of mine that are still being sent, and **starred messages, which keep
+  their file** (starring is how to keep one photo or file on this device
+  past the limit; unstar it and the next round takes it). "Older" goes by
+  the message's time in the chat. Kept on this device.
+- <a id="storage"></a>**Storage** (same card, under a line; **Show storage**): how much
+  room cha7 takes on this device as the browser counts it (everything:
+  messages, files, the app itself; with the browser's limit where it
+  tells one), how much of that is photos, audio and files (the sizes the
+  messages name) in how many files, and the **10 chats that hold the
+  most**, largest first. A tap on one opens that chat on "Shared in this
+  chat" with **Clean up** showing. It is read when asked for (and again
+  with **Refresh**), never by itself.
 - <a id="file-sharing"></a>**File sharing:** any other file up to 10 MB (a PDF, a zip, a document, a
   photo the browser can't read such as HEIC) through the attach button, drag
   and drop or paste. It goes end-to-end encrypted like a photo and shows as a
@@ -523,6 +590,23 @@ signed envelopes along and deletes them once they're delivered.
   default, kept on this device): photos in chats and in "Shared in this
   chat" stay blurred until tapped. Off, they show as they are. Audio has no
   save button.
+- <a id="hide-previews"></a>**Hide message previews in the chat list** (Settings › General ›
+  Privacy, off by default, kept on this device): the chat list shows
+  names, times, the unread counts and "New message" / "New messages" for
+  a chat with unread ones, and nothing of what was said: no text, no
+  "Photo", no file names, no "You:". A message request shows "Message
+  request". The chat-list search then matches names only. Lines that say
+  nothing of a message stay (a call, a P2P chat, "Blocked").
+- <a id="app-switcher"></a>**Hide cha7 in the app switcher** (Settings › General › Privacy,
+  kept on this device): while cha7 is in the background, a plain cover
+  (the logo on the background colour) lies over the whole app, so the
+  picture the phone or computer keeps for its app switcher shows no
+  chats. It goes the moment cha7 is in front again. **On by itself while
+  the app lock is on**, and off without it, until I choose here; my
+  choice then stands either way. (Someone who set a lock cares what a
+  bystander sees; without a lock it is a matter of taste, so it is not
+  forced on anyone.) Calls, P2P chats, uploads and downloads run on under
+  the cover. See [Known limits](#limits-app-switcher).
 - Push notifications carry no content: "New message", no name, no text.
 - <a id="app-lock"></a>**App lock** (Settings › General › Privacy, off by default): cha7 asks
   for a PIN, or Face ID / a fingerprint, when it is opened, and what it
@@ -909,14 +993,30 @@ signed envelopes along and deletes them once they're delivered.
     the `sync` copy of a message.
   - *The chat's timer* is on the chat's row (`ttl`, `ttlAt`), on every
     device by itself. A `timer` payload counts from the other side of a 1:1
-    chat I accepted, or from a member (listed, not blocked) of a group I am
-    in. **The newest change wins**: one whose `at` is not later than the
+    chat (accepted, or still a message request; never from someone I
+    blocked, and never from someone who is no contact at all), or from a
+    member (listed, not blocked) of a group I am in. **The newest change wins**: one whose `at` is not later than the
     one held is ignored, and an `at` in this device's future counts as now.
     A change that sets the value already held only moves the stamp (no
     second line). A group's timer is **not** part of its signed state (any
     member may change it, the state is the owner's); so that someone who
     joins later learns it, the owner's app sends them the timer when their
     "yes" arrives.
+  - *The default timer of a new chat* (`startTimer` in `chats.svelte.ts`;
+    the setting is the kv value `defaultTtl`, per device) is an ordinary
+    timer change made by the app when a chat begins on this device: in
+    `add` (a contact added from a link; a request answered by writing),
+    `accept`, on a `hello` from someone who joined with my invite (the
+    batch's `started` effect) and in `createGroup`. It is skipped when the
+    chat's `ttlAt` is set (its timer was changed before). Whoever I just
+    added may not know me yet, and their app drops a `timer` from a
+    stranger with no contact row; so for a contact added from a link the
+    payload is not sent at once but **right behind my first message** (the
+    row's `ttlTell` flag, cleared by that send), by which time I am a
+    contact or a request there. In the other cases the other side knows me
+    and it goes at once (and once more behind the first message: the same
+    `at`, so it changes nothing twice). Group members get it like any
+    change; someone who joins later gets it from the owner's app as above.
   - *A message's time.* The receiving app stores `exp` = the sender's stamp
     (the envelope's `ts`, never later than this device's clock) + `ttl`.
     The message's own `ttl` counts, not the receiving chat's setting, so a
@@ -1313,8 +1413,10 @@ signed envelopes along and deletes them once they're delivered.
   - **What is sealed** (the stores of the app's IndexedDB database):
     - `messages`: everything but `peer` (the chat: a contact's account key
       or a group id), `id`, `ts` (the time the chat is ordered by), `out`
-      (mine or theirs), `status` (sent, delivered, read, …) and, on a
-      disappearing message only, `exp` (when it goes). Sealed: the
+      (mine or theirs), `status` (sent, delivered, read, …), on a
+      disappearing message only, `exp` (when it goes), and on a message
+      whose file is stored on this device, `mts` (its `ts` once more: the
+      key of the old-media index). Sealed: the
       text or caption, the quoted message, who wrote it in a group, mentions,
       reactions, the file's key, name, size, type and preview, edit and
       delete marks, stars, view-once state, the lines about a group or a
@@ -1341,7 +1443,10 @@ signed envelopes along and deletes them once they're delivered.
     stays readable so that the sweep for disappearing messages finds the
     rows that are due through an index, without opening any other row; so
     a locked device shows *that* a chat has messages on a timer and when
-    they go, never what they say.
+    they go, never what they say. `mts` is there for the same reason (the
+    auto clean-up and the storage page walk an index of the rows that have
+    a file here); it tells which messages have a stored file, which the
+    `media` store shows anyway, and not its size, name or kind.
   - **Sealing happens in `db.ts`.** noble's cipher is synchronous, so a row
     is sealed or opened inside the IndexedDB transaction that writes or
     reads it; the rest of the app (search, gallery, export, backup, device
@@ -1625,7 +1730,34 @@ signed envelopes along and deletes them once they're delivered.
 - **Keyboard:** text fields show a green focus ring; the gallery, photo viewer
   and calendar keep focus inside while open and give it back on close; the
   message menu moves with the arrow keys, Home and End (Left / Right inside
-  the reaction row, which Up / Down treat as one line).
+  the reaction row, which Up / Down treat as one line). The shortcuts are
+  listed under [Keyboard shortcuts](#keyboard-shortcuts): Esc, Ctrl/Cmd+F
+  and Ctrl/Cmd+Enter belong to the open chat (`ChatView.svelte`), Alt+↑ /
+  Alt+↓ and Esc outside a chat to `Home.svelte`, which stands back while
+  any `role="dialog"` page or the app-switcher cover is up.
+- **Text size** (`web/src/lib/textsize.ts`): the choice sets `data-text`
+  on `<html>`, which sets `--text-scale` (0.9, 1, 1.15) and with it the
+  root font size; the app's CSS is sized in rem and follows. Text fields
+  never go under 16 px (iOS Safari would zoom into them). It is read from
+  `localStorage` in `main.ts` before the app is mounted (not from the
+  database: that can be sealed by the app lock, and it is nothing private).
+- **The app-switcher cover** (`web/src/lib/cover.ts`): one element over
+  everything (`.app-cover` in `app.css`: the background colour and the
+  logo). It goes up on `visibilitychange` (hidden) and `pagehide`, and on
+  phones and tablets (a coarse pointer) also when the window loses focus,
+  which comes first there; it goes on `visibilitychange` (visible),
+  `pageshow`, the window's `focus`, a tap on it, and a short poll for
+  "has focus again" where no focus event comes. On computers a lost focus
+  alone doesn't raise it (the window is still in full view next to the one
+  being typed in). Losing focus is ignored for 5 s after a file picker or
+  the passkey sheet was opened and while a call or a P2P chat is on (the
+  app lock's own `holdAutoLock` / `setLockBusy` signals). Nothing under
+  the cover is stopped or unloaded.
+- **Mark as unread** is a mark (`marked`) on the chat row, sent to my
+  other devices as `sync` op `unread` and taken away by the `read` op
+  that opening a chat sends anyway. **Reply privately** needs no new
+  payload: it is a normal reply in the 1:1 chat whose quote names a
+  message of the group (tapping the quote there finds nothing to jump to).
 - **Shared in this chat** (the image button): segmented tabs Photos / Audio /
   Files / Links with counts, items grouped by month. Photos are square tiles (blurred with *Blur photos* on),
   audio, files and links are cards (a file shows its name, size, who sent it
@@ -1677,6 +1809,17 @@ signed envelopes along and deletes them once they're delivered.
   cursor on "due until now", so it reads only what it deletes: no chat is
   loaded for it, and a chat that is never opened is cleaned the same. The
   rows and their files go in one transaction, 500 at a time.
+- **Old media is found through an index too.** A message row whose file
+  is stored on this device carries `mts` (the message's time; `db.ts`
+  sets it on every write and takes it off when the file goes), indexed as
+  `byMedia` (database version 6). The auto clean-up opens a cursor on
+  "older than the limit" and removes 200 files per transaction
+  (`cleanOldMedia`); the storage page walks the whole index once and
+  keeps one number per chat (`mediaUsage`). Neither loads a chat. Rows
+  from before the index get their key in one paged pass over the message
+  store the first time the updated app runs (`indexMedia`, 200 rows per
+  transaction, with the lock on after the unlock; the kv flag
+  `mediaIndexed` says it is through).
 - **Clean up** frees the `media` store (the files), not the message rows:
   see [Media](#media). The browser gives the space back when it compacts
   its storage, which can take a while.
@@ -2081,8 +2224,10 @@ rows per request; measure before and after any server change.
     disables the PIN on purpose. Without the copy nobody can: the id is
     random.
   - **While unlocked** everything is in memory as before, and JavaScript
-    can't scrub memory. The system's app switcher may show a picture of the
-    last screen.
+    can't scrub memory. The system's app switcher shows a picture of the
+    app: with "Hide cha7 in the app switcher" (on by itself with the lock)
+    that is a plain cover, but an iPhone may take its picture before the
+    cover is up: see [the app switcher](#limits-app-switcher).
   - **Auto-lock is per tab** and needs the page to run or to come back: a
     frozen background page is locked the moment it is shown again, not
     before. Every reload locks, also the one after an update.
@@ -2256,6 +2401,14 @@ rows per request; measure before and after any server change.
   - **Every device must run the updated app** (as for every change: no
     compatibility layer). An app from before drops a `timer` payload as
     unknown and a message with `ttl` as invalid.
+  - **The default timer is per device and starts where the chat starts.**
+    A chat that begins on a device without the setting has no timer until
+    someone sets one. If both sides have a default, the later change
+    stands, like any two changes. Someone I added from their link hears of
+    my timer with my first message; if they write first, their messages
+    until then carry none. A timer notice from someone who is still a
+    message request is taken: whoever writes to me can set the timer of
+    that chat before I accept (I see the line, and can change it).
   - **With the app lock on,** when a disappearing message goes (`exp`) is
     readable on a locked device; what it says is not.
 - <a id="limits-clean-up"></a>**Clean up, pin, archive, verified:**
@@ -2273,6 +2426,41 @@ rows per request; measure before and after any server change.
     what the sender picked (no shrinking: a 9 MB GIF is 9 MB for everyone
     in the chat). Comments and editor data are stripped, the pictures are
     not looked into. A very large GIF can be slow on an old phone.
+- <a id="limits-auto-clean-up"></a>**Auto clean-up, storage, mark as unread, previews:**
+  - **Auto clean-up can't be undone on a single device,** like Clean up:
+    a removed file comes back only from another device of mine that still
+    has it, or when it is sent again. Star what must stay. It runs when
+    cha7 runs: a device where the app isn't opened removes nothing.
+  - **"Older" is the message's time,** not when the file was downloaded:
+    an old photo loaded yesterday goes at the next round.
+  - **The storage numbers are estimates.** The browser's figure covers
+    everything it keeps for cha7 and is rounded by some browsers on
+    purpose; some (older Safari) give none. cha7's own figure adds up the
+    sizes the messages name: with the app lock on a stored file is a few
+    bytes larger, and space freed by a clean-up shows in the browser's
+    figure only once it compacts its storage.
+  - **Marked as unread is only a mark.** The other side still sees "read"
+    if a receipt went out. It is not set on a device where that chat is
+    open in front at that moment.
+  - **Hidden previews hide the chat list only.** Names, times and unread
+    counts stay; an open chat, pop-ups (they have their own setting) and
+    the search inside a chat are as before.
+- <a id="limits-app-switcher"></a>**Hide cha7 in the app switcher:**
+  - **An iPhone may take its picture before the cover is up.** A web app
+    hears that it is leaving the screen only when the system says so, and
+    iOS often snapshots first: the app switcher can then still show the
+    last screen until cha7 is opened and left again. Android and computers
+    tell earlier and are covered in practice, with no promise. The app
+    lock, set to lock right away, is what protects the content.
+  - **It hides, it doesn't lock.** Whoever brings cha7 to the front sees
+    it (unless the app lock asks first). A screenshot taken while cha7 is
+    in front shows it.
+  - **On computers only a hidden or minimized window is covered,** not
+    one that merely lost focus: a window next to the one I type in stays
+    readable, and so does its picture in a window overview.
+  - **On phones the cover also shows for a moment** when something takes
+    the focus (the notification shade, a permission question); a tap on it
+    removes it if it ever stays.
 - <a id="limits-view-once"></a>**View once:**
   - **It is a promise kept by the app, not a lock.** The app deletes the
     message after one view. It can't stop a screenshot, a screen recording,
@@ -2379,8 +2567,9 @@ rows per request; measure before and after any server change.
 | `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
 | `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
 | `web/src/lib/expire.ts` | Disappearing messages: the timers, when a message goes, the content-free quote, the line in the chat. The sweep is `takeExpired` in `db.ts` and `sweepExpired` in `chats.svelte.ts`. Tests: in `batch-test.ts`, `backup-test.ts`, `lock-test.ts`. |
-| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy), disappearing messages (timer changes, expiry, late arrivals, quotes, sync, backup), verified / pin / archive from another device, GIF blocks (`media-test.ts`: frames, what is stripped). |
+| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy), disappearing messages (timer changes, also from a message request, expiry, late arrivals, quotes, sync, backup), verified / pin / archive / marked as unread from another device, the new-chat notice for the default timer, GIF blocks (`media-test.ts`: frames, what is stripped). |
 | `web/src/lib/lockcrypto.ts`, `lock.svelte.ts`, `shared/src/lock.ts`, `web/src/components/LockScreen.svelte`, `LockSettings.svelte` | App lock: the crypto and sealed rows, the lock's record and unlocking, its requests, the lock screen, its settings. Unit test: `scripts/lock-test.ts`. |
+| `web/src/lib/cover.ts`, `textsize.ts` | The app-switcher cover; the text size (applied before the first paint). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |

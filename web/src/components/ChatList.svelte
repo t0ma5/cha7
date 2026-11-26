@@ -11,14 +11,15 @@
   const hit = (c: Contact) =>
     !q || displayName(c).toLowerCase().includes(q) || (c.group?.invite?.state.name ?? '').toLowerCase().includes(q) ||
     // A group that waits for my answer shows nothing of its chat, so its last line doesn't match either.
-    (!c.group?.invite && (c.lastText ?? '').toLowerCase().includes(q));
+    // Nor does any last line while previews are hidden: a search must not tell what they say.
+    (!c.group?.invite && !chats.hidePreviews && (c.lastText ?? '').toLowerCase().includes(q));
   const requestsShown = $derived(chats.requests.filter(hit));
   const chatsShown = $derived(chats.sorted.filter(hit));
   // Archived chats: out of the list, behind one "Archived" entry at its end.
   // A new message doesn't bring a chat back; the entry shows how many are unread.
   const archivedAll = $derived(chats.archived);
   const archivedShown = $derived(archivedAll.filter(hit));
-  const archivedUnread = $derived(archivedAll.reduce((n, c) => n + (c.status === 'blocked' ? 0 : c.unread), 0));
+  const archivedUnread = $derived(archivedAll.reduce((n, c) => n + (c.status === 'blocked' ? 0 : c.unread || (c.marked ? 1 : 0)), 0));
   let showArchived = $state(false);
   /** Open by a tap, and while a search finds something in there. */
   const archOpen = $derived(showArchived || (!!q && archivedShown.length > 0));
@@ -55,6 +56,9 @@
                 <span class="you">Wants a P2P chat</span>
               {:else if chats.p2p.session?.peer === c.pub}
                 <span class="you">P2P chat open</span>
+              {:else if chats.hidePreviews}
+                <!-- "Hide message previews": no text, no "Photo", only that something new is there. -->
+                {#if c.unread}New {c.unread === 1 ? 'message' : 'messages'}{/if}
               {:else if c.lastText}
                 {#if c.lastOut}<span class="you">You:</span>{' '}{/if}{c.lastText}
               {:else}
@@ -72,7 +76,8 @@
             <span class="badges">
               <!-- Unread messages that mention me: shown even when the group is muted. -->
               {#if c.group?.mentions}<span class="badge at" title="You were mentioned"><Icon name="at" label="You were mentioned" /></span>{/if}
-              {#if c.unread && c.status !== 'blocked'}<span class="badge" class:quiet={c.muted}>{c.unread}</span>{/if}
+              {#if c.unread && c.status !== 'blocked'}<span class="badge" class:quiet={c.muted}>{c.unread}</span>
+              {:else if c.marked && c.status !== 'blocked'}<span class="badge dot" class:quiet={c.muted} role="img" title="Marked as unread" aria-label="Marked as unread"></span>{/if}
             </span>
           </span>
         </button>
@@ -112,7 +117,7 @@
           <span class="avatar req" aria-hidden="true">?</span>
           <span class="mid">
             <span class="name"><span class="nm">{displayName(c)}</span></span>
-            <span class="last">{c.lastText}</span>
+            <span class="last">{chats.hidePreviews ? 'Message request' : c.lastText}</span>
           </span>
           <span class="meta">
             <span class="time">{when(c.lastTs)}</span>
@@ -332,6 +337,13 @@
     padding: 0 7px;
     min-width: 20px;
     text-align: center;
+  }
+  /* Marked as unread: a dot, no number. */
+  .badge.dot {
+    width: 12px;
+    height: 12px;
+    min-width: 0;
+    padding: 0;
   }
   .badge.quiet {
     background: var(--panel-2);

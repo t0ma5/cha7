@@ -21,8 +21,9 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - 1:1 chats with delivered / read ticks, quote replies, edit (15 min) and delete.
 - [Reactions](DOCS.md#reactions), `*bold*` / `_italic_` / `~strike~` formatting, clickable links.
 - [Forward](DOCS.md#forward), search across the whole history, Saved Messages (a chat with yourself).
-- [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups.
-- [Pinned and archived chats](DOCS.md#pin-archive), in step on all your devices.
+- [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
+- [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices.
+- [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, and a [text size](DOCS.md#text-size) setting.
 - Offline queue: messages wait on the device and go out when the connection is back.
 - Message requests: a stranger can send up to 10 messages until you accept.
 - [Import WhatsApp / Telegram history](DOCS.md#import); export a chat as .txt or .json.
@@ -30,10 +31,12 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 **Groups**
 - [Group chats](DOCS.md#group-chats) for 3 to 10 people, with @mentions and "Delivered N/M" ticks.
 - The server can't see groups: the sender's app writes to each member separately.
+- [Reply privately](DOCS.md#reply-privately) to a member's message, in the 1:1 chat with them.
 
 **Media & files**
 - Photos, [animated GIFs](DOCS.md#gif), voice notes and audio files up to 10 MB, with a per-chat gallery.
 - [Clean up](DOCS.md#clean-up): free a chat's photos, audio or files from this device; the messages stay.
+- [Auto clean-up](DOCS.md#auto-clean-up) of files older than 30 or 90 days, and a [storage](DOCS.md#storage) page with the chats that use the most.
 - [File sharing](DOCS.md#file-sharing): any other file up to 10 MB.
 - [View once](DOCS.md#view-once): a text, photo, voice note, audio or file that can be opened one time.
 - Each file is encrypted on the device with its own key; see [Media](DOCS.md#media).
@@ -49,6 +52,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared.
 - [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
 - Push notifications carry no content: "New message", no name, no text.
+- [Hide message previews](DOCS.md#hide-previews) in the chat list, and [hide cha7 in the app switcher](DOCS.md#app-switcher).
 - [Link cleaning](DOCS.md#link-cleaning) removes tracking parameters; read receipts can be turned off; photos can stay blurred until tapped.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
 

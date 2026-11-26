@@ -20,9 +20,12 @@
     onClose,
     onShow,
     onOpenImage,
+    cleanFirst = false,
   }: {
     chats: Chats;
     peer: string;
+    /** Open with the Clean up panel showing (from Settings > General > Storage). */
+    cleanFirst?: boolean;
     onClose: () => void;
     onShow: (id: string) => void;
     onOpenImage: (url: string, mime: string) => void;
@@ -78,6 +81,9 @@
       cleanError = 'Could not read what is stored.';
     }
   }
+
+  // svelte-ignore state_referenced_locally
+  if (cleanFirst) void openClean();
 
   async function runClean() {
     const p = picked;

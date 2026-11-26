@@ -6,7 +6,7 @@
   import { createInvite, deleteAccount, deleteInvite, listInvites, listMembers, removeMember, serverConfig } from '../lib/api.ts';
   import { CONFIG_RANGES, MAX_BLOB_BYTES_PER_SENDER, MAX_BLOB_BYTES_TOTAL, cleanName, type ServerConfig } from '@cha7/shared';
   import { MEMBER_LABELS_KEY } from '../lib/backup.ts';
-  import { displayName, type AutoDownload } from '../lib/chats.svelte.ts';
+  import { AUTO_CLEAN_DAYS, displayName, type AutoDownload, type StorageUse } from '../lib/chats.svelte.ts';
   import { canPromptInstall, isIOS, isInstalled, onInstallChange, persistStorage, promptInstall } from '../lib/pwa.ts';
   import Backup from './Backup.svelte';
   import LinkCard from './LinkCard.svelte';
@@ -19,6 +19,9 @@
   import Devices from './Devices.svelte';
   import LockSettings from './LockSettings.svelte';
   import { lock, lockNow, setLockBusy } from '../lib/lock.svelte.ts';
+  import { watchCover } from '../lib/cover.ts';
+  import { TTL_CHOICES } from '../lib/expire.ts';
+  import { TEXT_SIZES, loadTextSize, setTextSize, type TextSize } from '../lib/textsize.ts';
   import { applyUpdate, update } from '../lib/update.svelte.ts';
   import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
   import {
@@ -90,6 +93,75 @@
     { v: 'small', label: 'Only up to 1 MB (most photos and voice notes)' },
     { v: 'never', label: 'Never: tap each one' },
   ];
+  // ---------- Text size (this device; lib/textsize.ts) ----------
+  let textSize = $state<TextSize>(loadTextSize());
+  function pickTextSize(v: TextSize) {
+    textSize = v;
+    setTextSize(v);
+  }
+
+  // ---------- Old media and storage ----------
+  /** A choice of "Remove local copies … older than" that waits for a yes (it removes files right away). */
+  let cleanAsk = $state<number | null>(null);
+  let cleanBusy = $state(false);
+  let cleanMsg = $state('');
+  async function pickAutoClean(days: number) {
+    cleanMsg = '';
+    if (days && days !== chats.autoClean) {
+      cleanAsk = days;
+      return;
+    }
+    cleanAsk = null;
+    await chats.setAutoClean(days);
+  }
+  async function confirmAutoClean() {
+    const days = cleanAsk;
+    if (!days || cleanBusy) return;
+    cleanBusy = true;
+    try {
+      await chats.setAutoClean(days);
+      cleanAsk = null;
+      if (storage) void loadStorage();
+    } catch {
+      cleanMsg = 'Could not clean up. Try again.';
+    } finally {
+      cleanBusy = false;
+    }
+  }
+  /** The storage page: read when asked for, never by itself. */
+  let storage = $state<(StorageUse & { usage?: number; quota?: number }) | null>(null);
+  let storageBusy = $state(false);
+  let storageMsg = $state('');
+  async function loadStorage() {
+    storageBusy = true;
+    storageMsg = '';
+    try {
+      const use = await chats.storageUse();
+      // What the browser counts for the whole app (database, cache, the app itself); not every browser tells.
+      let est: StorageEstimate = {};
+      try {
+        est = (await navigator.storage?.estimate?.()) ?? {};
+      } catch {
+        // no estimate here: cha7's own numbers still show
+      }
+      storage = { ...use, usage: est.usage, quota: est.quota };
+    } catch {
+      storageMsg = 'Could not read what is stored.';
+    } finally {
+      storageBusy = false;
+    }
+  }
+  const fmtSize = (n: number) =>
+    n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`;
+  /** A chat on the storage page: it opens on "Shared in this chat", with Clean up showing. */
+  function openCleanUp(pub: string) {
+    chats.cleanUpFor = pub;
+    void openChat(pub);
+  }
+
+  /** "Hide cha7 in the app switcher": the choice made here, or (none made) on while the app lock is on. */
+  const hideSwitcher = $derived(chats.hideSwitcher ?? lock.on);
+
   let notify = $state<NotifySettings>({ enabled: false, preview: false });
   let notifyMsg = $state('');
   let installDismissed = $state(true);
@@ -340,6 +412,36 @@
     }
   };
   const onOnline = () => chats.poke();
+
+  // ---------- Keyboard shortcuts (computers) ----------
+  // Here: Alt+Up / Alt+Down (previous / next chat) and Esc out of Add, New
+  // group and Settings. The open chat has its own (ChatView): Esc, Ctrl+F,
+  // Ctrl+Enter. The lock screen is another page (Home isn't there then).
+  const typing = (t: EventTarget | null) =>
+    t instanceof HTMLElement && (t.isContentEditable || t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'file'].includes(t.type)));
+  function onKeys(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing) return;
+    // A page or sheet over the app (chat info, media, a photo, a call, a confirm in it): its own keys only.
+    if (document.querySelector('[role="dialog"], [role="alertdialog"], .app-cover')) return;
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      // In a field with text in it, the keys stay the field's (on a Mac they move the cursor).
+      const t = e.target;
+      if (typing(t) && ((t as HTMLInputElement).value || (t as HTMLElement).isContentEditable)) return;
+      const list = chats.sorted;
+      if (!list.length) return;
+      const at = list.findIndex((c) => c.pub === chats.active);
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      const next = at < 0 ? (step > 0 ? 0 : list.length - 1) : at + step;
+      if (next < 0 || next >= list.length) return;
+      e.preventDefault();
+      void openChat(list[next].pub);
+      return;
+    }
+    if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && view !== 'chat' && view !== 'list' && !typing(e.target)) {
+      e.preventDefault();
+      show('list');
+    }
+  }
   /** Closing or leaving the page: waiting receipts go out now. */
   const onHide = () => chats.setVisible(false);
 
@@ -421,6 +523,9 @@
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('pagehide', onHide);
     window.addEventListener('online', onOnline);
+    window.addEventListener('keydown', onKeys);
+    // "Hide cha7 in the app switcher": a cover over the app while it is in the background.
+    const offCover = watchCover(() => hideSwitcher);
     const off = onInstallChange(() => {
       installed = isInstalled();
       canInstall = canPromptInstall();
@@ -432,6 +537,7 @@
       removeEventListener('popstate', onPop);
       off();
       offClick();
+      offCover();
     };
   });
   onDestroy(() => {
@@ -440,6 +546,7 @@
     document.removeEventListener('visibilitychange', onVisible);
     window.removeEventListener('pagehide', onHide);
     window.removeEventListener('online', onOnline);
+    window.removeEventListener('keydown', onKeys);
   });
 
   /** One-link onboarding: add whoever invited me, say hello (their app adds me back), open the chat. */
@@ -625,7 +732,7 @@
       <p class="muted small"><Icon name="lock" /> End-to-end encrypted. The server only sees ciphertext.</p>
     </div>
   {:else if view === 'chat'}
-    {#key chats.active}<ChatView {chats} myPub={me.pub} onBack={back} />{/key}
+    {#key chats.active}<ChatView {chats} myPub={me.pub} onBack={back} onOpenChat={openChat} />{/key}
   {:else if view === 'add'}
     <header class="pane-head"><h1>Add contact</h1></header>
     <AddContact {chats} initial={contactLink} onAdded={openChat} onCancel={() => (view = 'list')} />
@@ -773,6 +880,36 @@
             little slower, and none starts while the relay is unavailable. Turning it on ends an open P2P chat or
             call. Kept on this device.
           </p>
+          <label class="check">
+            <input type="checkbox" checked={chats.hidePreviews} onchange={(e) => void chats.setHidePreviews(e.currentTarget.checked)} />
+            Hide message previews in the chat list
+          </label>
+          <p class="muted small">
+            On: the chat list shows names, “New message” and unread counts only: no text, no “Photo”, no file names.
+            Kept on this device.
+          </p>
+          <label class="check">
+            <input type="checkbox" checked={hideSwitcher} onchange={(e) => void chats.setHideSwitcher(e.currentTarget.checked)} />
+            Hide cha7 in the app switcher
+          </label>
+          <p class="muted small">
+            On: while cha7 is in the background, a plain cover with the logo hides your chats, so the picture in the
+            app switcher shows nothing of them. On by itself while the app lock is on, until you choose here. An iPhone
+            may take its picture before the cover is up. Kept on this device.
+          </p>
+          <h3 class="sub"><Icon name="timer" /> Disappearing messages</h3>
+          <p class="small">New chats start with this timer:</p>
+          {#each TTL_CHOICES as o (o.ttl)}
+            <label class="check">
+              <input type="radio" name="defttl" checked={chats.defaultTtl === o.ttl} onchange={() => void chats.setDefaultTtl(o.ttl)} />
+              {o.label}
+            </label>
+          {/each}
+          <p class="muted small">
+            For chats that start from now on: a contact you add or accept, someone who joins with your invite, a group
+            you make. The other side sees the usual notice and can change it. Chats you already have keep their timer.
+            Kept on this device.
+          </p>
           <LockSettings {me} {chats} />
         </section>
         <section class="panel">
@@ -794,6 +931,72 @@
             to {keepDays} {keepDays === 1 ? 'day' : 'days'} and uses your inbox's space ({inboxMB} MB in all, {contactMB} MB per contact; when it's full, contacts
             can't send you files). After that it's gone.
           </p>
+          <p class="small">Remove local copies of photos, audio and files older than:</p>
+          {#each AUTO_CLEAN_DAYS as o (o.days)}
+            <label class="check">
+              <input
+                type="radio"
+                name="autoclean"
+                checked={(cleanAsk ?? chats.autoClean) === o.days}
+                disabled={cleanBusy}
+                onchange={() => void pickAutoClean(o.days)} />
+              {o.label}
+            </label>
+          {/each}
+          {#if cleanAsk}
+            <p class="small">
+              Remove every photo, audio and file older than {cleanAsk} days from this device now, and keep doing so?
+              This can't be undone here.
+            </p>
+            <div class="row-actions">
+              <button type="button" class="ghost danger" disabled={cleanBusy} onclick={confirmAutoClean}>{cleanBusy ? 'Removing…' : 'Yes, remove'}</button>
+              <button type="button" class="ghost" disabled={cleanBusy} onclick={() => (cleanAsk = null)}>Keep</button>
+            </div>
+          {/if}
+          {#if cleanMsg}<p class="error small" role="alert">{cleanMsg}</p>{/if}
+          <p class="muted small">
+            Like Clean up in a chat's media, for all chats, by itself: the messages stay and say “Removed from this
+            device”. View once messages, files still being sent and starred messages keep theirs. Only this device:
+            nothing is deleted for anyone else.
+          </p>
+          <h3 class="sub"><Icon name="storage" /> Storage</h3>
+          {#if storage}
+            {#if storage.usage !== undefined}
+              <p class="small">
+                cha7 on this device: {fmtSize(storage.usage)}{#if storage.quota} of {fmtSize(storage.quota)} the browser allows{/if}
+              </p>
+            {/if}
+            <p class="small">
+              Photos, audio and files: {fmtSize(storage.bytes)} in {storage.files === 1 ? '1 file' : `${storage.files.toLocaleString()} files`}
+            </p>
+            {#if storage.top.length}
+              <p class="muted small">Chats that use the most. Tap one to clean up its photos, audio or files.</p>
+              <ul class="usage">
+                {#each storage.top as t (t.pub)}
+                  <li>
+                    <button type="button" class="ghost" onclick={() => openCleanUp(t.pub)}>
+                      <span class="uname">{t.name}</span>
+                      <span class="usize">{fmtSize(t.bytes)}</span>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            <button type="button" class="link" disabled={storageBusy} onclick={loadStorage}>{storageBusy ? 'Reading…' : 'Refresh'}</button>
+          {:else}
+            <p class="muted small">How much room cha7 takes on this device, and which chats hold the most photos, audio and files.</p>
+            <button type="button" class="ghost" disabled={storageBusy} onclick={loadStorage}>{storageBusy ? 'Reading…' : 'Show storage'}</button>
+          {/if}
+          {#if storageMsg}<p class="error small" role="alert">{storageMsg}</p>{/if}
+        </section>
+        <section class="panel">
+          <h2><Icon name="text-size" /> Text size</h2>
+          <div class="seg">
+            {#each TEXT_SIZES as t (t.id)}
+              <button type="button" aria-pressed={textSize === t.id} onclick={() => pickTextSize(t.id)}>{t.label}</button>
+            {/each}
+          </div>
+          <p class="muted small">The size of text in the whole app. Kept on this device.</p>
         </section>
         <section class="panel">
           <h2><Icon name="user-xmark" /> Delete my account</h2>
@@ -1270,6 +1473,41 @@
   .check input {
     width: auto;
     accent-color: var(--accent);
+  }
+  /* A section inside a card: a line above its title (the same as the App lock section's). */
+  h3.sub {
+    font-size: 0.95rem;
+    margin: 10px 0 0;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  /* Storage: one row per chat, name left, size right. */
+  .usage {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .usage button {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    text-align: left;
+  }
+  .uname {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .usize {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
   }
   .pushtest {
     display: flex;

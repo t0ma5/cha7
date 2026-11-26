@@ -118,8 +118,10 @@ export const rowAD = (store: 'kv' | 'contacts' | 'messages' | 'media', key: stri
  * orders and pages by (`peer`, `id`, `ts`), two flags its scans filter on
  * (`out`, `status`) so that marking a long chat read doesn't open every row,
  * and, on a disappearing message, when it goes (`exp`: the sweep finds the
- * rows that are due through an index, without opening any other).
- * Everything else is in `x`.
+ * rows that are due through an index, without opening any other), and, on a
+ * row whose file is stored on this device, the message's time once more
+ * (`mts`: the old-media clean-up and the storage page find those rows through
+ * an index too). Everything else is in `x`.
  */
 export interface SealedMessage {
   peer: string;
@@ -128,6 +130,7 @@ export interface SealedMessage {
   out: boolean;
   status: string;
   exp?: number;
+  mts?: number;
   x: Uint8Array;
 }
 /** A contact or group row while the lock is on: its key (an account key or a group id), the rest in `x`. */
@@ -140,7 +143,7 @@ export interface SealedValue {
   $x: Uint8Array;
 }
 
-type MessageLike = { peer: string; id: string; ts: number; out: boolean; status: string; exp?: number };
+type MessageLike = { peer: string; id: string; ts: number; out: boolean; status: string; exp?: number; mts?: number };
 type ContactLike = { pub: string };
 
 export const isSealedRow = (r: unknown): r is { x: Uint8Array } => !!r && typeof r === 'object' && (r as { x?: unknown }).x instanceof Uint8Array;
@@ -150,13 +153,13 @@ export const isSealedValue = (v: unknown): v is SealedValue =>
 const msgKey = (peer: string, id: string) => `${peer}|${id}`;
 
 export function sealMessage<M extends MessageLike>(dk: Uint8Array, m: M): SealedMessage {
-  const { peer, id, ts, out, status, exp, ...rest } = m;
-  return { peer, id, ts, out, status, ...(exp !== undefined ? { exp } : {}), x: seal(dk, rowAD('messages', msgKey(peer, id)), packJson(rest)) };
+  const { peer, id, ts, out, status, exp, mts, ...rest } = m;
+  return { peer, id, ts, out, status, ...(exp !== undefined ? { exp } : {}), ...(mts !== undefined ? { mts } : {}), x: seal(dk, rowAD('messages', msgKey(peer, id)), packJson(rest)) };
 }
 export function openMessage<M extends MessageLike>(dk: Uint8Array, r: SealedMessage): M {
   const rest = unpackJson(unseal(dk, rowAD('messages', msgKey(r.peer, r.id)), r.x)) as object;
   // The plain fields are the ones in use (they are what the indexes saw).
-  return { ...rest, peer: r.peer, id: r.id, ts: r.ts, out: r.out, status: r.status, ...(r.exp !== undefined ? { exp: r.exp } : {}) } as M;
+  return { ...rest, peer: r.peer, id: r.id, ts: r.ts, out: r.out, status: r.status, ...(r.exp !== undefined ? { exp: r.exp } : {}), ...(r.mts !== undefined ? { mts: r.mts } : {}) } as M;
 }
 
 export function sealContact<C extends ContactLike>(dk: Uint8Array, c: C): SealedContact {

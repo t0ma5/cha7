@@ -372,6 +372,7 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   check('the invite is used up, the others are left alone', JSON.stringify(d.kv.get(INVITES)) === JSON.stringify({ expired: NOW - 1 }));
   check('the server and my devices are told, and a pop-up says who joined', eff(p, 'frame')[0]?.frame.t === 'contact' && eff(p, 'syncContact')[0]?.pub === ANN && eff(p, 'notify')[0]?.body === 'Joined with your invite');
   check('their first message in the same batch already counts as from a contact', eff(p, 'receipt').length === 1 && d.contacts.get(ANN)!.lastText === 'thanks for the invite');
+  check('the new chat is announced once, after my devices were told (it gets my default timer)', eff(p, 'started').length === 1 && eff(p, 'started')[0].pub === ANN && p.effects.findIndex((e) => e.t === 'started') > p.effects.findIndex((e) => e.t === 'syncContact'));
 }
 
 // ---------- P2P signaling and unknown types ----------
@@ -403,11 +404,17 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   check('a timer change sets the chat\'s timer', ann.ttl === HOUR && ann.ttlAt === NOW - 60_000);
   check('and writes a line that says who changed it to what', line?.sys?.t === 'timer' && line.sys.by === ANN && line.sys.ttl === HOUR && line.status === 'seen');
   check('the line is not an unread message and sends no receipt', ann.unread === 0 && eff(p, 'receipt').length === 0);
-  // An older change that arrives late, and one from a stranger, change nothing.
+  // An older change that arrives late changes nothing.
   d.run([env(ANN, { t: 'timer', ttl: 0, at: NOW - 120_000 })]);
-  d.run([env(BOB, { t: 'timer', ttl: HOUR, at: NOW })]);
   check('an older change is ignored', d.contacts.get(ANN)!.ttl === HOUR && d.of(ANN).length === 1);
-  check('a timer change from someone I have not accepted is ignored', d.contacts.get(BOB)!.ttl === undefined && d.of(BOB).length === 0);
+  // Someone who just added me (still a request here) sends their default timer right behind their first message: taken.
+  d.run([env(BOB, { t: 'timer', ttl: HOUR, at: NOW })]);
+  check('a timer change in a message request is taken (the chat starts with it once I accept)', d.contacts.get(BOB)!.ttl === HOUR && d.contacts.get(BOB)!.status === 'request' && d.of(BOB).length === 1);
+  // Never from someone I blocked, or from someone who is no contact at all.
+  d.contacts.set(BOB, { ...d.contacts.get(BOB)!, status: 'blocked' });
+  d.run([env(BOB, { t: 'timer', ttl: 0, at: NOW + 1 }), env('cat'.padEnd(43, 'C'), { t: 'timer', ttl: HOUR, at: NOW })]);
+  check('a timer change from someone I blocked is ignored', d.contacts.get(BOB)!.ttl === HOUR && d.of(BOB).length === 1);
+  check('and one from someone unknown makes no contact', !d.contacts.has('cat'.padEnd(43, 'C')));
   // The same value again: only the stamp moves, no second line.
   d.run([env(ANN, { t: 'timer', ttl: HOUR, at: NOW - 30_000 })]);
   check('the same timer again writes no second line', d.of(ANN).length === 1 && d.contacts.get(ANN)!.ttlAt === NOW - 30_000);
@@ -473,6 +480,24 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   // A new message leaves an archived chat archived.
   d.run([text(ANN, 'still here?')]);
   check('a new message keeps the chat archived and counts as unread', d.contacts.get(ANN)!.archived === true && d.contacts.get(ANN)!.unread === 1);
+}
+
+// ---------- marked as unread: from my other device ----------
+{
+  const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'blocked'));
+  const round = (p: unknown) => decodePayload(new TextEncoder().encode(JSON.stringify(p)));
+  check('sync unread round-trips', JSON.stringify(round({ t: 'sync', op: 'unread', peer: ANN })) === JSON.stringify({ t: 'sync', op: 'unread', peer: ANN }));
+  d.run([env(ME, { t: 'sync', op: 'unread', peer: ANN }), env(ME, { t: 'sync', op: 'unread', peer: BOB }), env(ME, { t: 'sync', op: 'unread', peer: ME })]);
+  check('a chat marked as unread on my other device is marked here', d.contacts.get(ANN)!.marked === true && d.contacts.get(ANN)!.unread === 0);
+  check('never a blocked contact', d.contacts.get(BOB)!.marked === undefined);
+  d.run([env(ANN, { t: 'sync', op: 'unread', peer: ANN })]);
+  d.run([text(ANN, 'one more')]);
+  check('a new message leaves the mark and counts as usual', d.contacts.get(ANN)!.marked === true && d.contacts.get(ANN)!.unread === 1);
+  d.run([env(ME, { t: 'sync', op: 'read', peer: ANN })]);
+  check('opening the chat on my other device takes the mark away', d.contacts.get(ANN)!.marked === undefined && d.contacts.get(ANN)!.unread === 0);
+  d.contacts.set(BOB, contact(BOB, 'accepted'));
+  d.run([env(BOB, { t: 'sync', op: 'unread', peer: BOB })]);
+  check('nobody else can mark a chat of mine as unread', d.contacts.get(BOB)!.marked === undefined);
 }
 
 // ---------- running twice ----------

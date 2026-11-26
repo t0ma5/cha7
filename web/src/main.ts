@@ -5,6 +5,10 @@ import App from './App.svelte';
 import { initPwa } from './lib/pwa.ts';
 import { trackViewport } from './lib/viewport.ts';
 import { watchForUpdates } from './lib/update.svelte.ts';
+import { applyTextSize } from './lib/textsize.ts';
+
+// Before anything is drawn: the chosen text size (no jump after the first frame).
+applyTextSize();
 
 initPwa();
 trackViewport();

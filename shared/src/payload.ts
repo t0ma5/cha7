@@ -228,7 +228,9 @@ export type SyncPayload =
   /** I marked this contact's safety number as verified (or took the mark away). */
   | { t: 'sync'; op: 'verify'; peer: string; on: boolean }
   /** I pinned / unpinned or archived / unarchived this chat. */
-  | { t: 'sync'; op: 'chat'; peer: string; pin: boolean; arch: boolean };
+  | { t: 'sync'; op: 'chat'; peer: string; pin: boolean; arch: boolean }
+  /** I marked this chat as unread (opening it on any device takes the mark away again: `read`). */
+  | { t: 'sync'; op: 'unread'; peer: string };
 
 /** The media part of a synced message: the payload without what the message row carries itself. */
 export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions' | 'once' | 'ttl'>;
@@ -592,6 +594,8 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       return { t: 'sync', op: 'react', peer, id: o.id, e: o.e };
     case 'read':
       return { t: 'sync', op: 'read', peer };
+    case 'unread':
+      return { t: 'sync', op: 'unread', peer };
     case 'contact':
       if (inGroup) return null; // a group is no contact
       if (o.status !== 'accepted' && o.status !== 'blocked') return null;
