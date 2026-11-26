@@ -38,7 +38,6 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 **Media & files**
 - Photos, [animated GIFs](DOCS.md#gif), voice notes and audio files up to 10 MB, with a per-chat gallery.
 - [Several photos at once](DOCS.md#albums) (up to 10), shown as an album; [listen to a voice note](DOCS.md#voice-preview) before sending it.
-
 - [Clean up](DOCS.md#clean-up): free a chat's photos, audio or files from this device; the messages stay.
 - [Auto clean-up](DOCS.md#auto-clean-up) of files older than 30 or 90 days, and a [storage](DOCS.md#storage) page with the chats that use the most.
 - [File sharing](DOCS.md#file-sharing): any other file up to 10 MB.
