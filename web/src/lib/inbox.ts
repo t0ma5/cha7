@@ -36,6 +36,7 @@ import {
   parseEnvelope,
   randomBytes,
   rkeyGetSigningBytes,
+  unlinkProofOk,
   toB64url,
   utf8,
   type ClientFrame,
@@ -47,7 +48,14 @@ import { verify, type Identity } from './identity.ts';
 import { openDetailed, seal } from './e2e.ts';
 import type { KeyRing, Next } from './keys.ts';
 
-export type Status = 'connecting' | 'online' | 'offline' | 'removed' | 'forgotten';
+/**
+ * - removed: the server ended this account.
+ * - forgotten: another device of mine forgot this one, and the server showed
+ *   the statement signed by my account key (the app wipes this device).
+ * - unproven: the server turned this device away as forgotten without that
+ *   proof. Nothing is deleted on its word; the app only stops connecting.
+ */
+export type Status = 'connecting' | 'online' | 'offline' | 'removed' | 'forgotten' | 'unproven';
 
 /** `retryable`: no network or server trouble, try again later. Otherwise give up. */
 export class SendError extends Error {
@@ -212,6 +220,17 @@ export class Inbox {
 
   /** The account was removed, or this device forgotten: no more connects or sends (each would cost requests for nothing). */
   ended = false;
+  /** The server showed a valid signed statement that this device was forgotten (see `unlinkProven`). */
+  private unlinked = false;
+
+  /** Is this `unlinked` frame a statement by my own account key that this very device is forgotten? */
+  private unlinkProven(data: string): boolean {
+    try {
+      return unlinkProofOk(JSON.parse(data), this.me.pub, this.opts.deviceId(), Date.now(), verify);
+    } catch {
+      return false;
+    }
+  }
 
   start(): void {
     if (this.ended) return;
@@ -351,6 +370,12 @@ export class Inbox {
     };
     ws.onmessage = (ev) => {
       if (this.ws === ws) this.lastFrameAt = Date.now();
+      // The proof that this device was forgotten comes right before the close:
+      // checked here, not in the frame queue, so the close handler finds it.
+      if (typeof ev.data === 'string' && ev.data.startsWith('{"t":"unlinked"')) {
+        if (this.ws === ws) this.unlinked = this.unlinkProven(ev.data);
+        return;
+      }
       if (ev.data === 'pong') {
         if (this.ws !== ws) return;
         this.pongs++;
@@ -385,9 +410,11 @@ export class Inbox {
       if (ev.code === 4001 || ev.code === 4003) {
         // 4001: the server ended this account. 4003: another device of mine
         // forgot this one. Reconnecting would only fail.
+        // 4003 wipes this device, so the server's word is not enough for it:
+        // only the statement signed by my own account key, seen on this socket.
         this.closed = true;
         this.ended = true;
-        this.opts.onStatus(ev.code === 4001 ? 'removed' : 'forgotten');
+        this.opts.onStatus(ev.code === 4001 ? 'removed' : this.unlinked ? 'forgotten' : 'unproven');
         return;
       }
       this.opts.onStatus('offline');

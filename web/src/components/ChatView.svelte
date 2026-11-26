@@ -3439,6 +3439,9 @@
     {#if chats.status === 'removed'}
       <!-- Removed: nothing can be sent (each try would only cost requests). -->
       <p class="note danger ended" role="status"><span>Account removed, sorry.</span></p>
+    {:else if chats.status === 'unproven'}
+      <!-- Turned away as "forgotten" without proof: nothing is deleted, nothing can be sent. -->
+      <p class="note danger ended" role="status"><span>This device is offline: the server says it was removed from your account.</span></p>
     {:else if gOut}
       <!-- Out of the group: the chat stays to read. -->
       <p class="note ended" role="status"><span>{gOutText}</span></p>

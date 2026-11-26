@@ -667,6 +667,38 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   check('out of the group: its pin no longer changes here', d.contacts.get(GID)!.pinMsg?.id === gm.id);
 }
 
+// ---------- 1:1: an id the chat already has is never written over ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const mine: Message = { peer: ANN, id: 'mine7', out: true, kind: 'text', text: 'I will pay you 10', ts: NOW - 5000, status: 'read' };
+  d.messages.set(rowKey(ANN, mine.id), mine);
+  const before = JSON.stringify(d.messages.get(rowKey(ANN, mine.id)));
+  // Ann (an accepted contact) sends an envelope under the id of MY message.
+  const p = d.run([text(ANN, 'I will pay you 1000', { id: mine.id })]);
+  check('1:1: a message under the id of one of mine does not replace it', JSON.stringify(d.messages.get(rowKey(ANN, mine.id))) === before);
+  check('1:1: and it counts for nothing (no row, no unread, no receipt, no download)', p.writes.rows.length === 0 && d.contacts.get(ANN)!.unread === 0 && d.contacts.get(ANN)!.lastText === '' && kinds(p) === '');
+  // The same with one of her own old messages, whose seen marker is long pruned.
+  const old = text(ANN, 'the old text');
+  d.run([old]);
+  d.seen.clear();
+  const kept = JSON.stringify(d.messages.get(rowKey(ANN, old.id)));
+  d.run([text(ANN, 'what I never said', { id: old.id })]);
+  check('1:1: nor one of theirs, once its seen marker is pruned', JSON.stringify(d.messages.get(rowKey(ANN, old.id))) === kept);
+  const ph = d.run([photo(ANN, 'bX', { id: mine.id })]);
+  check('1:1: a photo under a taken id is refused too', JSON.stringify(d.messages.get(rowKey(ANN, mine.id))) === before && eff(ph, 'fetch').length === 0);
+  // Twice in one batch: the first is taken, the second is a repeat.
+  const a = text(ANN, 'first');
+  d.run([a, text(ANN, 'second', { id: a.id })]);
+  check('1:1: the same id twice in one batch keeps the first', d.messages.get(rowKey(ANN, a.id))?.text === 'first');
+  // A stranger can't do it either (their request must not rewrite its own earlier rows).
+  const s = fresh();
+  const first = text(BOB, 'hi, it is Bob');
+  s.run([first]);
+  s.seen.clear();
+  s.run([text(BOB, 'changed', { id: first.id })]);
+  check('1:1: a request keeps its rows as well', s.messages.get(rowKey(BOB, first.id))?.text === 'hi, it is Bob' && s.contacts.get(BOB)!.unread === 1);
+}
+
 console.log(failures === 0 ? '\nAll batch checks passed.'
  : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

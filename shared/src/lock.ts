@@ -23,7 +23,7 @@ export const LOCK_PROOF_RE = /^[A-Za-z0-9_-]{43}$/;
 export const LOCK_MAX_TRIES = 10;
 /** Lock records one inbox keeps (one per device, two for a moment while a PIN is changed). */
 export const MAX_LOCKS = 16;
-/** Unlock tries per minute at one inbox, over all its lock records. */
+/** Unlock tries per minute for one lock record (each record has its own count). */
 export const LOCK_OPENS_PER_MINUTE = 12;
 /** Largest body of a lock request. */
 export const MAX_LOCK_BODY = 1024;

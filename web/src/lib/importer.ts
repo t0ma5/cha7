@@ -54,8 +54,20 @@ export function isZip(b: Uint8Array): boolean {
   return b.length > 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
 }
 
-/** Lists a zip's files. Reads each one only when asked (`read`). */
-export function readZip(b: Uint8Array): ZipEntry[] {
+/** Most one compressed file of a zip may unpack to (a hostile zip can't fill memory). */
+export const MAX_ZIP_ENTRY = 256 * 1024 * 1024;
+/** Most all compressed files read from one zip may unpack to, together. */
+export const MAX_ZIP_TOTAL = 2 * 1024 * 1024 * 1024;
+const ZIP_TOO_BIG = 'A file in that zip is too big to unpack here.';
+
+/**
+ * Lists a zip's files. Reads each one only when asked (`read`). What a
+ * compressed file unpacks to is capped, each (`maxEntry`) and all that are
+ * read together (`maxTotal`): the sizes the zip states are not trusted, the
+ * bytes are counted as they come out.
+ */
+export function readZip(b: Uint8Array, maxEntry = MAX_ZIP_ENTRY, maxTotal = MAX_ZIP_TOTAL): ZipEntry[] {
+  let unpacked = 0;
   // End of central directory: the last 0x06054b50 within the last 64 KB.
   let eocd = -1;
   for (let i = b.length - 22; i >= Math.max(0, b.length - 65_557); i--) {
@@ -89,8 +101,27 @@ export function readZip(b: Uint8Array): ZipEntry[] {
         const data = b.subarray(start, start + size);
         if (method === 0) return data;
         if (method !== 8) throw new Error('That zip file uses a compression this app can’t read.');
-        const s = new Blob([data as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-        return new Uint8Array(await new Response(s).arrayBuffer());
+        const reader = new Blob([data as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+        const parts: Uint8Array[] = [];
+        let n = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          n += value.length;
+          unpacked += value.length;
+          if (n > maxEntry || unpacked > maxTotal) {
+            await reader.cancel().catch(() => {});
+            throw new Error(ZIP_TOO_BIG);
+          }
+          parts.push(value);
+        }
+        const out = new Uint8Array(n);
+        let at = 0;
+        for (const part of parts) {
+          out.set(part, at);
+          at += part.length;
+        }
+        return out;
       },
     });
   }

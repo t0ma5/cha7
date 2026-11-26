@@ -174,6 +174,12 @@ export type ServerFrame =
   /** Answer to an `rkeys` frame: 200 stored, 409 refused (keys are there already, or differ); `rk` as in hello, after the change. */
   | { t: 'rkeys'; s: number; rk: RkeyState | null }
   | { t: 'error'; code: string }
+  /**
+   * To a device another device of the account forgot, right before the socket
+   * is closed with 4003: the signed statement (an UnlinkProof, devices.ts).
+   * The device wipes itself only if it checks out; 4003 alone proves nothing.
+   */
+  | { t: 'unlinked'; id: string; ts: number; sig: string }
   /** Answer to a `self` frame: HTTP-like status (202 = safely held for my other devices). */
   | { t: 'sent'; id: string; s: number }
   /**
@@ -206,8 +212,12 @@ export type ClientFrame =
   | { t: 'blobdone'; id: string }
   /** This device's Web Push endpoint, or null to stop pushes. */
   | { t: 'push'; endpoint: string | null }
-  /** Forget another device of this account (it stops holding messages). */
-  | { t: 'unlink'; id: string }
+  /**
+   * Forget another device of this account (it stops holding messages, and
+   * wipes itself). `ts`, `sig`: the statement signed by the account key
+   * (unlinkSigningBytes in devices.ts) that the forgotten device asks to see.
+   */
+  | { t: 'unlink'; id: string; ts: number; sig: string }
   /** Send a test push to every device of this account with push set up (a few seconds later). */
   | { t: 'pushtest' }
   | { t: 'contacts'; accepted: string[]; blocked: string[]; group?: string[] }
@@ -272,7 +282,9 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   }
   if (o.t === 'unlink') {
     if (typeof o.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(o.id)) return null;
-    return { t: 'unlink', id: o.id };
+    if (typeof o.ts !== 'number' || !Number.isSafeInteger(o.ts) || o.ts <= 0) return null;
+    if (typeof o.sig !== 'string' || !SIG_RE.test(o.sig)) return null;
+    return { t: 'unlink', id: o.id, ts: o.ts, sig: o.sig };
   }
   if (o.t === 'blobdone') {
     if (typeof o.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(o.id)) return null;

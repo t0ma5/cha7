@@ -41,8 +41,20 @@ export function trimUrl(raw: string): string {
   return url;
 }
 
-/** Splits text into plain runs and http(s) links, preserving everything else. */
-export function linkify(text: string): TextPart[] {
+/**
+ * Invisible characters that change the direction text is drawn in (embeddings,
+ * overrides, isolates, the direction marks). In a message they could show a
+ * link's letters in another order than its address really has, so the text is
+ * drawn, linked and summed up without them. (Names and file names lose them
+ * too: cleanName, cleanFileName.) Letters of right-to-left scripts are not
+ * touched: they still read right to left by themselves.
+ */
+const BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+export const stripBidi = (text: string): string => text.replace(BIDI_RE, '');
+
+/** Splits text into plain runs and http(s) links, preserving everything else (but see stripBidi). */
+export function linkify(raw: string): TextPart[] {
+  const text = stripBidi(raw);
   const parts: TextPart[] = [];
   let at = 0;
   for (const m of text.matchAll(URL_RE)) {
@@ -340,7 +352,8 @@ function pieces(text: string): Piece[] {
  * lines: the line break right before and after it (and right inside its
  * fences) is not drawn twice.
  */
-export function formatText(text: string): Span[] {
+export function formatText(raw: string): Span[] {
+  const text = stripBidi(raw);
   const out: Span[] = [];
   // Nothing that could be code or a spoiler: the common case.
   if (!text.includes('`') && !text.includes(BAR)) {
@@ -389,7 +402,8 @@ export function linksOf(text: string): string[] {
  * Same parser as `formatText`, so what is plain there keeps its characters.
  * A spoiler is not shown there: each one becomes SPOILER_MASK.
  */
-export function plainText(text: string): string {
+export function plainText(raw: string): string {
+  const text = stripBidi(raw);
   if (!/[*_~`|]/.test(text)) return text;
   let out = '';
   let last = -1;

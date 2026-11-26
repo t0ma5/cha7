@@ -94,7 +94,8 @@ export function verify(pub: string, sig: string, data: Uint8Array): boolean {
   const s = fromB64url(sig);
   if (!p || p.length !== 32 || !s || s.length !== 64) return false;
   try {
-    return ed25519.verify(s, data, p);
+    // Strict RFC 8032 (not noble's default, ZIP-215): the same answer the server's WebCrypto gives.
+    return ed25519.verify(s, data, p, { zip215: false });
   } catch {
     return false;
   }

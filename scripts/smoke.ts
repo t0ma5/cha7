@@ -11,6 +11,7 @@ import {
   PROTOCOL_VERSION,
   adminSigningBytes,
   authSigningBytes,
+  unlinkSigningBytes,
   joinSigningBytes,
   MAX_STRANGER_MESSAGES,
   MAX_CHUNK_BODY,
@@ -654,20 +655,38 @@ async function main() {
     check('push endpoint outside push services refused', (await errFrame) === 'push-endpoint');
     const B3 = await openDev(devB);
     const b3Closed = new Promise<number>((r) => B3.c.ws.once('close', (code) => r(code)));
-    A2.c.ws.send(JSON.stringify({ t: 'unlink', id: devB }));
+    // The signed statement the forgotten device asks to see (it wipes itself only for that).
+    const proofOk = (f: any) =>
+      f?.t === 'unlinked' && f.id === devB && ed25519.verify(fromB64url(f.sig)!, unlinkSigningBytes(m.pub, devB, f.ts), fromB64url(m.pub)!, { zip215: false });
+    let b3Proof = false;
+    B3.c.ws.on('message', (d) => {
+      try { if (proofOk(JSON.parse(d.toString()))) b3Proof = true; } catch { /* a ping answer */ }
+    });
+    // Without the account's signature nothing is forgotten.
+    A2.c.ws.send(JSON.stringify({ t: 'unlink', id: devB, ts: Date.now(), sig: m.sign(unlinkSigningBytes(m.pub, devA, Date.now())) }));
+    await new Promise((r) => setTimeout(r, 300));
+    check('an unlink without a valid signed statement forgets nothing', B3.c.ws.readyState === WebSocket.OPEN);
+    const unlinkTs = Date.now();
+    A2.c.ws.send(JSON.stringify({ t: 'unlink', id: devB, ts: unlinkTs, sig: m.sign(unlinkSigningBytes(m.pub, devB, unlinkTs)) }));
     await new Promise((r) => setTimeout(r, 300));
     await close(A2.c);
     const A3 = await openDev(devA);
     check('unlinked device removed from the list', A3.hello?.devices?.length === 1);
     check("forgotten device's open socket is closed (4003)", (await b3Closed) === 4003);
+    check('and it was shown the signed statement first', b3Proof);
     // It can't come back as a new device of this inbox: turned away with 4003, nothing written.
+    let backProof = false;
     const backCode = await new Promise<number>((r) => {
       const ws = new WebSocket(wsUrl(m, ORIGIN, devB), { origin: ORIGIN });
+      ws.on('message', (d) => {
+        try { if (proofOk(JSON.parse(d.toString()))) backProof = true; } catch { /* not JSON */ }
+      });
       const t = setTimeout(() => r(0), 3000);
       ws.on('close', (code) => { clearTimeout(t); r(code); });
       ws.on('error', () => {});
     });
     check('forgotten device reconnecting is turned away (4003)', backCode === 4003, String(backCode));
+    check('and shown the signed statement again', backProof);
     await close(A3.c);
     const A4 = await openDev(devA);
     check('turned-away device was not registered again', A4.hello?.devices?.length === 1);

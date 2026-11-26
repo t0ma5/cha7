@@ -363,10 +363,10 @@ const device = () => {
     const r3 = env(ANN, { t: 'text', text: 'see above', name: 'Ann', reply: { id: once.id, author: ANN, kind: 'text', snippet: secret } });
     d.run([once, r3]);
     check('...also when both arrive in one batch', bare(quoteOfReply(d, ANN, r3.id)));
-    // One row read per reply, none for a message without a quote or with a marked one.
+    // One row read per reply (besides the message's own id: is it free?), none for a message without a quote or with a marked one.
     const ctx = d.ctx;
     const rowsFor = (payload: Payload) => batchNeeds([env(ANN, payload)], ctx).rows.length;
-    check('one extra row is read for a reply, none otherwise', rowsFor({ t: 'text', text: 'x', name: 'Ann' }) === 0 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: { id: plain.id, author: ANN, kind: 'text', snippet: 'hello' } }) === 1 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: onceQuote(plain.id, ANN, 'text') }) === 0);
+    check('one extra row is read for a reply, none otherwise', rowsFor({ t: 'text', text: 'x', name: 'Ann' }) === 1 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: { id: plain.id, author: ANN, kind: 'text', snippet: 'hello' } }) === 2 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: onceQuote(plain.id, ANN, 'text') }) === 1);
   }
   {
     // In a group: the quoted row is the group's, whoever wrote it.

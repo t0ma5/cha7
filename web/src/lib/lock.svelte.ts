@@ -197,7 +197,9 @@ export type PinResult = { r: 'ok' } | { r: 'wrong'; left: number } | { r: 'gone'
 /**
  * Tries a PIN. The inbox decides: it gives its half of the key for the right
  * one and counts the wrong ones. The panic PIN wipes this device (and never
- * returns): it is recognised here as well, so it also works without a network.
+ * returns): it is recognised HERE, by the hash this device keeps, so it works
+ * without a network, and only so: the inbox saying "wiped" deletes nothing
+ * (a server must not be able to wipe a device by its answer alone).
  */
 export async function unlockWithPin(rec: LockRecord, pin: string): Promise<PinResult> {
   const p = await pinStretch(pin, rec.salt);
@@ -213,11 +215,14 @@ export async function unlockWithPin(rec: LockRecord, pin: string): Promise<PinRe
   } catch (e) {
     failure = e;
   }
-  if (panic || ans?.r === 'wiped') {
+  if (panic) {
     await wipeDevice();
     return new Promise<PinResult>(() => {}); // the page is leaving
   }
   if (!ans) throw failure ?? new Offline();
+  // "Wiped" for a PIN this device doesn't know as its panic PIN: not believed.
+  // If true, the inbox has dropped the record, which is what "gone" says.
+  if (ans.r === 'wiped') return { r: 'gone' };
   if (ans.r === 'ok') {
     const s = fromB64url(ans.s);
     const dk = s && s.length === 32 ? unwrapDbKey(pinWrapKey(p, s), 'pin', rec.id, rec.pinWrap) : null;

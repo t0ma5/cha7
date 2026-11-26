@@ -32,6 +32,7 @@ import {
   AUTH_SKEW_MS,
   BLOB_RATE_PER_MINUTE,
   DEVICE_RE,
+  unlinkSigningBytes,
   PUSH_HEADER,
   PUSH_MIN_GAP_MS,
   H_FROM,
@@ -111,7 +112,7 @@ interface Attachment {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 /** Small tables that are rewritten without a rowid (v8). Same columns as in ensureSchema. */
 const SMALL_TABLES: [string, string][] = [
   ['meta', 'k TEXT PRIMARY KEY, v TEXT NOT NULL'],
@@ -145,7 +146,7 @@ const PUSH_TEST_DELAY_MS = 5_000;
  * Retryable, and told apart from 429 so the sender's app can say why.
  */
 const INBOX_FULL = 507;
-/** How long a forgotten device stays turned away (it wipes itself on its next connect). */
+/** How long a forgotten device stays turned away (given the signed proof, it wipes itself on its next connect). */
 const GONE_KEEP_DAYS = 365;
 
 const MAX_WS_FRAME_CHARS = 64 * 1024;
@@ -308,8 +309,11 @@ export class InboxDO extends DurableObject<Env> {
       -- One Web Push endpoint per device.
       CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
       -- v9: devices forgotten by another device of the owner. They are turned away
-      -- on connect (close 4003) and the app wipes itself. Kept GONE_KEEP_DAYS.
-      CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+      -- on connect (close 4003). Kept GONE_KEEP_DAYS.
+      -- v13: ts, sig: the statement signed by the owner's key that the device was
+      -- forgotten (shared/src/devices.ts); the app wipes itself only for that. NULL: forgotten
+      -- by the panic PIN (that device wiped itself already; nobody signed anything).
+      CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY, at INTEGER NOT NULL, ts INTEGER, sig TEXT) WITHOUT ROWID;
       -- Single-use auth nonces, so a captured WS URL cannot be replayed.
       -- No rowid and no index: one write per connect; the few live rows are scanned to expire.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
@@ -321,6 +325,11 @@ export class InboxDO extends DurableObject<Env> {
         tries INTEGER NOT NULL, at INTEGER NOT NULL
       ) WITHOUT ROWID;
     `);
+    // v13: the proof columns of `gone`. Rows from before have none (those devices are turned away, not wiped).
+    if (from < 13 && !this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('gone')").toArray().some((c) => c.name === 'sig')) {
+      this.sql.exec('ALTER TABLE gone ADD COLUMN ts INTEGER');
+      this.sql.exec('ALTER TABLE gone ADD COLUMN sig TEXT');
+    }
     this.ctx.storage.kv.put('schema', SCHEMA_VERSION);
   }
 
@@ -697,10 +706,14 @@ export class InboxDO extends DurableObject<Env> {
 
     const device = url.searchParams.get('d') ?? '';
     if (!DEVICE_RE.test(device)) return text(400); // every app sends its device id
-    if (this.sql.exec('SELECT 1 FROM gone WHERE id = ?', device).toArray().length) {
+    const gone = this.sql.exec<{ ts: number | null; sig: string | null }>('SELECT ts, sig FROM gone WHERE id = ?', device).toArray()[0];
+    if (gone) {
       // Forgotten by another device: tell it (a refused upgrade carries no reason), write nothing.
+      // With the owner's signed statement, if there is one: only that makes the app wipe itself.
       const pair = new WebSocketPair();
       pair[1].accept();
+      if (gone.ts !== null && gone.sig !== null)
+        pair[1].send(JSON.stringify({ t: 'unlinked', id: device, ts: gone.ts, sig: gone.sig } satisfies ServerFrame));
       pair[1].close(4003, 'device forgotten');
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
@@ -909,13 +922,17 @@ export class InboxDO extends DurableObject<Env> {
 
   /**
    * Forgets one device of the owner for good: its sockets are closed, it holds
-   * no messages any more, it is turned away when it connects again (and wipes
-   * itself), and its app lock records go. The other devices get the new list.
+   * no messages any more, it is turned away when it connects again, and its
+   * app lock records go. The other devices get the new list.
+   * `proof`: the owner's signed statement (checked by the caller). The device
+   * is shown it, now and on every later connect, and wipes itself for it. None
+   * (the panic PIN): that device has wiped itself; it is only turned away.
    */
-  private forgetDevice(id: string): void {
+  private forgetDevice(id: string, proof?: { ts: number; sig: string }): void {
     for (const s of this.ctx.getWebSockets()) {
       if (this.deviceOf(s) !== id) continue;
       try {
+        if (proof) s.send(JSON.stringify({ t: 'unlinked', id, ts: proof.ts, sig: proof.sig } satisfies ServerFrame));
         s.close(4003, 'device forgotten');
       } catch {
         // already closing
@@ -924,7 +941,13 @@ export class InboxDO extends DurableObject<Env> {
     this.dropDevice(id);
     this.sql.exec('DELETE FROM locks WHERE device = ?', id);
     // Remembered, so it can't just reconnect as a new device of this inbox.
-    if (DEVICE_RE.test(id)) this.sql.exec('INSERT OR REPLACE INTO gone (id, at) VALUES (?, ?)', id, Date.now());
+    // A proof already kept stays (a later panic PIN, or a second "Forget", doesn't lose it).
+    if (DEVICE_RE.test(id))
+      this.sql.exec(
+        `INSERT INTO gone (id, at, ts, sig) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET at = excluded.at, ts = COALESCE(excluded.ts, gone.ts), sig = COALESCE(excluded.sig, gone.sig)`,
+        id, Date.now(), proof?.ts ?? null, proof?.sig ?? null,
+      );
     this.sweep();
     for (const s of this.ctx.getWebSockets()) {
       try {
@@ -1325,7 +1348,14 @@ export class InboxDO extends DurableObject<Env> {
       return;
     }
     if (frame.t === 'unlink') {
-      if (frame.id !== device) this.forgetDevice(frame.id);
+      // Only with the owner's signed statement: the forgotten device asks to see it before it wipes itself.
+      const owner = this.owner();
+      if (frame.id === device || !owner || frame.ts > Date.now() + AUTH_SKEW_MS) return;
+      if (!(await verifyEd25519(owner, frame.sig, unlinkSigningBytes(owner, frame.id, frame.ts)))) {
+        ws.send(JSON.stringify({ t: 'error', code: 'unlink-proof' } satisfies ServerFrame));
+        return;
+      }
+      this.forgetDevice(frame.id, { ts: frame.ts, sig: frame.sig });
       return;
     }
     if (frame.t === 'self') {

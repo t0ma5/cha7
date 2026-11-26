@@ -97,6 +97,17 @@ In order:
   Cloudflare can and cannot see, the crypto (keys, envelopes, rotating keys,
   groups, media, view once), honest limits, and how it compares to
   Signal/WhatsApp/Telegram on those points.
+- **PIN tries: a per-unlock token.** The server's wrong-PIN count starts
+  again after every right PIN, so a stolen copy of the device's data gets 9
+  guesses between two of the owner's unlocks. Each right PIN would hand the
+  device a fresh random token it must show next time, so a stale copy stops
+  working. See [Known limits › App lock](DOCS.md#limits-app-lock).
+- **Read cap: a budget per sender.** Rows an inbox reads for other people's
+  requests count toward its daily cap, so one hostile contact or group member
+  can pause someone's inbox until midnight UTC. Each sender would get their
+  own daily share (429 past it), and blocked senders would be turned away
+  from memory, without reading. See
+  [Known limits](DOCS.md#limits-read-cap).
 
 Maybe:
 

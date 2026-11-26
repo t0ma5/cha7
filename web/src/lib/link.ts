@@ -44,10 +44,16 @@ interface Bundle {
   messages: Message[];
 }
 
-/** Bundle key = scrypt(QR secret + typed code). A leaked QR alone opens nothing. */
+/**
+ * Bundle key = scrypt(QR secret + typed code). A leaked QR alone opens nothing
+ * at once: whoever has the QR AND the encrypted bundle (the server's copy)
+ * must still guess the code, 2^40 tries of this scrypt at most (N = 2^17, as
+ * for a backup: about 128 MiB and a second or so each). Costly, not
+ * impossible. Run once per link on each of the two devices.
+ */
 async function bundleKey(id: string, qrSecret: string, code: string): Promise<Uint8Array> {
   return scryptAsync(utf8(`${qrSecret}:${normalizeLinkCode(code)}`), utf8(`cha7-link:${id}`), {
-    N: 2 ** 15,
+    N: 2 ** 17,
     r: 8,
     p: 1,
     dkLen: 32,

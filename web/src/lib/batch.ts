@@ -301,9 +301,9 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       row(p.g ?? m.from, m.id);
       if (p.id) row(p.g ?? m.from, p.id);
     }
-    // A group message must not reuse an id its chat already has (another member's, or mine).
+    // A message must not reuse an id its chat already has (theirs, another member's, or mine).
     else if (p.t === 'text' || p.t === 'media' || p.t === 'contact' || p.t === 'loc') {
-      if (p.g) row(p.g, m.id);
+      row(p.g ?? m.from, m.id);
       // A reply: is the quoted message a view-once one? One more row read, for replies only (see Planner.quote).
       if (p.reply && !p.reply.once && !p.reply.exp) row(p.g ?? m.from, p.reply.id);
     }
@@ -457,6 +457,8 @@ class Planner {
     const { now, hidden } = this.ctx;
     const known = this.s.contacts.get(m.from);
     if (known?.status === 'blocked') return;
+    // An id this chat already has (a message of mine, or an older one of theirs) is never written over.
+    if (this.row(m.from, m.id)) return;
     const c = { ...(known ?? blankContact(m.from, p.name, 'request', now)) };
     // Accepted contacts keep the name you know them by: they can't rename
     // themselves into someone else.

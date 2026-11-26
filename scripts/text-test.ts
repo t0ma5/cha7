@@ -1,6 +1,6 @@
 // Unit test for web/src/lib/text.ts. Run: node scripts/text-test.ts
 
-import { MAX_FORMAT_LINE, SPOILER_MASK, cleanLinks, formatText, linkify, linksOf, plainText, trimUrl, type Span } from '../web/src/lib/text.ts';
+import { MAX_FORMAT_LINE, SPOILER_MASK, cleanLinks, formatText, linkify, linksOf, plainText, stripBidi, trimUrl, type Span } from '../web/src/lib/text.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -167,6 +167,26 @@ cl('no links here, ok.', 'no links here, ok.', 'text without links unchanged');
 cl('https://www.instagram.com/reel/Df4cyEaOHzZ/?cnvx=MXZ1eGpoNXVkbW40Nw==', 'https://www.instagram.com/reel/Df4cyEaOHzZ/', 'Instagram: the whole query goes (cnvx, igsh…)');
 cl('https://www.tiktok.com/@a/video/123?is_from_webapp=1&sender_device=pc&foo=bar', 'https://www.tiktok.com/@a/video/123', 'TikTok: the whole query goes');
 cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly as typed');
+
+// --- Text-direction controls: a link is never drawn in another order than its address
+{
+  const RLO = '\u202E';
+  const PDF = '\u202C';
+  // Drawn with the override this reads "https://evil.com/https://good.example"; the address is another.
+  const trick = `https://evil.com/${RLO}elpmaxe.doog//:sptth${PDF}`;
+  const spans = formatText(trick);
+  check('bidi: an override inside a link is gone from what is shown and from the address', spans.length === 1 && spans[0].href === 'https://evil.com/elpmaxe.doog//:sptth' && spans[0].text === spans[0].href);
+  const all = ['061C', '200E', '200F', '202A', '202B', '202C', '202D', '202E', '2066', '2067', '2068', '2069'].map((h) => String.fromCodePoint(parseInt(h, 16)));
+  const noisy = all.map((c) => `a${c}`).join('') + ' b';
+  check('bidi: every direction control is taken out of drawn text', formatText(noisy).map((p) => p.text).join('') === 'a'.repeat(all.length) + ' b');
+  check('bidi: also in the one-line summary, with and without formatting', plainText(`x${RLO}y`) === 'xy' && plainText(`*x${RLO}y*`) === 'xy');
+  check('bidi: also in code and behind a spoiler', formatText('`a' + RLO + 'b`')[0].text === 'ab' && formatText('||a' + RLO + 'b||')[0].text === 'ab');
+  check('bidi: linkify alone drops them too', linkify(`see ${RLO}https://a.example/x`).map((p) => p.text).join('') === 'see https://a.example/x');
+  check('bidi: the list of links has the real address', linksOf(`https://a.example/${RLO}x`).join() === 'https://a.example/x');
+  check('bidi: a control between a link and its tail cannot hide the tail', links('https://a.example' + RLO + '.evil.example/x')[0] === 'https://a.example.evil.example/x');
+  check('bidi: right-to-left letters themselves stay', formatText('\u05E9\u05DC\u05D5\u05DD abc')[0].text === '\u05E9\u05DC\u05D5\u05DD abc');
+  check('bidi: stripBidi leaves other text alone', stripBidi('plain \u200D text') === 'plain \u200D text');
+}
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

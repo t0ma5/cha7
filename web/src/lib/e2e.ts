@@ -8,8 +8,10 @@
 //
 // A device keeps the chain key of the oldest epoch it still needs and works
 // out the later ones; moving the chain on deletes the old epochs for good.
-// The chain starts from 32 random bytes, never from the account key, so the
-// account key alone gives none of them.
+// The chain starts from 32 random bytes, never from the account key, so no
+// rotating key can be worked out from the account key. Holding the account
+// key still gets the chain as it is now: whoever has it can connect as a new
+// device of the account and is handed the chain by another device (keys.ts).
 //
 // One message: the sender makes a one-time X25519 key and derives
 //
@@ -105,7 +107,8 @@ export function verifyRkey(pub: string, r: Rkey): boolean {
   const s = fromB64url(r.sig);
   if (!p || p.length !== 32 || !s || s.length !== 64) return false;
   try {
-    return ed25519.verify(s, rkeySigningBytes(pub, r.e, r.x), p);
+    // Strict RFC 8032, like identity.ts `verify` and the server.
+    return ed25519.verify(s, rkeySigningBytes(pub, r.e, r.x), p, { zip215: false });
   } catch {
     return false;
   }

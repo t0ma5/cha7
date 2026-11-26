@@ -6,7 +6,7 @@
 // device uploads its account + contacts + text history, encrypted with a
 // key that only travels in the QR code / link fragment.
 
-import { canonical } from './protocol.ts';
+import { AUTH_SKEW_MS, SIG_RE, canonical } from './protocol.ts';
 
 /** 16 random bytes, base64url. Sent in the WS URL as `d`. */
 export const DEVICE_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -32,6 +32,56 @@ export interface DeviceInfo {
   added: number;
   seen: number;
   push: boolean;
+}
+
+// ---------- Forget device: the proof ----------
+
+/**
+ * "Forget device" wipes the forgotten device, so that device must not take the
+ * server's word for it. The device that forgets another signs this statement
+ * with the account key; the inbox keeps it and hands it to the forgotten
+ * device, which wipes only if the signature is by its own account key and
+ * names its own device id.
+ */
+export const CTX_UNLINK = 'cha7-unlink-v1';
+
+/** The signed statement: device `id` of this account is forgotten (signed at `ts`). */
+export interface UnlinkProof {
+  id: string;
+  ts: number;
+  sig: string;
+}
+
+export function unlinkSigningBytes(inbox: string, device: string, ts: number): Uint8Array {
+  return canonical(CTX_UNLINK, [inbox, device, String(ts)]);
+}
+
+/** Strict shape check. Returns a clean copy or null. */
+export function parseUnlinkProof(x: unknown): UnlinkProof | null {
+  if (typeof x !== 'object' || x === null) return null;
+  const { id, ts, sig } = x as Record<string, unknown>;
+  if (typeof id !== 'string' || !DEVICE_RE.test(id)) return null;
+  if (typeof ts !== 'number' || !Number.isSafeInteger(ts) || ts <= 0) return null;
+  if (typeof sig !== 'string' || !SIG_RE.test(sig)) return null;
+  return { id, ts, sig };
+}
+
+/**
+ * Does `x` prove that the account `inbox` forgot the device `device`? The
+ * statement stays true for good (a forgotten device never comes back under
+ * its id), so it has no expiry: only one stamped in the future is refused.
+ * `verify`: an Ed25519 check (the app's or the server's).
+ */
+export function unlinkProofOk(
+  x: unknown,
+  inbox: string,
+  device: string,
+  now: number,
+  verify: (pub: string, sig: string, data: Uint8Array) => boolean,
+): boolean {
+  const p = parseUnlinkProof(x);
+  if (!p || p.id !== device || p.ts > now + AUTH_SKEW_MS) return false;
+  return verify(inbox, p.sig, unlinkSigningBytes(inbox, device, p.ts));
 }
 
 // ---------- Link drop ----------

@@ -6,6 +6,7 @@ import {
   DELETE_WINDOW_MS,
   EDIT_WINDOW_MS,
   MAX_FUTURE_MS,
+  unlinkSigningBytes,
   MAX_BATCH,
   MAX_CAPTION_BYTES,
   FILE_MIME,
@@ -295,7 +296,10 @@ export class Chats {
         this.status = s;
         // Remembered: after a reload the app doesn't connect or send again (each try costs requests).
         if (s === 'removed') void kvSet(REMOVED_KEY, true);
-        if (s === 'removed' || s === 'forgotten') {
+        // 'unproven': the server turned this device away as forgotten but showed no
+        // statement signed by my account key. Nothing is deleted on its word; the app
+        // stops connecting (until it is opened again) and says so.
+        if (s === 'removed' || s === 'forgotten' || s === 'unproven') {
           this.p2p.end();
           this.calls.end();
         }
@@ -445,9 +449,10 @@ export class Chats {
   private expireTimer: ReturnType<typeof setInterval> | null = null;
 
   /**
-   * Another device of mine forgot this one: wipe everything here (that is what
-   * "Forget" means to the person who chose it) and go back to the start page,
-   * which says why.
+   * Another device of mine forgot this one, and the inbox showed the statement
+   * signed by my account key (lib/inbox.ts checks it; a bare close code never
+   * gets here): wipe everything here (that is what "Forget" means to the
+   * person who chose it) and go back to the start page, which says why.
    */
   private async wipeForgotten(): Promise<void> {
     this.stop();
@@ -906,7 +911,10 @@ export class Chats {
   }
 
   unlinkDevice(id: string): void {
-    if (id !== this.deviceId) this.inbox.sendFrame({ t: 'unlink', id });
+    if (id === this.deviceId) return;
+    // Signed with the account key: the forgotten device wipes itself only for this statement, not on the server's word.
+    const ts = Date.now();
+    this.inbox.sendFrame({ t: 'unlink', id, ts, sig: this.me.sign(unlinkSigningBytes(this.me.pub, id, ts)) });
   }
 
   /** Turns a message into a "deleted" placeholder and drops its media. */

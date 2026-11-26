@@ -420,7 +420,11 @@ signed envelopes along and deletes them once they're delivered.
     edits, formatting (bold, italic, strike, code) and the reactions that are
     among cha7's six.
   - Files up to 500 MB (read whole into memory: on phones, big zips can be
-    too much for the browser tab).
+    too much for the browser tab). A compressed file inside a zip may unpack
+    to 256 MB at most, and all that are read from one zip to 2 GB together
+    (counted while unpacking, not taken from the sizes the zip states);
+    beyond that the import stops with "A file in that zip is too big to
+    unpack here."
   - A preview shows the count, the dates and "Which one is you?" ("You" on
     WhatsApp; on Telegram the id that isn't the chat's). Photos (JPG, PNG,
     WebP, GIF) and audio (voice notes `.opus` / `.ogg` as voice messages; `.m4a`,
@@ -450,6 +454,11 @@ signed envelopes along and deletes them once they're delivered.
 - **Links:** full `https://…` addresses and bare ones like `cha7.pages.dev/x`
   (opened as https://) become links, in the chat and in the gallery's Links tab. A bare address must end in a common
   top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.
+  Invisible text-direction characters (U+202A–202E, U+2066–2069, U+200E,
+  U+200F, U+061C) are left out of message text before it is drawn, linked or
+  summed up (`stripBidi` in `web/src/lib/text.ts`), so a link can't show its
+  letters in another order than its address has. Right-to-left scripts still
+  read right to left.
 - **Read receipts** (Settings › General › Privacy): on by default. Off, like
   WhatsApp: contacts see "delivered", never "read", and you don't see their
   "read" either. Kept on this device. (That a view-once message was opened
@@ -922,11 +931,35 @@ signed envelopes along and deletes them once they're delivered.
 - **Forget device** (Settings › Devices): the server drops that device's
   queue and remembers its id for a year (`gone` table in the inbox). Its open
   socket is closed with 4003, and any later connect from it is turned away
-  with 4003 before anything is written; the app then wipes itself and the
-  start page says why. The device's [app lock](#app-lock) records on the
+  with 4003 before anything is written. The device's [app lock](#app-lock) records on the
   server go too, so its PIN stops working. This is a soft lock: every device holds the account
   key, so a modified app could still connect as a new device. For a stolen
   device, make a new account.
+  - *The proof.* A forgotten device wipes itself, so it must not do that on
+    the server's word: a close code is something any server (or whoever
+    runs it) can send. The device that forgets another signs a statement
+    with the account key: Ed25519 over the canonical bytes of context
+    `cha7-unlink-v1` and `[inbox, device id, ts]` (`unlinkSigningBytes` in
+    `shared/src/devices.ts`), and sends it in the `unlink` frame (`id`,
+    `ts`, `sig`). The inbox checks it (no valid signature: nothing is
+    forgotten, error `unlink-proof`), keeps it with the id in `gone` (`ts`,
+    `sig`; inbox schema v13) and sends it to the forgotten device as an
+    `unlinked` frame right before every 4003: on the open socket, and on
+    each later connect from that id.
+  - *What the forgotten device does.* It wipes itself (and the start page
+    says why) only if the statement is signed by its own account key, names
+    its own device id and is not stamped in the future (`unlinkProofOk`).
+    The statement has no expiry: a forgotten device id never comes back, so
+    showing it again later changes nothing. A 4003 without it, or with one
+    that doesn't check out, deletes nothing: the app stops connecting (until
+    it is opened again), shows "The server says this device was removed from
+    your account, but couldn't prove it" and stays readable, so a backup can
+    still be saved. That is also what a device sees that was forgotten
+    before this proof existed, and one the panic PIN made the inbox forget
+    (nobody signs anything then; that device has wiped itself already).
+  - What a server can still do without the key: turn a device away (it can
+    refuse any connection anyway). What it can't do any more: make it delete
+    its data.
 - **Fragments** (`#invite=`, `#admin=`, `#c=`, `#link=`) are read once and
   wiped from the address bar; they never reach the server.
 - **Pasting a link:** the start screen has a "Have a link?" button: paste an invite
@@ -977,7 +1010,9 @@ signed envelopes along and deletes them once they're delivered.
   XChaCha20-Poly1305(key, nonce, AD = `cha7-aead-v3 | v | id | from | to | ts
   | k | ek | re | rk`); `sig` = Ed25519 over canonical, length-prefixed bytes
   of every field (context `cha7-msg-v1`): this, as before, is what proves who
-  sent it. Versions 1 and 2 are refused everywhere.
+  sent it. Versions 1 and 2 are refused everywhere. The app checks every
+  Ed25519 signature strictly (RFC 8032, `zip215: false`), like the server's
+  WebCrypto, so the two never disagree about an odd signature.
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
   `delete`, `react`, `receipt` (`delivered`, `read`, or `opened` for a
   view-once message), `sync` (to my own devices), `hello`
@@ -1079,7 +1114,11 @@ signed envelopes along and deletes them once they're delivered.
   - *What counts in a group chat.* A payload with `g` only from someone on
     the list of a group this device is in (not blocked by me, and not after
     they left); an edit or delete only from whoever wrote the message; a
-    message id the chat already has is never written over. Receipts are
+    message id the chat already has is never written over (the same holds
+    in a 1:1 chat: a message that arrives under the id of a row the chat
+    has, one of mine or an older one of theirs, is dropped, so nobody can
+    replace what I sent or what they said earlier; `message` and
+    `batchNeeds` in `web/src/lib/batch.ts`). Receipts are
     noted per member with their time. A receipt for a group message must
     name the group (`g`): the row is looked up under the group's id, and
     the sender must be someone the message went to (`memberReceipt`).
@@ -1566,7 +1605,9 @@ signed envelopes along and deletes them once they're delivered.
   rotating keys, contacts and
   chat text with a fresh key and leaves it in a 10-minute "link drop" at the
   registry; the QR code holds the drop id and key, and the new device also
-  needs a typed 8-character code. A drop can be downloaded **once**: a
+  needs a typed 8-character code (40 bits; the bundle key is scrypt, N =
+  2^17, r = 8, p = 1, about 128 MB and a second or so on a phone, once per
+  link on each device, over the QR's secret and the code). A drop can be downloaded **once**: a
   second start deletes it, so a copied link is useless after the real device
   has it, and a thief who is first makes the real device see "already used".
   Only the start (part 0) is one-shot. The other parts of that download stay
@@ -1708,7 +1749,8 @@ signed envelopes along and deletes them once they're delivered.
       names the lock id (random, 16 bytes, stored on the device) and shows
       the proof. The answer is always 200: the secret; `wrong` with the
       tries left; `gone` (no such record, or its secret was deleted);
-      `wiped`. A right PIN sets the count back to 0; the 10th wrong one in a
+      `wiped` (the panic PIN; the app does not wipe for this answer, see
+      below). A right PIN sets the count back to 0; the 10th wrong one in a
       row deletes `S` for good. The row is read, compared (both proofs, in
       constant time) and written back with nothing awaited in between, so
       parallel guesses can't share one try. At most 12 tries a minute per
@@ -1716,10 +1758,14 @@ signed envelopes along and deletes them once they're delivered.
   - **Panic PIN.** Its proof (same salt, so one slow hash covers both) is a
     second hash on the lock record. When it matches, the inbox deletes the
     record and forgets the device exactly as the `unlink` frame does (queue
-    dropped, sockets closed, the device id remembered as gone), then answers
-    `wiped`; the app deletes its database and caches and loads the start
-    page. The device also keeps a second slow hash of the panic PIN with its
-    own salt, so the wipe happens without a network too.
+    dropped, sockets closed, the device id remembered as gone; without a
+    signed statement, which only the unlocked account key could make), then answers
+    `wiped`. The device keeps a second slow hash of the panic PIN with its
+    own salt, and that match alone makes the app delete its database and
+    caches and load the start page: so the wipe happens without a network
+    too, and never because the server said `wiped`. An open request is not
+    signed, so the answer proves nothing; `wiped` for a PIN the device
+    doesn't know as its panic PIN is shown like `gone` and deletes nothing.
   - **Server table** (inbox schema v12): `locks (id, device, s, proof, panic,
     tries, at)`, at most 16 rows per inbox. Forgetting a device deletes its
     rows; a device that just wasn't seen for 30 days keeps them (it may
@@ -2262,12 +2308,18 @@ What keeps usage low:
   Past the cap (default 300,000, admin-adjustable) it refuses work with 503
   and closes sockets with "try again later" until 00:00 UTC, so one runaway
   inbox or an unknown bug can never use up the 5,000,000 rows the whole app
-  shares.
-- **Junk never wakes a Durable Object:** the Pages Functions first check
-  method, required auth fields and their shape, timestamps (within 2 min),
-  origin and declared body size (`shared/src/prefilter.ts`), and refuse with
-  the same status the Durable Object would. Only well-formed requests are
-  forwarded; the Durable Objects still do every real check.
+  shares. The rows other people's requests make it read count too, so one
+  hostile contact or group member who sends at the rate limit all day (or
+  a blocked one who keeps sending) can push someone's inbox past its cap
+  and pause it until midnight UTC (see [Known limits](#limits-read-cap)).
+- **Malformed junk never wakes a Durable Object:** the Pages Functions first
+  check method, required auth fields and their shape, timestamps (within
+  2 min), origin and declared body size (`shared/src/prefilter.ts`), and
+  refuse with the same status the Durable Object would. Only well-formed
+  requests are forwarded; the Durable Objects still do every real check.
+  The prefilter checks shape, not signatures: a well-formed request with a
+  forged signature or certificate still wakes a Durable Object, which then
+  refuses it.
 - `WITHOUT ROWID` for every inbox table except file chunks (one write per
   change instead of two), the push endpoint written only when it changes, a schema check with one KV
   read per wake, contact lists written only on change, inboxes created only
@@ -2413,12 +2465,22 @@ rows per request; measure before and after any server change.
   - **What you can do:** a VPN or Tor hides your IP address from the server
     and Cloudflare (not who you write to). Trust the person who runs the
     server, or run your own (see [Deploy](#deploy)).
-- **Public endpoints:** anyone can send requests to `/inbox/*` and `/api/*`.
-  Junk is refused in the Pages Function before it reaches a Durable Object
-  (see below), so a flood can't use up the Durable Object quota, but every
-  request still counts as a Workers request: a sustained flood could use up
-  the daily 100,000. Only a custom domain with a Cloudflare rate-limiting rule
-  (or the paid plan) closes that.
+- <a id="limits-flood"></a>**Public endpoints:** anyone can send requests to
+  `/inbox/*` and `/api/*`. Malformed junk is refused in the Pages Function,
+  but junk shaped like a real request (right fields, forged signature) still
+  reaches a Durable Object before it is refused, and every request counts as
+  a Workers request either way. So a sustained flood, about 100,000 requests
+  in a day, stops the whole instance until 00:00 UTC on the Free plan.
+  Checking signatures in the Pages Function would only move the cost, not
+  remove it. Only a custom domain with a Cloudflare rate-limiting rule (or
+  the paid plan) closes that.
+- <a id="limits-read-cap"></a>**One hostile member can pause an inbox for
+  the day.** An inbox's daily read cap counts the rows read for requests
+  from others too: a contact or group member sending at the rate limit all
+  day, with old timestamps, or a blocked member who keeps sending, can push
+  it over the cap; the inbox then refuses work until 00:00 UTC. Blocking or
+  removing them (admin) stops it the next day. A per-sender budget is on
+  the roadmap.
 - **Edit and delete windows** are checked against the original message's
   timestamp *and* the time the change really arrived (the server's queue
   key, or the receiving device's clock for a live delivery), neither of which
@@ -2436,7 +2498,8 @@ rows per request; measure before and after any server change.
   - **What it is for:** someone who holds the phone or computer, and someone
     who gets a copy of what the browser stored. A copy can't be opened by
     guessing: the biometric secret never leaves the device's secure
-    hardware, and PIN guesses are counted by the server, 10 in all.
+    hardware, and PIN guesses are counted by the server: 10 wrong in a row
+    and the PIN stops working for good.
   - **What stays readable** in such a copy: who you talk to (account keys
     and group ids), when and how often (times and ids of messages, whether
     each was sent or received and how far it got), how many files there are
@@ -2463,6 +2526,19 @@ rows per request; measure before and after any server change.
   - **The PIN needs the server.** No internet, or the server down, means no
     PIN unlock (biometric still works). The server could also refuse, or
     delete its half: then the PIN never works again.
+  - **The count starts again after every right PIN.** Someone with a copy
+    of the data, while the owner keeps using the device, gets up to 9
+    guesses between two of the owner's unlocks (and at most 12 a minute):
+    with 20 unlocks a day about 180 guesses a day. A 6-digit PIN still takes
+    years on average, a guessable one much less. A per-unlock token that a
+    stale copy can't present is on the roadmap.
+  - **No integrity for the stored data.** Rows are encrypted but the lock's
+    own record and the rows aren't checked as a whole: someone who can
+    *write* to the browser's storage of the locked app (not just copy it)
+    could, for example, mark the lock as being removed, so that the owner's
+    next unlock decrypts everything, or slip in unencrypted rows. Whoever
+    can write there can also replace the app's cached code, which is worse,
+    so cha7 doesn't defend this case separately.
   - **Someone with a copy of the data can use up the 10 tries** from
     anywhere (the lock id and the account key are in the copy), which
     disables the PIN on purpose. Without the copy nobody can: the id is
@@ -2859,8 +2935,17 @@ rows per request; measure before and after any server change.
 - **A device link on the clipboard:** the app empties the clipboard after a
   pasted device link, but not the system's clipboard history (Windows,
   Android keyboards) or a synced clipboard that already took a copy. The link
-  alone opens nothing without the typed code, and it dies with its first
-  download or after 10 minutes.
+  dies with its first download or after 10 minutes, and without the typed
+  code it doesn't open the bundle by itself. The code is short, though: 8
+  characters, 40 bits. Whoever has both the link (a photo of the QR is
+  enough) and a copy of the encrypted bundle (the server holds one for those
+  10 minutes; so does anyone who downloaded it first) can try all codes at
+  home, also after the drop is gone: at most 2^40 runs of scrypt at 128 MB
+  each, half of that on average. That is a few thousand CPU-years, in the
+  order of a million dollars of rented computers by a rough estimate: far
+  out of reach for a snoop, not for an attacker with real money and both
+  pieces. Don't let the QR be photographed; if it was, and the server isn't
+  trusted, treat the account key as possibly copied and make a new account.
 - If an inbox can't be reached 10 times in a row (about 10 minutes) when a
   member is removed, it keeps accepting that key until its daily membership
   check (at most a day); the registry logs it.
@@ -2926,6 +3011,12 @@ The app lock needs both halves deployed, the Worker first: its inbox gets a
 new table (schema v12) by itself on its next wake, no data is moved, and an
 app from before simply has no lock settings. No new secret, no new binding,
 and `_headers` is unchanged.
+
+The signed "Forget device" (inbox schema v13: two columns added to `gone` on
+the next wake, no data moved) needs Worker and app deployed together: the
+`unlink` frame now carries a signature, and a device link made by an app
+from before can't be opened by a new one (the bundle key's scrypt cost
+changed), so link again after updating both devices.
 
 Albums, contact cards, locations, the pinned message, code blocks, spoilers
 and the chat list tabs are in the web app only: deploy Pages, the Worker is

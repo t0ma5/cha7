@@ -681,6 +681,10 @@
       <p class="note danger" role="alert">
         <span>Account removed, sorry.</span>
       </p>
+    {:else if chats.status === 'unproven'}
+      <p class="note danger" role="alert">
+        <span>The server says this device was removed from your account, but couldn't prove it. Nothing was deleted here, and this device stays offline. If you didn't forget it from another device, save a backup and link or restore again.</span>
+      </p>
     {/if}
 
     <!-- App-wide problems (wrong device clock, a message from a newer cha7):

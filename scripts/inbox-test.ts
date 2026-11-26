@@ -426,6 +426,62 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   inbox.stop();
 }
 
+// ---------- "forgotten" (close 4003) wipes the device: only with the account's signed statement ----------
+{
+  const { CTX_UNLINK, canonical, unlinkProofOk, unlinkSigningBytes } = await import('../shared/src/index.ts');
+  const { verify } = await import('../web/src/lib/identity.ts');
+  const DEV = 'f'.repeat(22);
+  const OTHER = 'g'.repeat(22);
+  const now = Date.now();
+  const proofFor = (device: string, ts: number, by = seed, inboxPub = pub) => ({ id: device, ts, sig: toB64url(ed25519.sign(unlinkSigningBytes(inboxPub, device, ts), by)) });
+  const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  check('unlink: the signed bytes are the context and (inbox, device, ts), like every other signature',
+    hex(unlinkSigningBytes(pub, DEV, 1234)) === hex(canonical('cha7-unlink-v1', [pub, DEV, '1234'])) && CTX_UNLINK === 'cha7-unlink-v1');
+  check('unlink: the bytes differ per inbox, device and time',
+    new Set([unlinkSigningBytes(pub, DEV, 1), unlinkSigningBytes(pub, OTHER, 1), unlinkSigningBytes(pub, DEV, 2), unlinkSigningBytes(peer, DEV, 1)].map(hex)).size === 4);
+  const good = proofFor(DEV, now);
+  check('unlink: a statement by my account key about this device is a proof', unlinkProofOk(good, pub, DEV, now, verify));
+  check('unlink: an old one still is (forgetting is for good)', unlinkProofOk(proofFor(DEV, now - 300 * 24 * 3600_000), pub, DEV, now, verify));
+  check('unlink: not one about another device', !unlinkProofOk(proofFor(OTHER, now), pub, DEV, now, verify) && !unlinkProofOk({ ...proofFor(OTHER, now), id: DEV }, pub, DEV, now, verify));
+  check('unlink: not one signed by another key', !unlinkProofOk(proofFor(DEV, now, bea.seed), pub, DEV, now, verify) && !unlinkProofOk(proofFor(DEV, now, bea.seed, bea.pub), pub, DEV, now, verify));
+  check('unlink: not with another time than the signed one', !unlinkProofOk({ ...good, ts: good.ts - 1 }, pub, DEV, now, verify));
+  check('unlink: not one stamped in the future', !unlinkProofOk(proofFor(DEV, now + 3600_000), pub, DEV, now, verify));
+  check('unlink: not nonsense', [null, 'x', {}, { id: DEV, ts: now }, { id: DEV, ts: String(now), sig: good.sig }, { ...good, sig: 'A'.repeat(86) }].every((x) => !unlinkProofOk(x, pub, DEV, now, verify)));
+
+  /** A device that is turned away with `code`, after the frames the server sends first. */
+  const turnedAway = async (code: number, frames: unknown[]) => {
+    const seen: string[] = [];
+    const ix = new Inbox(me, {
+      onStatus: (s) => seen.push(s),
+      onBatch: async (items) => items.map((): Taken => 'done'),
+      contactsFrame: async () => null,
+      deviceId: () => DEV,
+      onHello: () => {},
+    }, ring);
+    ix.start();
+    const ws = FakeWS.last!;
+    ws.open();
+    for (const f of frames) ws.onmessage?.({ data: JSON.stringify(f) });
+    ws.readyState = 3;
+    ws.onclose?.({ code });
+    await new Promise((r) => setTimeout(r, 20));
+    const before = FakeWS.last;
+    ix.poke();
+    ix.start();
+    return { last: seen.at(-1), ended: ix.ended, again: FakeWS.last !== before };
+  };
+  const proven = await turnedAway(4003, [{ t: 'unlinked', ...good }]);
+  check('4003 with the signed statement: forgotten (the app wipes)', proven.last === 'forgotten' && proven.ended);
+  const bare = await turnedAway(4003, []);
+  check('4003 alone: not believed, nothing to wipe, and no reconnecting', bare.last === 'unproven' && bare.ended && !bare.again);
+  const forged = await turnedAway(4003, [{ t: 'unlinked', ...proofFor(DEV, now, bea.seed) }]);
+  check('4003 with a statement signed by someone else: not believed', forged.last === 'unproven');
+  const wrongDev = await turnedAway(4003, [{ t: 'unlinked', ...proofFor(OTHER, now) }]);
+  check('4003 with a statement about another device of mine: not believed', wrongDev.last === 'unproven');
+  const removed = await turnedAway(4001, [{ t: 'unlinked', ...good }]);
+  check('4001 (account removed) is as before, whatever came first', removed.last === 'removed' && removed.ended && !removed.again);
+}
+
 if (failures) {
   console.log(`${failures} inbox check(s) failed.`);
   process.exit(1);

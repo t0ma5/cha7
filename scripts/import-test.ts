@@ -149,5 +149,22 @@ const tz = zip([{ name: 'export/result.json', data: enc.encode(JSON.stringify(tg
 const tp = await readExport('telegram', 'export.zip', tz);
 check('Telegram zip: result.json and the photo file found', tp.chat.msgs.length === 5 && !!tp.files.get('photos/photo_1.jpg'));
 
+// --- Zip: what a compressed file unpacks to is capped (whatever size the zip states)
+{
+  const big = new Uint8Array(200_000); // zeros: a few hundred bytes deflated
+  const bgz = await gzip(big);
+  const packed = bgz.subarray(10, bgz.length - 8);
+  // The first entry says it is 1 byte long: the stated size is not what counts.
+  const bomb = zip([{ name: 'a.bin', data: new Uint8Array(1), deflated: packed }, { name: 'b.bin', data: big, deflated: packed }]);
+  const fails = async (f: () => Promise<unknown>) => f().then(() => '', (e: Error) => e.message);
+  check('zip: within the caps a file unpacks whole', (await readZip(bomb)[0].read()).length === 200_000);
+  const perEntry = await fails(() => readZip(bomb, 100_000)[0].read());
+  check('zip: a file that unpacks past the per-file cap is refused, with a clear error', /too big to unpack/.test(perEntry), perEntry);
+  const capped = readZip(bomb, 250_000, 300_000);
+  await capped[0].read();
+  const total = await fails(() => capped[1].read());
+  check('zip: so is the file that takes the zip past its total cap', /too big to unpack/.test(total), total);
+}
+
 console.log(failures === 0 ? '\nAll import checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);
