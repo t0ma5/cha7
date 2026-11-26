@@ -13,7 +13,7 @@
   let img: HTMLImageElement | undefined = $state();
   let closeBtn: HTMLButtonElement | undefined = $state();
 
-  const ext = $derived(mime === 'image/jpeg' ? 'jpg' : mime === 'image/png' ? 'png' : 'webp');
+  const ext = $derived(mime === 'image/jpeg' ? 'jpg' : mime === 'image/png' ? 'png' : mime === 'image/gif' ? 'gif' : 'webp');
   const fileName = $derived(`cha7-photo-${new Date().toISOString().slice(0, 10)}.${ext}`);
 
   onMount(() => closeBtn?.focus());

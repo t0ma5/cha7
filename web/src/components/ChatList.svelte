@@ -14,6 +14,14 @@
     (!c.group?.invite && (c.lastText ?? '').toLowerCase().includes(q));
   const requestsShown = $derived(chats.requests.filter(hit));
   const chatsShown = $derived(chats.sorted.filter(hit));
+  // Archived chats: out of the list, behind one "Archived" entry at its end.
+  // A new message doesn't bring a chat back; the entry shows how many are unread.
+  const archivedAll = $derived(chats.archived);
+  const archivedShown = $derived(archivedAll.filter(hit));
+  const archivedUnread = $derived(archivedAll.reduce((n, c) => n + (c.status === 'blocked' ? 0 : c.unread), 0));
+  let showArchived = $state(false);
+  /** Open by a tap, and while a search finds something in there. */
+  const archOpen = $derived(showArchived || (!!q && archivedShown.length > 0));
 
   /** Stable avatar tint per contact, from the logo's four colours. */
   const tint = (pub: string) => `t${(pub.charCodeAt(0) + pub.charCodeAt(1)) % 4}`;
@@ -27,6 +35,48 @@
       : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
   };
 </script>
+
+{#snippet chatRow(c: Contact)}
+        <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
+          <span class="avatar {tint(c.pub)}" class:blocked={c.status === 'blocked'} aria-hidden="true">
+            <!-- A group chat shows the group icon, a contact their initial. -->
+            {#if c.group}<Icon name="group" />{:else}{[...displayName(c)][0]?.toUpperCase() ?? '?'}{/if}
+          </span>
+          <span class="mid">
+            <span class="name"><span class="nm">{displayName(c)}</span>{#if c.verified && !c.group}<span class="vtick"><Icon name="verified" label="Safety number verified" /></span>{/if}</span>
+            <span class="last">
+              {#if c.status === 'blocked'}
+                Blocked
+              {:else if chats.calls.call?.peer === c.pub}
+                <span class="you">{chats.calls.call.state === 'ringing' ? 'Is calling' : 'Call'}</span>
+              {:else if chats.calls.notes[c.pub]?.kind === 'missed'}
+                <span class="you">Missed call</span>
+              {:else if chats.p2p.invites[c.pub]}
+                <span class="you">Wants a P2P chat</span>
+              {:else if chats.p2p.session?.peer === c.pub}
+                <span class="you">P2P chat open</span>
+              {:else if c.lastText}
+                {#if c.lastOut}<span class="you">You:</span>{' '}{/if}{c.lastText}
+              {:else}
+                No messages yet
+              {/if}
+            </span>
+          </span>
+          <span class="meta">
+            <span class="time">
+              {#if c.ttl}<Icon name="timer" label="Disappearing messages" />{/if}
+              {#if c.pinned}<Icon name="pin" label="Pinned" />{/if}
+              {#if c.muted}<Icon name="mute" label="Muted" />{/if}
+              {when(c.lastTs)}
+            </span>
+            <span class="badges">
+              <!-- Unread messages that mention me: shown even when the group is muted. -->
+              {#if c.group?.mentions}<span class="badge at" title="You were mentioned"><Icon name="at" label="You were mentioned" /></span>{/if}
+              {#if c.unread && c.status !== 'blocked'}<span class="badge" class:quiet={c.muted}>{c.unread}</span>{/if}
+            </span>
+          </span>
+        </button>
+{/snippet}
 
 <div class="filter" role="search">
   <Icon name="search" />
@@ -51,7 +101,7 @@
             <!-- A group that waits for my Join or Ignore: someone added me, or added me back. Nothing of it is shown. -->
             <span class="avatar req" aria-hidden="true"><Icon name="group" /></span>
             <span class="mid">
-              <span class="name">{c.group.invite.state.name}</span>
+              <span class="name"><span class="nm">{c.group.invite.state.name}</span></span>
               <span class="last"><span class="you">{chats.memberName(c.group.invite.by, c.pub)} added you{c.group.out === 'invited' ? '' : ' back'}</span></span>
             </span>
             <span class="meta">
@@ -61,7 +111,7 @@
           {:else}
           <span class="avatar req" aria-hidden="true">?</span>
           <span class="mid">
-            <span class="name">{displayName(c)}</span>
+            <span class="name"><span class="nm">{displayName(c)}</span></span>
             <span class="last">{c.lastText}</span>
           </span>
           <span class="meta">
@@ -79,55 +129,36 @@
   {#if requestsShown.length}<h3 class="section">Chats</h3>{/if}
   <ul class="list">
     {#each chatsShown as c (c.pub)}
-      <li>
-        <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
-          <span class="avatar {tint(c.pub)}" class:blocked={c.status === 'blocked'} aria-hidden="true">
-            <!-- A group chat shows the group icon, a contact their initial. -->
-            {#if c.group}<Icon name="group" />{:else}{[...displayName(c)][0]?.toUpperCase() ?? '?'}{/if}
-          </span>
-          <span class="mid">
-            <span class="name">{displayName(c)}</span>
-            <span class="last">
-              {#if c.status === 'blocked'}
-                Blocked
-              {:else if chats.calls.call?.peer === c.pub}
-                <span class="you">{chats.calls.call.state === 'ringing' ? 'Is calling' : 'Call'}</span>
-              {:else if chats.calls.notes[c.pub]?.kind === 'missed'}
-                <span class="you">Missed call</span>
-              {:else if chats.p2p.invites[c.pub]}
-                <span class="you">Wants a P2P chat</span>
-              {:else if chats.p2p.session?.peer === c.pub}
-                <span class="you">P2P chat open</span>
-              {:else if c.lastText}
-                {#if c.lastOut}<span class="you">You:</span>{' '}{/if}{c.lastText}
-              {:else}
-                No messages yet
-              {/if}
-            </span>
-          </span>
-          <span class="meta">
-            <span class="time">
-              {#if c.pinned}<Icon name="pin" label="Pinned" />{/if}
-              {#if c.muted}<Icon name="mute" label="Muted" />{/if}
-              {when(c.lastTs)}
-            </span>
-            <span class="badges">
-              <!-- Unread messages that mention me: shown even when the group is muted. -->
-              {#if c.group?.mentions}<span class="badge at" title="You were mentioned"><Icon name="at" label="You were mentioned" /></span>{/if}
-              {#if c.unread && c.status !== 'blocked'}<span class="badge" class:quiet={c.muted}>{c.unread}</span>{/if}
-            </span>
-          </span>
-        </button>
-      </li>
+      <li>{@render chatRow(c)}</li>
     {/each}
   </ul>
-{:else if q}
+{:else if q && !archivedShown.length}
   <p class="empty">No chats match “{filter.trim()}”.</p>
-{:else if !requestsShown.length}
+{:else if !q && !requestsShown.length && !archivedAll.length}
   <p class="empty">
     No chats yet. Tap <strong>Add</strong> and paste a friend's contact link, or share yours from
     <strong>Settings</strong>.
   </p>
+{/if}
+
+{#if archivedAll.length && (!q || archivedShown.length)}
+  <button type="button" class="row archrow" aria-expanded={archOpen} onclick={() => (showArchived = !showArchived)}>
+    <span class="avatar req" aria-hidden="true"><Icon name="archive" /></span>
+    <span class="mid">
+      <span class="name"><span class="nm">Archived</span></span>
+      <span class="last">{archivedAll.length === 1 ? '1 chat' : `${archivedAll.length} chats`}</span>
+    </span>
+    <span class="meta">
+      {#if archivedUnread}<span class="badge" title="Unread in archived chats">{archivedUnread}</span>{/if}
+    </span>
+  </button>
+  {#if archOpen}
+    <ul class="list arch">
+      {#each archivedShown as c (c.pub)}
+        <li>{@render chatRow(c)}</li>
+      {/each}
+    </ul>
+  {/if}
 {/if}
 
 <style>
@@ -240,11 +271,37 @@
     flex-direction: column;
   }
   .name {
+    display: flex;
+    align-items: center;
     font-weight: 600;
     letter-spacing: -0.005em;
+    min-width: 0;
+  }
+  .nm {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* The verified tick next to a contact's name. */
+  .vtick {
+    display: inline-flex;
+    flex-shrink: 0;
+    margin-left: 5px;
+    color: var(--green);
+    font-size: 0.8em;
+  }
+  /* "Archived": one entry under the chats; a tap shows what is in it. */
+  .archrow {
+    margin-top: 4px;
+    color: var(--muted);
+  }
+  .archrow .name {
+    font-weight: 500;
+  }
+  .list.arch {
+    margin-left: 8px;
+    border-left: 2px solid var(--border);
   }
   .last {
     color: var(--muted);

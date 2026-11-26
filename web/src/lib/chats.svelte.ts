@@ -21,6 +21,7 @@ import {
   cleanName,
   randomBytes,
   toB64url,
+  isTtl,
   groupSigningBytes,
   validMentions,
   MAX_CONTACTS,
@@ -62,13 +63,18 @@ import {
   listStarred,
   markAllSeen,
   batchTx,
+  cleanMedia,
   kvUpdate,
+  mediaStats,
   pruneSeen,
+  takeExpired,
   putContact,
   putMedia,
   putMessage,
   updateMessage,
+  type CleanKind,
   type Contact,
+  type ExpiredRow,
   type GroupInfo,
   type MediaMeta,
   type MemberState,
@@ -86,6 +92,7 @@ import {
   acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberCopy, memberName, otherMembers, ownName, sysPreview, sysRow,
 } from './groups.ts';
 import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from './once.ts';
+import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import { countQueued, ctrlKey, groupKey, groupKeyPrefix, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
 import { cleanLinks, plainText } from './text.ts';
@@ -162,6 +169,11 @@ export interface OnceContent {
   fname?: string;
   dur?: number;
 }
+
+/** At most this many chats can be pinned to the top of the list. */
+export const MAX_PINNED = 5;
+/** Disappearing messages that are due are looked for this often while the app is open (one index read). */
+const EXPIRE_SWEEP_MS = 30_000;
 
 /** Forward (single message or a selection): at most this many chats, and this many messages, at once. */
 export const MAX_FORWARD_CHATS = 3;
@@ -288,8 +300,12 @@ export class Chats {
 
   get sorted(): Contact[] {
     return [...this.contacts]
-      .filter((c) => c.status !== 'request' && !c.group?.invite)
+      .filter((c) => c.status !== 'request' && !c.group?.invite && !c.archived)
       .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastTs - a.lastTs);
+  }
+  /** Archived chats, newest first: out of the list, behind its "Archived" entry. */
+  get archived(): Contact[] {
+    return [...this.contacts].filter((c) => !!c.archived && c.status !== 'request' && !c.group?.invite).sort((a, b) => b.lastTs - a.lastTs);
   }
   /** Message requests, and group chats that wait for my Join or Ignore (someone added me, or added me back). */
   get requests(): Contact[] {
@@ -373,6 +389,9 @@ export class Chats {
     }
     void this.checkClock();
     await this.keys.load();
+    // Disappearing messages that ran out while the app was closed go before anything is shown.
+    await this.sweepExpired().catch(() => {});
+    this.expireTimer = setInterval(() => void this.sweepExpired().catch(() => {}), EXPIRE_SWEEP_MS);
     this.inbox.start();
     // View-once messages nobody opened in 14 days go, also in chats that are never opened.
     void this.sweepOnce().catch(() => {});
@@ -380,6 +399,7 @@ export class Chats {
   }
 
   private onceTimer: ReturnType<typeof setInterval> | null = null;
+  private expireTimer: ReturnType<typeof setInterval> | null = null;
 
   /**
    * Another device of mine forgot this one: wipe everything here (that is what
@@ -422,6 +442,8 @@ export class Chats {
     this.retryTimer = null;
     if (this.onceTimer) clearInterval(this.onceTimer);
     this.onceTimer = null;
+    if (this.expireTimer) clearInterval(this.expireTimer);
+    this.expireTimer = null;
     this.p2p.dispose();
     this.calls.dispose();
     this.inbox.stop();
@@ -481,6 +503,8 @@ export class Chats {
    */
   setVisible(visible: boolean): void {
     this.inbox.setAway(!visible && !this.keepAliveHidden);
+    // Back in front: a phone may have slept through the timer.
+    if (visible) void this.sweepExpired().catch(() => {});
     // Going to the background (or closing): send waiting receipts now, not in 3 s.
     if (!visible && this.pending.size) {
       if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -707,6 +731,7 @@ export class Chats {
           this.calls.onSignal(e.from, e.payload);
         }
         else if (e.t === 'share') this.later(() => this.shareFile(e.peer, e.id));
+        else if (e.t === 'gtimer') this.later(() => this.tellTimer(e.g, e.who));
         else this.later(() => this.syncContact(e.pub));
       } catch {
         // one failed pop-up or frame must not stop the rest
@@ -989,7 +1014,7 @@ export class Chats {
         done();
         return;
       }
-      await this.store({ ...now, media: { ...now.media, have: true, error: undefined, asked: undefined } });
+      await this.store({ ...now, media: { ...now.media, have: true, error: undefined, asked: undefined, removed: undefined } });
       done();
     } catch (err) {
       const now = await getMessage(msg.peer, msg.id);
@@ -1038,7 +1063,128 @@ export class Chats {
     const c = this.activeContact;
     if (!c || c.status !== 'accepted') return;
     for (const m of this.messages) {
-      if (m.media && !m.media.have && !m.deleted && !m.media.error && this.autoOk(m.media)) void this.fetchMedia(m);
+      // (Not a file I removed from this device with "Clean up".)
+      if (m.media && !m.media.have && !m.media.removed && !m.deleted && !m.media.error && this.autoOk(m.media)) void this.fetchMedia(m);
+    }
+  }
+
+  // ---------- Clean up (a chat's stored files) ----------
+
+  /** How many photos, audio and files of this chat are stored on this device, and how big they are. */
+  mediaStats(peer: string): Promise<Record<CleanKind, { n: number; bytes: number }>> {
+    return mediaStats(peer);
+  }
+
+  /**
+   * "Clean up": removes this chat's stored photos / audio / files (the kinds
+   * given) from this device. The messages stay and say "Removed from this
+   * device". Nothing is sent: not to the server, not to my other devices.
+   * Returns how many files went.
+   */
+  async cleanMedia(peer: string, kinds: CleanKind[]): Promise<number> {
+    const ids = await cleanMedia(peer, kinds);
+    if (!ids.length) return 0;
+    const gone = new Set(ids);
+    // Their object URLs too, shown or not: each one keeps the file's bytes in memory.
+    for (const id of ids) this.dropUrl(id);
+    if (this.active === peer) {
+      this.messages = this.messages.map((m) =>
+        m.media && gone.has(m.media.id) ? { ...m, media: { ...m.media, have: false, removed: true, error: undefined, asked: undefined } } : m,
+      );
+    }
+    return ids.length;
+  }
+
+  // ---------- Disappearing messages ----------
+  // lib/expire.ts has the rules. Here: changing a chat's timer, and the sweep
+  // that deletes what is due on this device (rows, files, queued sends).
+
+  /**
+   * Sets the chat's disappearing-messages timer (`ttl` seconds, one of
+   * TTL_OPTIONS; 0: off). The other side (in a group: every member) and my
+   * other devices are told inside encrypted messages; the chat gets a line.
+   * Messages sent from now on carry the timer; older ones stay as they are.
+   */
+  async setTimer(pub: string, ttl: number): Promise<void> {
+    if (ttl !== 0 && !isTtl(ttl)) throw new Error('Pick one of the timers.');
+    if (this.isNotes(pub)) throw new Error('Saved Messages has no timer.');
+    if (this.inbox.ended) throw new Error('Account removed, sorry.');
+    const c = await getContact(pub);
+    if (!c) return;
+    if (c.group ? !!c.group.out : c.status !== 'accepted') throw new Error(c.group ? 'You are not in this group.' : 'Accept this contact first.');
+    if ((c.ttl ?? 0) === ttl) return;
+    const now = Date.now();
+    // Newer than the change this device knows of, or the others would ignore it.
+    const at = Math.max(now, (c.ttlAt ?? 0) + 1);
+    const line: SysLine = { t: 'timer', by: this.me.pub, ...(ttl ? { ttl } : {}) };
+    const { ttl: _old, ...rest } = c;
+    await this.save({ ...rest, ...(ttl ? { ttl } : {}), ttlAt: at, lastTs: Math.max(c.lastTs, now), lastText: sysPreview(line), lastOut: false });
+    await this.store({ peer: pub, id: toB64url(randomBytes(16)), out: false, kind: 'text', text: '', sys: line, ts: now, status: 'seen' });
+    const payload: Payload = { t: 'timer', ttl, at, ...(c.group ? { g: pub } : {}) };
+    for (const p of c.group ? otherMembers(c.group, this.me.pub) : [pub]) await this.queueControl(p, payload, false);
+    if (this.multi) await this.queueControl(this.me.pub, { t: 'sync', op: 'timer', peer: pub, ttl, at }, false);
+    await this.flushOutbox();
+  }
+
+  /** Someone joined a group I own: they learn its timer (it is not part of the signed group state). */
+  private async tellTimer(gid: string, who: string): Promise<void> {
+    const c = await getContact(gid);
+    if (!c?.group || c.group.out || c.group.owner !== this.me.pub || !c.ttlAt || !activeMembers(c.group).includes(who)) return;
+    await this.queueControl(who, { t: 'timer', ttl: c.ttl ?? 0, at: c.ttlAt, g: gid });
+  }
+
+  private sweeping = false;
+
+  /**
+   * Deletes every disappearing message that is due, in all chats: the rows
+   * and their files in one transaction (db.ts `takeExpired`, through an
+   * index: nothing else is read), then what hangs on them here. Runs at the
+   * start, every half minute while the app is open, when the app comes back
+   * to the front and when a chat is opened.
+   */
+  async sweepExpired(): Promise<void> {
+    if (this.sweeping) return;
+    this.sweeping = true;
+    try {
+      for (;;) {
+        const { rows, more } = await takeExpired(Date.now());
+        if (rows.length) await this.afterExpired(rows);
+        if (!more) break;
+      }
+    } finally {
+      this.sweeping = false;
+    }
+  }
+
+  /** Rows the sweep deleted: off the screen, their URLs and queued sends dropped, the chat list put right. */
+  private async afterExpired(rows: ExpiredRow[]): Promise<void> {
+    const unread = new Map<string, number>();
+    const shown = new Set<string>();
+    for (const r of rows) {
+      unread.set(r.peer, (unread.get(r.peer) ?? 0) + (r.unread ? 1 : 0));
+      if (r.peer === this.active) shown.add(r.id);
+      if (!r.media) continue;
+      // Never loaded here: this device won't ask for it any more.
+      if (r.media.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: r.media.id });
+      this.dropUrl(r.media.id);
+    }
+    if (shown.size) this.messages = this.messages.filter((m) => !shown.has(m.id));
+    // A message of mine that never left (offline all along) doesn't go out after its time.
+    const mine = rows.filter((r) => r.out);
+    if (mine.length && (await this.outbox()).length) {
+      const keys = new Set(mine.filter((r) => !isGroupId(r.peer)).map((r) => messageKey(r.peer, r.id)));
+      const prefixes = mine.filter((r) => isGroupId(r.peer)).map((r) => groupKeyPrefix(r.peer, r.id));
+      await this.mutateOutbox((k) => k.filter((x) => !keys.has(x) && !prefixes.some((p) => x.startsWith(p))));
+    }
+    for (const [peer, n] of unread) {
+      const c = await getContact(peer);
+      if (!c) continue;
+      const last = (await listMessages(peer, 1))[0];
+      const left = Math.max(0, c.unread - n);
+      await this.save({
+        ...c, unread: left, lastText: last ? this.lineFor(last, c) : '', lastOut: last?.out ?? false,
+        ...(c.group?.mentions ? { group: { ...c.group, mentions: Math.min(c.group.mentions, left) } } : {}),
+      });
     }
   }
 
@@ -1187,10 +1333,46 @@ export class Chats {
     await this.syncContact(pub);
   }
 
-  /** Pins the chat above the rest of the list (this device only). */
+  /** Pins the chat above the rest of the list (at most MAX_PINNED). My other devices follow. */
   async setPinned(pub: string, pinned: boolean): Promise<void> {
     const c = await getContact(pub);
-    if (c) await this.save({ ...c, pinned });
+    if (!c || !!c.pinned === pinned) return;
+    if (pinned && this.contacts.filter((x) => x.pinned && !x.archived && x.pub !== pub).length >= MAX_PINNED) {
+      throw new Error(`You can pin up to ${MAX_PINNED} chats. Unpin one first.`);
+    }
+    // A pinned chat is in the list: pinning takes it out of the archive.
+    await this.saveFlags(c, pinned, pinned ? false : !!c.archived);
+  }
+
+  /**
+   * Archives a chat: out of the chat list, behind "Archived". It stays there
+   * when a new message comes (the "Archived" entry shows the unread count);
+   * notifications follow Mute, not this. Archiving unpins. My other devices follow.
+   */
+  async setArchived(pub: string, archived: boolean): Promise<void> {
+    const c = await getContact(pub);
+    if (!c || !!c.archived === archived || c.status === 'request') return;
+    await this.saveFlags(c, archived ? false : !!c.pinned, archived);
+  }
+
+  private async saveFlags(c: Contact, pin: boolean, arch: boolean): Promise<void> {
+    const { pinned: _p, archived: _a, ...rest } = c;
+    await this.save({ ...rest, ...(pin ? { pinned: true } : {}), ...(arch ? { archived: true } : {}) });
+    await this.syncOut({ t: 'sync', op: 'chat', peer: c.pub, pin, arch });
+  }
+
+  /**
+   * Marks a contact's safety number as verified (I compared it with them), or
+   * takes the mark away. Kept on my devices only: the contact and the server
+   * never learn of it. A contact's key never changes, so the mark stays until
+   * I remove it or the contact.
+   */
+  async setVerified(pub: string, on: boolean): Promise<void> {
+    const c = await getContact(pub);
+    if (!c || c.group || this.isNotes(pub) || !!c.verified === on) return;
+    const { verified: _v, ...rest } = c;
+    await this.save(on ? { ...rest, verified: true } : rest);
+    await this.syncOut({ t: 'sync', op: 'verify', peer: pub, on });
   }
 
   /** Mutes a chat: no notifications, and it stops counting in the badge (this device only). */
@@ -1248,7 +1430,9 @@ export class Chats {
     await deleteMessages(pub);
     const c = await getContact(pub);
     if (c?.status === 'blocked') {
-      await this.save({ ...c, lastText: '', lastTs: 0, lastOut: false, unread: 0 });
+      // The block stays; what I knew of them as a contact (verified, the timer, pin, archive) goes.
+      const { verified: _v, ttl: _t, ttlAt: _ta, pinned: _p, archived: _a, ...rest } = c;
+      await this.save({ ...rest, lastText: '', lastTs: 0, lastOut: false, unread: 0 });
     } else {
       await deleteContact(pub);
       this.contacts = this.contacts.filter((x) => x.pub !== pub);
@@ -1489,8 +1673,13 @@ export class Chats {
     this.unreadFrom = null;
     this.hasOlder = false;
     this.hasNewer = false;
+    // Disappearing messages that are due go first, so the chat opens without them.
+    await this.sweepExpired().catch(() => {});
+    if (this.active !== pub) return;
     // One extra row tells us whether anything is older than this window.
-    const page = await listMessages(pub, HISTORY_PAGE + 1);
+    const now0 = Date.now();
+    const page = (await listMessages(pub, HISTORY_PAGE + 1)).filter((m) => !isExpired(m, now0));
+    if (this.active !== pub) return;
     this.hasOlder = page.length > HISTORY_PAGE;
     this.messages = this.hasOlder ? page.slice(page.length - HISTORY_PAGE) : page;
     this.unreadFrom = this.messages.find((m) => !m.out && m.status === 'received')?.id ?? null;
@@ -1633,6 +1822,8 @@ export class Chats {
     const author = m.out ? this.me.pub : (m.from ?? m.peer);
     // A view-once message is quoted by nothing of its own: no snippet, only what kind it was.
     if (m.once && !m.deleted) return onceQuote(m.id, author, m.kind ?? 'text');
+    // Nor is a disappearing message: a reply would keep a piece of it past its time.
+    if (m.exp !== undefined) return expQuote(m.id, author, m.kind ?? 'text');
     return {
       id: m.id,
       author,
@@ -2017,6 +2208,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           t: 'sync', op: 'msg', peer: msg.peer,
           msg: {
             id: msg.id, ts: msg.ts, kind: msg.kind ?? 'text', text: '', once: msg.once.k,
+            ...(msg.ttl ? { ttl: msg.ttl } : {}),
             ...(msg.reply ? { reply: msg.reply } : {}),
             ...(msg.mentions?.length ? { mentions: msg.mentions } : {}),
             ...(msg.media?.at === this.me.pub ? { blob: msg.media.id } : {}),
@@ -2033,6 +2225,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           t: 'sync', op: 'msg', peer: msg.peer,
           msg: {
             id: msg.id, ts: msg.ts, kind: msg.kind ?? 'text', text: msg.text,
+            ...(msg.ttl ? { ttl: msg.ttl } : {}),
             ...(msg.fwd ? { fwd: true as const } : {}),
             ...(msg.reply ? { reply: msg.reply } : {}),
             ...(msg.mentions?.length ? { mentions: msg.mentions } : {}),
@@ -2064,6 +2257,12 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     await this.queueControl(pub, { t: 'hello', name: this.me.name, inv: proof });
   }
 
+  /** The chat's disappearing-messages timer, as a new message carries it: `ttl`, and when it goes on this device. */
+  private timerOf(c: Contact, ts: number): { ttl?: number; exp?: number } {
+    const exp = this.isNotes(c.pub) ? undefined : expiryOf(ts, c.ttl, ts);
+    return exp !== undefined ? { ttl: c.ttl, exp } : {};
+  }
+
   /** View once: in a chat with someone else (1:1 or a group), never a forward. */
   private onceOk(pub: string, fwd: boolean): void {
     if (this.isNotes(pub)) throw new Error('View once is for messages to someone else.');
@@ -2080,8 +2279,10 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (once) this.onceOk(pub, fwd);
     const c = await this.ready(pub);
     const named = c.group ? validMentions(mentions, c.group.members) : [];
+    const ts = Date.now();
     await this.enqueue(c, {
-      peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text, ts: Date.now(), status: 'sending',
+      peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text, ts, status: 'sending',
+      ...this.timerOf(c, ts),
       ...(reply ? { reply } : {}),
       ...(fwd ? { fwd: true } : {}),
       ...(named.length ? { mentions: named } : {}),
@@ -2113,9 +2314,10 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       ...(a.w ? { w: a.w } : {}), ...(a.h ? { h: a.h } : {}), ...(a.dur ? { dur: a.dur } : {}),
       ...(a.thumb ? { thumb: a.thumb } : {}), ...(a.fname ? { fname: a.fname } : {}),
     };
+    const ts = Date.now();
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: a.kind, text: caption.trim(), media,
-      ts: Date.now(), status: 'sending', ...(reply ? { reply } : {}), ...(fwd ? { fwd: true } : {}),
+      ts, status: 'sending', ...this.timerOf(c, ts), ...(reply ? { reply } : {}), ...(fwd ? { fwd: true } : {}),
       ...(named.length ? { mentions: named } : {}),
       ...(once ? { once: { st: 'out' as const, k: onceKindOf(a.kind, a.fname) } } : {}),
     });
@@ -2290,7 +2492,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const fwd = msg.fwd ? { fwd: true as const } : {};
     // A group message says which group it is in; the same payload goes to every member.
     const grp = isGroupId(msg.peer) ? { g: msg.peer, ...(msg.mentions?.length ? { mentions: msg.mentions } : {}) } : {};
-    const once = msg.once ? { once: true as const } : {};
+    const once = { ...(msg.once ? { once: true as const } : {}), ...(msg.ttl ? { ttl: msg.ttl } : {}) };
     if (msg.once && !hasOnceContent(msg)) throw new SendError('This view once message is no longer on this device.', false);
     if (!msg.media) return { t: 'text', text: msg.text, name: this.me.name, ...reply, ...fwd, ...grp, ...once };
     const m = msg.media;

@@ -1,4 +1,4 @@
-// Media: shrink images, wrap other files, encrypt files in chunks, upload to the recipient's
+// Media: shrink images (an animated GIF goes as it is), wrap other files, encrypt files in chunks, upload to the recipient's
 // inbox, download and decrypt from my own inbox. A fresh random key per file;
 // the key travels only inside the end-to-end encrypted message.
 // Group media is uploaded once, to my own inbox, with the other members as
@@ -49,6 +49,9 @@ export interface PreparedAudio {
   dur: number;
   fname?: string;
 }
+
+/** An animated GIF wider or taller than this is sent as a still photo instead (shrunk like any photo). */
+export const MAX_GIF_SIDE = 4096;
 
 export const isAudioMime = (m: string): boolean => (AUDIO_MIMES as readonly string[]).includes(m);
 export const isImageFile = (f: File): boolean => f.type.startsWith('image/') && f.type !== 'image/svg+xml';
@@ -144,6 +147,145 @@ export async function prepareImage(file: Blob): Promise<PreparedImage> {
     freeCanvas(c);
     freeCanvas(t);
   }
+}
+
+// ---------- Animated GIFs ----------
+// A photo is re-encoded (1600 px, WebP or JPEG), which keeps one frame of a
+// GIF. An animated GIF is sent as the file it is instead, minus what isn't
+// picture: comments, text, and application blocks other than the loop count
+// (XMP and the like), and anything after the end marker.
+
+const GIF_LOOP_APPS = ['NETSCAPE2.0', 'ANIMEXTS1.0'];
+
+export interface GifInfo {
+  w: number;
+  h: number;
+  /** Number of pictures in the file: more than one means it is animated. */
+  frames: number;
+  /** The file's bytes without its metadata blocks, in order (views into the input, nothing copied). */
+  parts: Uint8Array[];
+}
+
+/** Does it start like a GIF ("GIF87a" / "GIF89a")? The first six bytes are enough. */
+export function isGifHead(b: Uint8Array): boolean {
+  return b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38 && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61;
+}
+
+/**
+ * Walks a GIF's blocks: its size, how many pictures it holds, and the bytes
+ * worth keeping. null: not a GIF, or not one this reader follows to its end
+ * marker (cut off, or with a block it doesn't know); such a file is never
+ * sent as it is.
+ */
+export function readGif(b: Uint8Array): GifInfo | null {
+  if (b.length < 14 || !isGifHead(b)) return null;
+  const w = b[6] | (b[7] << 8);
+  const h = b[8] | (b[9] << 8);
+  let p = 13;
+  if (b[10] & 0x80) p += 3 * (1 << ((b[10] & 7) + 1)); // global colour table
+  /** The index after a run of data sub-blocks (each: a length byte and that many bytes; 0 ends the run). -1: cut off. */
+  const afterBlocks = (at: number): number => {
+    for (;;) {
+      if (at >= b.length) return -1;
+      const n = b[at];
+      at += 1 + n;
+      if (n === 0) return at;
+    }
+  };
+  const keep: [number, number][] = [[0, p]];
+  let frames = 0;
+  for (;;) {
+    if (p >= b.length) return null; // no end marker
+    const start = p;
+    const kind = b[p];
+    if (kind === 0x3b) {
+      keep.push([p, p + 1]); // the end marker; what follows it is dropped
+      break;
+    }
+    if (kind === 0x2c) {
+      // A picture: descriptor (10 bytes), its own colour table if any, the code size, the data.
+      if (p + 10 > b.length) return null;
+      const flags = b[p + 9];
+      p += 10;
+      if (flags & 0x80) p += 3 * (1 << ((flags & 7) + 1));
+      p = afterBlocks(p + 1);
+      if (p < 0) return null;
+      frames++;
+      keep.push([start, p]);
+      continue;
+    }
+    if (kind !== 0x21 || p + 2 > b.length) return null;
+    const label = b[p + 1];
+    const end = afterBlocks(p + 2);
+    if (end < 0) return null;
+    // Kept: the timing of a frame (graphic control), and the loop count. Dropped: comments, text, every other application block.
+    let wanted = label === 0xf9;
+    if (label === 0xff && b[p + 2] === 11) {
+      let id = '';
+      for (let i = p + 3; i < p + 14 && i < b.length; i++) id += String.fromCharCode(b[i]);
+      wanted = GIF_LOOP_APPS.includes(id);
+    }
+    if (wanted) keep.push([start, end]);
+    p = end;
+  }
+  // Neighbouring ranges become one piece.
+  const parts: Uint8Array[] = [];
+  let from = keep[0][0];
+  let to = keep[0][1];
+  for (const [a, z] of keep.slice(1)) {
+    if (a === to) {
+      to = z;
+      continue;
+    }
+    parts.push(b.subarray(from, to));
+    from = a;
+    to = z;
+  }
+  parts.push(b.subarray(from, to));
+  return { w, h, frames, parts };
+}
+
+/** Is this file a GIF by its first bytes (whatever its name or type says)? */
+export async function isGifFile(file: Blob): Promise<boolean> {
+  if (file.size < 14) return false;
+  return isGifHead(new Uint8Array(await file.slice(0, 6).arrayBuffer()));
+}
+
+/**
+ * An animated GIF as it goes into a chat: the file itself (so it still
+ * moves), without its metadata blocks, with a small preview of its first
+ * frame. null: not an animated GIF this app sends as it is (a single picture,
+ * a damaged file, one that is too large on screen); the caller then treats it
+ * as any photo. Throws when it is animated but over `maxBytes`.
+ */
+export async function prepareGif(file: Blob, maxBytes: number): Promise<PreparedImage | null> {
+  if (!(await isGifFile(file))) return null;
+  // Read only what could be sent anyway (a GIF many times the limit is not parsed to find out).
+  if (file.size > Math.max(maxBytes, MAX_MEDIA_BYTES) * 4) throw new Error(`That GIF is too big (at most ${Math.round(maxBytes / 1048576)} MB).`);
+  const info = readGif(new Uint8Array(await file.arrayBuffer()));
+  if (!info || info.frames < 2 || !info.w || !info.h || info.w > MAX_GIF_SIDE || info.h > MAX_GIF_SIDE) return null;
+  const data = new Blob(info.parts as Uint8Array<ArrayBuffer>[], { type: 'image/gif' });
+  if (data.size > maxBytes) throw new Error(`That GIF is ${(data.size / 1048576).toFixed(1)} MB (at most ${Math.round(maxBytes / 1048576)} MB).`);
+  let thumb = '';
+  try {
+    // The first frame, for the small blurred preview.
+    const bmp = await createImageBitmap(data);
+    const t = document.createElement('canvas');
+    try {
+      const ts = THUMB_SIDE / Math.max(bmp.width, bmp.height);
+      t.width = Math.max(1, Math.round(bmp.width * ts));
+      t.height = Math.max(1, Math.round(bmp.height * ts));
+      t.getContext('2d')!.drawImage(bmp, 0, 0, t.width, t.height);
+      const tb = await canvasBlob(t, 'image/jpeg', 0.5);
+      if (tb) thumb = toB64url(new Uint8Array(await tb.arrayBuffer()));
+    } finally {
+      bmp.close();
+      freeCanvas(t);
+    }
+  } catch {
+    // A browser that can't decode it here still sends it: the preview is optional.
+  }
+  return { data, mime: 'image/gif', w: info.w, h: info.h, thumb };
 }
 
 /** Reads an audio file's length in seconds (0 if the browser can't tell). */

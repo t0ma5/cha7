@@ -175,8 +175,9 @@ export async function createLink(
   const { pub: _p, sign: _s, xSecret: _x, seed, ...rest } = me;
   // Media files stay on this device; the new one shows them as unavailable.
   // A view-once message goes along without any content (only what it was).
-  const all = messages.map(carryOnce).map((m) =>
-    m.media ? { ...m, media: { ...m.media, have: false, uploaded: true, error: 'Not on this device' } } : m,
+  // (A disappearing message that is past its time doesn't go along.)
+  const all = messages.filter((m) => m.exp === undefined || m.exp > Date.now()).map(carryOnce).map((m) =>
+    m.media ? { ...m, media: { ...m.media, have: false, uploaded: true, error: 'Not on this device', removed: undefined } } : m,
   );
   // `contacts` is the whole chat list: people and group chats go in apart.
   const base: Omit<Bundle, 'messages'> = {

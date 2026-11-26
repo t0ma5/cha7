@@ -93,6 +93,23 @@
   let notify = $state<NotifySettings>({ enabled: false, preview: false });
   let notifyMsg = $state('');
   let installDismissed = $state(true);
+  // Backup reminder: only for an account with this one device (a second
+  // device is a way back too), when no backup was saved in 30 days, or ever.
+  // Dismissed, it stays away for 30 days.
+  const BACKUP_NOTE_KEY = 'backupNoteHidden';
+  const BACKUP_EVERY_MS = 30 * 24 * 3600_000;
+  /** Until when the reminder is hidden (0: not hidden; null: not read yet, so nothing shows). */
+  let backupHiddenUntil = $state<number | null>(null);
+  /** The server's device list is in, and this device is the only one on it. */
+  const oneDevice = $derived(chats.devices.length > 0 && !chats.devices.some((d) => d.id !== chats.deviceId));
+  const backupDays = $derived(me.backedUpAt ? Math.floor((Date.now() - me.backedUpAt) / 86_400_000) : null);
+  const backupDue = $derived(
+    oneDevice && backupHiddenUntil !== null && Date.now() >= backupHiddenUntil && (!me.backedUpAt || Date.now() - me.backedUpAt > BACKUP_EVERY_MS),
+  );
+  function hideBackupNote() {
+    backupHiddenUntil = Date.now() + BACKUP_EVERY_MS;
+    void kvSet(BACKUP_NOTE_KEY, backupHiddenUntil).catch(() => {});
+  }
   /** Just restored or linked: old devices still count until forgotten. */
   let askForget = $state(false);
   const meTabs = $derived([
@@ -396,6 +413,7 @@
     chats.start();
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
     kvGet<boolean>('installDismissed').then((d) => (installDismissed = d === true));
+    kvGet<number>(BACKUP_NOTE_KEY).then((t) => (backupHiddenUntil = typeof t === 'number' ? t : 0), () => (backupHiddenUntil = 0));
     kvGet<boolean>('askForgetDevices').then((v) => (askForget = v === true));
     pushWanted().then((w) => (pushOn = w && notifyPermission() === 'granted'));
     const offClick = onNotificationClick((pub) => void openChat(pub));
@@ -515,11 +533,19 @@
       </div>
     </header>
 
-    {#if !me.backedUpAt && view !== 'me' && chats.status !== 'removed'}
-      <p class="note warn">
-        <span>No backup yet. Lose this browser, lose the account.</span>
+    {#if backupDue && view !== 'me' && chats.status !== 'removed'}
+      <!-- One device and no (recent) backup: a short reminder that can be put away for 30 days. -->
+      <div class="note warn" role="status">
+        <span>
+          {#if me.backedUpAt}
+            Last backup {backupDays} days ago. Contacts added since aren't in it.
+          {:else}
+            No backup yet. Lose this browser, lose the account.
+          {/if}
+        </span>
         <button type="button" onclick={() => (show('me'), (mePanel = 'backup'))}>Back up</button>
-      </p>
+        <button type="button" class="x" aria-label="Dismiss for 30 days" title="Dismiss for 30 days" onclick={hideBackupNote}><Icon name="close" /></button>
+      </div>
     {/if}
 
     {#if oldDevices}

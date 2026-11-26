@@ -3,8 +3,12 @@
   // lists of audio, files (name, size, Save) and links, each with its date. Photos stay
   // shown like in the chat (blurred only if chosen in Settings); tap opens the viewer. "In chat" closes this and
   // scrolls to the message.
+  // "Clean up" removes this chat's stored photos, audio or files (or all of
+  // them) from this device, after showing how much that frees. The messages
+  // stay and say "Removed from this device". Nothing else is touched: not the
+  // server, not my other devices, not the other side.
   import type { Chats } from '../lib/chats.svelte.ts';
-  import { listMedia, listWithLinks, type Message } from '../lib/db.ts';
+  import { listMedia, listWithLinks, type CleanKind, type Message } from '../lib/db.ts';
   import { linkify } from '../lib/text.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
@@ -34,6 +38,64 @@
       items = media;
     });
   });
+
+  // ---------- Clean up ----------
+  type Stats = Record<CleanKind, { n: number; bytes: number }>;
+  type CleanPick = CleanKind | 'all';
+  /** The panel: closed (null), or open with what is stored and what was picked. */
+  let clean = $state<{ stats: Stats | null; pick: CleanPick | null } | null>(null);
+  let cleanBusy = $state(false);
+  let cleanNote = $state('');
+  let cleanError = $state('');
+  const CLEAN_KINDS: { id: CleanPick; label: string; kinds: CleanKind[] }[] = [
+    { id: 'image', label: 'Photos', kinds: ['image'] },
+    { id: 'audio', label: 'Audio', kinds: ['audio'] },
+    { id: 'file', label: 'Files', kinds: ['file'] },
+    { id: 'all', label: 'All', kinds: ['image', 'audio', 'file'] },
+  ];
+  /** How many files and bytes a choice covers. */
+  function sumOf(stats: Stats, kinds: CleanKind[]): { n: number; bytes: number } {
+    return kinds.reduce((t, k) => ({ n: t.n + stats[k].n, bytes: t.bytes + stats[k].bytes }), { n: 0, bytes: 0 });
+  }
+  const picked = $derived.by(() => {
+    const choice = CLEAN_KINDS.find((k) => k.id === clean?.pick);
+    return clean?.stats && choice ? { ...choice, ...sumOf(clean.stats, choice.kinds) } : null;
+  });
+
+  async function openClean() {
+    if (clean) {
+      clean = null;
+      return;
+    }
+    cleanNote = '';
+    cleanError = '';
+    clean = { stats: null, pick: null };
+    try {
+      const stats = await chats.mediaStats(peer);
+      if (clean) clean = { stats, pick: null };
+    } catch {
+      clean = null;
+      cleanError = 'Could not read what is stored.';
+    }
+  }
+
+  async function runClean() {
+    const p = picked;
+    if (!p || !p.n || cleanBusy) return;
+    cleanBusy = true;
+    cleanError = '';
+    try {
+      const n = await chats.cleanMedia(peer, p.kinds);
+      clean = null;
+      cleanNote = `Removed ${n === 1 ? '1 file' : `${n} files`} (${size(p.bytes)}) from this device.`;
+      // The rows changed: read the list again, so every tile shows what is left.
+      items = await listMedia(peer);
+    } catch {
+      cleanError = 'Could not clean up. Try again.';
+    } finally {
+      cleanBusy = false;
+    }
+  }
 
   /** One row per link (a message can hold several). */
   const links = $derived(
@@ -85,7 +147,44 @@
   <header>
     <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}><Icon name="back" /></button>
     <div class="title">Shared in this chat</div>
+    <button type="button" class="ghost small cleanbtn" aria-expanded={!!clean} onclick={openClean}><Icon name="broom" /> Clean up</button>
   </header>
+  {#if clean}
+    <div class="clean" role="group" aria-label="Clean up">
+      {#if !clean.stats}
+        <p class="muted small">Counting…</p>
+      {:else}
+        {@const stats = clean.stats}
+        <p class="small">Remove from this device, to free space:</p>
+        <div class="seg">
+          {#each CLEAN_KINDS as k (k.id)}
+            {@const t = sumOf(stats, k.kinds)}
+            <button type="button" aria-pressed={clean.pick === k.id} disabled={!t.n || cleanBusy} onclick={() => clean && (clean.pick = k.id)}>
+              <span>{k.label}</span>
+              <span class="n">{t.n ? `${t.n} · ${size(t.bytes)}` : 'none'}</span>
+            </button>
+          {/each}
+        </div>
+        {#if picked && picked.n}
+          <p class="small">
+            This removes <strong>{picked.n === 1 ? '1 file' : `${picked.n} files`}</strong> and frees about <strong>{size(picked.bytes)}</strong> on this device.
+            The messages stay, marked “Removed from this device”.
+          </p>
+          <div class="cleanbtns">
+            <button type="button" class="danger" disabled={cleanBusy} onclick={runClean}>{cleanBusy ? 'Removing…' : 'Yes, remove'}</button>
+            <button type="button" class="ghost" disabled={cleanBusy} onclick={() => (clean = null)}>Keep</button>
+          </div>
+        {/if}
+        <p class="muted small">
+          Only this device: nothing is deleted for the other side, on your other devices or on the server.
+          It can't be undone here{chats.multi ? '; a removed file can be asked back from another device of yours that still has it' : ''}.
+          View once messages and files still being sent are left alone.
+        </p>
+      {/if}
+    </div>
+  {/if}
+  {#if cleanNote}<p class="note" role="status"><span>{cleanNote}</span></p>{/if}
+  {#if cleanError}<p class="error" role="alert">{cleanError}</p>{/if}
   <div class="seg" role="tablist">
     {#each tabs as t (t.id)}
       <button type="button" role="tab" aria-selected={tab === t.id} onclick={() => (tab = t.id)}>
@@ -193,6 +292,41 @@
     font-weight: 700;
     font-size: 1.05rem;
     letter-spacing: -0.01em;
+  }
+  .cleanbtn {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+  /* Clean up: what to remove, how much it frees, one confirm. */
+  .clean {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    padding: 12px;
+  }
+  .clean p {
+    margin: 0;
+  }
+  .clean .seg {
+    background: var(--bg);
+  }
+  .clean .seg button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+  .clean .n {
+    background: none;
+    padding: 0;
+    font-weight: 500;
+  }
+  .cleanbtns {
+    display: flex;
+    gap: 8px;
   }
   .n {
     font-size: 0.72rem;

@@ -26,7 +26,8 @@ import {
 } from './lockcrypto.ts';
 
 const DB_NAME = 'cha7';
-const VERSION = 4;
+/** 5: the `byExp` index on messages (disappearing messages). */
+const VERSION = 5;
 
 export type ContactStatus = 'accepted' | 'blocked' | 'request';
 
@@ -102,10 +103,12 @@ export interface OnceInfo {
 
 /** A line in a group chat about the group itself (nobody wrote it). `who`: whom it is about; `by`: who did it. */
 export interface SysLine {
-  t: 'create' | 'add' | 'invite' | 'join' | 'remove' | 'leave' | 'rename' | 'owner';
+  /** `timer` (also in a 1:1 chat): `by` changed the disappearing-messages timer to `ttl` seconds (none: off). */
+  t: 'create' | 'add' | 'invite' | 'join' | 'remove' | 'leave' | 'rename' | 'owner' | 'timer';
   who?: string;
   by?: string;
   name?: string;
+  ttl?: number;
 }
 
 export interface Contact {
@@ -122,8 +125,16 @@ export interface Contact {
   /** I sent the newest message (`lastText` is shown as "You: …"). */
   lastOut?: boolean;
   unread: number;
-  /** Pinned chats sort above the rest (local to this device). */
+  /** Pinned chats sort above the rest (at most MAX_PINNED; synced to my devices). */
   pinned?: boolean;
+  /** Archived chats are out of the chat list, behind "Archived" (synced to my devices). */
+  archived?: boolean;
+  /** Disappearing messages: the chat's timer in seconds (none: off). New messages carry it. */
+  ttl?: number;
+  /** When the timer was last changed (the changer's clock): an older change that arrives late is ignored. */
+  ttlAt?: number;
+  /** I compared the safety number with this contact and marked it verified (synced to my devices). */
+  verified?: boolean;
   /** Muted chats make no notifications and don't count in the badge. */
   muted?: boolean;
   /** Set on a group chat. */
@@ -154,6 +165,8 @@ export interface MediaMeta extends BlobRef {
   error?: string;
   /** Not here and gone from the server: when I asked my other devices to send it again. */
   asked?: number;
+  /** I removed the file from this device ("Clean up" in the chat's media): the message stays, the file is gone here. */
+  removed?: boolean;
 }
 
 export interface Message {
@@ -186,6 +199,10 @@ export interface Message {
   fwd?: boolean;
   /** A view-once message: shown closed, opened one time, then only this is left. */
   once?: OnceInfo;
+  /** A disappearing message: the timer it was sent under, in seconds (it goes out again with a retry). */
+  ttl?: number;
+  /** A disappearing message: when this device deletes it (the row and its file). Indexed (`byExp`). */
+  exp?: number;
   /** Imported from a WhatsApp or Telegram export: only on my devices, never sent. */
   imported?: 'whatsapp' | 'telegram';
   /** My reaction (one of REACTIONS), synced to my devices and sent to the other side. */
@@ -269,6 +286,10 @@ function db(): Promise<IDBDatabase> {
         const m = d.createObjectStore('messages', { keyPath: ['peer', 'id'] });
         m.createIndex('byPeerTs', ['peer', 'ts']);
       }
+      // Disappearing messages, by when they go. Only rows with `exp` are in it,
+      // so the sweep reads the rows that are due and nothing else.
+      const msgs = req.transaction!.objectStore('messages');
+      if (!msgs.indexNames.contains('byExp')) msgs.createIndex('byExp', 'exp');
       // Every message id ever received, kept even when a chat is deleted, so a
       // replayed old envelope never shows up again.
       if (!d.objectStoreNames.contains('seen')) d.createObjectStore('seen', { keyPath: ['peer', 'id'] });
@@ -630,6 +651,123 @@ export async function listMedia(peer: string, limit = 1000): Promise<Message[]> 
     return out.length < limit;
   });
   return out;
+}
+
+/** What the sweep needs to know of a disappearing message it just deleted. */
+export interface ExpiredRow {
+  peer: string;
+  id: string;
+  out: boolean;
+  /** It was still unread (it counted in the chat's badge). */
+  unread: boolean;
+  /** Its file: the id, and whether it is an incoming one never loaded here. */
+  media?: { id: string; unloaded: boolean };
+}
+
+/**
+ * Deletes every disappearing message that is due (`exp` <= `now`), with its
+ * stored file, in one transaction, and says which they were. Reads only those
+ * rows (the `byExp` index), at most `limit` in one go; `more`: call again.
+ */
+export function takeExpired(now: number, limit = 500): Promise<{ rows: ExpiredRow[]; more: boolean }> {
+  return withDb(
+    (d) =>
+      new Promise((resolve, reject) => {
+        const rows: ExpiredRow[] = []; // a retry after a lost connection starts over
+        let more = false;
+        let failure: unknown;
+        const tx = d.transaction(['messages', 'media'], 'readwrite');
+        const media = tx.objectStore('media');
+        const req = tx.objectStore('messages').index('byExp').openCursor(IDBKeyRange.upperBound(now));
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (!cur) return;
+          if (rows.length >= limit) {
+            more = true;
+            return;
+          }
+          try {
+            const m = mOut(cur.value);
+            rows.push({
+              peer: m.peer, id: m.id, out: m.out, unread: !m.out && m.status === 'received',
+              ...(m.media ? { media: { id: m.media.id, unloaded: !m.out && !m.media.have && !m.media.removed } } : {}),
+            });
+            if (m.media) media.delete(m.media.id);
+            cur.delete();
+          } catch (e) {
+            failure = e;
+            tx.abort();
+            return;
+          }
+          cur.continue();
+        };
+        tx.oncomplete = () => resolve({ rows, more });
+        tx.onerror = () => reject(failure ?? tx.error);
+        tx.onabort = () => reject(failure ?? tx.error);
+      }),
+  );
+}
+
+/** Photos, audio and files of one chat, as "Clean up" groups them. */
+export type CleanKind = MediaKind;
+
+/** A stored file "Clean up" may remove: on this device, not view once, and (mine) already sent. */
+const cleanable = (m: Message): boolean => !!m.media && m.media.have && !m.deleted && !m.once && !(m.out && m.media.uploaded === false);
+
+/**
+ * How much "Clean up" would free in one chat, per kind: the number of files
+ * stored on this device and their size. Cursor walk, nothing kept in memory.
+ */
+export async function mediaStats(peer: string): Promise<Record<CleanKind, { n: number; bytes: number }>> {
+  const out: Record<CleanKind, { n: number; bytes: number }> = { image: { n: 0, bytes: 0 }, audio: { n: 0, bytes: 0 }, file: { n: 0, bytes: 0 } };
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'next', (v) => {
+    const m = mOut(v);
+    if (cleanable(m) && out[m.media!.kind]) {
+      out[m.media!.kind].n++;
+      out[m.media!.kind].bytes += m.media!.size;
+    }
+    return true;
+  });
+  return out;
+}
+
+/**
+ * "Clean up": removes the stored files of these kinds in one chat from this
+ * device, in one transaction. The message rows stay and say so
+ * (`media.removed`, `have` false). Returns the ids of the files removed.
+ */
+export function cleanMedia(peer: string, kinds: CleanKind[]): Promise<string[]> {
+  return withDb(
+    (d) =>
+      new Promise<string[]>((resolve, reject) => {
+        const ids: string[] = []; // a retry after a lost connection starts over
+        let failure: unknown;
+        const tx = d.transaction(['messages', 'media'], 'readwrite');
+        const media = tx.objectStore('media');
+        const req = tx.objectStore('messages').index('byPeerTs').openCursor(IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]));
+        req.onsuccess = () => {
+          const cur = req.result;
+          if (!cur) return;
+          try {
+            const m = mOut(cur.value);
+            if (cleanable(m) && kinds.includes(m.media!.kind)) {
+              const { error: _e, asked: _a, ...meta } = m.media!;
+              cur.update(mIn({ ...m, media: { ...meta, have: false, removed: true } }));
+              media.delete(meta.id);
+              ids.push(meta.id);
+            }
+          } catch (e) {
+            failure = e;
+            tx.abort();
+            return;
+          }
+          cur.continue();
+        };
+        tx.oncomplete = () => resolve(ids);
+        tx.onerror = () => reject(failure ?? tx.error);
+        tx.onabort = () => reject(failure ?? tx.error);
+      }),
+  );
 }
 
 /**

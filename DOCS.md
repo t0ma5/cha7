@@ -93,7 +93,8 @@ signed envelopes along and deletes them once they're delivered.
     Search, Media, Calendar (no P2P chat or calls in a group). Tap the name
     for the group info page: name, members (owner marked), Add members /
     Remove / Make owner (owner only, with a confirm), Message or Add contact
-    per member, mute, pin, export, clear history, Leave group, delete chat.
+    per member, the disappearing-messages timer, mute, pin, archive, export,
+    clear history, Leave group, delete chat.
   - *Members who aren't your contacts* show under the name they gave
     themselves and are no strangers while you share a group: no message
     request, no stranger limits. Block still wins: a blocked member's
@@ -313,6 +314,35 @@ signed envelopes along and deletes them once they're delivered.
   (`visualViewport`, CSS `--app-h`, `web/src/lib/viewport.ts`) and undoes the
   page shift Safari adds while typing in a chat. When the message list gets
   shorter, its bottom stays put (normal and P2P chat).
+- <a id="disappearing-messages"></a>**Disappearing messages:** a timer per chat, 1:1 and groups: **Off**,
+  **1 hour**, **1 day** or **1 week** (chat info page: tap the name; not in
+  Saved Messages). With it on, every new message, photo, audio and file is
+  deleted from every device that long after it was **sent**. How it is
+  built: [Disappearing messages, how it works](#disappearing-messages-protocol);
+  what it can't do: [Known limits](#limits-disappearing).
+  - *Who can change it:* either side of a 1:1 chat (the contact must be
+    accepted), and **any member** of a group. A line in the chat says who
+    changed it to what ("Ann set disappearing messages to 1 day", "You
+    turned off disappearing messages"). The chat header shows the timer
+    next to "encrypted", the chat list a small stopwatch.
+  - *What it applies to:* messages sent **after** the change. Older ones
+    stay as they are (those sent under a timer keep that timer; those sent
+    without one stay). Turning it off stops new messages from disappearing;
+    it doesn't rescue ones already on their timer.
+  - *In the chat* a disappearing message has a small stopwatch next to its
+    time (hover: when it goes). When its time is up, the bubble and its file
+    go from the device, with no placeholder. The lines about the timer stay.
+  - *With the rest of the app:* edit, reactions, delete, star, search and
+    view once work as usual until it goes (a starred one goes too; a
+    view-once one goes at its time even if never opened). A **forward** is
+    a new message under the timer of the chat it goes to. A **reply** to a
+    disappearing message quotes nothing of it ("Disappearing message"), so
+    the quote doesn't outlive it. An **export** has `[disappearing message]`
+    in its place. A message that waited in the outbox past its time is
+    never sent; one that arrives after its time is never shown.
+  - *My other devices* follow the timer and delete their own copies by
+    themselves. A device that was off deletes what is due the next time
+    cha7 is opened on it.
 - <a id="forward"></a>**Forward:** "Forward" in the message menu sends the same text, or the same
   photo / audio / file from this device, to other chats or to Saved Messages. It's
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
@@ -355,7 +385,7 @@ signed envelopes along and deletes them once they're delivered.
     too much for the browser tab).
   - A preview shows the count, the dates and "Which one is you?" ("You" on
     WhatsApp; on Telegram the id that isn't the chat's). Photos (JPG, PNG,
-    WebP) and audio (voice notes `.opus` / `.ogg` as voice messages; `.m4a`,
+    WebP, GIF) and audio (voice notes `.opus` / `.ogg` as voice messages; `.m4a`,
     `.mp3`, `.aac`, `.wav` as audio) in a zip, up to 10 MB each, are kept like
     received ones. Video, documents, stickers, HEIC photos and anything the
     export left out become a note ("Video not in the export"): video would
@@ -432,10 +462,38 @@ signed envelopes along and deletes them once they're delivered.
   keyboard open it at once).
 - Search the whole history (Ctrl/Cmd+F, from 2 letters; message text, captions and the names
   of shared files), jump to a date, per-chat drafts and
-  scroll position, pin and mute, chat-list filter, unread badge.
+  scroll position, pin, archive and mute, chat-list filter, unread badge.
+- <a id="pin-archive"></a>**Pinned and archived chats** (chat info page): **Pin to top** keeps a chat
+  above the rest of the list (at most 5; Saved Messages is pinned the first
+  time and counts). **Archive** moves a chat out of the list into
+  **Archived**, one entry at the end of the list with the number of chats
+  in it; a tap opens it, and the chat-list search looks in there too. An
+  archived chat **stays archived when a new message comes**: the Archived
+  entry then shows the unread count, and pop-ups and the app badge work as
+  for any chat (to silence it, mute it; archive and mute are separate).
+  Archiving unpins, pinning unarchives. Both follow to my other devices
+  (mute stays per device).
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
   photos, audio, files and links. Received files download by themselves, only up to
   1 MB, or on a tap (Settings › General › Photos, audio and files).
+- <a id="gif"></a>**Animated GIFs:** a GIF picked, pasted or dropped that really is
+  animated (told by the file's first bytes and its frames, not by its name)
+  is sent as the file it is, so it still moves; it shows and plays like a
+  photo in the chat, the gallery, view once, group chats and the P2P chat,
+  and *Blur photos* applies to it. Up to the same size limit as any photo
+  or file (an animated GIF over it is refused with the reason, not sent as
+  a still). A GIF with one picture goes the normal photo way (shrunk and
+  re-encoded). See [Media](#media) for what is stripped from the file.
+- <a id="clean-up"></a>**Clean up** ("Shared in this chat" › **Clean up**): removes this chat's
+  stored **Photos**, **Audio**, **Files** or **All** of them from this
+  device, to free browser storage. It first shows how many files and how
+  much space each choice covers, and asks once. The messages stay, with
+  "Removed from this device" where the photo, player or Save link was (a
+  photo keeps its small blurred preview; captions, names and sizes stay).
+  Only this device: nothing is deleted for the other side, on my other
+  devices or on the server, and nobody is told. With several devices, a
+  removed file can be asked back ("Get it from my other devices"). Left
+  alone: view-once messages, and files of mine that are still being sent.
 - <a id="file-sharing"></a>**File sharing:** any other file up to 10 MB (a PDF, a zip, a document, a
   photo the browser can't read such as HEIC) through the attach button, drag
   and drop or paste. It goes end-to-end encrypted like a photo and shows as a
@@ -454,7 +512,13 @@ signed envelopes along and deletes them once they're delivered.
   one-time key to a key of the recipient that changes every day. Old keys are
   deleted, so a stolen account key or device can't open what was sent more
   than about 40 days earlier. See [Rotating keys](#rotating-keys).
-- Safety numbers to check that nobody swapped a key.
+- Safety numbers to check that nobody swapped a key. Once compared (in
+  person or on a call), **Mark as verified** under the number puts a green
+  tick next to the contact's name: in the chat header, on the chat info
+  page and in the chat list. **Remove verified** takes it away. The mark is
+  kept on my devices only (it follows to my other devices; the contact and
+  the server never learn of it). A contact's key never changes in cha7, so
+  the mark stays until I remove it, or remove the contact.
 - **Blur photos** (Settings › General › Privacy, first option, off by
   default, kept on this device): photos in chats and in "Shared in this
   chat" stay blurred until tapped. Off, they show as they are. Audio has no
@@ -514,6 +578,13 @@ signed envelopes along and deletes them once they're delivered.
   whoever invited them. Any member can invite (within limits).
 - Several devices on one account (QR code plus a short code).
 - Encrypted backup file protected by a passphrase only the user knows.
+- **Backup reminder:** a short yellow note above the chat list when the
+  account has **only this one device** and no backup was saved in the last
+  30 days ("Last backup 41 days ago…") or ever ("No backup yet…"). **Back
+  up** opens Settings › Backup; **✕** hides the note for 30 days. An
+  account with a second device gets no reminder: that device is a way back
+  too. When the last backup was saved is kept on the device (with the
+  account); the dismissal too (`backupNoteHidden`).
 
 ### Admin
 
@@ -823,6 +894,51 @@ signed envelopes along and deletes them once they're delivered.
     dropped there, so the copy must be at my other devices before the
     first member's receipt (which waits 3 s) is. That device takes "who it
     went to" from the group as it knows it.
+- <a id="disappearing-messages-protocol"></a>**Disappearing messages, how it works** (code: `web/src/lib/expire.ts`
+  for the rules, the timer parts of `web/src/lib/batch.ts` and
+  `chats.svelte.ts`, `takeExpired` in `web/src/lib/db.ts`). No server part:
+  the timer and every expiry are inside encrypted payloads, and the server
+  can't tell a disappearing message from any other, nor that a chat has a
+  timer.
+  - *On the wire.* A new payload `{t: 'timer', ttl, at, g?}`: `ttl` is 0
+    (off), 3600, 86400 or 604800 seconds (`TTL_OPTIONS`; anything else is
+    refused), `at` when it was changed by the changer's clock, `g` the
+    group. `text` and `media` may carry `ttl` (one of the three). A reply
+    quote may carry `exp: true`, and then must have an empty snippet. My
+    own devices get `sync` op `timer` (`peer`, `ttl`, `at`), and `ttl` on
+    the `sync` copy of a message.
+  - *The chat's timer* is on the chat's row (`ttl`, `ttlAt`), on every
+    device by itself. A `timer` payload counts from the other side of a 1:1
+    chat I accepted, or from a member (listed, not blocked) of a group I am
+    in. **The newest change wins**: one whose `at` is not later than the
+    one held is ignored, and an `at` in this device's future counts as now.
+    A change that sets the value already held only moves the stamp (no
+    second line). A group's timer is **not** part of its signed state (any
+    member may change it, the state is the owner's); so that someone who
+    joins later learns it, the owner's app sends them the timer when their
+    "yes" arrives.
+  - *A message's time.* The receiving app stores `exp` = the sender's stamp
+    (the envelope's `ts`, never later than this device's clock) + `ttl`.
+    The message's own `ttl` counts, not the receiving chat's setting, so a
+    message sent just before a change keeps what it was sent under. The
+    sender's device and its other devices work out the same time from the
+    same stamp. A message whose time has passed when it arrives is not
+    stored (a file of it in my own inbox is let go).
+  - *Deleting.* `exp` is indexed (`byExp`; only rows that have one are in
+    the index). The sweep reads the rows that are due through it, deletes
+    each row and its stored file in one transaction (at most 500 at a
+    time), then drops their object URLs and queued sends, takes them off
+    the screen and puts the chat list right (last line, unread count). It
+    runs when the app starts (before anything is shown), every 30 s while
+    it is open, when the app comes back to the front, and when a chat is
+    opened. Nothing is sent when a message goes: each device does it alone.
+  - *Quotes.* The app quotes a disappearing message without a snippet, and
+    the receiving app makes any quote that points to a disappearing message
+    it holds content-free again, whatever the sender's app put in it (as
+    for view once).
+  - *Backups and device links* carry the chat's timer and each message's
+    `exp`; a message that is past its time is left out when the file or
+    link is made, and dropped again when it is read.
 - <a id="view-once-protocol"></a>**View once** (code: `web/src/lib/once.ts` for the states, the view-once
   parts of `web/src/lib/batch.ts` and `chats.svelte.ts`,
   `web/src/components/OnceView.svelte`). No server part: the server can't
@@ -898,9 +1014,9 @@ signed envelopes along and deletes them once they're delivered.
     never serves a view-once file.
 - **Media payload:** `{t: 'media', kind: 'image' | 'audio' | 'file', name,
   blob: {id, key, nb, n, size, at?}, mime, w?, h?, dur?, thumb?, fname?, caption?,
-  reply?, fwd?, g?, mentions?, once?}`. `blob.at` (group media only) is the account
+  reply?, fwd?, g?, mentions?, once?, ttl?}`. `blob.at` (group media only) is the account
   key of the inbox that holds the chunks: the sender's own (see [Media](#media)). The receiving app checks all of it and drops what doesn't
-  fit: `mime` from a fixed list per kind (`image/webp | jpeg | png`; the
+  fit: `mime` from a fixed list per kind (`image/webp | jpeg | png | gif`; the
   audio types the app plays; exactly `application/octet-stream` for `file`,
   whatever the file really is, so its real type is never sent or trusted);
   `size` from 1 byte to 10 MB. A `file` must have `fname`, already cleaned by
@@ -937,7 +1053,7 @@ signed envelopes along and deletes them once they're delivered.
   between). The sender keeps at most about 1 MB waiting in the channel
   (`bufferedAmount`, `bufferedAmountLowThreshold`). The header is checked
   strictly on both sides: `size` 1 to 25 MB; `mime` from a fixed list per
-  kind (`image/webp | jpeg | png`; the audio types of normal messages;
+  kind (`image/webp | jpeg | png | gif`; the audio types of normal messages;
   `application/octet-stream` for `file`, whatever the file really is);
   `w`/`h` only on images, `dur` only on audio; the name cleaned. The
   receiver sets the announced size aside once and fills it; a frame that is
@@ -1067,6 +1183,12 @@ signed envelopes along and deletes them once they're delivered.
   allowed origins only, device id `d` required. Only the canonical spelling
   of a key is accepted when joining or signing registry actions.
 - <a id="safety-number"></a>**Safety number:** SHA-512 of both keys → 60 digits, the same on both sides.
+  "Verified" is a flag on the contact's row on my devices (`verified`,
+  sealed with the row under the app lock), copied to my other devices as
+  `sync` op `verify` and carried by backups and device links. It is never
+  sent to the contact or the server, and nothing checks it: it records that
+  *I* compared the number. Keys can't change for a contact (the key is the
+  contact), so there is nothing to reset; removing the contact removes it.
 - <a id="backup"></a>**Backup** (format version 2): scrypt (N=2^17) + XChaCha20-Poly1305 with
   the file header as associated data; contains the account key, the chain of
   rotating keys as it was that day, contacts and blocks, group chats (an
@@ -1077,7 +1199,11 @@ signed envelopes along and deletes them once they're delivered.
   group). Group rows and the group parts of messages are checked and
   cleaned like contacts and messages are (a waiting invitation and who is
   pending come along). A view-once message is in the file without its
-  content (see View once). A restore works out today's keys from the chain in the file,
+  content (see View once). A chat's pin, archive, disappearing-messages
+  timer and "verified" mark come along; a disappearing message is in the
+  file with its time (one already past it is left out, and a restore drops
+  what has passed since). Photos, audio and files are never in the file: a
+  restored message says "Not on this device". A restore works out today's keys from the chain in the file,
   however old it is.
 - **Not provided:** a new key agreed with the other side for every message
   and recovery after a theft (a full Double Ratchet: all devices of an
@@ -1104,7 +1230,8 @@ signed envelopes along and deletes them once they're delivered.
   the app can't take yet doesn't hold up the ones behind it. Acks carry the
   sequence number, so deleting is a single-key operation.
 - **Several devices (same key):** a message stays until every known device
-  acked it. Everything I do (send, read, edit, delete, contact change) is
+  acked it. Everything I do (send, read, edit, delete, contact change, a
+  chat's timer, pin and archive, a "verified" mark) is
   copied to my own inbox as an encrypted `sync` envelope, sent as a `self`
   frame over the open socket and delivered to my other devices only.
 - **Photos, audio and files for a device that missed them:** the server deletes a
@@ -1186,15 +1313,18 @@ signed envelopes along and deletes them once they're delivered.
   - **What is sealed** (the stores of the app's IndexedDB database):
     - `messages`: everything but `peer` (the chat: a contact's account key
       or a group id), `id`, `ts` (the time the chat is ordered by), `out`
-      (mine or theirs) and `status` (sent, delivered, read, …). Sealed: the
+      (mine or theirs), `status` (sent, delivered, read, …) and, on a
+      disappearing message only, `exp` (when it goes). Sealed: the
       text or caption, the quoted message, who wrote it in a group, mentions,
       reactions, the file's key, name, size, type and preview, edit and
-      delete marks, stars, view-once state, the lines about a group, the
-      sender's clock.
+      delete marks, stars, view-once state, the lines about a group or a
+      timer, the message's timer, "removed from this device", the sender's
+      clock.
     - `contacts` (contacts and groups): everything but `pub` (the account
       key or group id). Sealed: both names, accepted / blocked / request,
-      the last message and its time, unread count, pin and mute, a group's
-      name, members, owner and signatures.
+      the last message and its time, unread count, pin, archive and mute,
+      the disappearing-messages timer, the "verified" mark, a group's name,
+      members, owner and signatures.
     - `kv`: every value but the lock's own record (`lock`) and the list of
       old lock ids still to be removed from the server (`lockDrop`). Sealed:
       the account (seed, name, membership certificate), the chain of
@@ -1207,7 +1337,11 @@ signed envelopes along and deletes them once they're delivered.
     - `seen` (ids of messages already received, with a time) is not sealed:
       it holds ids and times only.
     `out` and `status` stay readable so that marking a long chat read, or
-    counting its unread messages, doesn't have to open every row.
+    counting its unread messages, doesn't have to open every row. `exp`
+    stays readable so that the sweep for disappearing messages finds the
+    rows that are due through an index, without opening any other row; so
+    a locked device shows *that* a chat has messages on a timer and when
+    they go, never what they say.
   - **Sealing happens in `db.ts`.** noble's cipher is synchronous, so a row
     is sealed or opened inside the IndexedDB transaction that writes or
     reads it; the rest of the app (search, gallery, export, backup, device
@@ -1336,7 +1470,20 @@ signed envelopes along and deletes them once they're delivered.
 ## Media
 
 - **Photos** are shrunk to 1600 px and re-encoded on the device (metadata such
-  as GPS dropped). **Voice notes** are recorded mono at 24 kbps (Opus/WebM;
+  as GPS dropped). **Animated GIFs** are the exception: re-encoding keeps
+  one frame, so a GIF with more than one picture is sent as the file it is
+  (`image/gif`, now one of the photo types), full size, within the size
+  limit. What makes a file a GIF is its first six bytes (`GIF87a` /
+  `GIF89a`), not its name or type; the app then walks its blocks
+  (`readGif` in `web/src/lib/media.ts`) and sends only the picture data:
+  **comments, plain-text blocks and application blocks other than the loop
+  count (XMP and other editor data) are stripped, and anything after the
+  end marker is dropped**; frames, colours and timing go byte for byte. A
+  GIF's pictures themselves carry no GPS or camera data. A GIF the reader
+  can't follow to its end marker, one with a single picture, or one wider
+  or taller than 4096 px goes the normal photo way (a still, shrunk). The
+  preview is its first frame. The Content Security Policy already allows
+  it (`img-src 'self' data: blob:`). **Voice notes** are recorded mono at 24 kbps (Opus/WebM;
   AAC/MP4 on Safari) with the browser's echo cancelling, noise suppression
   and auto gain, about 180 KB a minute.
 - **Audio files** of any size are re-encoded to Opus/WebM in the sender's
@@ -1413,6 +1560,18 @@ signed envelopes along and deletes them once they're delivered.
   once it is on this device, on the sender's side too. The chat list and
   notifications say "File: name"; a reply quote shows the file icon and the
   name.
+- **Clean up** ("Shared in this chat"): `mediaStats` walks the chat's rows
+  with a cursor and adds up the files stored on this device per kind;
+  `cleanMedia` then, in one transaction over `messages` and `media`,
+  deletes those files and marks each row (`media.have` false,
+  `media.removed` true). After it the app revokes every object URL of a
+  removed file (shown or not: a URL keeps the bytes in memory) and updates
+  the open chat and the gallery. A removed file is never fetched by itself
+  again (no auto-download, no retry); with other devices on the account it
+  can be asked back like any missing file (`want` / `ready`), which clears
+  the mark. Nothing is sent to anyone: the server's copy was already let
+  go when the file was first loaded, and the other side's copy is theirs.
+  `removed` is per device: a backup or device link doesn't carry it.
 
 ## The app
 
@@ -1434,9 +1593,17 @@ signed envelopes along and deletes them once they're delivered.
 - **Chat header:** tap the contact's name for the chat info page (a full
   page over the chat, like "Shared in this chat"; back arrow or Esc closes
   it): 'Rename "NAME" on this device' (NAME is the name they gave themselves;
-  the chat header shows only my name for them), mute / pin, import (WhatsApp, Telegram), export
+  the chat header shows only my name for them), the disappearing-messages
+  timer, mute / pin / archive, import (WhatsApp, Telegram), export
   (.txt, .json), clear history · block · delete chat (button groups in the
-  same segmented style as the gallery tabs), and the safety number.
+  same segmented style as the gallery tabs), and the safety number with
+  **Mark as verified**. A verified contact has a green tick after the name;
+  a chat with a timer shows it after "encrypted".
+- **Chat list:** pinned chats first, then by the newest message. Archived
+  chats are under one **Archived** entry at the end (count, unread badge;
+  a tap opens it, a search opens it by itself when it finds something
+  there). Small icons before the time: a stopwatch (disappearing messages
+  on), a pin, a crossed bell (muted).
 - **Header tools,** always in this order: **Search**, **Media** ("Shared in
   this chat"), **P2P Chat** (the "P2P Cha7" page; not in Saved Messages;
   green while a P2P chat is open or asked for), **P2P Call** (starts a voice
@@ -1504,6 +1671,15 @@ signed envelopes along and deletes them once they're delivered.
   then a photo shows its small blurred preview. Scrolled far away it is let
   go again (audio that is playing or paused part-way is kept). Up to 40 files
   nobody is looking at stay ready for a quick return.
+
+- **Disappearing messages are swept, not scanned.** Rows with an expiry are
+  in an index of their own (`byExp`, database version 5); the sweep opens a
+  cursor on "due until now", so it reads only what it deletes: no chat is
+  loaded for it, and a chat that is never opened is cleaned the same. The
+  rows and their files go in one transaction, 500 at a time.
+- **Clean up** frees the `media` store (the files), not the message rows:
+  see [Media](#media). The browser gives the space back when it compacts
+  its storage, which can take a while.
 
 - <a id="memory"></a>**Memory on phones.** iOS Safari has a hard limit on the canvas memory of
   a page and keeps a canvas's pixels until it is collected, so sending a
@@ -2045,6 +2221,58 @@ rows per request; measure before and after any server change.
     right behind the first member's; a member who answers within that
     moment, or a copy held up by your own inbox, can still win the race).
     The device that sent the message always has it.
+- <a id="limits-disappearing"></a>**Disappearing messages:**
+  - **A promise kept by each app, not a lock.** Until a message goes, the
+    other side can read it, copy it, forward it, save its photo or file, or
+    photograph the screen; a modified app can keep whatever it was sent.
+    The timer tidies up after people you trust; it doesn't protect from
+    them.
+  - **A device that is off deletes late.** Each device deletes its own
+    copies when cha7 runs on it: a phone that was off, or a device where
+    cha7 isn't opened for a month, still holds the messages until it is
+    opened again (then they go before anything is shown).
+  - **A backup file made before a message's time still holds it**, as does
+    a device link in its 10 minutes. Restoring drops what has passed, but
+    the file itself is not changed: delete old backup files.
+  - **An export, a saved photo or file, a copied text** made before the
+    time are outside cha7 and stay. (The export leaves disappearing
+    messages out; a reply quotes nothing of one.)
+  - **The clocks are the devices' own.** The time counts from the sender's
+    stamp. A device whose clock is wrong deletes early or late by that
+    much; a message from a sender whose clock is far behind can be gone on
+    arrival.
+  - **Deleted from the app, not wiped from the disk:** the browser's
+    storage engine may keep old copies of a deleted row or file for a
+    while, as for any deleted message.
+  - **The server** keeps an undelivered envelope for its normal retention
+    (it can't see a timer). A device that takes it after the message's time
+    drops it unseen.
+  - **Notifications already shown** by the system, and the "New message"
+    push, are not taken back.
+  - **A timer change can cross another.** The newest change wins on every
+    device; two people changing it in the same moment both see a line, and
+    the later one stands. Someone who joins a group learns its timer when
+    the owner's app is next online; until then their messages carry none.
+  - **Every device must run the updated app** (as for every change: no
+    compatibility layer). An app from before drops a `timer` payload as
+    unknown and a message with `ttl` as invalid.
+  - **With the app lock on,** when a disappearing message goes (`exp`) is
+    readable on a locked device; what it says is not.
+- <a id="limits-clean-up"></a>**Clean up, pin, archive, verified:**
+  - **Clean up can't be undone on a single device.** The file is gone from
+    this device and the server let it go long ago; only another device of
+    yours that still has it, or the other side sending it again, brings it
+    back. It frees space in the browser's storage, which the browser hands
+    back to the system in its own time.
+  - **An archived chat still notifies** unless it is muted too, and still
+    counts in the app badge.
+  - **"Verified" proves nothing to anyone else.** It is your own note that
+    you compared the number. Someone with your unlocked device can set or
+    remove it.
+  - **GIFs:** the file is sent as it is, so its size and exact frames are
+    what the sender picked (no shrinking: a 9 MB GIF is 9 MB for everyone
+    in the chat). Comments and editor data are stripped, the pictures are
+    not looked into. A very large GIF can be slow on an old phone.
 - <a id="limits-view-once"></a>**View once:**
   - **It is a promise kept by the app, not a lock.** The app deletes the
     message after one view. It can't stop a screenshot, a screen recording,
@@ -2150,7 +2378,8 @@ rows per request; measure before and after any server change.
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
 | `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
 | `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
-| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy). |
+| `web/src/lib/expire.ts` | Disappearing messages: the timers, when a message goes, the content-free quote, the line in the chat. The sweep is `takeExpired` in `db.ts` and `sweepExpired` in `chats.svelte.ts`. Tests: in `batch-test.ts`, `backup-test.ts`, `lock-test.ts`. |
+| `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy), disappearing messages (timer changes, expiry, late arrivals, quotes, sync, backup), verified / pin / archive from another device, GIF blocks (`media-test.ts`: frames, what is stripped). |
 | `web/src/lib/lockcrypto.ts`, `lock.svelte.ts`, `shared/src/lock.ts`, `web/src/components/LockScreen.svelte`, `LockSettings.svelte` | App lock: the crypto and sealed rows, the lock's record and unlocking, its requests, the lock screen, its settings. Unit test: `scripts/lock-test.ts`. |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |

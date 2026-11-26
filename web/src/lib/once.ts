@@ -13,6 +13,7 @@
 
 import type { OnceKind, Quote } from '@cha7/shared';
 import type { MemberState, Message, OnceInfo } from './db.ts';
+import { EXP_PREVIEW } from './expire.ts';
 
 /** An unopened view-once message is deleted from the receiving device after this long. */
 export const ONCE_TTL_MS = 14 * 24 * 3600_000;
@@ -31,10 +32,11 @@ export function onceQuote(id: string, author: string, kind: Quote['kind']): Quot
 /**
  * What a reply quote shows. A quote marked `once`, or one that points to a
  * message this device knows as view once (`knownOnce`), shows "View once
- * message" whatever snippet came with it.
+ * message" whatever snippet came with it. A quote of a disappearing message
+ * (`exp`) has no snippet either: it shows "Disappearing message".
  */
-export function quoteText(q: Pick<Quote, 'snippet' | 'once'>, knownOnce = false): string {
-  return q.once || knownOnce ? ONCE_PREVIEW : q.snippet;
+export function quoteText(q: Pick<Quote, 'snippet' | 'once' | 'exp'>, knownOnce = false): string {
+  return q.once || knownOnce ? ONCE_PREVIEW : q.exp ? EXP_PREVIEW : q.snippet;
 }
 
 /** Shown once, the first time the toggle is switched on. */

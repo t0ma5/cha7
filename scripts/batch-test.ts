@@ -6,7 +6,7 @@
 import { batchNeeds, emptyState, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
-import { DELETE_WINDOW_MS, EDIT_WINDOW_MS, RETENTION_MS, type Payload } from '../shared/src/index.ts';
+import { DELETE_WINDOW_MS, EDIT_WINDOW_MS, RETENTION_MS, decodePayload, encodePayload, type Payload } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -390,6 +390,89 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   const p = d.run([env(ANN, null), env(BOB, null), env(ME, null), text(ANN, 'known')]);
   check('an unknown type may wait only from a contact or my own device', p.unknown.join() === 'true,false,true,false');
   check('and leaves no seen marker', p.writes.seen.length === 1);
+}
+
+// ---------- disappearing messages ----------
+{
+  const HOUR = 3600;
+  const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'request'));
+  // Ann turns the timer on.
+  let p = d.run([env(ANN, { t: 'timer', ttl: HOUR, at: NOW - 60_000 })]);
+  let ann = d.contacts.get(ANN)!;
+  const line = d.of(ANN)[0];
+  check('a timer change sets the chat\'s timer', ann.ttl === HOUR && ann.ttlAt === NOW - 60_000);
+  check('and writes a line that says who changed it to what', line?.sys?.t === 'timer' && line.sys.by === ANN && line.sys.ttl === HOUR && line.status === 'seen');
+  check('the line is not an unread message and sends no receipt', ann.unread === 0 && eff(p, 'receipt').length === 0);
+  // An older change that arrives late, and one from a stranger, change nothing.
+  d.run([env(ANN, { t: 'timer', ttl: 0, at: NOW - 120_000 })]);
+  d.run([env(BOB, { t: 'timer', ttl: HOUR, at: NOW })]);
+  check('an older change is ignored', d.contacts.get(ANN)!.ttl === HOUR && d.of(ANN).length === 1);
+  check('a timer change from someone I have not accepted is ignored', d.contacts.get(BOB)!.ttl === undefined && d.of(BOB).length === 0);
+  // The same value again: only the stamp moves, no second line.
+  d.run([env(ANN, { t: 'timer', ttl: HOUR, at: NOW - 30_000 })]);
+  check('the same timer again writes no second line', d.of(ANN).length === 1 && d.contacts.get(ANN)!.ttlAt === NOW - 30_000);
+  // A change stamped in my future counts as now.
+  d.run([env(ANN, { t: 'timer', ttl: 86400, at: NOW + 3600_000 })]);
+  check('a stamp from the future is clamped to now', d.contacts.get(ANN)!.ttlAt === NOW && d.contacts.get(ANN)!.ttl === 86400);
+  // Messages carry their own timer; the row gets its time from when it was sent.
+  const sent = NOW - 10 * 60_000;
+  p = d.run([env(ANN, { t: 'text', text: 'gone soon', name: 'Ann', ttl: HOUR }, { ts: sent, at: NOW - 60_000 })]);
+  const m = d.of(ANN).find((x) => x.text === 'gone soon');
+  check('a disappearing message is stored with its expiry, counted from when it was sent', m?.exp === sent + HOUR * 1000 && m.ttl === HOUR);
+  check('and is receipted like any message', eff(p, 'receipt').length === 1);
+  // One that is past its time on arrival is never stored (its file in my inbox is let go).
+  const before = d.of(ANN).length;
+  p = d.run([
+    env(ANN, { t: 'text', text: 'too late', name: 'Ann', ttl: HOUR }, { ts: NOW - 2 * 3600_000 }),
+    env(ANN, { t: 'media', kind: 'image', name: 'Ann', blob: blob('LATEBLOB'.padEnd(22, 'x')), mime: 'image/gif', ttl: HOUR }, { ts: NOW - 2 * 3600_000 }),
+  ]);
+  check('a disappearing message that arrives after its time is dropped', d.of(ANN).length === before && eff(p, 'receipt').length === 0 && eff(p, 'fetch').length === 0);
+  check('its file is let go on the server', eff(p, 'frame').some((e) => e.frame.t === 'blobdone'));
+  check('but it is marked seen (no replay)', p.writes.seen.length === 2);
+  // A sender whose clock runs ahead can't make a message live longer.
+  d.run([env(ANN, { t: 'text', text: 'ahead', name: 'Ann', ttl: HOUR }, { ts: NOW + 5 * 60_000, at: NOW })]);
+  check('a stamp from the future does not extend the time', d.of(ANN).find((x) => x.text === 'ahead')?.exp === NOW + HOUR * 1000);
+  // A reply to a disappearing message carries nothing of it, whatever the sender's app put in.
+  d.run([env(ANN, { t: 'text', text: 're', name: 'Ann', reply: { id: m!.id, author: ANN, kind: 'text', snippet: 'gone soon' } })]);
+  const re = d.of(ANN).find((x) => x.text === 're');
+  check('a quote of a disappearing message is stored without its text', re?.reply?.exp === true && re.reply.snippet === '');
+  // My own change and my own message, from another device of mine.
+  d.run([env(ME, { t: 'sync', op: 'timer', peer: ANN, ttl: 0, at: NOW })]);
+  check('my other device\'s change is not newer than the one I hold: ignored', d.contacts.get(ANN)!.ttl === 86400);
+  d.contacts.set(ANN, { ...d.contacts.get(ANN)!, ttlAt: NOW - 1000 });
+  d.run([env(ME, { t: 'sync', op: 'timer', peer: ANN, ttl: 0, at: NOW })]);
+  const off = d.of(ANN).filter((x) => x.sys?.by === ME).at(-1);
+  check('a newer one from my other device turns the timer off, with a line by me', d.contacts.get(ANN)!.ttl === undefined && off?.sys?.t === 'timer' && off.sys.by === ME && off.sys.ttl === undefined);
+  d.run([env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: 'S'.repeat(22), ts: NOW - 1000, kind: 'text', text: 'mine', ttl: HOUR } })]);
+  check('my own disappearing message synced from another device gets the same expiry', d.messages.get(rowKey(ANN, 'S'.repeat(22)))?.exp === NOW - 1000 + HOUR * 1000);
+  d.run([env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: 'T'.repeat(22), ts: NOW - 2 * 3600_000, kind: 'text', text: 'old', ttl: HOUR } })]);
+  check('and one past its time is not kept', !d.messages.has(rowKey(ANN, 'T'.repeat(22))));
+}
+{
+  // The payloads: what parses and what doesn't.
+  const round = (p: unknown) => decodePayload(new TextEncoder().encode(JSON.stringify(p)));
+  check('a timer payload round-trips', JSON.stringify(decodePayload(encodePayload({ t: 'timer', ttl: 3600, at: NOW }))) === JSON.stringify({ t: 'timer', ttl: 3600, at: NOW }));
+  check('a timer that is not one of the choices is refused', round({ t: 'timer', ttl: 5, at: NOW }) === null && round({ t: 'text', text: 'x', name: '', ttl: 5 }) === null);
+  check('a text keeps its ttl', (round({ t: 'text', text: 'x', name: '', ttl: 86400 }) as { ttl?: number } | null)?.ttl === 86400);
+  check('a quote marked disappearing must be empty', round({ t: 'text', text: 'x', name: '', reply: { id: 'Q'.repeat(22), author: ANN, kind: 'text', snippet: 'leak', exp: true } }) === null);
+  check('an animated GIF is a photo type', round({ t: 'media', kind: 'image', name: '', blob: blob('G'.repeat(22)), mime: 'image/gif' }) !== null);
+  check('sync verify is for people only', round({ t: 'sync', op: 'verify', peer: ANN, on: true }) !== null && round({ t: 'sync', op: 'verify', peer: 'g'.repeat(22), on: true }) === null);
+  check('sync chat needs both flags', round({ t: 'sync', op: 'chat', peer: ANN, pin: true, arch: false }) !== null && round({ t: 'sync', op: 'chat', peer: ANN, pin: true }) === null);
+}
+
+// ---------- verified, pinned and archived: from my other device ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  d.run([env(ME, { t: 'sync', op: 'verify', peer: ANN, on: true }), env(ME, { t: 'sync', op: 'chat', peer: ANN, pin: true, arch: false })]);
+  check('verified and pinned follow my other device', d.contacts.get(ANN)!.verified === true && d.contacts.get(ANN)!.pinned === true);
+  d.run([env(ME, { t: 'sync', op: 'verify', peer: ANN, on: false }), env(ME, { t: 'sync', op: 'chat', peer: ANN, pin: false, arch: true })]);
+  const c = d.contacts.get(ANN)!;
+  check('and so do removing the mark, and archiving', c.verified === undefined && c.pinned === undefined && c.archived === true);
+  d.run([env(ANN, { t: 'sync', op: 'verify', peer: ANN, on: true })]);
+  check('nobody else can mark themselves verified', d.contacts.get(ANN)!.verified === undefined);
+  // A new message leaves an archived chat archived.
+  d.run([text(ANN, 'still here?')]);
+  check('a new message keeps the chat archived and counts as unread', d.contacts.get(ANN)!.archived === true && d.contacts.get(ANN)!.unread === 1);
 }
 
 // ---------- running twice ----------

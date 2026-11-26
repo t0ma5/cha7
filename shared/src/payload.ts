@@ -21,7 +21,20 @@ export interface Quote {
    * was and nothing of its content (`snippet` is ''). Shown as "View once message".
    */
   once?: true;
+  /**
+   * The quoted message is a disappearing one: the quote carries nothing of it
+   * either (`snippet` is ''), so nothing outlives the message. Shown as "Disappearing message".
+   */
+  exp?: true;
 }
+
+/**
+ * Disappearing messages: the timers a chat can have, in seconds (off is 0).
+ * A message carries the timer it was sent under (`ttl`); every device deletes
+ * it that long after it was sent. The server never sees any of it.
+ */
+export const TTL_OPTIONS = [3600, 86400, 604800] as const;
+export const isTtl = (x: unknown): x is number => (TTL_OPTIONS as readonly unknown[]).includes(x);
 
 /**
  * What a media message carries. A `file` is any other file: it is only ever
@@ -45,6 +58,8 @@ export interface TextPayload {
   mentions?: string[];
   /** View once: the receiving app shows it one time, then deletes it. Never together with `fwd`. */
   once?: true;
+  /** Disappearing message: seconds after it was sent (the envelope's `ts`) at which every device deletes it. One of TTL_OPTIONS. */
+  ttl?: number;
 }
 
 /** Encrypted file stored in an inbox, in chunks (the recipient's; for group media the sender's own, see `at`). The key travels only here (E2EE). */
@@ -88,6 +103,8 @@ export interface MediaPayload {
   mentions?: string[];
   /** View once (see TextPayload). Such a message has no `thumb`, and never `fwd`. */
   once?: true;
+  /** Disappearing message (see TextPayload). */
+  ttl?: number;
 }
 
 /** What a view-once message is, for its closed bubble ("Photo · view once"): the only thing kept once its content is gone. */
@@ -160,6 +177,19 @@ export interface GroupJoinPayload {
 }
 
 /**
+ * The disappearing-messages timer of a chat was changed: from one side of a
+ * 1:1 chat to the other, or (`g`) from a member of a group to every other
+ * member. `ttl`: one of TTL_OPTIONS, or 0 for off. `at`: when it was changed
+ * (the sender's clock); a chat keeps the newest change it has heard of.
+ */
+export interface TimerPayload {
+  t: 'timer';
+  ttl: number;
+  at: number;
+  g?: string;
+}
+
+/**
  * Self-sync between my own devices (sent to my own inbox, from my own key).
  * Keeps sent messages, edits, deletes, read state and contacts in step.
  * `peer` is the chat: a contact's key, or a group id.
@@ -175,6 +205,8 @@ export type SyncPayload =
          * its file in my own inbox (group media), which this device counts as done.
          */
         once?: OnceKind; blob?: string;
+        /** Disappearing message: its timer in seconds (see TextPayload). */
+        ttl?: number;
       };
     }
   | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string }
@@ -190,10 +222,16 @@ export type SyncPayload =
   /** I opened this view-once message on another device: delete the copy here. */
   | { t: 'sync'; op: 'opened'; peer: string; id: string }
   /** I ignored being added to this group (`peer`: its id), up to this version of its state. */
-  | { t: 'sync'; op: 'gignore'; peer: string; ver: number };
+  | { t: 'sync'; op: 'gignore'; peer: string; ver: number }
+  /** I changed this chat's disappearing-messages timer (see TimerPayload). */
+  | { t: 'sync'; op: 'timer'; peer: string; ttl: number; at: number }
+  /** I marked this contact's safety number as verified (or took the mark away). */
+  | { t: 'sync'; op: 'verify'; peer: string; on: boolean }
+  /** I pinned / unpinned or archived / unarchived this chat. */
+  | { t: 'sync'; op: 'chat'; peer: string; pin: boolean; arch: boolean };
 
 /** The media part of a synced message: the payload without what the message row carries itself. */
-export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions' | 'once'>;
+export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions' | 'once' | 'ttl'>;
 
 /** `opened`: a view-once message was opened (sent whatever the read-receipts setting is). */
 export type ReceiptKind = 'delivered' | 'read' | 'opened';
@@ -244,10 +282,10 @@ export type KeysPayload = { t: 'keys'; op: 'ask'; hx: string } | { t: 'keys'; op
 
 export type Payload =
   | TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload
-  | KeysPayload | GroupStatePayload | GroupLeavePayload | GroupJoinPayload;
+  | KeysPayload | GroupStatePayload | GroupLeavePayload | GroupJoinPayload | TimerPayload;
 
 /** Every payload type this app knows (anything else decrypts as "from a newer cha7"). */
-export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin'];
+export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin', 'timer'];
 
 /** A data-channel SDP with a dozen candidates is about 2 KB, a call's (Opus only) about 3 KB; this leaves room and still fits one envelope. */
 export const MAX_SDP_CHARS = 8000;
@@ -268,7 +306,7 @@ export const EDIT_WINDOW_MS = 15 * 60 * 1000;
 export const DELETE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
 
 /** Only these types are ever turned into blob: URLs (never HTML, SVG or scripts). */
-export const IMAGE_MIMES = ['image/webp', 'image/jpeg', 'image/png'] as const;
+export const IMAGE_MIMES = ['image/webp', 'image/jpeg', 'image/png', 'image/gif'] as const;
 export const AUDIO_MIMES = [
   'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/aac', 'audio/wav', 'audio/x-m4a', 'audio/flac',
 ] as const;
@@ -293,7 +331,9 @@ function parseQuote(x: unknown): Quote | undefined | null {
   if (!isStr(q.snippet, MAX_SNIPPET_CHARS)) return null;
   // A quote of a view-once message carries none of its content.
   if (q.once !== undefined && (q.once !== true || q.snippet !== '')) return null;
-  return { id: q.id, author: q.author, kind: q.kind, snippet: q.snippet, ...(q.once ? { once: true as const } : {}) };
+  // Nor does a quote of a disappearing message.
+  if (q.exp !== undefined && (q.exp !== true || q.snippet !== '')) return null;
+  return { id: q.id, author: q.author, kind: q.kind, snippet: q.snippet, ...(q.once ? { once: true as const } : {}), ...(q.exp ? { exp: true as const } : {}) };
 }
 
 function parseBlob(x: unknown): BlobRef | null {
@@ -327,6 +367,12 @@ function parseMentions(x: unknown, inGroup: boolean): { mentions?: string[] } | 
 function parseOnce(x: unknown, fwd: unknown): { once?: true } | null {
   if (x === undefined) return {};
   return x === true && fwd === undefined ? { once: true } : null;
+}
+
+/** Disappearing message: {} without a timer, null if it isn't one of the timers a chat can have. */
+function parseTtl(x: unknown): { ttl?: number } | null {
+  if (x === undefined) return {};
+  return isTtl(x) ? { ttl: x } : null;
 }
 
 /** Members who haven't said yes yet, as a group state's owner tells it: a few different keys. null if malformed. */
@@ -372,8 +418,9 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     const g = parseG(o.g);
     const mentions = g && parseMentions(o.mentions, !!g.g);
     const once = parseOnce(o.once, o.fwd);
-    if (!g || !mentions || !once) return null;
-    return { t: 'text', text: o.text, name: cleanName(o.name), ...(reply ? { reply } : {}), ...(o.fwd === true ? { fwd: true as const } : {}), ...g, ...mentions, ...once };
+    const ttl = parseTtl(o.ttl);
+    if (!g || !mentions || !once || !ttl) return null;
+    return { t: 'text', text: o.text, name: cleanName(o.name), ...(reply ? { reply } : {}), ...(o.fwd === true ? { fwd: true as const } : {}), ...g, ...mentions, ...once, ...ttl };
   }
   if (o.t === 'media') {
     if (!isMediaKind(o.kind)) return null;
@@ -399,7 +446,8 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     const g = parseG(o.g);
     const mentions = g && parseMentions(o.mentions, !!g.g);
     const once = parseOnce(o.once, o.fwd);
-    if (!g || !mentions || !once) return null;
+    const ttl = parseTtl(o.ttl);
+    if (!g || !mentions || !once || !ttl) return null;
     // View once: no preview picture travels with it.
     if (once.once && o.thumb !== undefined) return null;
     return {
@@ -415,6 +463,7 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
       ...g,
       ...mentions,
       ...once,
+      ...ttl,
     };
   }
   if (o.t === 'edit') {
@@ -447,6 +496,12 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (typeof o.g !== 'string' || !GROUP_ID_RE.test(o.g)) return null;
     if (typeof o.ver !== 'number' || !Number.isSafeInteger(o.ver) || o.ver < 1 || o.ver > MAX_GROUP_VER) return null;
     return { t: 'gjoin', g: o.g, ver: o.ver };
+  }
+  if (o.t === 'timer') {
+    if (o.ttl !== 0 && !isTtl(o.ttl)) return null;
+    if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
+    const g = parseG(o.g);
+    return g && { t: 'timer', ttl: o.ttl as number, at: o.at, ...g };
   }
   if (o.t === 'gleave') {
     return typeof o.g === 'string' && GROUP_ID_RE.test(o.g) ? { t: 'gleave', g: o.g } : null;
@@ -499,14 +554,15 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       const reply = parseQuote(m.reply);
       if (reply === null) return null;
       const mentions = parseMentions(m.mentions, inGroup);
-      if (!mentions) return null;
+      const ttl = parseTtl(m.ttl);
+      if (!mentions || !ttl) return null;
       if (m.once !== undefined) {
         // A view-once message I sent: what kind it was, and nothing of its content.
         if (!onceFits(m.once, m.kind) || m.text !== '' || m.media !== undefined || m.fwd !== undefined) return null;
         if (m.blob !== undefined && (typeof m.blob !== 'string' || !BLOB_ID_RE.test(m.blob) || m.kind === 'text')) return null;
         return {
           t: 'sync', op: 'msg', peer,
-          msg: { id: m.id, ts: m.ts, kind: m.kind, text: '', ...(reply ? { reply } : {}), ...mentions, once: m.once, ...(m.blob !== undefined ? { blob: m.blob as string } : {}) },
+          msg: { id: m.id, ts: m.ts, kind: m.kind, text: '', ...(reply ? { reply } : {}), ...mentions, once: m.once, ...(m.blob !== undefined ? { blob: m.blob as string } : {}), ...ttl },
         };
       }
       if (m.blob !== undefined) return null;
@@ -516,12 +572,12 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
         const mp = decodePayload(utf8(JSON.stringify({ ...(m.media as object), t: 'media', kind: m.kind, name: '' })));
         if (!mp || mp.t !== 'media') return null;
         if (mp.once) return null; // the copy of a view-once message has no media at all (above)
-        const { t: _t, name: _n, caption: _c, reply: _r, fwd: _f, g: _g, mentions: _m, once: _o, ...rest } = mp;
+        const { t: _t, name: _n, caption: _c, reply: _r, fwd: _f, g: _g, mentions: _m, once: _o, ttl: _tl, ...rest } = mp;
         media = rest;
       }
       return {
         t: 'sync', op: 'msg', peer,
-        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...mentions, ...(media ? { media } : {}) },
+        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...mentions, ...(media ? { media } : {}), ...ttl },
       };
     }
     case 'edit':
@@ -551,6 +607,16 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
     case 'gignore':
       if (!inGroup || typeof o.ver !== 'number' || !Number.isSafeInteger(o.ver) || o.ver < 1 || o.ver > MAX_GROUP_VER) return null;
       return { t: 'sync', op: 'gignore', peer, ver: o.ver };
+    case 'timer':
+      if (o.ttl !== 0 && !isTtl(o.ttl)) return null;
+      if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
+      return { t: 'sync', op: 'timer', peer, ttl: o.ttl as number, at: o.at };
+    case 'verify':
+      if (inGroup || typeof o.on !== 'boolean') return null; // only a person's key can be verified
+      return { t: 'sync', op: 'verify', peer, on: o.on };
+    case 'chat':
+      if (typeof o.pin !== 'boolean' || typeof o.arch !== 'boolean') return null;
+      return { t: 'sync', op: 'chat', peer, pin: o.pin, arch: o.arch };
   }
   return null;
 }

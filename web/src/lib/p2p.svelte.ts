@@ -23,7 +23,7 @@ import {
   type P2pFileKind,
 } from './p2pwire.ts';
 import { CONNECT_MS, gathered, newPeer, outgoingSdp, rtcSupported, waitRelays } from './rtc.ts';
-import { audioDuration, isImageFile, normalizeAudioMime, prepareImage } from './media.ts';
+import { audioDuration, isImageFile, normalizeAudioMime, prepareGif, prepareImage } from './media.ts';
 
 /** A photo, audio or other file in a P2P chat. Held in memory as an object URL, never stored. */
 export interface P2pFile {
@@ -108,6 +108,9 @@ function drained(dc: RTCDataChannel): Promise<void> {
  */
 async function prepareFile(file: Blob, name: string, dur?: number): Promise<{ head: Omit<P2pFileHead, 't' | 'id'>; data: Blob }> {
   if (file.size === 0) throw new Error('That file is empty.');
+  // An animated GIF goes as it is (it would lose its movement re-encoded); see lib/media.ts.
+  const gif = await prepareGif(file, P2P_MAX_FILE_BYTES);
+  if (gif) return { head: { kind: 'image', mime: gif.mime, size: gif.data.size, name: 'photo.gif', w: gif.w, h: gif.h }, data: gif.data };
   if (file instanceof File ? isImageFile(file) : file.type.startsWith('image/')) {
     try {
       const img = await prepareImage(file);

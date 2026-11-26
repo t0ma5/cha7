@@ -11,7 +11,7 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, parseGroupState, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, isTtl, parseGroupState, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, GroupInfo, GroupInvite, MemberState, Message, SysLine } from './db.ts';
 import type { Chain } from './e2e.ts';
@@ -137,7 +137,9 @@ export async function createBackup(
     contacts: extra.contacts.filter((c) => !c.group),
     groups: extra.contacts.filter((c) => !!c.group),
     // A view-once message never goes into a backup with its content: only what it was.
-    messages: extra.messages?.map(carryOnce),
+    // A disappearing message that is past its time doesn't go in at all (one that
+    // still has time does, with its time: a restore deletes it when it is due).
+    messages: extra.messages?.filter((m) => m.exp === undefined || m.exp > Date.now()).map(carryOnce),
     invites: extra.invites,
     labels: extra.labels,
   };
@@ -214,7 +216,21 @@ export function cleanContacts(list: unknown): Contact[] {
   if (!Array.isArray(list)) return [];
   return (list as Contact[])
     .filter(validContact)
-    .map((c) => ({ ...c, pub: canonB64url(c.pub, 32) ?? c.pub, name: cleanName(c.name), alias: cleanName(c.alias) }));
+    .map((c) => {
+      const { ttl: _t, ttlAt: _ta, verified: _v, pinned: _p, archived: _a, ...rest } = c;
+      return { ...rest, pub: canonB64url(c.pub, 32) ?? c.pub, name: cleanName(c.name), alias: cleanName(c.alias), ...chatFlags(c), ...(c.verified === true ? { verified: true } : {}) };
+    });
+}
+
+/** What a chat's row carries on top of the contact or group: pin, archive, and the disappearing-messages timer. Checked. */
+function chatFlags(c: Contact): Pick<Contact, 'pinned' | 'archived' | 'ttl' | 'ttlAt'> {
+  const at = typeof c.ttlAt === 'number' && Number.isFinite(c.ttlAt) && c.ttlAt > 0 ? c.ttlAt : 0;
+  return {
+    ...(c.pinned === true ? { pinned: true } : {}),
+    ...(c.archived === true ? { archived: true } : {}),
+    ...(isTtl(c.ttl) ? { ttl: c.ttl } : {}),
+    ...(at ? { ttlAt: at } : {}),
+  };
 }
 
 const isReaction = (x: unknown): boolean => (REACTIONS as readonly unknown[]).includes(x);
@@ -256,7 +272,7 @@ export function cleanGroups(list: unknown): Contact[] {
       pub: state.id, name: state.name, alias: typeof c.alias === 'string' ? cleanName(c.alias) : '', status: 'accepted',
       added: num(c.added), lastTs: num(c.lastTs), lastText: typeof c.lastText === 'string' ? c.lastText.slice(0, 200) : '',
       lastOut: c.lastOut === true, unread: Math.floor(num(c.unread)),
-      ...(c.pinned === true ? { pinned: true } : {}),
+      ...chatFlags(c),
       ...(c.muted === true ? { muted: true } : {}),
       group: {
         members: state.members, owner: state.owner, ver: state.ver, sig: state.sig,
@@ -299,7 +315,19 @@ function cleanInvite(x: unknown, gid: string): GroupInvite | null {
   };
 }
 
-const SYS_KINDS = ['create', 'add', 'invite', 'join', 'remove', 'leave', 'rename', 'owner'];
+const SYS_KINDS = ['create', 'add', 'invite', 'join', 'remove', 'leave', 'rename', 'owner', 'timer'];
+
+/** A line about the chat itself, reduced to what it may hold. undefined: malformed. */
+function cleanSys(s: unknown): SysLine | undefined {
+  if (typeof s !== 'object' || s === null || !SYS_KINDS.includes((s as SysLine).t)) return undefined;
+  const x = s as SysLine;
+  const sys: SysLine = { t: x.t };
+  if (typeof x.who === 'string' && KEY_RE.test(x.who)) sys.who = x.who;
+  if (typeof x.by === 'string' && KEY_RE.test(x.by)) sys.by = x.by;
+  if (typeof x.name === 'string') sys.name = cleanName(x.name);
+  if (isTtl(x.ttl)) sys.ttl = x.ttl;
+  return sys;
+}
 
 /** The group-chat parts of a message row, reduced to what they may hold (anything malformed is left out). */
 function cleanGroupParts(m: Message): Pick<Message, 'from' | 'mentions' | 'mem' | 'reacts' | 'sys'> {
@@ -323,14 +351,8 @@ function cleanGroupParts(m: Message): Pick<Message, 'from' | 'mentions' | 'mem' 
     for (const [k, v] of Object.entries(m.reacts).slice(0, MAX_GROUP_MEMBERS)) if (KEY_RE.test(k) && isReaction(v)) reacts[k] = v;
     if (Object.keys(reacts).length) out.reacts = reacts;
   }
-  if (typeof m.sys === 'object' && m.sys !== null && SYS_KINDS.includes(m.sys.t)) {
-    const s = m.sys;
-    const sys: SysLine = { t: s.t };
-    if (typeof s.who === 'string' && KEY_RE.test(s.who)) sys.who = s.who;
-    if (typeof s.by === 'string' && KEY_RE.test(s.by)) sys.by = s.by;
-    if (typeof s.name === 'string') sys.name = cleanName(s.name);
-    out.sys = sys;
-  }
+  const sys = cleanSys(m.sys);
+  if (sys) out.sys = sys;
   return out;
 }
 
@@ -344,6 +366,17 @@ export function unsentFailed(m: Message): Message {
   if (!Object.values(m.mem).some((v) => v.st === 'sending')) return m;
   const mem = Object.fromEntries(Object.entries(m.mem).map(([k, v]) => [k, v.st === 'sending' ? { ...v, st: 'failed' as const } : v]));
   return { ...m, mem, status: groupStatus(mem) };
+}
+
+/**
+ * A photo, audio or file row from a backup or a device link: the file itself
+ * never comes along, so the row says it isn't here (my other devices can be
+ * asked for it), and a "removed from this device" mark of the old device is
+ * not this one's.
+ */
+function cleanMediaMeta(media: NonNullable<Message['media']>): NonNullable<Message['media']> {
+  const { removed, ...rest } = media;
+  return rest.have || removed ? { ...rest, have: false, error: 'Not on this device' } : rest;
 }
 
 /** A shared file from a backup or a device link keeps the rules of a received
@@ -365,15 +398,23 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
   if (!Array.isArray(list)) return [];
   const gids = new Set(groups.map((g) => g.pub));
   const out: Message[] = [];
+  const now = Date.now();
   for (const m of (list as Message[]).filter((x) => validMessage(x) && (KEY_RE.test(x.peer) || gids.has(x.peer)))) {
     // `rcv` (when this device got it) is the other device's own clock: not carried over.
-    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ...rest } = m;
+    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, ...rest } = m;
     const once = m.once === undefined || m.deleted ? undefined : cleanOnce(m.once, m.out);
     if (once === null) continue;
+    // A disappearing message: kept with its time, unless that has passed (or the row is malformed).
+    if (m.exp !== undefined && (typeof m.exp !== 'number' || !Number.isFinite(m.exp) || m.exp <= now)) continue;
+    // A 1:1 chat has one kind of line: the disappearing-messages timer was changed.
+    const line = m.sys !== undefined && !gids.has(m.peer) ? cleanSys(m.sys) : undefined;
+    if (m.sys !== undefined && !gids.has(m.peer) && line?.t !== 'timer') continue;
+    const media = rest.media && typeof rest.media === 'object' ? cleanMediaMeta(rest.media) : undefined;
     const row: Message = {
       ...rest,
-      ...(gids.has(m.peer) ? cleanGroupParts(m) : {}),
-      ...(rest.media && typeof rest.media === 'object' && rest.media.kind === 'file' ? { media: cleanFileMeta(rest.media) } : {}),
+      ...(m.exp !== undefined ? { exp: m.exp, ...(isTtl(m.ttl) ? { ttl: m.ttl } : {}) } : {}),
+      ...(gids.has(m.peer) ? cleanGroupParts(m) : line ? { sys: line } : {}),
+      ...(media ? { media: media.kind === 'file' ? cleanFileMeta(media) : media } : {}),
       peer: canonB64url(m.peer, 32) ?? m.peer,
       ...(isReaction(reactMe) && !m.deleted ? { reactMe } : {}),
       ...(isReaction(reactThem) && !m.deleted ? { reactThem } : {}),

@@ -82,6 +82,37 @@ check('open invites restored, expired and malformed dropped', Object.keys(withIn
   check('a message without reactions gets no reaction fields', !('reactMe' in none) && !('reactThem' in none));
   const through = await restoreBackup(await (await createBackup(id, pass, { chain, contacts, messages: [row({ reactMe: '👀', reactThem: 'x' })] })).text(), pass);
   check('restore applies the same cleaning', through.messages[0]?.reactMe === '👀' && !('reactThem' in through.messages[0]));
+
+  // Disappearing messages: one with time left comes along with its time, one past it does not.
+  const soon = Date.now() + 3_600_000;
+  const kept = cleanMessages([row({ id: 'F'.repeat(22), ttl: 3600, exp: soon }), row({ id: 'G'.repeat(22), ttl: 3600, exp: Date.now() - 1 }), row({ id: 'H'.repeat(22), exp: 'soon' })]);
+  check('a disappearing message with time left keeps its expiry; one past it (or malformed) is dropped', kept.length === 1 && kept[0].exp === soon && kept[0].ttl === 3600);
+  const inFile = await restoreBackup(await (await createBackup(id, pass, { chain, contacts, messages: [row({ exp: Date.now() - 1 }), row({ id: 'F'.repeat(22), exp: soon })] })).text(), pass);
+  check('a backup leaves out what is already past its time', inFile.messages.length === 1 && inFile.messages[0].exp === soon);
+  // The line "X set disappearing messages to …" is the one line a 1:1 chat has.
+  const lines = cleanMessages([
+    row({ id: 'I'.repeat(22), text: '', sys: { t: 'timer', by: pub, ttl: 86400, extra: 1 } }),
+    row({ id: 'J'.repeat(22), text: '', sys: { t: 'rename', name: 'x' } }),
+  ]);
+  check('a timer line of a 1:1 chat is kept (cleaned), any other line there is dropped', lines.length === 1 && lines[0].sys?.t === 'timer' && lines[0].sys.ttl === 86400 && !('extra' in lines[0].sys));
+  // Files never come along: a row that had its file, or had it removed with "Clean up", says it isn't here.
+  const [had] = cleanMessages([row({ kind: 'image', media: { ...fileMeta, kind: 'image', mime: 'image/gif', have: true } })]);
+  const [rem] = cleanMessages([row({ kind: 'image', media: { ...fileMeta, kind: 'image', mime: 'image/jpeg', have: false, removed: true } })]);
+  check('a stored file is not on the restored device', had.media?.have === false && had.media.error === 'Not on this device' && had.media.mime === 'image/gif');
+  check('"removed from this device" is not carried over', rem.media?.have === false && !('removed' in rem.media) && rem.media.error === 'Not on this device');
+}
+
+// Chat flags on contacts: pin, archive, the timer and the verified mark come back; junk doesn't.
+{
+  const flagged = [
+    { ...contacts[0], pinned: true, archived: true, ttl: 3600, ttlAt: 5, verified: true },
+    { ...contacts[0], pub: 'K'.repeat(43), ttl: 7, ttlAt: 'x', verified: 'yes', archived: 1 },
+  ] as unknown as typeof contacts;
+  const back = (await restoreBackup(await (await createBackup(id, pass, { chain, contacts: flagged })).text(), pass)).contacts;
+  const a = back[0];
+  const b = back[1];
+  check('pin, archive, timer and verified are restored', a.pinned === true && a.archived === true && a.ttl === 3600 && a.ttlAt === 5 && a.verified === true);
+  check('malformed ones are dropped', !!b && !('ttl' in b) && !('ttlAt' in b) && !('verified' in b) && !('archived' in b));
 }
 
 console.log(failures === 0 ? '\nAll backup checks passed.' : `\n${failures} failed.`);

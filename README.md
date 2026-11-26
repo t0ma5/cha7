@@ -21,6 +21,8 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - 1:1 chats with delivered / read ticks, quote replies, edit (15 min) and delete.
 - [Reactions](DOCS.md#reactions), `*bold*` / `_italic_` / `~strike~` formatting, clickable links.
 - [Forward](DOCS.md#forward), search across the whole history, Saved Messages (a chat with yourself).
+- [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups.
+- [Pinned and archived chats](DOCS.md#pin-archive), in step on all your devices.
 - Offline queue: messages wait on the device and go out when the connection is back.
 - Message requests: a stranger can send up to 10 messages until you accept.
 - [Import WhatsApp / Telegram history](DOCS.md#import); export a chat as .txt or .json.
@@ -30,7 +32,8 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - The server can't see groups: the sender's app writes to each member separately.
 
 **Media & files**
-- Photos, voice notes and audio files up to 10 MB, with a per-chat gallery.
+- Photos, [animated GIFs](DOCS.md#gif), voice notes and audio files up to 10 MB, with a per-chat gallery.
+- [Clean up](DOCS.md#clean-up): free a chat's photos, audio or files from this device; the messages stay.
 - [File sharing](DOCS.md#file-sharing): any other file up to 10 MB.
 - [View once](DOCS.md#view-once): a text, photo, voice note, audio or file that can be opened one time.
 - Each file is encrypted on the device with its own key; see [Media](DOCS.md#media).
@@ -43,7 +46,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 **Privacy & security**
 - End-to-end encryption for text, photos, audio, files, receipts and sync between your devices.
 - [Forward secrecy, light version](DOCS.md#rotating-keys): keys rotate daily and old ones are deleted.
-- [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key.
+- [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared.
 - [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
 - Push notifications carry no content: "New message", no name, no text.
 - [Link cleaning](DOCS.md#link-cleaning) removes tracking parameters; read receipts can be turned off; photos can stay blurred until tapped.
@@ -52,7 +55,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 **Devices & backup**
 - One invite link creates the account and connects the new member with whoever invited them.
 - [Several devices](DOCS.md#linking-a-device) on one account, linked with a QR code plus a short code.
-- [Encrypted backup file](DOCS.md#backup), protected by a passphrase only you know.
+- [Encrypted backup file](DOCS.md#backup), protected by a passphrase only you know, and a reminder when a single device has none in 30 days.
 
 **Admin**
 - Member list with who invited whom; remove or rename members.

@@ -12,6 +12,7 @@
 import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, type GroupState } from '@cha7/shared';
 import type { ReceiptKind } from '@cha7/shared';
 import type { Contact, GroupInfo, MemberState, Message, MessageStatus, SysLine } from './db.ts';
+import { timerText } from './expire.ts';
 
 export const isGroupId = (s: string | null | undefined): s is string => typeof s === 'string' && GROUP_ID_RE.test(s);
 
@@ -219,6 +220,8 @@ export function sysText(s: SysLine, nameOf: (pub: string) => string, me: string)
       return `${by} named the group “${s.name ?? ''}”`;
     case 'owner':
       return s.who === me ? 'You are now the owner' : `${who} is now the owner`;
+    case 'timer':
+      return timerText(by, s.ttl);
   }
 }
 
@@ -227,6 +230,7 @@ export function sysPreview(s: SysLine): string {
   return {
     create: 'Group created', add: 'Member added', invite: 'Member invited', join: 'Member joined', remove: 'Member removed',
     leave: 'Member left', rename: 'Group renamed', owner: 'New owner',
+    timer: s.ttl ? 'Disappearing messages on' : 'Disappearing messages off',
   }[s.t];
 }
 

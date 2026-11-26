@@ -444,6 +444,7 @@ export function imageMime(file: string): string | null {
   if (/\.jpe?g$/i.test(file)) return 'image/jpeg';
   if (/\.png$/i.test(file)) return 'image/png';
   if (/\.webp$/i.test(file)) return 'image/webp';
+  if (/\.gif$/i.test(file)) return 'image/gif';
   return null;
 }
 

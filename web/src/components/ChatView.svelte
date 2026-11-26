@@ -7,6 +7,7 @@
   } from '@cha7/shared';
   import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, type Attachment, type Chats, type OnceContent } from '../lib/chats.svelte.ts';
   import { ONCE_HINT, canOpenOnce, onceIcon, onceLabel, onceState, quoteText } from '../lib/once.ts';
+  import { TTL_CHOICES, isExpired, ttlLabel } from '../lib/expire.ts';
   import OnceView from './OnceView.svelte';
   import { safetyNumber } from '../lib/safety.ts';
   import type { Message } from '../lib/db.ts';
@@ -18,7 +19,7 @@
   } from '../lib/groups.ts';
   import type { MemberState } from '../lib/db.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
-  import { fileAttachment, fmtDur, isImageFile, normalizeAudioMime, prepareAudio, prepareImage, stripId3 } from '../lib/media.ts';
+  import { fileAttachment, fmtDur, isGifFile, isImageFile, normalizeAudioMime, prepareAudio, prepareGif, prepareImage, stripId3 } from '../lib/media.ts';
   import { shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
@@ -1006,10 +1007,13 @@
     if (!c) return;
     error = '';
     try {
-      const all = await listMessages(c.pub, 100_000);
+      // (Disappearing messages that are due but not swept yet are left out.)
+      const now = Date.now();
+      const all = (await listMessages(c.pub, 100_000)).filter((m) => !isExpired(m, now));
       const name = displayName(c);
       // A group chat: each message under its sender's name, and the lines about the group as text.
-      const group = c.group ? { member: (p: string) => (p === myPub ? chats.myName : chats.memberName(p, c.pub)), sys: sysLine } : undefined;
+      // (A 1:1 chat has one kind of line too: the disappearing-messages timer was changed.)
+      const group = { member: (p: string) => (p === myPub ? chats.myName : chats.memberName(p, c.pub)), sys: sysLine, solo: !c.group };
       const data =
         kind === 'txt' ? chatToText(all, name, chats.myName, undefined, group) : chatToJson(all, name, chats.myName, undefined, group);
       saveFile(
@@ -1709,7 +1713,12 @@
     try {
       if (f.size === 0) throw new Error('That file is empty.');
       let a: Attachment | null = null;
-      if (isImageFile(f)) {
+      // An animated GIF goes as the file it is (re-encoded like a photo it would stand still).
+      // Told by its first bytes, not its name. Over the size limit: an error, not a still picture.
+      const gif = (await isGifFile(f)) ? await prepareGif(f, chats.maxFile) : null;
+      if (gif) {
+        a = { kind: 'image', data: gif.data, mime: gif.mime, w: gif.w, h: gif.h, thumb: gif.thumb };
+      } else if (isImageFile(f)) {
         try {
           const p = await prepareImage(f);
           a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
@@ -1917,10 +1926,11 @@
           aria-expanded={menu}
           aria-controls="chat-menu"
           onclick={() => (menu = !menu)}>
-          <span class="name">{#if grp}<Icon name="group" />{/if}<span class="nm">{displayName(c)}</span><Icon name="down" /></span>
+          <span class="name">{#if grp}<Icon name="group" />{/if}<span class="nm">{displayName(c)}</span>{#if c.verified && !grp}<span class="vtick"><Icon name="verified" label="Safety number verified" /></span>{/if}<Icon name="down" /></span>
           <span class="sub">
             <Icon name="lock" />
             {#if notes}only on your devices{:else if gOut}{gOut === 'left' ? 'you left' : gOut === 'removed' ? 'you were removed' : 'invited'}{:else if grp}{gMembers.length} members · encrypted{:else}encrypted{/if}
+            {#if c.ttl && !gOut}<span class="subttl" title="Disappearing messages"><Icon name="timer" label="Disappearing messages" /> {ttlLabel(c.ttl)}</span>{/if}
           </span>
         </button>
         <!-- Wide screens: the tools side by side. Phones: one ⋯ button with a list (too many icons for the width). -->
@@ -1976,7 +1986,7 @@
       <div class="page" id="chat-menu" role="dialog" aria-modal="true" aria-label="Chat info" use:trapFocus>
         <header>
           <button type="button" class="icon-btn" aria-label="Close" onclick={() => (menu = false)}><Icon name="back" /></button>
-          <div class="pagetitle">{displayName(c)}</div>
+          <div class="pagetitle">{displayName(c)}{#if c.verified && !grp}<span class="vtick"><Icon name="verified" label="Safety number verified" /></span>{/if}</div>
         </header>
         <div class="pagebody">
       {#if error || chatError}<p class="error" role="alert">{error || chatError}</p>{/if}
@@ -2063,16 +2073,37 @@
             {/if}
           {/if}
         </div>
+        {#if !gOut}
+        <div class="sect">
+          <span class="label"><Icon name="timer" /> Disappearing messages</span>
+          <div class="seg">
+            {#each TTL_CHOICES as t (t.ttl)}
+              <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
+            {/each}
+          </div>
+          <p class="muted small">
+            New messages are deleted from every device this long after they were sent, photos and files too.
+            Any member can change it. It can't stop a screenshot or a copy.
+          </p>
+        </div>
+        {/if}
         <div class="sect">
           <div class="seg">
             <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
               <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
             </button>
-            <button type="button" aria-pressed={!!c.pinned} onclick={() => chats.setPinned(c.pub, !c.pinned)}>
+            <button type="button" aria-pressed={!!c.pinned} onclick={() => gDo(() => chats.setPinned(c.pub, !c.pinned))}>
               <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
             </button>
+            <button type="button" aria-pressed={!!c.archived} onclick={() => gDo(() => chats.setArchived(c.pub, !c.archived))}>
+              <Icon name="archive" /> {c.archived ? 'Unarchive' : 'Archive'}
+            </button>
           </div>
-          <p class="muted small">A muted group sends no pop-ups or badge count, except for messages that mention you with @. Mute and pin apply to this device only.</p>
+          <p class="muted small">
+            A muted group sends no pop-ups or badge count, except for messages that mention you with @. An archived chat
+            moves under “Archived” in the chat list and stays there when new messages come. Mute applies to this device
+            only; pin and archive follow to your other devices.
+          </p>
         </div>
         <div class="sect">
           <div class="seg">
@@ -2112,18 +2143,37 @@
             <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
           </div>
         </div>
+        {#if !notes && c.status === 'accepted'}
+        <div class="sect">
+          <span class="label"><Icon name="timer" /> Disappearing messages</span>
+          <div class="seg">
+            {#each TTL_CHOICES as t (t.ttl)}
+              <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
+            {/each}
+          </div>
+          <p class="muted small">
+            New messages are deleted from every device this long after they were sent, photos and files too.
+            Either of you can change it. It can't stop a screenshot or a copy.
+          </p>
+        </div>
+        {/if}
         <div class="sect">
           <div class="seg">
             <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
               <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
             </button>
-            <button type="button" aria-pressed={!!c.pinned} onclick={() => chats.setPinned(c.pub, !c.pinned)}>
+            <button type="button" aria-pressed={!!c.pinned} onclick={() => gDo(() => chats.setPinned(c.pub, !c.pinned))}>
               <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
+            </button>
+            <button type="button" aria-pressed={!!c.archived} onclick={() => gDo(() => chats.setArchived(c.pub, !c.archived))}>
+              <Icon name="archive" /> {c.archived ? 'Unarchive' : 'Archive'}
             </button>
           </div>
           <p class="muted small">
             Muted chats send no pop-ups or badge count. If cha7 is closed, a general “New message” alert can still
-            arrive: for privacy, it doesn't say which chat it's from. Mute and pin apply to this device only.
+            arrive: for privacy, it doesn't say which chat it's from. An archived chat moves under “Archived” in the
+            chat list and stays there when new messages come. Mute applies to this device only; pin and archive follow
+            to your other devices.
           </p>
         </div>
         <div class="sect">
@@ -2191,6 +2241,18 @@
           <code class="safety">{safety}</code>
           <p class="muted small">
             Ask {displayName(c)} to open this screen. If both numbers match, nobody swapped your contact links.
+          </p>
+          <div class="row">
+            <button type="button" class:ghost={!!c.verified} onclick={() => gDo(() => chats.setVerified(c.pub, !c.verified))}>
+              <Icon name="verified" /> {c.verified ? 'Remove verified' : 'Mark as verified'}
+            </button>
+          </div>
+          <p class="muted small">
+            {#if c.verified}
+              <span class="vtick"><Icon name="verified" /></span> You marked this number as verified. The mark is kept on your devices only; {displayName(c)} isn't told.
+            {:else}
+              Compared the numbers, in person or on a call? Mark it, and a tick shows next to the name. Only on your devices.
+            {/if}
           </p>
         </div>
         {/if}
@@ -2409,6 +2471,7 @@
               {time(m.ts)}
               {#if m.edited && !m.deleted}<span class="edited">edited{m.imported ? '' : ` ${time(m.edited)}`}</span>{/if}
               {#if m.imported}<span class="edited">· {m.imported === 'whatsapp' ? 'WhatsApp' : 'Telegram'}</span>{/if}
+              {#if m.exp}<span class="edited" title={`Disappears ${new Date(m.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span>{/if}
               {#if m.out && !m.deleted && !notes && !m.imported}
                 {@const shown = statusOf(m)}
                 {@const mem = m.mem ? counts(m) : undefined}
@@ -2792,6 +2855,21 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The verified tick: next to a contact's name, in the app green. */
+  .vtick {
+    display: inline-flex;
+    flex-shrink: 0;
+    margin-left: 4px;
+  }
+  .vtick :global(svg),
+  button.title .name .vtick :global(svg) {
+    color: var(--green);
+    font-size: 0.8em;
+  }
+  .subttl {
+    margin-left: 6px;
     white-space: nowrap;
   }
   button.title .name :global(svg) {

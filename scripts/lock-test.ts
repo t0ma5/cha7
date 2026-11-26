@@ -139,6 +139,10 @@ check(
   throws(() => openMessage(dk, { ...sm, peer: 'OTHER' })) && throws(() => openMessage(dk, { ...sm, id: 'OTHER' })),
 );
 check('the readable fields win on open', openMessage<typeof msg>(dk, { ...sm, status: 'seen' }).status === 'seen');
+// A disappearing message: when it goes stays readable (the sweep finds due rows through an index), nothing else.
+const smExp = sealMessage(dk, { ...msg, exp: 99, ttl: 3600 });
+check('a disappearing message keeps `exp` readable too', Object.keys(smExp).sort().join(',') === 'exp,id,out,peer,status,ts,x' && smExp.exp === 99);
+check('and opens with it', openMessage<typeof msg & { exp?: number; ttl?: number }>(dk, smExp).exp === 99 && openMessage<typeof msg & { ttl?: number }>(dk, smExp).ttl === 3600);
 
 const contact = { pub: 'CONTACTKEY', name: 'Grace', alias: 'G.', lastText: 'see you', lastTs: 7, unread: 2, group: { members: ['M1', 'M2'], owner: 'M1' } };
 const sc = sealContact(dk, contact);

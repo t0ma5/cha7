@@ -5,6 +5,9 @@
   // Audio gets a speed toggle. No save button: private chat, nothing to export.
   // Any other file is a row with its name and size and, once loaded, a Save
   // link. It is never shown, played or opened here, whatever it really is.
+  // A file removed from this device ("Clean up" in the chat's media) shows as
+  // "Removed from this device": the message stays, the file is gone here.
+  // An animated GIF is a photo like any other: the browser plays it.
   // The file itself is read from the device only while the bubble is near the
   // visible part of the list (lib/near.ts): until then a photo shows its small
   // blurred preview. Far away again, it is let go (chats.holdUrl / releaseUrl).
@@ -117,9 +120,12 @@
   let asked = $state(false);
   /** Not downloaded because of the auto-download setting: waits for a tap. */
   /** Waited longer than the server keeps files: there is nothing left to load. */
-  const expired = $derived(!media.have && !m.out && Date.now() - m.ts > chats.retention);
+  /** Removed from this device with "Clean up": nothing loads by itself, and there is nothing on the server to load. */
+  const removed = $derived(!media.have && !!media.removed);
+  const expired = $derived(!media.have && !removed && !m.out && Date.now() - m.ts > chats.retention);
   const waiting = $derived(
     !media.have &&
+      !removed &&
       !media.error &&
       !asked &&
       !expired &&
@@ -133,7 +139,7 @@
   }
 
   /** Not here, and the server no longer has it: my other devices may. */
-  const missing = $derived(!media.have && !m.deleted && (!!media.error || expired));
+  const missing = $derived(!media.have && !m.deleted && (!!media.error || expired || removed));
   const canAsk = $derived(missing && chats.multi);
   /** Asked my other devices; waiting for one that has it to send it again. */
   const askedDevices = $derived(!media.have && !!media.asked && !media.error);
@@ -163,6 +169,8 @@
           <Icon name="warn" /> {media.error}
         {:else if askedDevices}
           Asked your other devices…
+        {:else if removed}
+          Removed from this device
         {:else if expired}
           No longer on the server
         {:else if waiting}
@@ -182,7 +190,7 @@
     <span class="fmain">
       <span class="fname" title={fileName}>{fileName}</span>
       <span class="muted small">
-        {#if media.error}<Icon name="warn" /> {media.error}{:else if askedDevices}Asked your other devices…{:else if expired}No longer on the server{:else if media.have || waiting}{sizeLabel}{:else}Loading… · {sizeLabel}{/if}
+        {#if media.error}<Icon name="warn" /> {media.error}{:else if askedDevices}Asked your other devices…{:else if removed}Removed from this device · {sizeLabel}{:else if expired}No longer on the server{:else if media.have || waiting}{sizeLabel}{:else}Loading… · {sizeLabel}{/if}
       </span>
     </span>
     <!-- Saved under its name; never opened in the app. -->
@@ -230,7 +238,7 @@
       </div>
     {:else}
       <span class="muted small">
-        {#if media.error}<Icon name="warn" /> {media.error}{:else if askedDevices}Asked your other devices…{:else if expired}No longer on the server{:else if waiting}{media.fname ? 'Audio' : 'Voice message'} · {sizeLabel}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
+        {#if media.error}<Icon name="warn" /> {media.error}{:else if askedDevices}Asked your other devices…{:else if removed}{media.fname ? 'Audio' : 'Voice message'} removed from this device{:else if expired}No longer on the server{:else if waiting}{media.fname ? 'Audio' : 'Voice message'} · {sizeLabel}{:else}Loading {media.fname ? 'audio' : 'voice message'}…{/if}
       </span>
     {/if}
   </div>
@@ -240,7 +248,7 @@
   <button type="button" class="link small" onclick={() => chats.askDevices(m)}>Get it from my other devices</button>
 {:else if askedDevices}
   <p class="muted small hint">It loads by itself once one of your devices that has it opens cha7.</p>
-{:else if !expired && ((!m.out && !media.have && (media.error || (chats.activeContact?.status !== 'accepted' && !asked))) || (waiting && media.kind !== 'image'))}
+{:else if !expired && !removed && ((!m.out && !media.have && (media.error || (chats.activeContact?.status !== 'accepted' && !asked))) || (waiting && media.kind !== 'image'))}
   <button type="button" class="link small" onclick={load}>
     {media.error ? 'Try again' : `Load ${media.kind === 'image' ? 'photo' : media.kind} (${sizeLabel})`}
   </button>

@@ -15,6 +15,11 @@ const onceIdsOf = (messages: Message[]) => new Set(messages.filter((m) => m.once
 export interface GroupNames {
   member(pub: string): string;
   sys(m: Message): string;
+  /**
+   * A 1:1 chat after all: only `sys` is used (its one kind of line: the
+   * disappearing-messages timer was changed), the rest is as without names.
+   */
+  solo?: boolean;
 }
 
 const two = (n: number) => String(n).padStart(2, '0');
@@ -29,6 +34,8 @@ function body(m: Message): string {
   if (m.deleted) return '[deleted]';
   // A view-once message is never exported: not its text, caption or file name.
   if (m.once) return '[view once]';
+  // Nor is a disappearing message: an export would keep it past its time.
+  if (m.exp !== undefined) return '[disappearing message]';
   if (m.kind === 'image') return m.text ? `[photo] ${m.text}` : '[photo]';
   if (m.kind === 'audio') return m.text ? `[audio] ${m.text}` : '[audio]';
   if (m.kind === 'file') {
@@ -43,13 +50,14 @@ export function chatToText(
   peerName: string,
   myName: string,
   exportedAt = Date.now(),
-  group?: GroupNames,
+  names?: GroupNames,
 ): string {
+  const group = names?.solo ? undefined : names;
   const lines = [group ? `cha7 group chat ${peerName}` : `cha7 chat with ${peerName}`, `Exported ${stamp(exportedAt)}`, ''];
   const onceIds = onceIdsOf(messages);
   for (const m of messages) {
     if (m.sys) {
-      lines.push(`[${stamp(m.ts)}] * ${group ? group.sys(m) : 'Group updated'}`);
+      lines.push(`[${stamp(m.ts)}] * ${names ? names.sys(m) : 'Chat updated'}`);
       continue;
     }
     const who = m.out ? myName : group && m.from ? group.member(m.from) : peerName;
@@ -75,8 +83,9 @@ export function chatToJson(
   peerName: string,
   myName: string,
   exportedAt = Date.now(),
-  group?: GroupNames,
+  names?: GroupNames,
 ): string {
+  const group = names?.solo ? undefined : names;
   const onceIds = onceIdsOf(messages);
   return `${JSON.stringify(
     {
@@ -84,7 +93,7 @@ export function chatToJson(
       exportedAt: new Date(exportedAt).toISOString(),
       chat: group ? { group: peerName, me: myName } : { peer: peerName, me: myName },
       messages: messages.map((m) => m.sys
-        ? { id: m.id, at: new Date(m.ts).toISOString(), kind: 'system', text: group ? group.sys(m) : 'Group updated' }
+        ? { id: m.id, at: new Date(m.ts).toISOString(), kind: 'system', text: names ? names.sys(m) : 'Chat updated' }
         : {
         id: m.id,
         at: new Date(m.ts).toISOString(),
@@ -93,11 +102,13 @@ export function chatToJson(
         ...(group && !m.out && m.from ? { sender: group.member(m.from) } : {}),
         kind: m.kind ?? 'text',
         // A view-once message: that it was one, and nothing of what it said.
-        text: m.once ? '' : m.text,
+        text: m.once || m.exp !== undefined ? '' : m.text,
         ...(m.once ? { viewOnce: true } : {}),
+        // A disappearing message: that it was one, and nothing of what it said.
+        ...(m.exp !== undefined ? { disappearing: true } : {}),
         ...(m.edited ? { editedAt: new Date(m.edited).toISOString() } : {}),
         ...(m.deleted ? { deleted: true } : {}),
-        ...(m.media && !m.once ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size, ...(m.media.kind === 'file' ? { name: m.media.fname ?? 'file' } : {}) } } : {}),
+        ...(m.media && !m.once && m.exp === undefined ? { media: { kind: m.media.kind, mime: m.media.mime, size: m.media.size, ...(m.media.kind === 'file' ? { name: m.media.fname ?? 'file' } : {}) } } : {}),
         ...(m.reply ? { replyTo: { id: m.reply.id, kind: m.reply.kind, snippet: quoteText(m.reply, onceIds.has(m.reply.id)) } } : {}),
         ...(!m.deleted && (m.reactMe || m.reactThem || Object.keys(m.reacts ?? {}).length)
           ? {

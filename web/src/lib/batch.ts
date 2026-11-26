@@ -53,6 +53,7 @@ import {
   sysPreview, sysRow,
 } from './groups.ts';
 import { ONCE_PREVIEW, onceKindOf, onceQuote, onceScrub } from './once.ts';
+import { expQuote, expiryOf } from './expire.ts';
 
 /** Outgoing statuses in order: a receipt only ever moves a message forward. */
 export const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
@@ -188,6 +189,8 @@ export type Effect =
   | { t: 'share'; peer: string; id: string }
   /** Tell my other devices about this contact. */
   | { t: 'syncContact'; pub: string }
+  /** Someone joined a group I own: tell them its disappearing-messages timer. */
+  | { t: 'gtimer'; g: string; who: string }
   | { t: 'p2p'; from: string; payload: P2pPayload };
 
 export interface BatchPlan {
@@ -235,11 +238,13 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       if (p.op === 'msg') {
         row(p.peer, p.msg.id);
         // A reply: is the quoted message a view-once one? (See Planner.quote.)
-        if (p.msg.reply && !p.msg.reply.once) row(p.peer, p.msg.reply.id);
+        if (p.msg.reply && !p.msg.reply.once && !p.msg.reply.exp) row(p.peer, p.msg.reply.id);
       }
       else if (p.op === 'read') unread.add(p.peer);
       else if (p.op === 'remove') files.add(p.peer);
-      else if (p.op !== 'contact' && p.op !== 'gignore') row(p.peer, p.id);
+      // The line "You set disappearing messages to …" takes the envelope's id: is it free?
+      else if (p.op === 'timer') row(p.peer, m.id);
+      else if (p.op !== 'contact' && p.op !== 'gignore' && p.op !== 'verify' && p.op !== 'chat') row(p.peer, p.id);
       if (p.op === 'edit' || p.op === 'delete') last.add(p.peer);
       if (p.op === 'delete' || p.op === 'remove' || p.op === 'opened') media = true;
     } else if (m.from === ctx.me) continue;
@@ -249,11 +254,12 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       if (p.t === 'delete') media = true;
     } else if (p.t === 'react') row(p.g ?? m.from, p.id);
     else if (p.t === 'hello') hello = true;
+    else if (p.t === 'timer') row(p.g ?? m.from, m.id);
     // A group message must not reuse an id its chat already has (another member's, or mine).
     else if (p.t === 'text' || p.t === 'media') {
       if (p.g) row(p.g, m.id);
       // A reply: is the quoted message a view-once one? One more row read, for replies only (see Planner.quote).
-      if (p.reply && !p.reply.once) row(p.g ?? m.from, p.reply.id);
+      if (p.reply && !p.reply.once && !p.reply.exp) row(p.g ?? m.from, p.reply.id);
     }
   }
   return {
@@ -326,8 +332,11 @@ class Planner {
    * for a quoted message that isn't in the loaded part of the chat too.
    */
   private quote(peer: string, q: Quote): Quote {
-    if (q.once) return q;
-    return this.row(peer, q.id)?.once ? onceQuote(q.id, q.author, q.kind) : q;
+    if (q.once || q.exp) return q;
+    const row = this.row(peer, q.id);
+    if (row?.once) return onceQuote(q.id, q.author, q.kind);
+    // The same for a disappearing message: the reply must not keep a piece of it.
+    return row?.exp !== undefined ? expQuote(q.id, q.author, q.kind) : q;
   }
 
   /** The status of a group message of mine, from the members who count now (in the group, not blocked by me). */
@@ -356,7 +365,7 @@ class Planner {
     if (m.ts < now - RETENTION_MS - 24 * 3600_000) return false;
     if (this.s.seen.has(rowKey(m.from, m.id))) return false; // duplicate or replayed delivery (also inside this batch)
     if (p.t === 'sync') {
-      if (m.from === me) this.sync(p); // only my own key may sync
+      if (m.from === me) this.sync(p, m); // only my own key may sync
       this.markSeen(m);
       return false;
     }
@@ -384,6 +393,7 @@ class Planner {
     if (m.from === me || p.t === 'p2p') {
       // nothing
     } else if (p.t === 'hello') this.hello(m.from, p);
+    else if (p.t === 'timer') this.timer(p.g ?? m.from, m.from, p.ttl, p.at, m, !!p.g);
     else if (p.t === 'edit' || p.t === 'delete') this.change(m.from, m.ts, p, m.at);
     else if (p.t === 'react') {
       if (p.g) this.groupReact(m.from, p.g, p.id, p.e);
@@ -412,8 +422,13 @@ class Planner {
     // among my own (synced) ones, not all at the bottom.
     // No receipts to people you haven't accepted: they don't learn you're active.
     const arrived = Math.min(m.at, now);
+    // A disappearing message counts from when it was sent. One that is past
+    // its time already (it waited too long on the way) is never shown.
+    const exp = expiryOf(m.ts, p.ttl, now);
+    if (exp !== undefined && exp <= now) return this.late(p);
     const msg: Message = {
       peer: m.from, id: m.id, out: false, ts: arrived, sts: m.ts, rcv: now,
+      ...(exp !== undefined ? { ttl: p.ttl, exp } : {}),
       ...(p.fwd ? { fwd: true } : {}),
       status: viewing && accepted ? 'seen' : 'received',
       ...(p.t === 'text'
@@ -437,6 +452,46 @@ class Planner {
       // Strangers don't get to choose what pops up on your screen.
       this.effects.push({ t: 'notify', title: accepted ? displayName(c) : 'cha7', body: accepted ? preview(msg) : '', pub: m.from });
     }
+  }
+
+  /**
+   * A disappearing message that arrived after its time: nothing is stored or
+   * shown. Its file, if it lies in my own inbox, is let go (this device will
+   * never fetch it).
+   */
+  private late(p: Extract<Payload, { t: 'text' | 'media' }>): void {
+    if (p.t === 'media' && (!p.blob.at || p.blob.at === this.ctx.me)) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.blob.id } });
+  }
+
+  /**
+   * The disappearing-messages timer of a chat was changed (`timer`, or the
+   * copy of my own change from another device of mine). The newest change
+   * wins (`at`, never one from this device's future); one that changes
+   * nothing only moves the stamp. Writes the chat's row and a line in the chat.
+   * `m`: the envelope (its id becomes the line's id, so a second run writes the same row).
+   */
+  private timer(peer: string, by: string, ttl: number, at: number, m: Incoming, inGroup: boolean): void {
+    const { me, now } = this.ctx;
+    let c = this.s.contacts.get(peer);
+    if (!c) return;
+    if (by !== me) {
+      // From the other side of a 1:1 chat I accepted, or a member of a group I am in.
+      if (inGroup ? !this.member(peer, by) : !!c.group || c.status !== 'accepted') return;
+    } else if (c.group?.out || peer === me) return;
+    if (!!c.group !== inGroup && by !== me) return;
+    const when = Math.min(at, now);
+    if (when <= (c.ttlAt ?? 0)) return;
+    const { ttl: old, ...rest } = c;
+    if ((old ?? 0) === ttl) {
+      this.save({ ...c, ttlAt: when });
+      return;
+    }
+    if (this.row(peer, m.id)) return; // never over a row the chat already has
+    const arrived = Math.min(m.at, now);
+    const line: SysLine = { t: 'timer', by, ...(ttl ? { ttl } : {}) };
+    c = { ...rest, ...(ttl ? { ttl } : {}), ttlAt: when, lastTs: Math.max(c.lastTs, arrived), lastText: sysPreview(line), lastOut: false };
+    this.save(c);
+    this.store({ peer, id: m.id, out: false, kind: 'text', text: '', sys: line, ts: arrived, status: 'seen' });
   }
 
   /**
@@ -466,12 +521,15 @@ class Planner {
     if (this.row(gid, m.id)) return;
     const viewing = this.active === gid && !hidden;
     const arrived = Math.min(m.at, now);
+    const exp = expiryOf(m.ts, p.ttl, now);
+    if (exp !== undefined && exp <= now) return this.late(p); // a disappearing message past its time (see `message`)
     // Their "yes" didn't get here (or comes later): a message says the same.
     const known = hit.g.pending?.includes(m.from) ? this.joined(hit.c, m.from, arrived - 1) : hit.c;
     const g = known.group!;
     const mentions = validMentions(p.mentions, g.members);
     const msg: Message = {
       peer: gid, id: m.id, out: false, from: m.from, ts: arrived, sts: m.ts, rcv: now,
+      ...(exp !== undefined ? { ttl: p.ttl, exp } : {}),
       ...(p.fwd ? { fwd: true } : {}),
       status: viewing ? 'seen' : 'received',
       ...(p.t === 'text'
@@ -632,6 +690,8 @@ class Planner {
     const row = { ...next, lastTs: Math.max(next.lastTs, at), lastText: sysPreview(line), lastOut: false };
     this.save(row);
     this.store(sysRow(c.pub, c.group!.ver, joinTag(who), line, at));
+    // The group's timer isn't part of its signed state: its owner tells whoever comes in.
+    if (row.group?.owner === this.ctx.me && row.ttlAt) this.effects.push({ t: 'gtimer', g: c.pub, who });
     return row;
   }
 
@@ -830,8 +890,8 @@ class Planner {
     if (this.ctx.hidden && !c.muted) this.effects.push({ t: 'notify', title: displayName(c), body: 'Joined with your invite', pub: from });
   }
 
-  /** Something I did on another device of mine. */
-  private sync(p: SyncPayload): void {
+  /** Something I did on another device of mine. `m`: the envelope it came in. */
+  private sync(p: SyncPayload, m: Incoming): void {
     const peer = p.peer;
     const { me, now } = this.ctx;
     if (peer === me) {
@@ -843,7 +903,7 @@ class Planner {
         if (c && c.alias !== p.alias) this.save({ ...c, alias: p.alias });
         return;
       }
-      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready') return;
+      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready' && p.op !== 'chat') return;
     }
     // A group chat: only one this device holds (its state comes as `gstate`, never through sync).
     const grp = isGroupId(peer) ? this.s.contacts.get(peer) : undefined;
@@ -856,6 +916,21 @@ class Planner {
     }
     // Out of the group: nothing is added to the chat or changed in it, also not by a copy from another device of mine.
     if (grp?.group?.out && (p.op === 'msg' || p.op === 'edit' || p.op === 'react')) return;
+    if (p.op === 'timer') return this.timer(peer, me, p.ttl, p.at, m, isGroupId(peer));
+    if (p.op === 'verify') {
+      const c = this.s.contacts.get(peer);
+      if (!c || c.group || !!c.verified === p.on) return;
+      const { verified: _v, ...rest } = c;
+      this.save(p.on ? { ...rest, verified: true } : rest);
+      return;
+    }
+    if (p.op === 'chat') {
+      const c = this.s.contacts.get(peer);
+      if (!c || (!!c.pinned === p.pin && !!c.archived === p.arch)) return;
+      const { pinned: _p, archived: _a, ...rest } = c;
+      this.save({ ...rest, ...(p.pin ? { pinned: true } : {}), ...(p.arch ? { archived: true } : {}) });
+      return;
+    }
     if (p.op === 'opened') {
       const m = this.row(peer, p.id);
       if (m && !m.out && !m.deleted && m.once?.st === 'closed') this.consume(m);
@@ -896,6 +971,13 @@ class Planner {
         if (existing.media?.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: existing.media.id } });
         return;
       }
+      // A disappearing message of mine that is past its time already: not kept here either.
+      const exp = expiryOf(p.msg.ts, p.msg.ttl, now);
+      if (exp !== undefined && exp <= now) {
+        if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob } });
+        else if (p.msg.media) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.media.blob.id } });
+        return;
+      }
       const c = this.s.contacts.get(peer) ?? blankContact(peer, '', 'accepted', now);
       // In a group: who it went to (the members now), so their receipts can be noted here too.
       const mem = c.group ? Object.fromEntries(otherMembers(c.group, me).map((x) => [x, { st: 'sent' as const }])) : undefined;
@@ -904,6 +986,7 @@ class Planner {
         // Its clock may run ahead of mine: never place it in my future.
         peer, id: p.msg.id, out: true, kind: p.msg.kind, text: p.msg.text, ts: Math.min(p.msg.ts, now), status: mem ? this.gstatus(peer, mem) : 'sent',
         ...(mem ? { mem } : {}),
+        ...(exp !== undefined ? { ttl: p.msg.ttl, exp } : {}),
         ...(mentions.length ? { mentions } : {}),
         ...(p.msg.fwd ? { fwd: true } : {}),
         ...(p.msg.reply ? { reply: this.quote(peer, p.msg.reply) } : {}),
