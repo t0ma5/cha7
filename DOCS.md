@@ -1537,6 +1537,18 @@ signed envelopes along and deletes them once they're delivered.
     then a restart. Brave on Android has no such switch and can't receive
     web push: the app says so and suggests Chrome or Firefox on that phone
     (Brave still shows pop-ups while cha7 is open).
+  - *Android with Brave:* install cha7 from **Chrome**, **Samsung Internet**
+    or **Firefox** instead (menu › Install app / Add to Home screen) to get
+    notifications. Chrome and Samsung Internet wake the phone through
+    Google's push service, Firefox through Mozilla's. No separate Android app
+    is planned: a wrapper around Brave would have the same gap, and one
+    around Android's WebView has no web push at all.
+  - *Mac:* **Safari › File › Add to Dock** (macOS 14 Sonoma or newer), or
+    **Install** in Chrome, Edge or Brave's address bar. Either gives cha7
+    its own window, Dock icon and notifications, and updates with every
+    deploy. No native Mac app is planned: a WebKit wrapper gets no web push
+    or passkeys without Apple's own push service, signing and a paid
+    developer account.
 - **Retention:** undelivered messages and files are deleted after 30 days,
   devices not seen for 30 days are forgotten (both adjustable by the admin;
   retention 1 to 30 days). The inbox's `hello` frame tells the app the
