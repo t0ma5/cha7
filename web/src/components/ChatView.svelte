@@ -1995,6 +1995,38 @@
       <!-- Group info: name, members, what the owner can do, leaving. -->
       <div class="panel chatmenu">
         <div class="sect">
+          <div class="seg">
+            <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
+              <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
+            </button>
+            <button type="button" aria-pressed={!!c.pinned} onclick={() => gDo(() => chats.setPinned(c.pub, !c.pinned))}>
+              <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
+            </button>
+            <button type="button" aria-pressed={!!c.archived} onclick={() => gDo(() => chats.setArchived(c.pub, !c.archived))}>
+              <Icon name="archive" /> {c.archived ? 'Unarchive' : 'Archive'}
+            </button>
+          </div>
+          <p class="muted small">
+            A muted group sends no pop-ups or badge count, except for messages that mention you with @. An archived chat
+            moves under “Archived” in the chat list and stays there when new messages come. Mute applies to this device
+            only; pin and archive follow to your other devices.
+          </p>
+        </div>
+        {#if !gOut}
+        <div class="sect">
+          <span class="label"><Icon name="timer" /> Disappearing messages</span>
+          <div class="seg">
+            {#each TTL_CHOICES as t (t.ttl)}
+              <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
+            {/each}
+          </div>
+          <p class="muted small">
+            New messages are deleted from every device this long after they were sent, photos and files too.
+            Any member can change it. It can't stop a screenshot or a copy.
+          </p>
+        </div>
+        {/if}
+        <div class="sect">
           {#if iOwn && !gOut}
             <label for="gname">Group name</label>
             <div class="row namerow">
@@ -2073,38 +2105,6 @@
             {/if}
           {/if}
         </div>
-        {#if !gOut}
-        <div class="sect">
-          <span class="label"><Icon name="timer" /> Disappearing messages</span>
-          <div class="seg">
-            {#each TTL_CHOICES as t (t.ttl)}
-              <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
-            {/each}
-          </div>
-          <p class="muted small">
-            New messages are deleted from every device this long after they were sent, photos and files too.
-            Any member can change it. It can't stop a screenshot or a copy.
-          </p>
-        </div>
-        {/if}
-        <div class="sect">
-          <div class="seg">
-            <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
-              <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
-            </button>
-            <button type="button" aria-pressed={!!c.pinned} onclick={() => gDo(() => chats.setPinned(c.pub, !c.pinned))}>
-              <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
-            </button>
-            <button type="button" aria-pressed={!!c.archived} onclick={() => gDo(() => chats.setArchived(c.pub, !c.archived))}>
-              <Icon name="archive" /> {c.archived ? 'Unarchive' : 'Archive'}
-            </button>
-          </div>
-          <p class="muted small">
-            A muted group sends no pop-ups or badge count, except for messages that mention you with @. An archived chat
-            moves under “Archived” in the chat list and stays there when new messages come. Mute applies to this device
-            only; pin and archive follow to your other devices.
-          </p>
-        </div>
         <div class="sect">
           <div class="seg">
             <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
@@ -2137,27 +2137,6 @@
       {:else}
       <div class="panel chatmenu">
         <div class="sect">
-          <label for="alias">Rename “{notes ? displayName(c) : c.name || displayName(c)}” on this device</label>
-          <div class="row namerow">
-            <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
-            <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
-          </div>
-        </div>
-        {#if !notes && c.status === 'accepted'}
-        <div class="sect">
-          <span class="label"><Icon name="timer" /> Disappearing messages</span>
-          <div class="seg">
-            {#each TTL_CHOICES as t (t.ttl)}
-              <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
-            {/each}
-          </div>
-          <p class="muted small">
-            New messages are deleted from every device this long after they were sent, photos and files too.
-            Either of you can change it. It can't stop a screenshot or a copy.
-          </p>
-        </div>
-        {/if}
-        <div class="sect">
           <div class="seg">
             <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
               <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
@@ -2175,6 +2154,27 @@
             chat list and stays there when new messages come. Mute applies to this device only; pin and archive follow
             to your other devices.
           </p>
+        </div>
+        {#if !notes && c.status === 'accepted'}
+        <div class="sect">
+          <span class="label"><Icon name="timer" /> Disappearing messages</span>
+          <div class="seg">
+            {#each TTL_CHOICES as t (t.ttl)}
+              <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
+            {/each}
+          </div>
+          <p class="muted small">
+            New messages are deleted from every device this long after they were sent, photos and files too.
+            Either of you can change it. It can't stop a screenshot or a copy.
+          </p>
+        </div>
+        {/if}
+        <div class="sect">
+          <label for="alias">Rename “{notes ? displayName(c) : c.name || displayName(c)}” on this device</label>
+          <div class="row namerow">
+            <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
+            <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
+          </div>
         </div>
         <div class="sect">
           <div class="seg">
@@ -2236,7 +2236,7 @@
           {/if}
         </div>
         {#if !notes}
-        <div class="sect">
+        <div class="sect topline">
           <span class="label"><Icon name="fingerprint" /> Safety number</span>
           <code class="safety">{safety}</code>
           <p class="muted small">
@@ -3021,6 +3021,12 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+  /* A dividing line above (same as above "App lock" in Settings). */
+  .sect.topline {
+    margin-top: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
   }
   .chatmenu .row:not(.namerow) > button {
     flex: 1;
