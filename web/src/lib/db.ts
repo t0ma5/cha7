@@ -127,6 +127,9 @@ export interface Contact {
   lastText: string;
   /** I sent the newest message (`lastText` is shown as "You: …"). */
   lastOut?: boolean;
+  /** The newest message is a photo of this album, the `lastAlN`th in a row: the chat list says "3 photos". */
+  lastAl?: string;
+  lastAlN?: number;
   unread: number;
   /** Pinned chats sort above the rest (at most MAX_PINNED; synced to my devices). */
   pinned?: boolean;

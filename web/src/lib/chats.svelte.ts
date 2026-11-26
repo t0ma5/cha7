@@ -93,7 +93,7 @@ import { MY_INVITES_KEY, turnServers } from './api.ts';
 import { verify, type Identity, type StoredIdentity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
-import { RANK, batchNeeds, blankContact, chatLine, displayName, pinnable, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
+import { RANK, batchNeeds, blankContact, chatLine, displayName, lastLine, pinnable, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
 import { diag } from './diag.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import {
@@ -2529,7 +2529,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     }
     // Re-read: the row on hand may be older than a group change that came in meanwhile.
     const { ttlTell: _tt, ...row } = (c.group ? await getContact(c.pub) : null) ?? c;
-    await this.save({ ...row, lastTs: msg.ts, lastText: preview(msg).slice(0, 120), lastOut: true });
+    await this.save({ ...row, lastTs: msg.ts, ...lastLine(row, msg), lastOut: true });
     if (flush) await this.flushOutbox();
     // View once with nobody to send it to (a group of one): nothing will ever leave, so it goes now.
     if (msg.once) await this.onceLeft(msg.peer, msg.id);

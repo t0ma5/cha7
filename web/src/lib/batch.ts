@@ -95,6 +95,21 @@ export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' |
   return plainText(m.text);
 }
 
+/**
+ * The chat-list line for a new newest message, and the album count behind it:
+ * photos of one album count up ("3 photos") instead of each saying "Photo".
+ */
+export function lastLine(
+  c: Pick<Contact, 'lastAl' | 'lastAlN'>,
+  m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys' | 'once' | 'card' | 'loc' | 'al'>,
+): Pick<Contact, 'lastText' | 'lastAl' | 'lastAlN'> {
+  if (m.al && m.kind === 'image' && !m.deleted && !m.once) {
+    const n = c.lastAl === m.al ? (c.lastAlN ?? 1) + 1 : 1;
+    return { lastText: (n > 1 ? `${n} photos` : preview(m)).slice(0, 120), lastAl: m.al, lastAlN: n };
+  }
+  return { lastText: preview(m).slice(0, 120), lastAl: undefined, lastAlN: undefined };
+}
+
 export function blankContact(pub: string, name: string, status: Contact['status'], now: number): Contact {
   return { pub, name: cleanName(name), alias: '', status, added: now, lastTs: 0, lastText: '', lastOut: false, unread: 0 };
 }
@@ -469,7 +484,7 @@ class Planner {
       ...this.onceOf(p),
     };
     c.lastTs = Math.max(c.lastTs, arrived);
-    c.lastText = preview(msg).slice(0, 120);
+    Object.assign(c, lastLine(c, msg));
     c.lastOut = false;
     // Counted on the contact as it is in this transaction: a second run can't count twice.
     if (!viewing) c.unread++;
@@ -630,7 +645,11 @@ class Planner {
       group: { ...g, ...(names ? { names } : {}), ...(mine && !viewing ? { mentions: (g.mentions ?? 0) + 1 } : {}) },
     };
     c.lastTs = Math.max(c.lastTs, arrived);
-    c.lastText = this.line(msg, c);
+    // An album: "Ann: 3 photos" (the count from lastLine, the name from line).
+    const al = lastLine(c, msg);
+    c.lastText = al.lastAlN && al.lastAlN > 1 ? this.line(msg, c).replace(/Photo(: .*)?$/, al.lastText) : this.line(msg, c);
+    c.lastAl = al.lastAl;
+    c.lastAlN = al.lastAlN;
     c.lastOut = false;
     if (!viewing) c.unread++;
     this.store(msg);
@@ -1099,7 +1118,7 @@ class Planner {
       // Its file lies in my own inbox for the group's readers: this device will never fetch it.
       if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob } });
       this.store(msg);
-      this.save({ ...c, lastTs: Math.max(c.lastTs, msg.ts), lastText: preview(msg).slice(0, 120), lastOut: true });
+      this.save({ ...c, lastTs: Math.max(c.lastTs, msg.ts), ...lastLine(c, msg), lastOut: true });
       if (msg.media && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
       return;
     }
