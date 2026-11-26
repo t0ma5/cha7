@@ -116,7 +116,11 @@ In order:
   (or an environment variable). Reuses the smoke test's protocol code. A
   hacked machine can send as the bot, never as you. Ships with `cli/SKILL.md`
   for AI agents: how to install it from this repo, set it up once, and call
-  it at the end of a job.
+  it at the end of a job. Phase 2: replies as orders. `cha7 listen` waits for
+  messages from the bot's owner only (signed by their key, in the 1:1 chat,
+  each id once) and starts or resumes the agent with the message as the
+  user's prompt (e.g. `claude -p … --resume`), so a reply on the phone
+  continues the work. Anything else that reaches the bot is never a command.
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Saved Messages. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
