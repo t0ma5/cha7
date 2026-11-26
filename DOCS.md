@@ -217,6 +217,13 @@ signed envelopes along and deletes them once they're delivered.
     instead, and the chat's Links list leaves out a link that is inside a
     spoiler. Before it is tapped the hidden text is not in the page at all
     (so the browser's "find in page" or a screen reader doesn't read it).
+  - <a id="checklists"></a>*Checklists:* a line that starts with `[ ]`
+    (to do) or `[x]` (done) and a space shows a box instead: an empty
+    square, or a green ticked one. It may be indented; anywhere else in a
+    line, or inside code, `[ ]` stays as typed. Bold, links and the rest work
+    on the same line. The box is drawn, not tappable: to tick an item, edit
+    the message (within 15 minutes), or keep the list in Saved Messages and
+    send it again. One-line places show `☐` / `☑`.
   - The same formatting is drawn in the P2P chat and in the view-once
     viewer (one component, `FormattedText.svelte`).
   - See [Known limits](#limits-sharing) for what a spoiler is not.

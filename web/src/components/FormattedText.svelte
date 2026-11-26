@@ -6,6 +6,7 @@
   // in the page before that (so "find in page" or a screen reader can't read it).
   import { formatText, type Span } from '../lib/text.ts';
   import { mentionParts } from '../lib/groups.ts';
+  import Icon from './Icon.svelte';
 
   let {
     text,
@@ -32,7 +33,7 @@
   const mask = (p: Span) => '▒'.repeat(Math.max(3, Math.min(24, [...p.text].length)));
 </script>
 
-{#each spans as p}{#if p.pre}<pre class="fpre"><code>{p.text}</code></pre>{:else if p.sp !== undefined && !isOpen(p.sp)}<span
+{#each spans as p}{#if p.box}<span class="box" class:done={p.box === 'done'}><Icon name={p.box === 'done' ? 'box-done' : 'box-open'} label={p.box === 'done' ? 'Done' : 'To do'} /></span>{' '}{:else if p.pre}<pre class="fpre"><code>{p.text}</code></pre>{:else if p.sp !== undefined && !isOpen(p.sp)}<span
       class="spoiler"
       role="button"
       tabindex="0"
@@ -67,6 +68,13 @@
   }
   .fc {
     padding: 1px 4px;
+  }
+  /* A checklist box ([ ] / [x] at a line's start): drawn, not typed. */
+  .box {
+    color: var(--muted);
+  }
+  .box.done {
+    color: var(--green);
   }
   /* A code block: as typed (spaces and line breaks kept, no wrapping); a long line scrolls sideways inside the bubble. */
   .fpre {

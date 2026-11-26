@@ -201,6 +201,8 @@ export interface Span {
    * several spans with the same number, shown together.
    */
   sp?: number;
+  /** A checklist box at the start of a line: `[ ] milk` (open) or `[x] milk` (done). `text` is ☐ / ☑. */
+  box?: 'open' | 'done';
 }
 
 /** What one plain line (chat list, quote, notification) shows instead of a spoiler. */
@@ -254,12 +256,46 @@ function emphasis(text: string, style: Style, out: Span[]): void {
   }
 }
 
-/** Links and *bold* / _italic_ / ~strike~ runs of a stretch without code or spoilers. */
-function inline(text: string, out: Span[]): void {
+/** A checklist line: optional indent, `[ ]` or `[x]`, a space. */
+const BOX_RE = /^([^\S\n]*)\[( |x|X)\][^\S\n]+/;
+export const BOX_OPEN = '☐';
+export const BOX_DONE = '☑';
+
+/** Links and *bold* / _italic_ / ~strike~ runs of one stretch of a line. */
+function inlineRun(text: string, out: Span[]): void {
   for (const p of linkify(text)) {
     if (p.kind === 'link') out.push({ text: p.text, href: p.href });
     else emphasis(p.text, {}, out);
   }
+}
+
+/**
+ * Links and *bold* / _italic_ / ~strike~ runs of a stretch without code or
+ * spoilers, and checklist boxes: `[ ]` / `[x]` where a line starts (a stretch
+ * that starts mid-line, after inline code, has no box at its start).
+ */
+function inline(text: string, out: Span[]): void {
+  if (!text.includes('[')) return inlineRun(text, out);
+  const last = out[out.length - 1];
+  let lineStart = !last || !!last.pre || last.text.endsWith('\n');
+  let run = '';
+  // Lines with their line break kept (no lookbehind: iOS before 16.4 can't parse it).
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = i < lines.length - 1 ? `${lines[i]}\n` : lines[i];
+    if (!line) continue;
+    const m = lineStart ? BOX_RE.exec(line) : null;
+    if (m) {
+      if (run) inlineRun(run, out);
+      run = '';
+      if (m[1]) out.push({ text: m[1] });
+      const done = m[2] !== ' ';
+      out.push({ text: `${done ? BOX_DONE : BOX_OPEN} `, box: done ? 'done' : 'open' });
+      run = line.slice(m[0].length);
+    } else run += line;
+    lineStart = true;
+  }
+  if (run) inlineRun(run, out);
 }
 
 /** A stretch without code blocks or spoilers: inline code, and `inline` around it. */
@@ -404,7 +440,7 @@ export function linksOf(text: string): string[] {
  */
 export function plainText(raw: string): string {
   const text = stripBidi(raw);
-  if (!/[*_~`|]/.test(text)) return text;
+  if (!/[*_~`|[]/.test(text)) return text;
   let out = '';
   let last = -1;
   for (const p of formatText(text)) {

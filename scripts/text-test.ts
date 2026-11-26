@@ -64,6 +64,16 @@ check('nested bold italic', show(formatText('*_both_*')) === 'BI:both');
 check('code keeps markers as text', show(formatText('run `a *b* c` now')) === ':run |{a *b* c}|: now');
 check('snake_case stays plain', show(formatText('my_var_name')) === ':my_var_name');
 check('maths stays plain', show(formatText('2*3*4')) === ':2*3*4');
+// Checklists: [ ] / [x] where a line starts.
+const boxes = (t: string) => formatText(t).map((p) => (p.box ? `<${p.box}>` : p.text)).join('');
+check('checklist open and done', boxes('[ ] milk\n[x] bread\n[X] eggs') === '<open>milk\n<done>bread\n<done>eggs');
+check('checklist indented', boxes('list:\n  [ ] a') === 'list:\n  <open>a');
+check('checklist only at line start', boxes('see [ ] here') === 'see [ ] here');
+check('checklist needs a space after', boxes('[ ]x\n[x]') === '[ ]x\n[x]');
+check('checklist keeps bold and links', show(formatText('[ ] *buy* https://example.com')).includes('B:buy') && linksOf('[ ] https://example.com').length === 1);
+check('checklist not inside code', !formatText('```\n[ ] a\n```').some((p) => p.box));
+check('checklist after inline code is mid-line', !formatText('`x` [ ] a').some((p) => p.box));
+check('checklist in plain line', plainText('[ ] milk\n[x] bread') === '☐ milk\n☑ bread');
 check('markers around spaces stay plain', show(formatText('* not bold *')) === ':* not bold *');
 check('links are never formatted inside', show(formatText('see https://a.example/_x_/ ok')) === ':see |[https://a.example/_x_/]|: ok');
 check('punctuation after a marker still closes it', show(formatText('*yes*, really')) === 'B:yes|:, really');

@@ -19,7 +19,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 **Messaging**
 - 1:1 chats with delivered / read ticks, quote replies, edit (15 min) and delete.
-- [Reactions](DOCS.md#reactions), [formatting](DOCS.md#formatting): `*bold*` / `_italic_` / `~strike~`, inline code, code blocks and `||spoilers||`; clickable links.
+- [Reactions](DOCS.md#reactions), [formatting](DOCS.md#formatting): `*bold*` / `_italic_` / `~strike~`, inline code, code blocks, `||spoilers||` and `[ ]` / `[x]` [checklists](DOCS.md#checklists); clickable links.
 - [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
 - Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).
 - [Forward](DOCS.md#forward), search across the whole history, Saved Messages (a chat with yourself).
@@ -108,6 +108,26 @@ In order:
   own daily share (429 past it), and blocked senders would be turned away
   from memory, without reading. See
   [Known limits](DOCS.md#limits-read-cap).
+- **`cha7 send`: a command-line sender for scripts and AI agents.** A small
+  Node program with its own account (invited like a person, e.g. "build-bot"),
+  so a script or an agent can message you, encrypted end to end, that a job
+  is done or failed: `cha7 send --to Ann "Backup OK"`, also `--file` and a
+  group. Send only at first; its key in a file encrypted with a passphrase
+  (or an environment variable). Reuses the smoke test's protocol code. A
+  hacked machine can send as the bot, never as you.
+- **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
+  Saved Messages. The text stays on my devices (synced between them,
+  encrypted); the inbox only learns "wake device X at time T" (a Durable
+  Object alarm, then the usual empty push), and the service worker shows the
+  reminder from local storage ("Reminder" only, while the app lock is on).
+  Brave on Android: shown only when cha7 is opened.
+- **Follow-up.** On a message I sent: "remind me if no reply in 2 days".
+  Built on Remind me; my device checks for a reply first and stays quiet if
+  there is one.
+- **Send later.** Write now, pick a time: the app seals and signs the message
+  now, the inbox holds the sealed envelope and delivers it at that time (it
+  learns when, never what). At most about a week ahead: it is sealed to the
+  recipient's current rotating key.
 
 Maybe:
 

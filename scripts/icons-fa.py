@@ -75,6 +75,8 @@ ICONS = {
     'user-xmark': ('solid', 'user-xmark'),
     'verified': ('solid', 'circle-check'),
     'timer': ('solid', 'stopwatch'),
+    'box-open': ('regular', 'square'),
+    'box-done': ('solid', 'square-check'),
     'archive': ('solid', 'box-archive'),
     'broom': ('solid', 'broom'),
     'text-size': ('solid', 'text-height'),
