@@ -114,7 +114,9 @@ In order:
   is done or failed: `cha7 send --to Ann "Backup OK"`, also `--file` and a
   group. Send only at first; its key in a file encrypted with a passphrase
   (or an environment variable). Reuses the smoke test's protocol code. A
-  hacked machine can send as the bot, never as you.
+  hacked machine can send as the bot, never as you. Ships with `cli/SKILL.md`
+  for AI agents: how to install it from this repo, set it up once, and call
+  it at the end of a job.
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Saved Messages. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
