@@ -367,6 +367,27 @@ check('image: anything else is a file', sniffImage(new TextEncoder().encode('<sv
   } else console.log('SKIP  cli/dist/cha7.mjs not built (npm run build:cli)');
 }
 
+// ---------- join: links cut by a shell at "&", a bare link ----------
+{
+  const dist = path.join(here, '..', 'dist', 'cha7.mjs');
+  if (fs.existsSync(dist)) {
+    const { spawnSync } = await import('node:child_process');
+    const home = fs.mkdtempSync(path.join(tmp, 'join-'));
+    const run = (args: string[], input = '') =>
+      spawnSync(process.execPath, [dist, ...args], { encoding: 'utf8', input, env: { ...process.env, CHA7_HOME: home, CHA7_PASSPHRASE: 'join test passphrase' } });
+    const token = 'lJzpp8024Eh9Iub02s90WA';
+    const cut = run(['join', `https://cha7.pages.dev/#invite=${token}`]);
+    check('join: a link cut at "&" is explained', cut.status === 2 && /cut at "&"/.test(cut.stderr), cut.stderr);
+    const bare = run([`https://cha7.pages.dev/#invite=${token}`]);
+    check('a bare invite link is taken as join', bare.status === 2 && /cut at "&"/.test(bare.stderr), bare.stderr);
+    const full = `http://127.0.0.1:9/#invite=${token}&c=${toB64url(randomBytes(32))}`;
+    const piped = run(['join'], `${full}\n`);
+    check('join without a link reads it from stdin (whole, "&" included)', piped.status === 1 && /No connection/.test(piped.stderr), piped.stderr);
+    const empty = run(['join'], '');
+    check('join with nothing to read: told how', empty.status === 2 && /No invite link/.test(empty.stderr), empty.stderr);
+  } else console.log('SKIP  join link tests: cli/dist/cha7.mjs not built');
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures === 0 ? '\nAll CLI unit tests passed.' : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

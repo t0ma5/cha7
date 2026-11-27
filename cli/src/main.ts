@@ -22,7 +22,7 @@ import { Bot, sleep } from './client.ts';
 import { CliError, warn } from './errors.ts';
 import { listen } from './listen.ts';
 import { parseDuration } from './orders.ts';
-import { passphrase } from './prompt.ts';
+import { askLine, passphrase } from './prompt.ts';
 import { Store, blankState, statePath, type OwnerMsg } from './state.ts';
 import { checkTemplate, parseTemplate, resolveProgram } from './template.ts';
 
@@ -93,12 +93,29 @@ const stamp = (ms: number): string => {
 
 // ---------- Commands ----------
 
+/**
+ * Why a link is not an invite. The common case: a shell (cmd, PowerShell, bash)
+ * cut the link at "&" and the inviter's half ("&c=…") never arrived.
+ */
+export function joinLinkProblem(hash: string): string {
+  const h = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (/^invite=[A-Za-z0-9_-]{22}$/.test(h))
+    return 'The link was cut at "&": the shell split it, and the part that names who invited the bot is missing. Run `cha7 join` alone and paste the link when asked, or put the whole link in double quotes.';
+  return 'That is not a cha7 invite link.';
+}
+
+/** Does this look like an invite link given without the word `join`? */
+export const looksLikeInvite = (s: string | undefined): boolean => !!s && /^https?:\/\/[^#]+#invite=/i.test(s);
+
 async function cmdJoin(p: Parsed): Promise<number> {
-  const link = p.rest[0];
-  if (!link || p.rest.length > 1) throw new CliError('Usage: cha7 join <invite link> [--name <bot name>] [--server <https://...>]', 2);
+  if (p.rest.length > 1) throw new CliError('Usage: cha7 join ["<invite link>"] [--name <bot name>] [--server <https://...>]', 2);
+  // No link given: ask for it (paste it at the prompt, or pipe it in). That way
+  // no shell sees the link, so its "&" can't cut it.
+  const link = p.rest[0] ?? (await askLine('Paste the invite link: '));
+  if (!link) throw new CliError('No invite link. Run `cha7 join` and paste it when asked, or give it in double quotes.', 2);
   const hash = link.includes('#') ? link.slice(link.indexOf('#')) : link;
   const action = parseFragment(hash);
-  if (action?.kind !== 'invite') throw new CliError('That is not a cha7 invite link.', 2);
+  if (action?.kind !== 'invite') throw new CliError(joinLinkProblem(hash), 2);
   if (!p.values.server && !/^https?:\/\//i.test(link)) throw new CliError('Give the whole invite link, or --server <https://...>.', 2);
   const server = serverOrigin(p.values.server ?? link.slice(0, link.indexOf('#')));
   const name = cleanName(p.values.name ?? 'bot');
@@ -355,6 +372,8 @@ export async function main(argv: string[]): Promise<number> {
     process.stdout.write(HELP);
     return p.flags.help ? 0 : 2;
   }
+  // `cha7 <invite link>`: the word "join" left out.
+  if (!p.command && looksLikeInvite(p.rest[0])) p.command = 'join';
   if (!p.command) throw new CliError(`Unknown command "${p.rest[0]}". See: cha7 --help`, 2);
   if (p.command !== 'send' && p.command !== 'join' && p.rest.length) throw new CliError(`cha7 ${p.command} takes no "${p.rest[0]}". See: cha7 --help`, 2);
   switch (p.command) {

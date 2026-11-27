@@ -2313,6 +2313,11 @@ node cli/dist/cha7.mjs send --to me "Backup OK"
   the inviter the `hello` with the invite proof, so the inviter's app adds
   the bot as a contact by itself. **Whoever made the invite is the bot's
   owner**: `--to me`. A hacked machine can send as the bot, never as you.
+  Run `cha7 join` without a link and paste it when asked: no shell sees it.
+  On the command line the link must be in double quotes, since cmd,
+  PowerShell and bash cut it at `&`; a link cut there (the inviter's
+  `&c=…` missing) is refused with that explanation. A bare link without
+  the word `join` is taken as `join`.
 - **`cha7 send --to <me | name | key | group> [--file path] [text | -]`.**
   Text from the arguments, from stdin with `-`, or from a pipe. Links are
   cleaned like in the app (`cleanLinks`). `--file`: any file within the

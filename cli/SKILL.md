@@ -29,7 +29,7 @@ failed, or needs them.
    git clone https://github.com/t0ma5/cha7 && cd cha7 && npm install && npm run build:cli
    ```
 
-**Setting up is the user's job, not yours.** `cha7 join <invite link>` and
+**Setting up is the user's job, not yours.** `cha7 join` (it asks for the invite link) and
 the passphrase are done by the user, once. Never ask for, read, print, log
 or pass on an invite link, the passphrase (`CHA7_PASSPHRASE`) or the state
 file (`~/.cha7/`, `CHA7_HOME`, `CHA7_KEYFILE`). If `cha7` asks for a

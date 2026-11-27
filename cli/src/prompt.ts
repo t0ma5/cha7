@@ -31,6 +31,23 @@ function hidden(question: string): Promise<string> {
 }
 
 /**
+ * Reads one visible line: typed or pasted at a terminal (asked with
+ * `question`), or the first line piped in. Nothing goes through a shell, so
+ * a link with `&` arrives whole.
+ */
+export async function askLine(question: string): Promise<string> {
+  const { createInterface } = await import('node:readline');
+  const rl = createInterface({ input: process.stdin, output: process.stdin.isTTY ? process.stderr : undefined, terminal: !!process.stdin.isTTY });
+  try {
+    if (process.stdin.isTTY) process.stderr.write(question);
+    for await (const line of rl) return line.trim();
+    return '';
+  } finally {
+    rl.close();
+  }
+}
+
+/**
  * `fresh`: a new state file is being made, so a typed passphrase is asked for
  * twice. Throws CliError (code 2) when there is neither the variable nor a terminal.
  */

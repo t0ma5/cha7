@@ -22,9 +22,12 @@ it is built from the source next to it.
 2. On the machine of the bot:
 
    ```bash
-   cha7 join "https://cha7.pages.dev/#invite=…" --name build-bot
+   cha7 join --name build-bot
    ```
 
+   and paste the invite link when it asks. (Giving the link on the command
+   line works too, but only in double quotes: cmd, PowerShell and bash all
+   cut an unquoted link at its `&`, and the half that names you is lost.)
    It asks for a new passphrase (or takes `CHA7_PASSPHRASE`). You, the
    inviter, are now the bot's **owner**; "build-bot" shows up in your chats.
 3. `cha7 whoami` says whether it works.

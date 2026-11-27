@@ -33,8 +33,10 @@ export interface Parsed {
 export const HELP = `cha7: send and receive end-to-end encrypted cha7 messages from the command line.
 
 Usage:
-  cha7 join <invite link> [--name <bot name>] [--server <https://...>]
+  cha7 join ["<invite link>"] [--name <bot name>] [--server <https://...>]
       Set up once: join with an invite. Whoever made the invite is the owner ("me").
+      Without a link it asks you to paste it (the safe way: a shell cuts an
+      unquoted link at "&"). A link given here must be in double quotes.
   cha7 send --to <me|name|key|group> [--file <path>] [--as-file] [text | -]
       Send a text (from the arguments, or stdin with "-" or a pipe) and/or a file.
   cha7 read [--wait <time>]
