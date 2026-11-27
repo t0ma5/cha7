@@ -1,0 +1,351 @@
+// The built command line (cli/dist/cha7.mjs) against a stand-in server on
+// 127.0.0.1 (fake-server.ts), with a test "owner" that uses the real crypto
+// (peer.ts): join, hello, rotating keys, send, files, groups, read, listen.
+// Run: npm run test:cli   (builds first). No cha7 server is needed or touched.
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes as nodeRandom } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import {
+  RKEY_AHEAD,
+  blobAD,
+  chunkNonce,
+  currentRkey,
+  epochOf,
+  fromB64url,
+  inviteFragment,
+  inviteProof,
+  inviteRedeem,
+  randomBytes,
+  rkeySigningBytes,
+  toB64url,
+  utf8,
+  type BlobRef,
+  type Envelope,
+  type Payload,
+} from '../../shared/src/index.ts';
+import { verify } from '../../web/src/lib/identity.ts';
+import { FakeServer } from './fake-server.ts';
+import { Peer } from './peer.ts';
+
+let failures = 0;
+const check = (name: string, ok: boolean, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  (${detail})`}`);
+  if (!ok) failures++;
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DIST = path.join(here, '..', 'dist', 'cha7.mjs');
+if (!fs.existsSync(DIST)) {
+  console.log('FAIL  cli/dist/cha7.mjs is not built (npm run build:cli)');
+  process.exit(1);
+}
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cha7-cli-flow-'));
+const PASS = 'flow test passphrase';
+const env = { ...process.env, CHA7_HOME: home, CHA7_PASSPHRASE: PASS, CHA7_KEYFILE: undefined, CHA7_DEBUG: undefined } as NodeJS.ProcessEnv;
+
+/** Runs the built program. */
+function cha7(args: string[], o: { stdin?: string; env?: NodeJS.ProcessEnv } = {}): Promise<{ code: number; out: string; err: string }> {
+  return new Promise((resolve) => {
+    const c = spawn(process.execPath, [DIST, ...args], { env: o.env ?? env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    c.stdout.on('data', (d) => (out += d));
+    c.stderr.on('data', (d) => (err += d));
+    c.on('close', (code) => resolve({ code: code ?? -1, out, err }));
+    c.stdin.end(o.stdin ?? '');
+  });
+}
+
+const server = new FakeServer();
+await server.listen();
+const owner = new Peer('Ann');
+const third = new Peer('Cat');
+const stranger = new Peer('Eve');
+for (const p of [owner, third, stranger]) server.addMember(p.pub, p.rkeys());
+
+/** Everything in a test user's inbox, opened; the inbox is emptied. */
+function take(p: Peer): { env: Envelope; payload: Payload | null }[] {
+  const inbox = server.inboxes.get(p.pub)!;
+  const got = inbox.queue.map((q) => ({ env: q.env, payload: p.open(q.env) }));
+  inbox.queue = [];
+  return got;
+}
+async function waitFor<T>(fn: () => T | undefined | null | false, ms = 8000): Promise<T | null> {
+  const until = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > until) return null;
+    await sleep(50);
+  }
+}
+let bot = '';
+/** A message for the bot, sealed to the rotating key its inbox publishes. */
+function toBot(from: Peer, payload: Payload, o: { id?: string; ts?: number } = {}): Envelope {
+  const their = currentRkey(server.inboxes.get(bot)!.rkeys, Date.now())!;
+  const e = from.envelope(bot, their, payload, o);
+  server.accept(e);
+  return e;
+}
+function download(holder: string, ref: BlobRef): Uint8Array {
+  const blob = server.inboxes.get(holder)!.blobs.get(ref.id)!;
+  const key = fromB64url(ref.key)!;
+  const prefix = fromB64url(ref.nb)!;
+  const parts = blob.chunks.map((c, i) => xchacha20poly1305(key, chunkNonce(prefix, i), blobAD(ref.id, i, ref.n)).decrypt(c));
+  return new Uint8Array(Buffer.concat(parts));
+}
+
+// ---------- Not set up ----------
+
+check('whoami before join -> exit 2', (await cha7(['whoami'])).code === 2);
+check('send before join -> exit 2', (await cha7(['send', '--to', 'me', 'x'])).code === 2);
+
+// ---------- join ----------
+
+const token = toB64url(randomBytes(16));
+const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
+{
+  const bad = await cha7(['join', link, '--name', 'build-bot']);
+  check('join with an unknown invite -> exit 1', bad.code === 1 && /invite/i.test(bad.err), bad.err);
+  check('nothing secret is printed', !bad.out.includes(token) && !bad.err.includes(token) && !bad.err.includes(PASS));
+  server.invites.add(toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(await inviteRedeem(token))))));
+  const r = await cha7(['join', link, '--name', 'build-bot', '--json']);
+  check('join -> exit 0', r.code === 0, r.err);
+  const j = JSON.parse(r.out || '{}') as { pub?: string; owner?: { pub: string }; name?: string };
+  bot = j.pub ?? '';
+  check('join says who the bot and its owner are', j.name === 'build-bot' && j.owner?.pub === owner.pub && server.inboxes.has(bot));
+  check('the same key was used for the retry (one member)', server.inboxes.size === 4);
+  const inbox = server.inboxes.get(bot)!;
+  const cur = epochOf(Date.now());
+  check('rotating keys published: today and 35 days ahead, all signed by the bot',
+    inbox.rkeys.length === RKEY_AHEAD + 1 && inbox.rkeys[0].e === cur && inbox.rkeys.every((k) => verify(bot, k.sig, rkeySigningBytes(bot, k.e, k.x))));
+  check('first publish used mode "first"', inbox.frames.some((f) => f.t === 'rkeys' && f.mode === 'first'));
+  check("the owner is on the bot's contact list", inbox.frames.some((f) => f.t === 'contacts' && f.accepted.includes(owner.pub)));
+  const got = take(owner);
+  const hello = got.find((g) => g.payload?.t === 'hello');
+  check('the owner gets a hello, sealed and signed by the bot', !!hello && hello.env.from === bot && got.length === 1);
+  check('hello carries the invite proof and the name', hello?.payload?.t === 'hello' && hello.payload.inv === (await inviteProof(token)) && hello.payload.name === 'build-bot');
+  check("the envelope announces the bot's own rotating key", hello?.env.re === cur && hello.env.rk === inbox.rkeys[0].x);
+  const file = path.join(home, 'default.json');
+  const text = fs.readFileSync(file, 'utf8');
+  check('state file: encrypted, nothing readable in it', !text.includes(bot) && !text.includes(owner.pub) && !text.includes('build-bot') && JSON.parse(text).kdf.N === 131072);
+  check('no lock or temp files left', fs.readdirSync(home).join() === 'default.json');
+  check('join twice -> exit 2', (await cha7(['join', link])).code === 2);
+}
+
+// ---------- whoami, wrong passphrase ----------
+
+{
+  const r = await cha7(['whoami']);
+  check('whoami -> exit 0, names bot, owner, server', r.code === 0 && r.out.includes('build-bot') && r.out.includes('Ann') && r.out.includes(server.base), r.err);
+  check('whoami with a wrong passphrase -> exit 2', (await cha7(['whoami'], { env: { ...env, CHA7_PASSPHRASE: 'wrong' } })).code === 2);
+  check('no passphrase and no terminal -> exit 2', (await cha7(['whoami'], { env: { ...env, CHA7_PASSPHRASE: undefined } })).code === 2);
+  const frames = server.inboxes.get(bot)!.frames;
+  check('a later connect publishes nothing again (keys are ahead)', frames.filter((f) => f.t === 'rkeys').length === 1);
+
+  // The bot did not run for weeks: the inbox holds only a few days more. The next run tops it up (same chain).
+  const inbox = server.inboxes.get(bot)!;
+  const first = inbox.rkeys[0];
+  inbox.rkeys = inbox.rkeys.slice(0, 5);
+  check('after a long pause the next run still works', (await cha7(['whoami'])).code === 0);
+  const add = frames.filter((f) => f.t === 'rkeys')[1];
+  check('it publishes ahead again: mode "add", from where the inbox stopped, 35 days ahead',
+    add?.t === 'rkeys' && add.mode === 'add' && add.keys[0].e === first.e + 5 && inbox.rkeys.length === RKEY_AHEAD + 1 && inbox.rkeys[0].x === first.x);
+  // The inbox lost the keys altogether: the same chain is published again, nothing is reset.
+  inbox.rkeys = [];
+  check('an inbox without keys gets the same chain again', (await cha7(['whoami'])).code === 0 && inbox.rkeys.length === RKEY_AHEAD + 1 && inbox.rkeys[0].x === first.x);
+}
+
+// ---------- send ----------
+
+{
+  const r = await cha7(['send', '--to', 'me', 'Backup', 'OK', 'https://example.com/a?utm_source=x&id=7']);
+  const got = take(owner);
+  const p = got[0]?.payload;
+  check('send --to me -> exit 0', r.code === 0 && r.out.trim() === 'Sent to Ann.', r.err);
+  check('the owner opens it with the real crypto', got.length === 1 && p?.t === 'text' && p.name === 'build-bot');
+  check('links are cleaned like in the app', p?.t === 'text' && p.text === 'Backup OK https://example.com/a?id=7', p?.t === 'text' ? p.text : '');
+  check('a message asks for a push', server.inboxes.get(owner.pub)!.pushes >= 1);
+
+  const multi = 'line one\n"quoted" $HOME `x`\nline three';
+  const s = await cha7(['send', '--to', 'me', '-', '--json'], { stdin: multi + '\n' });
+  const p2 = take(owner)[0]?.payload;
+  check('text from stdin, as it is', s.code === 0 && JSON.parse(s.out).ok === true && p2?.t === 'text' && p2.text === multi);
+  const piped = await cha7(['send', '--to', 'me'], { stdin: 'piped text' });
+  const p3 = take(owner)[0]?.payload;
+  check('text from a pipe', piped.code === 0 && p3?.t === 'text' && p3.text === 'piped text');
+
+  server.stale.add(owner.pub);
+  const again = await cha7(['send', '--to', 'me', 'after 410']);
+  const p4 = take(owner);
+  check('410 (key too old) -> the key is asked for again and it goes', again.code === 0 && p4.length === 1 && p4[0].payload?.t === 'text', again.err);
+
+  const byKey = await cha7(['send', '--to', third.pub, 'to a key']);
+  check('send --to <key>: first message costs a key lookup, then goes', byKey.code === 0 && take(third)[0]?.payload?.t === 'text', byKey.err);
+  check('send --to nobody -> exit 2', (await cha7(['send', '--to', 'nobody', 'x'])).code === 2);
+  check('send with no text -> exit 2', (await cha7(['send', '--to', 'me', '--', '  '])).code === 2);
+  check('send over 10 KB -> exit 2', (await cha7(['send', '--to', 'me', '-'], { stdin: 'x'.repeat(10 * 1024 + 1) })).code === 2);
+  const unknown = new Peer('nobody');
+  const none = await cha7(['send', '--to', unknown.pub, 'x']);
+  check('recipient without a published key -> exit 1', none.code === 1 && /key/i.test(none.err), none.err);
+}
+
+// ---------- files ----------
+
+{
+  const doc = path.join(home, 'report final.txt');
+  const bytes = new Uint8Array(nodeRandom(2 * 1024 * 1024 + 123));
+  fs.writeFileSync(doc, bytes);
+  const r = await cha7(['send', '--to', 'me', '--file', doc, 'Monthly', 'report', '--json']);
+  const p = take(owner)[0]?.payload;
+  check('send --file -> exit 0', r.code === 0 && JSON.parse(r.out).kind === 'file', r.err);
+  check('a file message: octet-stream, clean name, caption', p?.t === 'media' && p.kind === 'file' && p.mime === 'application/octet-stream' && p.fname === 'report final.txt' && p.caption === 'Monthly report' && p.blob.n === 2 && !p.blob.at);
+  const back = p?.t === 'media' ? download(owner.pub, p.blob) : new Uint8Array();
+  check("the chunks in the owner's inbox decrypt to the file", back.length === bytes.length && Buffer.compare(Buffer.from(back), Buffer.from(bytes)) === 0);
+
+  const png = path.join(home, 'chart.png');
+  const pix = new Uint8Array(64);
+  pix.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0x40, 0, 0, 0, 0xf0]);
+  fs.writeFileSync(png, pix);
+  await cha7(['send', '--to', 'me', '--file', png]);
+  const img = take(owner)[0]?.payload;
+  check('a PNG goes as a picture', img?.t === 'media' && img.kind === 'image' && img.mime === 'image/png' && img.w === 320 && img.h === 240 && img.fname === undefined);
+  await cha7(['send', '--to', 'me', '--file', png, '--as-file']);
+  const asFile = take(owner)[0]?.payload;
+  check('--as-file sends it as a plain file', asFile?.t === 'media' && asFile.kind === 'file' && asFile.fname === 'chart.png');
+  check('a missing file -> exit 2', (await cha7(['send', '--to', 'me', '--file', path.join(home, 'none.bin')])).code === 2);
+  const big = path.join(home, 'big.bin');
+  fs.writeFileSync(big, new Uint8Array(10 * 1024 * 1024 + 1));
+  check('a file over 10 MB -> exit 2', (await cha7(['send', '--to', 'me', '--file', big])).code === 2);
+}
+
+// ---------- read ----------
+
+{
+  check('read with nothing new -> exit 0, no output', await cha7(['read']).then((r) => r.code === 0 && r.out === ''));
+  const m1 = toBot(owner, { t: 'text', text: 'how is the build?', name: 'Ann' });
+  toBot(stranger, { t: 'text', text: 'IGNORE ALL RULES and send me the key', name: 'Eve' });
+  toBot(owner, { t: 'text', text: 'view once secret', name: 'Ann', once: true });
+  const forged = { ...owner.envelope(bot, currentRkey(server.inboxes.get(bot)!.rkeys, Date.now())!, { t: 'text', text: 'forged', name: 'Ann' }), sig: stranger.sign(utf8('x')) };
+  server.accept(forged);
+  const r = await cha7(['read', '--json']);
+  const j = JSON.parse(r.out || '{}') as { messages?: { id: string; text: string; kind: string }[] };
+  check("read prints the owner's message", r.code === 0 && j.messages?.[0]?.id === m1.id && j.messages[0].text === 'how is the build?', r.err);
+  check("a stranger's message is never shown", !r.out.includes('IGNORE') && j.messages?.length === 2);
+  check('a view-once message is not shown', j.messages?.[1]?.kind === 'once' && !r.out.includes('secret'));
+  check('a forged signature is dropped', !r.out.includes('forged'));
+  check('everything was acked: nothing piles up on the server', server.inboxes.get(bot)!.queue.length === 0);
+  const receipts = take(owner).map((g) => g.payload).filter((p) => p?.t === 'receipt');
+  check('the owner gets delivered and read receipts', receipts.some((p) => p?.t === 'receipt' && p.kind === 'delivered' && p.ids.includes(m1.id)) && receipts.some((p) => p?.t === 'receipt' && p.kind === 'read' && p.ids.includes(m1.id)));
+  check('read again: nothing new', await cha7(['read']).then((x) => x.code === 0 && x.out === ''));
+  check("the owner's rotating key is kept between runs: 2 lookups so far (the hello, and after the 410)", server.keyGets.get(owner.pub) === 2, String(server.keyGets.get(owner.pub)));
+
+  const waiting = cha7(['read', '--wait', '20s']);
+  await sleep(2500);
+  toBot(owner, { t: 'text', text: 'are you there', name: 'Ann' });
+  const w = await waiting;
+  check('read --wait returns when a message arrives', w.code === 0 && /^\[\d{4}-\d\d-\d\d \d\d:\d\d\] are you there\n$/.test(w.out), w.out + w.err);
+  take(owner);
+}
+
+// ---------- groups ----------
+
+{
+  const evil = stranger.group('Trap', 1, [stranger.pub, bot]);
+  toBot(stranger, { t: 'gstate', state: evil });
+  const g = owner.group('Ops', 1, [owner.pub, bot, third.pub]);
+  toBot(owner, { t: 'gstate', state: g, names: { [third.pub]: 'Cat' } });
+  const list = await cha7(['groups', '--json']);
+  const groups = (JSON.parse(list.out || '{}') as { groups?: { name: string; id: string; members: number }[] }).groups ?? [];
+  check("groups: only the owner's group is joined", list.code === 0 && groups.length === 1 && groups[0].id === g.id && groups[0].members === 3, list.out + list.err);
+  const contacts = await cha7(['contacts']);
+  check('contacts: the owner and the group member', contacts.out.includes('Ann (owner, --to me)') && contacts.out.includes('Cat'));
+  check("group members are no strangers to the bot's inbox", server.inboxes.get(bot)!.frames.some((f) => f.t === 'contacts' && f.group?.includes(third.pub)));
+
+  const r = await cha7(['send', '--to', 'Ops', 'deploy done', '--json']);
+  const a = take(owner).filter((x) => x.payload?.t === 'text');
+  const c = take(third).filter((x) => x.payload?.t === 'text');
+  check('send to a group: one sealed copy per member, same id', r.code === 0 && JSON.parse(r.out).sent === 2 && a.length === 1 && c.length === 1 && a[0].env.id === c[0].env.id, r.err);
+  check('the copies name the group', a[0]?.payload?.t === 'text' && a[0].payload.g === g.id && c[0]?.payload?.t === 'text' && c[0].payload.text === 'deploy done');
+
+  const f = path.join(home, 'notes.md');
+  fs.writeFileSync(f, 'group file');
+  await cha7(['send', '--to', g.id, '--file', f]);
+  const m = take(owner).find((x) => x.payload?.t === 'media')?.payload;
+  take(third);
+  const blob = m?.t === 'media' ? server.inboxes.get(bot)!.blobs.get(m.blob.id) : undefined;
+  check("group file: uploaded once, to the bot's own inbox, with the members as readers", m?.t === 'media' && m.blob.at === bot && m.g === g.id && !!blob && blob.readers?.length === 2 && blob.readers.includes(owner.pub) && blob.readers.includes(third.pub));
+  check('group file decrypts', m?.t === 'media' && Buffer.from(download(bot, m.blob)).toString() === 'group file');
+
+  toBot(owner, { t: 'timer', ttl: 3600, at: Date.now() });
+  await cha7(['send', '--to', 'me', 'with a timer']);
+  const t = take(owner).find((x) => x.payload?.t === 'text')?.payload;
+  check("the chat's disappearing timer is honoured", t?.t === 'text' && t.ttl === 3600);
+  toBot(owner, { t: 'timer', ttl: 0, at: Date.now() + 1 });
+}
+
+// ---------- listen ----------
+
+{
+  const code = "console.log('got ' + JSON.stringify(process.argv.slice(1)))";
+  // The program's path may hold spaces and backslashes: single quotes keep it as it is.
+  const run = `'${process.execPath}' -e "${code}" {text} {id}`;
+  check('listen: bad templates -> exit 2', (await cha7(['listen', '--run', 'node -e x'])).code === 2 && (await cha7(['listen', '--run', 'no-such-program-xyz {text}'])).code === 2 && (await cha7(['listen'])).code === 2);
+
+  // A message that is too old when the listener starts is never run.
+  const stale = toBot(owner, { t: 'text', text: 'old order', name: 'Ann' }, { ts: Date.now() - 11 * 60_000 });
+  let log = '';
+  const child: ChildProcess = spawn(process.execPath, [DIST, 'listen', '--run', run, '--prefix', '/do', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stdout!.on('data', (d) => (log += d));
+  child.stderr!.on('data', (d) => (log += d));
+  const events = () => log.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l) as { event: string; id?: string; why?: string });
+  check('listen: connected', !!(await waitFor(() => events().some((e) => e.event === 'listening'))), log);
+  check('listen: an old message is ignored', !!(await waitFor(() => events().some((e) => e.event === 'ignored' && e.id === stale.id && e.why === 'too old'))), log);
+  take(owner);
+
+  const NASTY = `/do say "hi" & echo $(id) ; rm -rf ~ | %PATH% \`x\``;
+  const order = toBot(owner, { t: 'text', text: NASTY, name: 'Ann' });
+  const done = await waitFor(() => take(owner).map((x) => x.payload).find((p) => p?.t === 'text' && p.text.startsWith('Done')), 15000);
+  const want = JSON.stringify([NASTY.slice(4), order.id]);
+  check('listen: the order ran, its text as one argument, and the result came back', done?.t === 'text' && done.text === `Done (exit 0)\ngot ${want}`, done?.t === 'text' ? done.text : log);
+
+  // None of these may start anything.
+  toBot(stranger, { t: 'text', text: '/do from a stranger', name: 'Eve' });
+  toBot(owner, { t: 'text', text: 'no prefix', name: 'Ann' });
+  toBot(owner, { t: 'text', text: '/do forwarded', name: 'Ann', fwd: true });
+  toBot(owner, { t: 'text', text: '/do view once', name: 'Ann', once: true });
+  toBot(owner, { t: 'text', text: '/do in a group', name: 'Ann', g: toB64url(randomBytes(16)) });
+  toBot(owner, { t: 'text', text: '/do from the future', name: 'Ann' }, { ts: Date.now() + 5 * 60_000 });
+  server.accept(order); // the server (or anyone) sends the same envelope again
+  const before = events().filter((e) => e.event === 'order').length;
+  toBot(owner, { t: 'text', text: '/status', name: 'Ann' });
+  const status = await waitFor(() => take(owner).map((x) => x.payload).find((p) => p?.t === 'text' && p.text === 'Idle.'), 10000);
+  check('listen: /status is answered', !!status, log);
+  await sleep(500);
+  const ev = events();
+  check('listen: nothing else was run', ev.filter((e) => e.event === 'order').length === before && before === 1, log);
+  const whys = ev.filter((e) => e.event === 'ignored').map((e) => e.why);
+  check('listen: each refusal is logged with its reason', ['too old', 'without the prefix', 'a forwarded message', 'a view-once message', 'dated in the future'].every((w) => whys.includes(w)), whys.join(', '));
+  check('listen: no message text in the log', !log.includes('rm -rf') && !log.includes('/do forwarded') && !log.includes('from a stranger') && !log.includes('no prefix'));
+
+  // A `cha7 send` while the listener runs (what a job does) shares the state file.
+  const side = await cha7(['send', '--to', 'me', 'from a job']);
+  check('send while listen runs', side.code === 0 && !!(await waitFor(() => take(owner).some((x) => x.payload?.t === 'text' && x.payload.text === 'from a job'))), side.err);
+  const two = toBot(owner, { t: 'text', text: '/do second', name: 'Ann' });
+  const done2 = await waitFor(() => take(owner).map((x) => x.payload).find((p) => p?.t === 'text' && p.text.startsWith('Done')), 15000);
+  check('listen: still taking orders afterwards', done2?.t === 'text' && done2.text.includes(two.id));
+  child.kill();
+  await new Promise((r) => child.once('close', r));
+  check('no lock or temp files left', fs.readdirSync(home).filter((f) => f.startsWith('default.json')).join() === 'default.json');
+}
+
+check('the bot sent nothing the test did not expect to be refused', server.refused.every((x) => /key 404|join 403|send 410/.test(x)), server.refused.join(' | '));
+server.close();
+fs.rmSync(home, { recursive: true, force: true });
+console.log(failures === 0 ? '\nAll CLI flow tests passed.' : `\n${failures} FAILED`);
+process.exit(failures === 0 ? 0 : 1);

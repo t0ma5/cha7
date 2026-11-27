@@ -7,7 +7,6 @@
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import {
   AUDIO_MIMES,
-  CHUNK_BYTES,
   FILE_MIME,
   H_FROM,
   H_NONCE,
@@ -342,34 +341,8 @@ export async function prepareAudio(file: Blob, fname?: string): Promise<Prepared
 
 // ---------- Encryption + transfer ----------
 
-/** A fresh id, key and nonce prefix for a file of `size` bytes. */
-export function newBlobRef(size: number): BlobRef {
-  if (size <= 0 || size > MAX_MEDIA_BYTES) throw new Error('File is empty or over 10 MB.');
-  return {
-    id: toB64url(randomBytes(16)),
-    key: toB64url(randomBytes(32)),
-    nb: toB64url(randomBytes(16)),
-    n: Math.ceil(size / CHUNK_BYTES),
-    size,
-  };
-}
-
-/**
- * Encrypts a file into chunks. Deterministic for a given ref and content, so
- * a retry after a crash re-creates exactly the same chunks (no nonce reuse
- * with different data).
- */
-export function encryptChunks(ref: BlobRef, bytes: Uint8Array): Uint8Array[] {
-  const key = fromB64url(ref.key);
-  const prefix = fromB64url(ref.nb);
-  if (!key || !prefix || bytes.length !== ref.size) throw new Error('File changed since it was queued.');
-  const chunks: Uint8Array[] = [];
-  for (let i = 0; i < ref.n; i++) {
-    const part = bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
-    chunks.push(xchacha20poly1305(key, chunkNonce(prefix, i), blobAD(ref.id, i, ref.n)).encrypt(part));
-  }
-  return chunks;
-}
+// The pure half (a file's key, its encrypted chunks) is in blobcrypt.ts: the command-line sender shares it.
+export { encryptChunks, newBlobRef } from './blobcrypt.ts';
 
 /**
  * Uploads every chunk to the recipient's inbox. Idempotent: safe to retry.

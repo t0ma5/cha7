@@ -29,5 +29,12 @@ Notes:
 - **Inter (OFL-1.1):** © The Inter Project Authors. The font files are served
   unmodified.
 
-Development tools (Vite, TypeScript, Wrangler, svelte-check) are not bundled
-into the app and are not listed.
+The command-line program (`cli/`, built to `cli/dist/cha7.mjs`, which is
+not in the repository) bundles the three @noble libraries above and:
+
+| Component | Version | License | Used for |
+|---|---|---|---|
+| [ws](https://github.com/websockets/ws) | 8.23.0 | MIT | WebSocket client in Node |
+
+Development tools (Vite, TypeScript, Wrangler, svelte-check, esbuild) are not
+bundled into the app or the command-line program and are not listed.

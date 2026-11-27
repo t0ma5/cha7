@@ -28,6 +28,7 @@ signed envelopes along and deletes them once they're delivered.
 - [Media](#media)
 - [The app](#the-app)
 - [Client storage and reliability](#client-storage-and-reliability)
+- [Command line (cha7 send)](#cli)
 - [Staying within the Cloudflare Free plan](#staying-within-the-cloudflare-free-plan)
 - [Known limits](#known-limits)
 - [Repository](#repository)
@@ -821,6 +822,10 @@ signed envelopes along and deletes them once they're delivered.
   whoever invited them. Any member can invite (within limits).
 - Several devices on one account (QR code plus a short code).
 - Encrypted backup file protected by a passphrase only the user knows.
+- **A bot account for scripts and AI agents:** the command-line program
+  `cha7` joins with an invite like a person and messages whoever invited
+  it (`cha7 send --to me "Backup OK"`, files, groups); `cha7 listen` takes
+  that person's replies as orders. See [Command line](#cli).
 - **Backup reminder:** a short yellow note above the chat list when the
   account has **only this one device** and no backup was saved in the last
   30 days ("Last backup 41 days ago…") or ever ("No backup yet…"). **Back
@@ -2285,6 +2290,223 @@ signed envelopes along and deletes them once they're delivered.
   wrong device clock, show in any open chat and above the chat list) and say what to do: too big, clock
   off, sending too fast, or the server's daily limit.
 
+## <a id="cli"></a>Command line (cha7 send)
+
+`cha7` is a Node program (Node 22 or newer) that is a cha7 member of its own:
+a **bot**, invited like a person. A script or an AI agent uses it to message
+you, end-to-end encrypted, and (if you set that up) to take your replies as
+orders. Code: `cli/` (source in `cli/src`, built to the single file
+`cli/dist/cha7.mjs`); for AI agents: [`cli/SKILL.md`](cli/SKILL.md); the
+short how-to: [`cli/README.md`](cli/README.md).
+
+```bash
+npm install && npm run build:cli
+node cli/dist/cha7.mjs join "https://cha7.pages.dev/#invite=…" --name build-bot
+node cli/dist/cha7.mjs send --to me "Backup OK"
+```
+
+### Features
+
+- **Its own account.** `cha7 join <invite link>` redeems an invite exactly as
+  the app does (the server gets `inviteRedeem(token)`, signed by the new
+  key), makes the bot's chain of rotating keys and publishes it, and sends
+  the inviter the `hello` with the invite proof, so the inviter's app adds
+  the bot as a contact by itself. **Whoever made the invite is the bot's
+  owner**: `--to me`. A hacked machine can send as the bot, never as you.
+- **`cha7 send --to <me | name | key | group> [--file path] [text | -]`.**
+  Text from the arguments, from stdin with `-`, or from a pipe. Links are
+  cleaned like in the app (`cleanLinks`). `--file`: any file within the
+  server's file limit (at most 10 MB), encrypted in chunks and uploaded like
+  the app's; a PNG, JPEG, GIF or WebP (decided by the first bytes, and only
+  if its pixel size can be read and no side is over 8192) goes as a picture
+  the app shows, anything else as a `file` that is only saved; `--as-file`
+  forces the latter. The text next to `--file` is the caption.
+- **Groups.** The bot can send to a group it is in. It comes *into* a group
+  only when **its owner** sent the group's state (and so owns and signed
+  it): a new group at once, an existing one with the usual "yes" (`gjoin`)
+  to every member. Invitations from anyone else are ignored. Group messages
+  are not read.
+- **`cha7 read [--wait 10m]`.** Prints the messages the owner wrote in the
+  1:1 chat with the bot since the last read, and marks them read (the owner
+  sees the ticks). Nobody else's messages are ever shown. A file is named,
+  not downloaded; a view-once message is never stored or shown.
+- <a id="cli-listen"></a>**`cha7 listen --run "<command> … {text}"`: replies as orders.** Stays
+  connected and starts the command for each order from the owner, the
+  message as one argument. One job at a time, more are queued (at most 20).
+  The owner is told in the chat: `Started: <first 60 characters>`,
+  `Queued (n ahead)`, then `Done (exit 0)` with the last 20 lines of the
+  command's output (cleaned of colours and control characters, at most
+  3 KB), or `Failed (exit n)` with the end of its error output. `/status`
+  says what runs and what waits; `/stop` ends the running job with
+  everything it started (`/stop all` also empties the queue). `--prefix
+  /do`: only messages that start with `/do` are orders. `--max-age 10m`:
+  older messages never are. `--timeout 1h`: a job is ended after that long.
+  `--session <id>` fills `{session}` (e.g. `claude -p {text} --resume
+  {session}`); `{id}` is the message's id.
+- **`cha7 whoami`** (exit 0 only if set up and the server took the
+  connection), **`cha7 contacts`**, **`cha7 groups`**. `--json` on every
+  command; `--profile <name>` for more than one bot.
+- **Every run that connects also empties the bot's inbox**: what waited is
+  received, the few kinds that matter are taken (below), and everything is
+  acked, so nothing piles up on the server.
+- **Exit codes:** 0 ok; 1 failed (network, server, refused); 2 not set up,
+  wrong passphrase or bad usage. Errors are one short line on stderr.
+
+### The state file
+
+`~/.cha7/<profile>.json` (default profile `default`; `CHA7_HOME` moves the
+folder, `CHA7_KEYFILE` names the file). It holds the account seed, the chain
+of rotating keys, the membership certificate, the server's address, the
+owner, the names and groups the bot knows, other people's rotating keys, the
+ids it has seen, the owner's messages not yet read, and what still has to be
+sent.
+
+- **Encrypted at rest:** scrypt (N = 2^17, r = 8, p = 1, as for backups) →
+  XChaCha20-Poly1305, a fresh nonce on every write, the header (format,
+  scrypt parameters, salt) as associated data. The passphrase comes from
+  `CHA7_PASSPHRASE`, or is asked for without echo when there is a terminal
+  (twice when the file is made; at least 8 characters). It is never printed
+  or logged; neither is the seed.
+- **Written safely:** a temp file, `fsync`, then a rename; mode 0600 (folder
+  0700) where the system has such modes. Every change is made under a lock
+  file on a fresh read, so `cha7 listen` and a `cha7 send` started by its job
+  never write over each other.
+
+### Protocol
+
+Nothing new on the wire and nothing changed on the server: the bot is an
+ordinary member. The CLI imports the app's own modules
+(`shared/src`, and from `web/src/lib`: `e2e.ts`, `keys.ts`, `identity.ts`,
+`groups.ts`, `text.ts`, `blobcrypt.ts`), so envelopes, signatures, the
+key chain and the group rules are the same code, not a second
+implementation.
+
+- **Connect:** the WebSocket URL signed as in the app (`cha7-auth-v1`), with
+  the app's address as `Origin` and a device id of its own. After `hello` it
+  does what the app does: `prune` (delete rotating keys past their time),
+  then `sync` with what the inbox holds: the first run publishes the chain
+  with mode `first`, later runs top up 35 days ahead with `add` once fewer
+  than 28 are left. A bot that did not run for weeks still has every key
+  (the chain) and publishes from today on. It then sends its `contacts`
+  frame: the owner as `accepted`, members of its groups as `group`.
+- **Send:** sealed to the recipient's rotating key: the one learned from
+  their envelopes (kept in the state file), else `GET /inbox/<pub>/key`
+  (signature and expiry checked). Signed, `POST /inbox/<pub>/send` with the
+  certificate and `Cha7-Push: 1`. On 410 the key is looked up again and the
+  message sealed once more. A group message is the same payload and id
+  sealed once per member. A file is uploaded to the recipient's inbox, a
+  group's file once to the bot's own inbox with the members as readers.
+  A chat's disappearing-messages timer (the owner's, or a group's) is
+  honoured: what the bot sends there carries its `ttl`.
+- **Receive:** each envelope's signature is checked (strict Ed25519) and it
+  is opened with the chain; then, by kind: a message from the **owner's 1:1
+  chat** is kept for `read` / `listen` (a `delivered` receipt goes back; an
+  `edit` or `delete` by the owner changes or removes one not used yet); a
+  `gstate`, `gjoin`, `gleave` keeps the bot's groups right, judged with
+  `judgeGroupState`; a `timer` from the owner or a group member is noted.
+  Everything else is dropped: other people's messages, group messages,
+  receipts, reactions, pins, calls, sync, and types this build doesn't
+  know. All of it is acked. Files sent to the bot are let go (`blobdone`),
+  not downloaded.
+- **Things that must arrive** (the `hello`, a group "yes", the results of
+  jobs) are queued in the state file and sent again on later runs until the
+  server took them (at most 20 tries or 7 days).
+
+### When a message is an order
+
+`cha7 listen` runs something only if **all** of this holds (`judgeOrder` in
+`cli/src/orders.ts`); anything else is logged with its reason (never its
+text) and ignored:
+
+1. the envelope is signed by the **owner's key** (checked like every
+   envelope) and addressed to the bot;
+2. it is a **1:1** message (no group id);
+3. it is a plain **text** payload: not view once, not forwarded, and no
+   edit, reaction, delete, file, contact, location or pin;
+4. its id was **never judged before** (kept in the state file; claimed
+   under the file lock before anything runs, so two listeners can't both
+   run it);
+5. the sender's time stamp is not older than `--max-age` (default 10
+   minutes) and not more than 2 minutes in the future;
+6. with `--prefix`, the text starts with it (the prefix is cut off).
+
+`/status`, `/stop` and `/stop all` pass the same checks.
+
+**No shell.** The `--run` template is split into arguments once, when
+`listen` starts: spaces separate; `"…"` and `'…'` keep spaces together;
+inside double quotes `\"` and `\\` are a quote and a backslash; every other
+backslash is plain (Windows paths work); nothing else is special. `{text}`,
+`{id}` and `{session}` are replaced only where they are a **whole
+argument** (`--prompt={text}` is refused at start). The command is started
+with `spawn(file, args, { shell: false })`, so quotes, `$`, backticks, `;`,
+`|`, `&` and newlines in a message are just characters of one argument. A
+message that starts with `-` could still be read by the program as one of
+its options: where the program allows it, put `--` before `{text}`, or
+give the text as the value of an option (`-p {text}`).
+
+**Windows and `.cmd`.** Node refuses to start `.cmd` / `.bat` files without
+a shell, and `cmd.exe` would parse the message. So the program is looked up
+by the CLI itself (`PATH`, `PATHEXT`; the current folder is not searched):
+an `.exe` is started as it is; a `.cmd` that is an **npm launcher** (as
+`claude.cmd` is) is replaced by what it does (`node <its script>`, or the
+program it names), read from the launcher's last line (`npmShimTarget` in
+`cli/src/template.ts`); a launcher for another interpreter, and any other
+`.cmd` / `.bat`, is refused with a hint to give the real program
+(`--run "node C:\path\cli.js {text}"`).
+`/stop` ends the whole process tree (`taskkill /T /F`; on other systems the
+job's process group gets SIGTERM, then SIGKILL after 5 s).
+
+### Security
+
+- The bot's key is only ever in memory and in the encrypted state file.
+  Nothing secret is printed; `CHA7_DEBUG=1` adds connection events, never
+  message text or keys.
+- What reaches the bot is **data**, with one exception: orders through
+  `cha7 listen`, which the bot's owner sets up on purpose. `cha7 read`
+  output is information for whoever reads it (`cli/SKILL.md` tells agents
+  so).
+- `cha7 listen` hands the owner's words to a program. Whoever holds the
+  **owner's account** (their unlocked phone, their account key) can
+  therefore run that program on the bot's machine: use `--prefix`, give the
+  program only the rights it needs, and turn on the [app lock](#app-lock)
+  on the owner's devices.
+- The job inherits the listener's environment. If `CHA7_PASSPHRASE` is set
+  there, the job (an agent) can call `cha7 send`, and could also read the
+  passphrase. For a job that must not send, type the passphrase at the
+  prompt instead of setting the variable.
+- The server address must be `https://` (plain `http://` only for
+  localhost). Redirects are not followed.
+
+### Known limits of the command line
+
+- **Not a chat client:** only the owner's 1:1 messages are read. No message
+  history, no downloads of received files, no edits or deletes of what the
+  bot sent, no reactions, no view once, no calls.
+- **One device per bot.** The bot account is not meant to be linked to an
+  app; a bot whose chain is held by another device can't ask for it.
+- **The owner is fixed** at join time (the inviter). To change it, make a
+  new bot (`--profile`).
+- **202 is not "read".** Exit 0 means the recipient's server took the
+  message. As everywhere in cha7, a removed or blocked sender also gets 202.
+  If the owner's app did not take the `hello` (the invite was made on
+  another device, or its record was lost), the bot's messages arrive as a
+  message request.
+- **A group send is "ok" if one copy went**; members it failed for are named
+  on stderr.
+- **Orders need the bot's clock to be right** (within `--max-age`), and a
+  message sent while nobody listened is not run later than `--max-age`.
+- **A job that never ends** blocks the queue until `/stop` or `--timeout`.
+- **Receipts are sent** (`delivered` when a run takes a message, `read` on
+  `cha7 read` or when an order is accepted), whatever the owner's own
+  read-receipt setting is.
+- **Pictures go as they are:** unlike the app, the command line does not
+  shrink a picture or strip its metadata (GPS, camera), and sends no
+  preview.
+- Tests: `npm run test:cli` (unit tests, and the built program against a
+  stand-in server on 127.0.0.1 with a test owner that uses the real
+  crypto); `npm run smoke:cli` against local dev servers
+  (see [Development](#development)).
+
 ## Staying within the Cloudflare Free plan
 
 Per day: 100,000 Workers requests (Pages Functions count), 100,000 Durable
@@ -2968,6 +3190,9 @@ rows per request; measure before and after any server change.
 | `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. |
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (127 checks). |
+| `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (one file: `dist/cha7.mjs`), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
+| `scripts/cli-smoke.ts` | End-to-end test of the command line against local dev servers (`npm run smoke:cli`). |
+| `web/src/lib/blobcrypt.ts` | A file's key and its encrypted chunks: the pure half of `media.ts`, shared with the command line. |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
 | `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
 | `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
@@ -2990,6 +3215,7 @@ cp worker/.dev.vars.example worker/.dev.vars   # local-only secrets, DEV_MODE=1
 npm run dev:worker                              # terminal 1: Worker on 8787
 cd web && npm run build && npx wrangler pages dev --port 8790   # terminal 2
 BASE=http://127.0.0.1:8790 npm run smoke
+npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the command line, end to end
 ```
 
 - Admin: open `http://127.0.0.1:8790/#admin=local-dev-bootstrap-secret-0001`.
@@ -3000,7 +3226,8 @@ BASE=http://127.0.0.1:8790 npm run smoke
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
-  `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`.
+  `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`,
+  `test:cli` (the command line: builds it, then unit tests and a run against a stand-in server on 127.0.0.1).
 
 ## Deploy
 

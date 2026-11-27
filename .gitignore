@@ -6,3 +6,5 @@ dist/
 *.log
 .DS_Store
 .admin-bootstrap.txt
+# Command line (cli/): state files, if CHA7_HOME points into the repo
+.cha7/

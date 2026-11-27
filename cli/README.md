@@ -1,0 +1,79 @@
+# cha7 on the command line
+
+A bot account for scripts and AI agents: it messages you over cha7,
+end-to-end encrypted, and can take your replies as orders. Node 22 or newer.
+Everything else (protocol, security, limits) is in
+[DOCS.md › Command line](../DOCS.md#cli); for AI agents: [SKILL.md](SKILL.md).
+
+## Build
+
+```bash
+npm install          # in the repo's root
+npm run build:cli    # -> cli/dist/cha7.mjs (one file, nothing else needed)
+```
+
+Run it as `node cli/dist/cha7.mjs …`. For a plain `cha7` command:
+`cd cli && npm link` (or an alias to the file). `cli/dist/` is not in git:
+it is built from the source next to it.
+
+## Set up (once, by you)
+
+1. In the app: **Invite** › make an invite link.
+2. On the machine of the bot:
+
+   ```bash
+   cha7 join "https://cha7.pages.dev/#invite=…" --name build-bot
+   ```
+
+   It asks for a new passphrase (or takes `CHA7_PASSPHRASE`). You, the
+   inviter, are now the bot's **owner**; "build-bot" shows up in your chats.
+3. `cha7 whoami` says whether it works.
+
+The bot's key is in `~/.cha7/default.json`, encrypted with the passphrase.
+Another bot: `--profile <name>`.
+
+## Send
+
+```bash
+cha7 send --to me "Backup OK"
+some-command | cha7 send --to me -          # text from stdin
+cha7 send --to me --file report.pdf "Monthly report"
+cha7 send --to "Family" "Dinner at 7"       # a group you put the bot in
+```
+
+Exit codes: 0 sent, 1 failed (network, server), 2 not set up or wrong usage.
+A text that starts with `-`: put `--` before it, or use stdin.
+
+## Your replies
+
+```bash
+cha7 read                # what you wrote to the bot since the last read
+cha7 read --wait 10m     # wait for a message
+```
+
+Replies as orders: the bot starts a command with your message as its one
+argument.
+
+```bash
+cha7 listen --run "claude -p {text}" --prefix /do
+```
+
+- Only **your** messages in the 1:1 chat with the bot, plain text, not older
+  than `--max-age` (10 minutes), each once. Everything else is ignored.
+- No shell: the message is one argument, whatever is in it. The template's
+  quoting rules are in [DOCS.md](../DOCS.md#cli-listen). A placeholder is
+  always a whole argument: `{text}`, `{id}`, `{session}` (with `--session`).
+- You get `Started: …`, then `Done (exit 0)` with the end of the output, or
+  `Failed (exit n)`. `/status`, `/stop` and `/stop all` work from the chat.
+- Windows: `claude` installed with npm is a `.cmd`; the bot starts what that
+  launcher starts (`node …\cli.js`). Any other `.cmd` is refused: give the
+  real program.
+- Whoever holds your cha7 account can give these orders. Use `--prefix`,
+  give the command only the rights it needs, and lock your phone's cha7.
+
+## Tests
+
+```bash
+npm run test:cli     # unit tests + the built program against a stand-in server
+npm run smoke:cli    # against local dev servers (see DOCS.md › Development)
+```

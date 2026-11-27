@@ -1,0 +1,26 @@
+{
+  "name": "cha7-cli",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "cha7": "dist/cha7.mjs"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc -p .",
+    "test": "node build.mjs && node test/cli-test.ts && node test/flow-test.ts"
+  },
+  "dependencies": {
+    "@cha7/shared": "*",
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

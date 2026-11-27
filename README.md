@@ -64,6 +64,11 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Several devices](DOCS.md#linking-a-device) on one account, linked with a QR code plus a short code.
 - [Encrypted backup file](DOCS.md#backup), protected by a passphrase only you know, and a reminder when a single device has none in 30 days.
 
+**Scripts & AI agents**
+- [`cha7 send`](DOCS.md#cli): a command-line program with its own account (a bot, invited like a person), so a script or an agent can message you, end-to-end encrypted, that a job is done or failed: `cha7 send --to me "Backup OK"`, also `--file` and groups.
+- [Replies as orders](DOCS.md#cli-listen): `cha7 listen` starts a command (an agent) for each message from the bot's owner, and only for those; the result comes back as a message.
+- [`cli/SKILL.md`](cli/SKILL.md) tells AI agents how to use it.
+
 **Admin**
 - Member list with who invited whom; remove or rename members.
 - [Pending invites](DOCS.md#pending-invites): see and delete unused invite links.
@@ -108,19 +113,6 @@ In order:
   own daily share (429 past it), and blocked senders would be turned away
   from memory, without reading. See
   [Known limits](DOCS.md#limits-read-cap).
-- **`cha7 send`: a command-line sender for scripts and AI agents.** A small
-  Node program with its own account (invited like a person, e.g. "build-bot"),
-  so a script or an agent can message you, encrypted end to end, that a job
-  is done or failed: `cha7 send --to Ann "Backup OK"`, also `--file` and a
-  group. Send only at first; its key in a file encrypted with a passphrase
-  (or an environment variable). Reuses the smoke test's protocol code. A
-  hacked machine can send as the bot, never as you. Ships with `cli/SKILL.md`
-  for AI agents: how to install it from this repo, set it up once, and call
-  it at the end of a job. Phase 2: replies as orders. `cha7 listen` waits for
-  messages from the bot's owner only (signed by their key, in the 1:1 chat,
-  each id once) and starts or resumes the agent with the message as the
-  user's prompt (e.g. `claude -p … --resume`), so a reply on the phone
-  continues the work. Anything else that reaches the bot is never a command.
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Saved Messages. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
@@ -152,6 +144,11 @@ Maybe:
 
 Done from this list:
 
+- **`cha7 send`** (command-line sender, and replies as orders): built; see
+  [Command line](DOCS.md#cli) and [`cli/README.md`](cli/README.md). As
+  planned, plus: the bot joins groups its owner puts it in, `cha7 read`
+  prints the owner's messages for a script that only wants to look, and the
+  owner can send `/status` and `/stop` to a running `cha7 listen`.
 - **Memory pass**: built; see [Memory on phones](DOCS.md#memory). Photo
   canvases are freed right after encoding, Safari skips the WebP attempt,
   and a few other leaks are closed. Measuring is still open (above).
@@ -200,8 +197,9 @@ npm install
 npm run check    # type-checks everything
 ```
 
-Unit tests are in `scripts/*-test.ts` (`npm run test:*`); the end-to-end
-smoke test is `npm run smoke` against local dev servers. How to run it all
+Unit tests are in `scripts/*-test.ts` (`npm run test:*`; the command line's
+are in `cli/test/`, `npm run test:cli`); the end-to-end smoke tests are
+`npm run smoke` and `npm run smoke:cli` against local dev servers. How to run it all
 locally: [Development](DOCS.md#development). File map:
 [Repository](DOCS.md#repository).
 
