@@ -478,6 +478,19 @@ async function cmdBot(p: Parsed): Promise<number> {
   const file = statePath(p.values.profile);
   if (p.values.agent !== undefined && !(AGENTS as readonly string[]).includes(p.values.agent))
     throw new CliError(`--agent: one of ${AGENTS.join(', ')} (or --run for any other).`, 2);
+  if (p.flags.reset) {
+    vaultDelete(file);
+    if (!Store.exists(file)) {
+      out('Nothing to reset: no bot here yet. Run cha7 bot to set one up.');
+      return 0;
+    }
+    const old = path.join(path.dirname(file), 'old');
+    fs.mkdirSync(old, { recursive: true });
+    const to = path.join(old, `${path.basename(file, '.json')}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+    fs.renameSync(file, to);
+    out(`Reset. The old bot is kept in ${to}. Make a new invite in cha7, then run cha7 bot.`);
+    return 0;
+  }
   if (p.flags.forget) {
     out(vaultDelete(file) ? 'The remembered passphrase is gone from this computer.' : 'No passphrase was remembered.');
     return 0;

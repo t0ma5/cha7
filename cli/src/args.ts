@@ -7,13 +7,13 @@ export type Command = (typeof COMMANDS)[number];
 
 /** Options that take a value, and switches. */
 const VALUE_OPTS = ['to', 'file', 'name', 'server', 'profile', 'wait', 'run', 'max-age', 'prefix', 'session', 'timeout', 'dir', 'agent', 'permission-mode'] as const;
-const FLAG_OPTS = ['json', 'help', 'version', 'as-file', 'at-login', 'no-at-login', 'forget'] as const;
+const FLAG_OPTS = ['json', 'help', 'version', 'as-file', 'at-login', 'no-at-login', 'forget', 'reset'] as const;
 type ValueOpt = (typeof VALUE_OPTS)[number];
 type FlagOpt = (typeof FLAG_OPTS)[number];
 
 /** Which options each command takes (besides --profile, --json, --help). */
 const ALLOWED: Record<Command, readonly (ValueOpt | FlagOpt)[]> = {
-  bot: ['name', 'server', 'dir', 'agent', 'run', 'prefix', 'permission-mode', 'max-age', 'timeout', 'at-login', 'no-at-login', 'forget'],
+  bot: ['name', 'server', 'dir', 'agent', 'run', 'prefix', 'permission-mode', 'max-age', 'timeout', 'at-login', 'no-at-login', 'forget', 'reset'],
   join: ['name', 'server'],
   send: ['to', 'file', 'as-file'],
   read: ['wait'],
@@ -36,14 +36,15 @@ export const HELP = `cha7: send and receive end-to-end encrypted cha7 messages f
 Usage:
   cha7 bot [--agent claude|codex|gemini | --run "<command> ... {text}"] [--dir <folder>]
            [--prefix /do] [--permission-mode <mode>] [--name <bot name>]
-           [--at-login | --no-at-login | --forget]
+           [--at-login | --no-at-login | --forget | --reset]
       The easy way. First run: asks for the invite link and a passphrase, joins,
       and remembers the passphrase in the system's keyring (Windows DPAPI, macOS
       Keychain, Linux secret-tool), so no command asks for it again. Then
       listens: "/do <task>" from the owner runs the agent in --dir (default:
       here) and its answer comes back in the chat. Settings are kept for the
       next "cha7 bot". --at-login: also start at login. --forget: drop the
-      remembered passphrase.
+      remembered passphrase. --reset: start over (the bot's file is moved to
+      old/, its passphrase forgotten), e.g. after the admin removed the bot.
   cha7 join ["<invite link>"] [--name <bot name>] [--server <https://...>]
       Set up once: join with an invite. Whoever made the invite is the owner ("me").
       Without a link it asks you to paste it (the safe way: a shell cuts an

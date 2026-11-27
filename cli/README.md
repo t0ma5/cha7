@@ -42,6 +42,9 @@ Options (kept for the next run):
 - `--at-login`: start with your login (Windows Startup folder, macOS
   LaunchAgent, Linux systemd user service); `--no-at-login` undoes it.
 - `--forget`: drop the remembered passphrase.
+- `--reset`: start over with a new bot (the old file goes to `old/`), e.g.
+  after you removed the bot in Admin › Members: removing it wipes its
+  account on the server, so the old key can't log in again.
 
 Claude Code must be signed in from a terminal once: run `claude` and type
 `/login`.

@@ -199,7 +199,7 @@ export class Bot {
         done(
           new CliError(
             s === 401
-              ? "The server refused the bot's key (401): it is not a member, or this computer's clock is wrong."
+              ? "The server refused the bot (401). Most likely the admin removed it, which wipes its account on the server: start over with `cha7 bot --reset`, then a new invite. (Or this computer's clock is wrong.)"
               : s === 403
                 ? `The server does not accept connections for ${this.d.server} (403). Is --server the app's own address?`
                 : s === 429
