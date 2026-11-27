@@ -2299,13 +2299,34 @@ orders. Code: `cli/` (source in `cli/src`, built to the single file
 `cli/dist/cha7.mjs`); for AI agents: [`cli/SKILL.md`](cli/SKILL.md); the
 short how-to: [`cli/README.md`](cli/README.md).
 
+The easy way is one command, `cha7 bot` (Windows: `cli\cha7-bot.cmd`,
+macOS / Linux: `cli/cha7-bot`): it builds, joins, remembers the passphrase
+and listens for orders. By hand:
+
 ```bash
 npm install && npm run build:cli
-node cli/dist/cha7.mjs join "https://cha7.pages.dev/#invite=…" --name build-bot
+node cli/dist/cha7.mjs join --name build-bot
 node cli/dist/cha7.mjs send --to me "Backup OK"
 ```
 
 ### Features
+
+- <a id="cli-bot"></a>**`cha7 bot`: set up and listen in one command.** First run: asks
+  for a new passphrase and the invite link, joins, and remembers the
+  passphrase in the system's own store: Windows DPAPI (bound to the Windows
+  user, kept as `<state>.pass`), the macOS Keychain (`security`), the Linux
+  Secret Service (`secret-tool`). Every command then reads it from there
+  when `CHA7_PASSPHRASE` isn't set, so `cha7 send` needs nothing else.
+  Then it listens like `cha7 listen`, with an agent preset: `claude`
+  (default; `claude -p {text} --continue --permission-mode acceptEdits`,
+  Claude Code from PATH, the Claude desktop app's own copy, or the usual
+  install folders), `codex` (`codex exec {text}`), `gemini`
+  (`gemini -p {text}`), or `--run` for anything else. Orders need the
+  prefix `/do` by default. The settings (folder, agent, prefix, permission
+  mode) are kept in the state file for the next run. `--at-login` writes a
+  Windows Startup entry, a macOS LaunchAgent or a Linux systemd user
+  service; `--no-at-login` removes it; `--forget` drops the remembered
+  passphrase. A job never gets `CHA7_PASSPHRASE` in its environment.
 
 - **Its own account.** `cha7 join <invite link>` redeems an invite exactly as
   the app does (the server gets `inviteRedeem(token)`, signed by the new
@@ -2475,10 +2496,14 @@ job's process group gets SIGTERM, then SIGKILL after 5 s).
   therefore run that program on the bot's machine: use `--prefix`, give the
   program only the rights it needs, and turn on the [app lock](#app-lock)
   on the owner's devices.
-- The job inherits the listener's environment. If `CHA7_PASSPHRASE` is set
-  there, the job (an agent) can call `cha7 send`, and could also read the
-  passphrase. For a job that must not send, type the passphrase at the
-  prompt instead of setting the variable.
+- The job inherits the listener's environment **without**
+  `CHA7_PASSPHRASE`. With the passphrase remembered by `cha7 bot`, a job
+  (an agent) can still call `cha7 send`: the keyring opens for any program
+  of the same system user, which is the same trust as an environment
+  variable, but nothing lies around in plain text and other users or other
+  machines can't read it. A job that must not send needs its own system
+  user. On macOS, `security` takes the passphrase as an argument when it is
+  saved, so it shows for a moment in that user's process list.
 - The server address must be `https://` (plain `http://` only for
   localhost). Redirects are not followed.
 

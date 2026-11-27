@@ -2,17 +2,18 @@
 
 import { CliError } from './errors.ts';
 
-export const COMMANDS = ['join', 'send', 'read', 'listen', 'whoami', 'contacts', 'groups'] as const;
+export const COMMANDS = ['bot', 'join', 'send', 'read', 'listen', 'whoami', 'contacts', 'groups'] as const;
 export type Command = (typeof COMMANDS)[number];
 
 /** Options that take a value, and switches. */
-const VALUE_OPTS = ['to', 'file', 'name', 'server', 'profile', 'wait', 'run', 'max-age', 'prefix', 'session', 'timeout'] as const;
-const FLAG_OPTS = ['json', 'help', 'version', 'as-file'] as const;
+const VALUE_OPTS = ['to', 'file', 'name', 'server', 'profile', 'wait', 'run', 'max-age', 'prefix', 'session', 'timeout', 'dir', 'agent', 'permission-mode'] as const;
+const FLAG_OPTS = ['json', 'help', 'version', 'as-file', 'at-login', 'no-at-login', 'forget'] as const;
 type ValueOpt = (typeof VALUE_OPTS)[number];
 type FlagOpt = (typeof FLAG_OPTS)[number];
 
 /** Which options each command takes (besides --profile, --json, --help). */
 const ALLOWED: Record<Command, readonly (ValueOpt | FlagOpt)[]> = {
+  bot: ['name', 'server', 'dir', 'agent', 'run', 'prefix', 'permission-mode', 'max-age', 'timeout', 'at-login', 'no-at-login', 'forget'],
   join: ['name', 'server'],
   send: ['to', 'file', 'as-file'],
   read: ['wait'],
@@ -33,6 +34,16 @@ export interface Parsed {
 export const HELP = `cha7: send and receive end-to-end encrypted cha7 messages from the command line.
 
 Usage:
+  cha7 bot [--agent claude|codex|gemini | --run "<command> ... {text}"] [--dir <folder>]
+           [--prefix /do] [--permission-mode <mode>] [--name <bot name>]
+           [--at-login | --no-at-login | --forget]
+      The easy way. First run: asks for the invite link and a passphrase, joins,
+      and remembers the passphrase in the system's keyring (Windows DPAPI, macOS
+      Keychain, Linux secret-tool), so no command asks for it again. Then
+      listens: "/do <task>" from the owner runs the agent in --dir (default:
+      here) and its answer comes back in the chat. Settings are kept for the
+      next "cha7 bot". --at-login: also start at login. --forget: drop the
+      remembered passphrase.
   cha7 join ["<invite link>"] [--name <bot name>] [--server <https://...>]
       Set up once: join with an invite. Whoever made the invite is the owner ("me").
       Without a link it asks you to paste it (the safe way: a shell cuts an

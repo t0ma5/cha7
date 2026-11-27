@@ -2,7 +2,9 @@
 // receives) end-to-end encrypted cha7 messages. See cli/README.md, DOCS.md
 // "Command line (cha7 send)" and cli/SKILL.md (for AI agents).
 
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   CERT_RE,
@@ -25,6 +27,7 @@ import { parseDuration } from './orders.ts';
 import { askLine, passphrase } from './prompt.ts';
 import { Store, blankState, statePath, type OwnerMsg } from './state.ts';
 import { checkTemplate, parseTemplate, resolveProgram } from './template.ts';
+import { vaultDelete, vaultGet, vaultName, vaultSet } from './vault.ts';
 
 export const VERSION = '0.1.0';
 
@@ -51,7 +54,7 @@ function serverOrigin(raw: string): string {
 async function openBot(p: Parsed): Promise<Bot> {
   const file = statePath(p.values.profile);
   if (!Store.exists(file)) throw new CliError('Not set up. Run: cha7 join <invite link>', 2);
-  const store = await Store.open(file, await passphrase(false));
+  const store = await Store.open(file, await passphrase(false, process.env, file));
   if (!store.data.cert || !store.data.owner) throw new CliError('The join did not finish. Run cha7 join again with a valid invite link.', 2);
   return Bot.load(store);
 }
@@ -124,7 +127,7 @@ async function cmdJoin(p: Parsed): Promise<number> {
   const file = statePath(p.values.profile);
   let store: Store;
   if (Store.exists(file)) {
-    store = await Store.open(file, await passphrase(false));
+    store = await Store.open(file, await passphrase(false, process.env, file));
     if (store.data.cert) throw new CliError(`Already set up as "${store.data.name}" (${file}). Use --profile <name> for another bot.`, 2);
     // A join that did not finish: the same key again (the server may already have bound an invite to it).
     store.update((d) => void ((d.server = server), (d.name = name)));
@@ -361,6 +364,176 @@ async function cmdGroups(p: Parsed): Promise<number> {
   return 0;
 }
 
+// ---------- cha7 bot: set up once, remember the passphrase, listen with an agent ----------
+
+/** What `cha7 bot` keeps for the next run (in the encrypted state file). */
+interface BotSettings {
+  dir: string;
+  agent: string;
+  run?: string;
+  prefix: string;
+  permissionMode: string;
+}
+const AGENTS = ['claude', 'codex', 'gemini'] as const;
+
+/** Where Claude Code is: on PATH, else the copy that comes with the Claude desktop app, else the usual install folders. */
+export function findClaude(env: Record<string, string | undefined> = process.env): { file: string; bundled: boolean } {
+  try {
+    return { file: resolveProgram('claude', env).file, bundled: false };
+  } catch {
+    // not on PATH
+  }
+  const home = os.homedir();
+  const tries: string[] = [];
+  if (process.platform === 'win32') {
+    const base = path.join(env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local'), 'Claude-Data');
+    const found: { file: string; at: number }[] = [];
+    const walk = (dir: string, depth: number) => {
+      if (depth > 4) return;
+      let list: fs.Dirent[] = [];
+      try {
+        list = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const d of list) {
+        const p = path.join(dir, d.name);
+        if (d.isDirectory()) walk(p, depth + 1);
+        else if (d.name.toLowerCase() === 'claude.exe' && p.toLowerCase().includes(`${path.sep}claude-code${path.sep}`)) found.push({ file: p, at: fs.statSync(p).mtimeMs });
+      }
+    };
+    walk(base, 0);
+    found.sort((a, b) => b.at - a.at);
+    if (found[0]) return { file: found[0].file, bundled: true };
+    tries.push(path.join(home, '.local', 'bin', 'claude.exe'));
+  } else {
+    tries.push(path.join(home, '.local', 'bin', 'claude'), path.join(home, '.claude', 'local', 'claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude');
+  }
+  for (const t of tries) if (fs.existsSync(t)) return { file: t, bundled: false };
+  throw new CliError(
+    process.platform === 'win32'
+      ? 'Claude Code was not found. Install it (PowerShell: irm https://claude.ai/install.ps1 | iex), or use --run "<program> ... {text}".'
+      : 'Claude Code was not found. Install it (curl -fsSL https://claude.ai/install.sh | bash), or use --run "<program> ... {text}".',
+    2,
+  );
+}
+
+/** The command an agent preset runs for an order. */
+function agentArgv(s: BotSettings): string[] {
+  if (s.run) return parseTemplate(s.run);
+  if (s.agent === 'claude') return [findClaude().file, '-p', '{text}', '--continue', '--permission-mode', s.permissionMode];
+  if (s.agent === 'codex') return ['codex', 'exec', '{text}'];
+  return ['gemini', '-p', '{text}'];
+}
+
+/** The line that starts `cha7 bot` at login, per system. */
+function atLogin(on: boolean, profile: string | undefined): string {
+  const node = process.execPath;
+  const script = path.resolve(process.argv[1] ?? '');
+  const extra = profile ? ['--profile', profile] : [];
+  const home = os.homedir();
+  if (process.platform === 'win32') {
+    const dir = path.join(process.env.APPDATA ?? path.join(home, 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+    const file = path.join(dir, `cha7-bot${profile ? `-${profile}` : ''}.cmd`);
+    if (!on) return fs.existsSync(file) ? (fs.rmSync(file), `Removed ${file}`) : 'It was not set to start at login.';
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, `@start "cha7 bot" /min "${node}" "${script}" bot ${extra.join(' ')}\r\n`);
+    return `Starts at login: ${file}`;
+  }
+  if (process.platform === 'darwin') {
+    const label = `dev.cha7.bot${profile ? `.${profile}` : ''}`;
+    const file = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`);
+    if (!on) {
+      if (!fs.existsSync(file)) return 'It was not set to start at login.';
+      spawnSync('launchctl', ['unload', file], { stdio: 'ignore' });
+      fs.rmSync(file);
+      return `Removed ${file}`;
+    }
+    const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const args = [node, script, 'bot', ...extra].map((a) => `    <string>${esc(a)}</string>`).join('\n');
+    const log = esc(path.join(home, '.cha7', 'bot.log'));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>Label</key><string>${label}</string>\n  <key>ProgramArguments</key>\n  <array>\n${args}\n  </array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n  <key>StandardOutPath</key><string>${log}</string>\n  <key>StandardErrorPath</key><string>${log}</string>\n</dict>\n</plist>\n`,
+    );
+    return `Starts at login: ${file} (now too: launchctl load ${file})`;
+  }
+  const unit = `cha7-bot${profile ? `-${profile}` : ''}.service`;
+  const file = path.join(process.env.XDG_CONFIG_HOME ?? path.join(home, '.config'), 'systemd', 'user', unit);
+  if (!on) {
+    if (!fs.existsSync(file)) return 'It was not set to start at login.';
+    spawnSync('systemctl', ['--user', 'disable', '--now', unit], { stdio: 'ignore' });
+    fs.rmSync(file);
+    return `Removed ${file}`;
+  }
+  const q = (x: string) => `"${x.replace(/(["\\])/g, '\\$1')}"`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `[Unit]\nDescription=cha7 bot\nAfter=network-online.target\n\n[Service]\nExecStart=${[node, script, 'bot', ...extra].map(q).join(' ')}\nRestart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n`);
+  const ok = spawnSync('systemctl', ['--user', 'enable', unit], { stdio: 'ignore' }).status === 0;
+  return ok ? `Starts at login: ${file} (now too: systemctl --user start ${unit})` : `Written ${file}. Enable it: systemctl --user enable --now ${unit}`;
+}
+
+async function cmdBot(p: Parsed): Promise<number> {
+  const file = statePath(p.values.profile);
+  if (p.values.agent !== undefined && !(AGENTS as readonly string[]).includes(p.values.agent))
+    throw new CliError(`--agent: one of ${AGENTS.join(', ')} (or --run for any other).`, 2);
+  if (p.flags.forget) {
+    out(vaultDelete(file) ? 'The remembered passphrase is gone from this computer.' : 'No passphrase was remembered.');
+    return 0;
+  }
+  if (p.flags['no-at-login']) {
+    out(atLogin(false, p.values.profile));
+    return 0;
+  }
+
+  // 1. Set up: join (asks for the link and a new passphrase), or remember the passphrase of an existing bot.
+  if (!Store.exists(file)) {
+    const pass = await passphrase(true);
+    process.env.CHA7_PASSPHRASE = pass;
+    try {
+      const code = await cmdJoin({ ...p, command: 'join', rest: [], values: { profile: p.values.profile, name: p.values.name ?? 'build-bot', server: p.values.server }, flags: {} });
+      if (code !== 0) return code;
+    } finally {
+      delete process.env.CHA7_PASSPHRASE;
+    }
+    const kept = vaultSet(file, pass);
+    warn(kept ? `Passphrase remembered in ${vaultName(kept)}.` : 'No keyring here: the passphrase is not remembered (set CHA7_PASSPHRASE, or install secret-tool).');
+  } else if (process.env.CHA7_PASSPHRASE === undefined && !vaultGet(file)) {
+    const pass = await passphrase(false);
+    await Store.open(file, pass); // throws on a wrong passphrase
+    const kept = vaultSet(file, pass);
+    warn(kept ? `Passphrase remembered in ${vaultName(kept)}.` : 'No keyring here: the passphrase is not remembered.');
+  }
+
+  // 2. Settings: given now, or kept from the last run.
+  const bot = await openBot(p);
+  const kept = (bot.store.data.kv.bot ?? {}) as Partial<BotSettings>;
+  const agent = p.values.agent ?? (p.values.run ? 'custom' : kept.agent ?? 'claude');
+  if (agent !== 'custom' && !(AGENTS as readonly string[]).includes(agent)) throw new CliError(`--agent: one of ${AGENTS.join(', ')} (or --run for any other).`, 2);
+  const s: BotSettings = {
+    dir: path.resolve(p.values.dir ?? kept.dir ?? process.cwd()),
+    agent,
+    run: p.values.run ?? (p.values.agent ? undefined : kept.run),
+    prefix: p.values.prefix ?? kept.prefix ?? '/do',
+    permissionMode: p.values['permission-mode'] ?? kept.permissionMode ?? 'acceptEdits',
+  };
+  if (!fs.existsSync(s.dir) || !fs.statSync(s.dir).isDirectory()) throw new CliError(`--dir: no such folder: ${s.dir}`, 2);
+  bot.store.update((d) => void (d.kv.bot = s));
+  if (p.flags['at-login']) warn(atLogin(true, p.values.profile));
+
+  // 3. Listen.
+  const argv = agentArgv(s);
+  checkTemplate(argv, false);
+  const program = resolveProgram(argv[0]);
+  if (s.agent === 'claude' && !s.run && findClaude().bundled)
+    warn('Using the Claude that comes with the desktop app. If an order answers "Not logged in", run it once in a terminal and type /login:\n  ' + argv[0]);
+  warn(`Listening as "${bot.store.data.name}". In cha7, write "${s.prefix} <task>" to it; also /status and /stop.`);
+  warn(`Agent: ${s.run ? s.run : s.agent} · folder: ${s.dir} · Ctrl+C stops.`);
+  process.chdir(s.dir);
+  return listen(bot, { program, args: argv.slice(1), maxAgeMs: duration(p, 'max-age', 10 * 60_000), prefix: s.prefix, timeoutMs: duration(p, 'timeout', 0), json });
+}
+
 export async function main(argv: string[]): Promise<number> {
   const p = parseArgs(argv);
   json = !!p.flags.json;
@@ -384,6 +557,7 @@ export async function main(argv: string[]): Promise<number> {
     case 'whoami': return cmdWhoami(p);
     case 'contacts': return cmdContacts(p);
     case 'groups': return cmdGroups(p);
+    case 'bot': return cmdBot(p);
   }
 }
 

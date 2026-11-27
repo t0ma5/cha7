@@ -1,0 +1,8 @@
+#!/bin/sh
+# cha7 bot on macOS / Linux: builds the CLI once if needed, then runs "cha7 bot" with any options given.
+set -e
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ ! -f "$here/dist/cha7.mjs" ]; then
+  (cd "$here/.." && npm install --no-audit --no-fund && npm run build:cli)
+fi
+exec node "$here/dist/cha7.mjs" bot "$@"

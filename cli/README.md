@@ -5,6 +5,47 @@ end-to-end encrypted, and can take your replies as orders. Node 22 or newer.
 Everything else (protocol, security, limits) is in
 [DOCS.md › Command line](../DOCS.md#cli); for AI agents: [SKILL.md](SKILL.md).
 
+## The easy way: `cha7 bot`
+
+One command sets everything up and then waits for your orders. Windows
+(PowerShell or cmd):
+
+```powershell
+D:\path\to\cha7\cli\cha7-bot.cmd
+```
+
+macOS / Linux:
+
+```bash
+/path/to/cha7/cli/cha7-bot
+```
+
+The first run builds the CLI, asks you to paste an invite link (in the app:
+**Invite** › make a link) and to choose a passphrase, joins, and **remembers
+the passphrase in the system's keyring**: Windows (DPAPI, your Windows user),
+the macOS Keychain, or the Linux keyring (`secret-tool`). After that nothing
+asks for it again, `cha7 send` and `cha7 read` included.
+
+Then it listens. In cha7, write to the bot:
+
+- `/do <task>`: the agent runs the task in the bot's folder (where you
+  started it, or `--dir`); its answer comes back in the chat.
+- `/status`, `/stop`.
+
+Options (kept for the next run):
+
+- `--agent claude` (default; Claude Code, found on PATH or the copy that
+  comes with the Claude desktop app), `--agent codex`, `--agent gemini`, or
+  `--run "<any command> {text}"` for any other agent or script.
+- `--dir <folder>`, `--prefix /do`, `--permission-mode acceptEdits` (Claude:
+  it may edit files; shell commands need allow rules in its settings).
+- `--at-login`: start with your login (Windows Startup folder, macOS
+  LaunchAgent, Linux systemd user service); `--no-at-login` undoes it.
+- `--forget`: drop the remembered passphrase.
+
+Claude Code must be signed in from a terminal once: run `claude` and type
+`/login`.
+
 ## Build
 
 ```bash

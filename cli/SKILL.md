@@ -37,6 +37,12 @@ passphrase and you have none in the environment, say so in chat and stop.
 
 ## Sending
 
+If the user set it up with `cha7 bot`, the passphrase is in the system
+keyring and `cha7 send` works with no environment variable. Call it by its
+full path, e.g. `node <repo>/cli/dist/cha7.mjs send --to me "…"` (on
+Windows: `node D:\path\to\cha7\cli\dist\cha7.mjs …`, in PowerShell).
+
+
 ```
 cha7 send --to me "Backup finished: 14 GB, 0 errors."
 ```

@@ -2,6 +2,7 @@
 // terminal without echo. Never printed, never logged.
 
 import { CliError } from './errors.ts';
+import { vaultGet } from './vault.ts';
 
 /** Reads one line from the terminal without showing it. */
 function hidden(question: string): Promise<string> {
@@ -49,16 +50,23 @@ export async function askLine(question: string): Promise<string> {
 
 /**
  * `fresh`: a new state file is being made, so a typed passphrase is asked for
- * twice. Throws CliError (code 2) when there is neither the variable nor a terminal.
+ * twice. Order: CHA7_PASSPHRASE, then the one `cha7 bot` remembered for
+ * `stateFile` (see vault.ts), then a terminal prompt. Throws CliError (code 2)
+ * when there is none of them.
  */
-export async function passphrase(fresh: boolean, env: Record<string, string | undefined> = process.env): Promise<string> {
+export async function passphrase(fresh: boolean, env: Record<string, string | undefined> = process.env, stateFile?: string): Promise<string> {
   const fromEnv = env.CHA7_PASSPHRASE;
   if (fromEnv !== undefined) {
     if (fromEnv.length === 0) throw new CliError('CHA7_PASSPHRASE is empty.', 2);
     if (fresh && fromEnv.length < 8) throw new CliError('CHA7_PASSPHRASE: use at least 8 characters.', 2);
     return fromEnv;
   }
-  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new CliError('No passphrase: set CHA7_PASSPHRASE (there is no terminal to ask on).', 2);
+  if (!fresh && stateFile) {
+    const kept = vaultGet(stateFile);
+    if (kept) return kept;
+  }
+  if (!process.stdin.isTTY || !process.stderr.isTTY)
+    throw new CliError('No passphrase: run `cha7 bot` once to remember it, or set CHA7_PASSPHRASE (there is no terminal to ask on).', 2);
   const one = await hidden(fresh ? 'New passphrase for the bot key: ' : 'Passphrase: ');
   if (one.length === 0) throw new CliError('The passphrase is empty.', 2);
   if (fresh) {

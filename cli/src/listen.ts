@@ -113,7 +113,11 @@ export class Runner {
     let child: ChildProcess;
     try {
       // No shell, ever: the message is one argument, whatever is in it.
+      // The job never gets the bot's passphrase: whatever it runs can't open the bot's key.
+      const env = { ...process.env };
+      delete env.CHA7_PASSPHRASE;
       child = spawn(this.o.program.file, args, {
+        env,
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
