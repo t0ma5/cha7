@@ -129,6 +129,15 @@ In order:
 
 Maybe:
 
+- **`cha7 tui`: chat from the terminal.** A full chat client for people, in
+  the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
+  inbox login, sending, groups, keyring). Unlike the bot it is a **linked
+  device of your own account**: linked with the QR / link and short code,
+  in step with your other devices (sent messages, read state, edits,
+  deletes), all contacts and message requests, history on disk with
+  search, received files saved to a folder. The app's `batch.ts` on a file
+  store instead of IndexedDB, so the logic is shared, not copied. The
+  linked-device part is also the base for any later desktop client.
 - **Voice calls, phase 3: video.** A camera track in the same connection
   (new call kinds, so older apps refuse it cleanly), camera on/off and
   front/back, `camera=(self)` in the Permissions-Policy.
