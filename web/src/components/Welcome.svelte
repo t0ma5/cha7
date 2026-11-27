@@ -470,8 +470,8 @@
         </li>
         <li>
           <span class="fi"><Icon name="mic" /></span>
-          <h3>Photos and voice notes</h3>
-          <p>Compressed and encrypted on your device. Photos stay blurred until you open them.</p>
+          <h3>Photos, voice and files</h3>
+          <p>Albums, GIFs, voice notes and any file up to 10 MB, encrypted on your device. Photos can stay blurred until tapped.</p>
         </li>
         <li>
           <span class="fi"><Icon name="device" /></span>
@@ -487,6 +487,49 @@
           <span class="fi"><Icon name="key" /></span>
           <h3>Your backup, your key</h3>
           <p>One encrypted file and a passphrase only you know. Nobody can recover it for you, not even the admin.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="group" /></span>
+          <h3>Small groups</h3>
+          <p>Up to 10 people, with @mentions. The server can't even see that a group exists.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="timer" /></span>
+          <h3>Messages that disappear</h3>
+          <p>A timer per chat, from 1 hour to 1 week, or view once: a photo or text that opens one time.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="shield" /></span>
+          <h3>App lock and panic PIN</h3>
+          <p>A PIN or Face ID / fingerprint opens cha7. A second, panic PIN wipes the device on the spot.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="phone" /></span>
+          <h3>Calls and P2P chat</h3>
+          <p>Voice calls, and a device-to-device chat where nothing is saved anywhere.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="link" /></span>
+          <h3>Clean links</h3>
+          <p>Tracking codes are cut from links before they're sent: utm, fbclid, X, Threads, Instagram, TikTok.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="chats" /></span>
+          <h3>Bring your history</h3>
+          <p>Import your WhatsApp and Telegram chats, or export any chat as text, on your device only.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="storage" /></span>
+          <h3>Light on your phone</h3>
+          <p>See what uses space, clean up a chat's files, or let old ones go by themselves after 30 or 90 days.</p>
+        </li>
+        <li>
+          <span class="fi"><Icon name="terminal" /></span>
+          <h3>Reports from scripts and AI agents</h3>
+          <p>
+            The <a href="https://github.com/t0ma5/cha7/blob/main/DOCS.md#cli" target="_blank" rel="noopener noreferrer">cha7 send</a>
+            command line lets a script or an agent tell you a job is done, encrypted. Reply to give it the next task.
+          </p>
         </li>
       </ul>
 
@@ -665,7 +708,7 @@
     grid-template-columns: 1fr;
     gap: 12px;
   }
-  /* 8 features: 2 or 4 per row, never a half-empty row. */
+  /* 16 features: 2 or 4 per row, never a half-empty row. */
   @media (min-width: 520px) {
     .features {
       grid-template-columns: repeat(2, 1fr);
@@ -684,6 +727,11 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  /* A link inside a card (cha7 send): the app green, like links in messages. */
+  .features a {
+    color: var(--green);
+    text-decoration: none;
   }
   .features h3 {
     margin: 4px 0 0;

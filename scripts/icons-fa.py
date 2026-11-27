@@ -76,6 +76,7 @@ ICONS = {
     'verified': ('solid', 'circle-check'),
     'timer': ('solid', 'stopwatch'),
     'box-open': ('regular', 'square'),
+    'terminal': ('solid', 'terminal'),
     'box-done': ('solid', 'square-check'),
     'archive': ('solid', 'box-archive'),
     'broom': ('solid', 'broom'),
