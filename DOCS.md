@@ -452,7 +452,10 @@ signed envelopes along and deletes them once they're delivered.
   Mailchimp and HubSpot ids, `amp` and similar; per site `si` / `feature`
   (YouTube), `si` (Spotify), `s` / `t` (X), Amazon's `tag` / `ref` / `pd_rd_*`.
   Instagram and TikTok links lose their whole query (the post is in the
-  path; every parameter there is share tracking, e.g. `cnvx`, `igsh`).
+  path; every parameter there is share tracking, e.g. `cnvx`, `igsh`), and so
+  do X / Twitter post links (`…/status/<id>`: `?s=`, `?t=`, `?a=`) and
+  Threads post links (`…/@name/post/…`: `?xmt=`, `?slof=`). Other X pages
+  keep their query (a search needs `?q=`).
   Google's `/amp/s/…` and `*.cdn.ampproject.org` links
   become the page itself, and a trailing `/amp` is dropped. The rest of a
   query stays (it's often the page: `?v=` on YouTube, `?q=` in a search),

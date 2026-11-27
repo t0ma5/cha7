@@ -102,6 +102,15 @@ const SITE_TRACKERS: [RegExp, string[]][] = [
  * TikTok's sender ids). The whole query goes, so new tracker names are caught too.
  */
 const QUERY_FREE = /(^|\.)(instagram\.com|tiktok\.com)$/;
+/**
+ * Post links of these sites lose their whole query too (X's `?s=` / `?t=` /
+ * `?a=`, Threads' `?xmt=` / `?slof=`…), but only post links: elsewhere on X a
+ * query is the page (`/search?q=`).
+ */
+const QUERY_FREE_POSTS: [RegExp, RegExp][] = [
+  [/(^|\.)(twitter\.com|x\.com)$/, /^\/[^/]+\/status\/\d+/],
+  [/(^|\.)(threads\.com|threads\.net)$/, /^\/@[^/]+\/post\//],
+];
 
 /** The page behind an AMP wrapper (Google's /amp/s/… and the ampproject cache), or null. */
 function unwrapAmp(u: URL): URL | null {
@@ -134,7 +143,7 @@ export function cleanUrl(href: string): string | null {
   }
   const host = u.hostname.toLowerCase();
   const site = SITE_TRACKERS.filter(([re]) => re.test(host)).flatMap(([, names]) => names);
-  const all = QUERY_FREE.test(host);
+  const all = QUERY_FREE.test(host) || QUERY_FREE_POSTS.some(([h, path]) => h.test(host) && path.test(u.pathname));
   for (const key of [...u.searchParams.keys()]) {
     const k = key.toLowerCase();
     if (all || k.startsWith('utm_') || TRACKERS.has(k) || site.includes(k)) {

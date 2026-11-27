@@ -176,6 +176,11 @@ cl('https://open.spotify.com/track/1?si=xyz', 'https://open.spotify.com/track/1'
 cl('no links here, ok.', 'no links here, ok.', 'text without links unchanged');
 cl('https://www.instagram.com/reel/Df4cyEaOHzZ/?cnvx=MXZ1eGpoNXVkbW40Nw==', 'https://www.instagram.com/reel/Df4cyEaOHzZ/', 'Instagram: the whole query goes (cnvx, igsh…)');
 cl('https://www.tiktok.com/@a/video/123?is_from_webapp=1&sender_device=pc&foo=bar', 'https://www.tiktok.com/@a/video/123', 'TikTok: the whole query goes');
+cl('https://x.com/GordoRepresion/status/2126076964309995534?a=r2EDPH1zSNwn1kLkzWQ', 'https://x.com/GordoRepresion/status/2126076964309995534', 'X post: the whole query goes');
+cl('https://twitter.com/a/status/123?s=20&t=abc', 'https://twitter.com/a/status/123', 'Twitter post: the whole query goes');
+cl('https://www.threads.com/@collinrealestateri/post/Dfcs9VNFjtC?xmt=AQG0VHQWpdU6lgctrM9frLXbtz_O0-8-vl-F0TSQwstq1QffUo9SuHyXVvECbAe2XBnF_gc&slof=1', 'https://www.threads.com/@collinrealestateri/post/Dfcs9VNFjtC', 'Threads post: the whole query goes');
+cl('https://www.threads.net/@a/post/Xyz?xmt=1', 'https://www.threads.net/@a/post/Xyz', 'threads.net post: the whole query goes');
+cl('https://x.com/search?q=cha7&src=typed_query', 'https://x.com/search?q=cha7&src=typed_query', 'X search keeps its query');
 cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly as typed');
 
 // --- Text-direction controls: a link is never drawn in another order than its address
