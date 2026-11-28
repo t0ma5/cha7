@@ -1516,17 +1516,6 @@
   .status.offline .dot {
     background: var(--danger);
   }
-  .check {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    font-size: 0.9rem;
-    color: var(--text);
-  }
-  .check input {
-    width: auto;
-    accent-color: var(--accent);
-  }
   /* A section inside a card: a line above its title (the same as the App lock section's). */
   h3.sub {
     font-size: 0.95rem;

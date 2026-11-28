@@ -164,16 +164,6 @@
   .danger {
     color: var(--danger) !important;
   }
-  .check {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-weight: 600;
-  }
-  .check input {
-    width: auto;
-    accent-color: var(--accent);
-  }
   .how {
     margin: 0;
     padding-left: 18px;

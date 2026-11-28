@@ -89,6 +89,8 @@
   let gname = $state('');
   /** The group whose name is in the field (set once per opening, so a message coming in doesn't undo typing). */
   let gnameFor: string | null = null;
+  /** The chat whose name the Rename field was filled from (a message arriving must not wipe what is being typed). */
+  let aliasFor: string | null = null;
   let gBusy = $state(false);
   let gConfirm = $state<{ pub: string; what: 'remove' | 'owner' } | null>(null);
   let gAdd = $state<string[]>([]);
@@ -193,7 +195,12 @@
 
   // ---------- View once (lib/once.ts) ----------
   /** The toggle next to the attach button: the next message sent (text, photo, voice note, file) is view once. */
-  let onceOn = $state(false);
+  // The view-once toggle belongs to the chat it was switched on in: a writable
+  // derived, set by the toggle, back to off when another chat opens.
+  let onceOn = $derived.by(() => {
+    void chats.active;
+    return false;
+  });
   /** Not in Saved Messages, and not where nothing can be sent. */
   const canOnce = $derived(!!c && !notes && !frozen && chats.status !== 'removed');
   /** The message being opened (its file may still load). */
@@ -222,14 +229,6 @@
     return on;
   }
 
-  // The toggle belongs to the chat it was switched on in.
-  let onceFor: string | null = null;
-  $effect(() => {
-    const active = chats.active;
-    if (active === onceFor) return;
-    onceFor = active;
-    onceOn = false;
-  });
 
   async function openOnce(m: Message) {
     if (onceBusy || selecting) return;
@@ -1274,24 +1273,28 @@
 
   $effect(() => {
     if (menu && c) {
-      alias = c.alias;
+      if (aliasFor !== c.pub) alias = c.alias;
+      aliasFor = c.pub;
       if (c.group) {
         if (gnameFor !== c.pub) gname = c.name;
         gnameFor = c.pub;
       } else {
         const pub = c.pub;
         // Never the number of the chat that was open before: it is shown, and scanned against, only once it is this chat's.
+        // Worked out once per chat, not again with every message or receipt while the page is open.
         if (safetyFor !== pub) {
           safetyFor = pub;
           safety = '';
           qrScan = false;
+          void safetyNumber(myPub, pub).then((s) => safetyFor === pub && (safety = s));
+          void hasCamera().then((y) => (canScan = y));
         }
-        void safetyNumber(myPub, pub).then((s) => safetyFor === pub && (safety = s));
-        void hasCamera().then((y) => (canScan = y));
       }
     } else if (!menu) {
       qrScan = false;
       gnameFor = null;
+      aliasFor = null;
+      safetyFor = '';
       gConfirm = null;
       confirmLeave = false;
     }
@@ -3657,7 +3660,7 @@
               onclick={() => (attOpen = !attOpen)}>{#if preparing}<span class="prep">{prepProgress ? `${prepProgress.done}/${prepProgress.of}` : '…'}</span>{:else}<Icon name="attach" />{/if}</button>
             {#if attOpen}
               <div class="attmenu" role="menu" use:menuKeys>
-                <button type="button" role="menuitem" onclick={() => ((attOpen = false), fileInput?.click())}><Icon name="photos" /> Media / File</button>
+                <button type="button" role="menuitem" onclick={() => ((attOpen = false), fileInput?.click())}><Icon name="photos" /> Media or File</button>
                 {#if shareable.length}
                   <button type="button" role="menuitem" onclick={openShare}><Icon name="contact" /> Contact</button>
                 {/if}
@@ -4585,7 +4588,7 @@
     left: 0;
     bottom: calc(100% + 6px);
     z-index: 7;
-    min-width: 190px;
+    width: max-content; /* as wide as its longest item */
     display: flex;
     flex-direction: column;
     padding: 6px;

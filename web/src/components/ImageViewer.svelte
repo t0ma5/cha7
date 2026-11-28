@@ -26,11 +26,11 @@
     position?: string;
   } = $props();
 
-  let zoom = $state(false);
-  // Another photo of the album: fitted to the screen again.
-  $effect(() => {
+  // Another photo of the album: fitted to the screen again (a writable
+  // derived: a tap can zoom, a new url resets it, with no frame in between).
+  let zoom = $derived.by(() => {
     void url;
-    zoom = false;
+    return false;
   });
 
   function onKey(e: KeyboardEvent) {

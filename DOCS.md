@@ -2395,7 +2395,7 @@ signed envelopes along and deletes them once they're delivered.
   General (notifications, photos, audio and files, delete account); Admin for the
   admin (server settings, members).
 - **Attach** (plus button left of the message box): a small menu
-  that opens upwards: **Media / File**, **Contact** (when there is a
+  that opens upwards: **Media or File**, **Contact** (when there is a
   contact to share), **Location** (when the browser can tell it). Media /
   File opens the file picker, where up to 10 can be picked at once; drag
   and drop and paste take files directly. One file: the preview shows the

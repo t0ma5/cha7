@@ -12,6 +12,8 @@
   --panel: #12151c;
   --panel-2: #191d26;
   --border: #242936;
+  /* Edges of fields and outline buttons: 3:1 against the panels, so a control is visible as one. */
+  --field-border: #5c6479;
   --text: #e9ebf1;
   --muted: #8b92a4;
   --brand: var(--green);
@@ -105,10 +107,15 @@ textarea {
   width: 100%;
   min-width: 0;
   background: var(--panel-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: var(--radius-ctl);
   padding: 9px 11px;
   transition: border-color 0.15s ease;
+}
+
+/* Text fields: at least 40 px tall (an easy tap). */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']) {
+  min-height: 40px;
 }
 
 /* Fields: a clear 2 px green ring when focused (mouse or keyboard). */
@@ -157,7 +164,7 @@ button:disabled {
 button.ghost {
   background: transparent;
   color: var(--text);
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   font-weight: 500;
 }
 
@@ -224,19 +231,26 @@ button.link {
   min-width: 0;
 }
 .note button {
-  padding: 4px 10px;
+  padding: 0 12px;
+  min-height: 36px;
   font-size: 0.8rem;
 }
+/* The ✕: a 44 px target, drawn small. */
 .note button.x {
   background: none;
   color: var(--muted);
-  padding: 2px 4px;
+  padding: 0;
+  width: 44px;
+  height: 44px;
+  margin: -6px -8px -6px 0;
+  display: inline-grid;
+  place-items: center;
 }
 
 /* Round icon buttons (back, info, attach, mic, send). */
 .icon-btn {
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   flex-shrink: 0;
   border-radius: 50%;
@@ -409,4 +423,87 @@ button.link {
 }
 .app-cover .logo.big {
   margin: 0;
+}
+
+/* Buttons in settings cards and chat info: one height, an easy tap (a link
+   inside running text stays a link). */
+.panel button:not(.icon-btn):not(p button),
+.chatmenu button:not(.icon-btn):not(p button) {
+  min-height: 40px;
+}
+
+/* Settings rows (label.check): every row at least 48 px tall, the whole row
+   is the target. A checkbox is drawn as a switch at the row's end; a radio
+   stays before its label, bigger. */
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  font-size: 0.9rem;
+  color: var(--text);
+  cursor: pointer;
+}
+label.check input[type='radio'] {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+label.check input[type='checkbox'] {
+  order: 2;
+  margin: 0 0 0 auto;
+  flex: none;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 42px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--field-border);
+  background: var(--panel-2);
+  position: relative;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+label.check input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+label.check input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+label.check input[type='checkbox']:checked::after {
+  transform: translateX(16px);
+  background: var(--accent-ink);
+}
+label.check input[type='checkbox']:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+label.check input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+/* "Reduce motion": nothing blinks, pulses or slides. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }

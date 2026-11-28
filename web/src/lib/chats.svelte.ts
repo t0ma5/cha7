@@ -213,10 +213,16 @@ export const MAX_FORWARD_MESSAGES = 30;
 
 export class Chats {
   status = $state<Status>('connecting');
-  contacts = $state<Contact[]>([]);
+  /**
+   * Raw state (not deeply reactive): a list is always replaced, never edited
+   * in place, so no row needs a tracking proxy. Saves memory and work with
+   * hundreds of rows (Safari especially).
+   */
+  contacts = $state.raw<Contact[]>([]);
   /** Pub of the open chat, or null. */
   active = $state<string | null>(null);
-  messages = $state<Message[]>([]);
+  /** Raw state, like `contacts`: replaced on every change, never edited in place. */
+  messages = $state.raw<Message[]>([]);
   /** Last send error that needs the user's attention (not network trouble). */
   error = $state('');
   /** The chat that error belongs to (null: it concerns the whole app). */
@@ -683,8 +689,10 @@ export class Chats {
   private remember(c: Contact): void {
     if (c.status !== 'request' && c.pub !== this.me.pub) this.contactsSet();
     const i = this.contacts.findIndex((x) => x.pub === c.pub);
-    if (i >= 0) this.contacts[i] = c;
-    else this.contacts.push(c);
+    const next = [...this.contacts];
+    if (i >= 0) next[i] = c;
+    else next.push(c);
+    this.contacts = next;
   }
 
   /** Saved once per session, not with every contact change (each received message changes one). */
@@ -714,7 +722,9 @@ export class Chats {
     if (this.active !== m.peer) return;
     const i = this.messages.findIndex((x) => x.id === m.id);
     if (i >= 0) {
-      this.messages[i] = m;
+      const next = [...this.messages];
+      next[i] = m;
+      this.messages = next;
       return;
     }
     // Older than the loaded page (e.g. a late receipt for an old message): it
@@ -726,7 +736,7 @@ export class Chats {
     // their place in time, not to the bottom.
     let at = this.messages.length;
     while (at > 0 && this.messages[at - 1].ts > m.ts) at--;
-    this.messages.splice(at, 0, m);
+    this.messages = [...this.messages.slice(0, at), m, ...this.messages.slice(at)];
   }
 
   // ---------- Incoming ----------
@@ -1053,9 +1063,7 @@ export class Chats {
     const rows = c.unread || this.messages.some((m) => !m.out && m.status === 'received') ? await markAllSeen(pub) : [];
     if (!rows.length) return;
     const set = new Set(rows.map((r) => r.id));
-    for (let i = 0; i < this.messages.length; i++) {
-      if (set.has(this.messages[i].id)) this.messages[i] = { ...this.messages[i], status: 'seen' };
-    }
+    this.messages = this.messages.map((m) => (set.has(m.id) ? { ...m, status: 'seen' as const } : m));
     // Read receipts off: they already got "delivered" when it arrived.
     if (!this.readReceipts) return;
     if (c.group) {

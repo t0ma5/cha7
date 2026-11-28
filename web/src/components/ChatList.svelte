@@ -230,6 +230,7 @@
     border: 0;
     color: var(--text);
     padding: 4px 0;
+    min-height: 34px; /* with the box's padding: a 44 px field */
   }
   .filter input:focus {
     outline: none;
