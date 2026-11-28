@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import {
+    EDIT_WINDOW_MS,
     MAX_ALBUM,
     MAX_MEDIA_BYTES,
     REACTIONS,
@@ -529,6 +530,10 @@
   let editing = $state<Message | null>(null);
   let menuFor = $state<string | null>(null);
   let confirmAll = $state<string | null>(null);
+  /** The message whose "Delete…" was tapped: its two choices show. */
+  let delAsk = $state<string | null>(null);
+  /** "12 min left" on Edit (the 15 minutes count from when it was sent). */
+  const editLeft = (m: Message) => `${Math.max(1, Math.ceil((m.ts + EDIT_WINDOW_MS - Date.now()) / 60_000))} min left`;
 
   // Attachment preview
   let pending = $state.raw<{ a: Attachment; url: string } | null>(null);
@@ -1527,6 +1532,7 @@
       if (t?.closest('.menu')) return;
       menuFor = null;
       confirmAll = null;
+      delAsk = null;
       // The message box: the press goes through, so the cursor lands in it.
       if (t === box) return;
       // A right-click may open another message's menu (its contextmenu event follows).
@@ -1540,6 +1546,7 @@
       e.stopPropagation(); // only the menu closes, nothing under it
       menuFor = null;
       confirmAll = null;
+      delAsk = null;
     };
     // Focus moved into the message box (Tab, or a tap on it).
     const focused = (e: FocusEvent) => {
@@ -1661,6 +1668,7 @@
   function startSelect(id: string) {
     menuFor = null;
     confirmAll = null;
+    delAsk = null;
     if (searching) {
       searching = false;
       query = '';
@@ -1716,6 +1724,7 @@
   async function delForAll(m: Message) {
     menuFor = null;
     confirmAll = null;
+    delAsk = null;
     try {
       await chats.deleteForEveryone(m);
     } catch (err) {
@@ -1792,6 +1801,7 @@
       else {
         menuFor = m.id;
         confirmAll = null;
+        delAsk = null;
       }
       holdFiredAt = Date.now();
       navigator.vibrate?.(8);
@@ -1846,6 +1856,7 @@
         s.el.setPointerCapture?.(e.pointerId);
         menuFor = null;
         confirmAll = null;
+        delAsk = null;
       }
     }
     if (s.axis !== 1) return;
@@ -1873,6 +1884,7 @@
       // Photos, audio and unsent messages can't be undone: ask via the menu instead.
       menuFor = m.id;
       confirmAll = null;
+      delAsk = null;
     }
   }
 
@@ -2947,22 +2959,13 @@
                     {/each}
                   </div>
                 {/if}
-                <!-- Mine: Edit first. Theirs: Reply first. -->
-                {#if chats.canEdit(m) && !frozen}
-                  <button type="button" role="menuitem" onclick={() => startEdit(m)}><Icon name="edit" /> {m.media ? 'Edit caption' : 'Edit'}</button>
-                {/if}
+                <!-- Most used first: Reply, Copy, Forward, Edit, Select, Pin; Delete last, apart. -->
                 {#if !m.deleted && !frozen}
                   <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
                 {/if}
                 <!-- In a group, on a contact's message: answer them alone, in the chat with them. -->
                 {#if grp && !m.out && m.from && !m.deleted && !m.sys && isContact(m.from)}
                   <button type="button" role="menuitem" onclick={() => replyPrivately(m)}><Icon name="user" /> Reply privately</button>
-                {/if}
-                <!-- One pinned message per chat: pinning another one replaces it. -->
-                {#if pin?.id === m.id}
-                  <button type="button" role="menuitem" onclick={unpin}><Icon name="pin" /> Unpin</button>
-                {:else if canPin(m)}
-                  <button type="button" role="menuitem" onclick={() => pinMsg(m)}><Icon name="pin" /> Pin</button>
                 {/if}
                 <!-- A view-once message: no copy, no forward (and no edit: canEdit). -->
                 {#if !m.deleted && m.text && !m.once}
@@ -2975,7 +2978,18 @@
                 {#if !m.deleted && !m.once && (m.text || m.media || m.card)}
                   <button type="button" role="menuitem" onclick={() => openForward([m])}><Icon name="forward" /> Forward</button>
                 {/if}
+                {#if chats.canEdit(m) && !frozen}
+                  <button type="button" role="menuitem" onclick={() => startEdit(m)}>
+                    <Icon name="edit" /> {m.media ? 'Edit caption' : 'Edit'}<span class="left">{editLeft(m)}</span>
+                  </button>
+                {/if}
                 <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
+                <!-- One pinned message per chat: pinning another one replaces it. -->
+                {#if pin?.id === m.id}
+                  <button type="button" role="menuitem" onclick={unpin}><Icon name="pin" /> Unpin</button>
+                {:else if canPin(m)}
+                  <button type="button" role="menuitem" onclick={() => pinMsg(m)}><Icon name="pin" /> Pin</button>
+                {/if}
                 {#if !m.out && !m.imported && m.rcv}
                   <!-- Where a delay came from: their phone (sent → server) or this one (server → here). -->
                   <span class="muted small hint stamps" role="note">{stamps(m)}</span>
@@ -2991,14 +3005,20 @@
                     <span class="muted small hint stamps" role="note">{chats.memberName(p, c.pub)}: {memberLine(s)}{counted[p] ? '' : isBlocked(p) ? ' · blocked, not counted' : ' · no longer in the group'}</span>
                   {/each}
                 {/if}
-                <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
-                {#if chats.canDeleteForAll(m)}
-                  {#if confirmAll === m.id}
-                    <button type="button" role="menuitem" class="danger" onclick={() => delForAll(m)}>Yes, delete for everyone</button>
-                    <span class="muted small hint">Their app hides it. If they already saw it or saved a copy, that can't be undone.</span>
-                  {:else}
-                    <button type="button" role="menuitem" class="danger" onclick={() => (confirmAll = m.id)}><Icon name="trash" /> Delete for everyone</button>
-                  {/if}
+                <hr class="menusep" />
+                <!-- Delete: one entry. Where "for everyone" is possible it asks which first, so the two can't be mixed up. -->
+                {#if !chats.canDeleteForAll(m)}
+                  <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
+                {:else if confirmAll === m.id}
+                  <button type="button" role="menuitem" class="danger" onclick={() => delForAll(m)}><Icon name="trash" /> Yes, delete for everyone</button>
+                  <span class="muted small hint">Their app hides it. If they already saw it or saved a copy, that can't be undone.</span>
+                  <button type="button" role="menuitem" onclick={() => (confirmAll = null)}>Cancel</button>
+                {:else if delAsk === m.id}
+                  <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
+                  <button type="button" role="menuitem" class="danger" onclick={() => (confirmAll = m.id)}><Icon name="trash" /> Delete for everyone</button>
+                  <button type="button" role="menuitem" onclick={() => (delAsk = null)}>Cancel</button>
+                {:else}
+                  <button type="button" role="menuitem" class="danger" onclick={() => (delAsk = m.id)}><Icon name="trash" /> Delete…</button>
                 {/if}
               </div>
     {/snippet}
@@ -3098,6 +3118,7 @@
                     }
                     menuFor = it.id;
                     confirmAll = null;
+                    delAsk = null;
                   }}>
                   <MediaView {chats} m={it} tile onOpenImage={(url, mime) => openViewer(url, mime, it)} />
                   {#if it.reactMe || it.reactThem || it.reacts}
@@ -3207,6 +3228,7 @@
               }
               menuFor = m.id;
               confirmAll = null;
+              delAsk = null;
             }}>
             {#if m.deleted}
               <div class="text gone"><Icon name="ban" /> {m.out ? 'You deleted this message' : 'This message was deleted'}</div>
@@ -4722,6 +4744,30 @@
     font-weight: 500;
     font-size: 0.9rem;
     padding: 6px 8px;
+  }
+  /* Phones and tablets: 44 px rows, an easy tap. A mouse keeps them compact. */
+  @media (pointer: coarse) {
+    .menu button {
+      min-height: 44px;
+    }
+    .reactrow .emo {
+      min-width: 40px;
+      min-height: 44px;
+    }
+  }
+  /* "12 min left" on Edit, at the row's end. */
+  .menu .left {
+    margin-left: auto;
+    padding-left: 12px;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 400;
+  }
+  .menusep {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 4px 6px;
+    width: auto;
   }
   .menu button:hover {
     background: var(--panel-2);

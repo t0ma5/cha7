@@ -498,8 +498,12 @@ signed envelopes along and deletes them once they're delivered.
 - Message menu: right-click a bubble with a mouse, long-press it on a touch
   screen; no ⋮ buttons on screen. "Select" in the menu starts picking several
   messages (then a long-press picks or unpicks one). Keyboard users Tab to a
-  ⋮ that shows just outside the focused bubble. Edit comes first on my
-  messages, Reply first on theirs; then Copy text, Forward, Select, Delete.
+  ⋮ that shows just outside the focused bubble. The entries come in order
+  of use: Reply, Copy text, Forward, Edit (with the minutes left of its 15),
+  Select, Pin; then, under a line, **Delete…**, which asks "Delete for me" or
+  "Delete for everyone" (and that one asks once more), so the two can't be
+  mixed up; where only "for me" is possible the entry is just that. On a
+  touch screen every entry is 44 px tall; with a mouse they stay compact.
   A view-once message has no Edit, Copy text or Forward.
   - *Closing it:* a click or tap anywhere outside the menu (the messages, the
     header, the message box), Esc, or scrolling the message list, however it
