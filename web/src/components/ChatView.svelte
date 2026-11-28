@@ -2759,6 +2759,13 @@
             “Mark as unread” (a dot in the chat list until you open the chat) follow to your other devices.
           </p>
         </div>
+        <div class="sect topline">
+          <label for="alias">Rename “{notes ? displayName(c) : c.name || displayName(c)}” on this device</label>
+          <div class="row namerow">
+            <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
+            <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
+          </div>
+        </div>
         {#if !notes && c.status === 'accepted'}
         <div class="sect">
           <span class="label"><Icon name="timer" /> Disappearing messages</span>
@@ -2773,13 +2780,6 @@
           </p>
         </div>
         {/if}
-        <div class="sect">
-          <label for="alias">Rename “{notes ? displayName(c) : c.name || displayName(c)}” on this device</label>
-          <div class="row namerow">
-            <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
-            <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
-          </div>
-        </div>
         <div class="sect">
           <div class="seg">
             <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>

@@ -952,12 +952,14 @@
           </p>
           <h3 class="sub"><Icon name="timer" /> Disappearing messages</h3>
           <p class="small">New chats start with this timer:</p>
-          {#each TTL_CHOICES as o (o.ttl)}
-            <label class="check">
-              <input type="radio" name="defttl" checked={chats.defaultTtl === o.ttl} onchange={() => void chats.setDefaultTtl(o.ttl)} />
-              {o.label}
-            </label>
-          {/each}
+          <div class="choices" role="radiogroup" aria-label="Timer for new chats">
+            {#each TTL_CHOICES as o (o.ttl)}
+              <label class="check">
+                <input type="radio" name="defttl" checked={chats.defaultTtl === o.ttl} onchange={() => void chats.setDefaultTtl(o.ttl)} />
+                {o.label}
+              </label>
+            {/each}
+          </div>
           <p class="muted small">
             For chats that start from now on: a contact you add or accept, someone who joins with your invite, a group
             you make. The other side sees the usual notice and can change it. Chats you already have keep their timer.
@@ -985,17 +987,19 @@
             can't send you files). After that it's gone.
           </p>
           <p class="small">Remove local copies of photos, videos, audio and files older than:</p>
-          {#each AUTO_CLEAN_DAYS as o (o.days)}
-            <label class="check">
-              <input
-                type="radio"
-                name="autoclean"
-                checked={(cleanAsk ?? chats.autoClean) === o.days}
-                disabled={cleanBusy}
-                onchange={() => void pickAutoClean(o.days)} />
-              {o.label}
-            </label>
-          {/each}
+          <div class="choices" role="radiogroup" aria-label="Remove local copies older than">
+            {#each AUTO_CLEAN_DAYS as o (o.days)}
+              <label class="check">
+                <input
+                  type="radio"
+                  name="autoclean"
+                  checked={(cleanAsk ?? chats.autoClean) === o.days}
+                  disabled={cleanBusy}
+                  onchange={() => void pickAutoClean(o.days)} />
+                {o.label}
+              </label>
+            {/each}
+          </div>
           {#if cleanAsk}
             <p class="small">
               Remove every photo, video, audio and file older than {cleanAsk} days from this device now, and keep doing so?

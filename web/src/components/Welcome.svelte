@@ -612,6 +612,11 @@
     margin: 0 auto;
   }
   /* Install-first screen (Safari): one decision, nothing else on screen. */
+  /* The quiet ways out under a form ("I already have a backup", "Use a different link"): centered. */
+  .panel > button.link {
+    align-self: center;
+    text-align: center;
+  }
   .step {
     display: flex;
     flex-direction: column;

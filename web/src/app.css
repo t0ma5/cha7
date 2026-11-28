@@ -507,3 +507,15 @@ label.check input[type='checkbox']:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+/* Short choices (Off / 1 hour / 1 day / 1 week): side by side, wrapping on a
+   narrow screen; each still a 44 px target. */
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+}
+.choices label.check {
+  min-height: 44px;
+  gap: 8px;
+}
