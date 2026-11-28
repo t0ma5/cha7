@@ -11,8 +11,22 @@ import { AUTH_SKEW_MS, SIG_RE, canonical } from './protocol.ts';
 /** 16 random bytes, base64url. Sent in the WS URL as `d`. */
 export const DEVICE_RE = /^[A-Za-z0-9_-]{22}$/;
 
-/** Request header on /send: "1" when the message should wake closed apps (texts, media). */
+/**
+ * Request header on /send: "1" when the message should wake closed apps
+ * (texts, media); PUSH_RING when it is a call that should ring there. The
+ * server can't read envelopes, so the sender's app says which it is.
+ */
 export const PUSH_HEADER = 'Cha7-Push';
+/**
+ * A voice call's offer: the callee's devices that aren't open get a push with
+ * a payload (RING_PAYLOAD, encrypted for the device, RFC 8291) and show
+ * "Incoming call". Only for a single envelope from an accepted contact, and
+ * at most RINGS_PER_MINUTE from one sender.
+ */
+export const PUSH_RING = 'call';
+/** All a ring push says. No caller, no key: the app learns the rest from the envelope once it is open. */
+export const RING_PAYLOAD = '{"t":"call"}';
+export const RINGS_PER_MINUTE = 4;
 /** Minimum gap between two pushes to the same device. */
 export const PUSH_MIN_GAP_MS = 15_000;
 /** Push services a device may register (anything else is refused). */

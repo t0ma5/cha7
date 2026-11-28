@@ -293,18 +293,27 @@ signed envelopes along and deletes them once they're delivered.
     most 120 characters). All of it is held in memory only and freed when
     the chat ends; past 250 MB held in one chat, the oldest files are let go
     ("no longer kept").
-- <a id="voice-calls"></a>**Voice calls** (phase 1: both people have cha7 open; the phone button in
+- <a id="voice-calls"></a>**Voice calls** (the phone button in
   the chat header, left of the P2P button): a call with an accepted contact,
   audio straight between the two browsers (WebRTC, Opus), set up and
   connected exactly like a P2P chat (same signaling, STUN, TURN relay and
   "relay only" setting). Nothing about a call is stored.
   - *Calling:* the browser asks for the microphone, then "Calling NAME…"
-    with a quiet ringing tone and End. No answer within 40 seconds: "No
+    with a quiet ringing tone and End. No answer within 75 seconds: "No
     answer".
-  - *Being called:* a full-screen card over whatever is open, "NAME is
+  - *Being called, app open:* a full-screen card over whatever is open, "NAME is
     calling", with **Accept** (green) and Decline, a ring tone (made in the
-    browser, no sound file) and vibration on phones, for 30 seconds; then
-    it is a "Missed call". The microphone is asked for only on Accept; if it
+    browser, no sound file) and vibration on phones, until the call is 60
+    seconds old; then it is a "Missed call".
+  - *Being called, app closed* (with "Notify me when the app is closed" on):
+    the device shows a notification that says only **Incoming call**: no
+    name, no number of any kind (the push that brings it carries nothing
+    else, see [Web Push](#web-push)). A tap opens cha7 (after the app lock,
+    if it is on); the call is waiting there and rings for what is left of
+    its 60 seconds, with the caller's name. Opened too late, the chat shows
+    "Missed call". Not in Brave on Android (it has no push), and on iPhone
+    and iPad only with cha7 on the Home Screen.
+  - The microphone is asked for only on Accept; if it
     is blocked the card says so and stays. With several devices open, all
     ring; the first to accept gets the call and the others stop. If both
     call each other at once, one call connects. A call that comes while
@@ -325,7 +334,8 @@ signed envelopes along and deletes them once they're delivered.
     message: "Missed call", "Call declined", "No answer", "Call ended ·
     3:12", "Call lost · 3:12" ("Missed call" in the chat list too).
   - While the tab is hidden, an incoming call also shows a pop-up
-    ("Incoming call") if pop-ups are on in Settings.
+    (the name and "Incoming call") if pop-ups are on in Settings. It and
+    the push's notification replace each other, so there is one.
 - Message requests: strangers can send up to 10 messages until accepted;
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out
@@ -522,8 +532,8 @@ signed envelopes along and deletes them once they're delivered.
 - Search the whole history (Ctrl/Cmd+F, from 2 letters; message text, captions and the names
   of shared files), jump to a date, per-chat drafts and
   scroll position, pin, archive and mute, chat-list filter, unread badge.
-- <a id="albums"></a>**Several photos at once (albums):** the attach button's **Photos or
-  files** lets you pick **up to 10 files** in one go; pasting or dropping
+- <a id="albums"></a>**Several photos at once (albums):** the attach button's **Media /
+  File** lets you pick **up to 10 files** in one go; pasting or dropping
   several works the same. They are prepared **one after another** (the
   attach button counts "3/10"), then wait in a preview: the photos as a row
   of small pictures (an ✕ on each takes it out), anything else by name, one
@@ -816,7 +826,8 @@ signed envelopes along and deletes them once they're delivered.
   bystander sees; without a lock it is a matter of taste, so it is not
   forced on anyone.) Calls, P2P chats, uploads and downloads run on under
   the cover. See [Known limits](#limits-app-switcher).
-- Push notifications carry no content: "New message", no name, no text.
+- Push notifications carry no content: "New message" or, for a call,
+  "Incoming call"; no name, no text.
 - <a id="app-lock"></a>**App lock** (Settings › General › Privacy, off by default): cha7 asks
   for a PIN, or Face ID / a fingerprint, when it is opened, and what it
   keeps on the device is encrypted. How it is built:
@@ -838,6 +849,10 @@ signed envelopes along and deletes them once they're delivered.
     tries in a row** the server deletes its half of the key: the PIN then
     never works again, and without biometric unlock what is stored on that
     device can't be read by anyone. The lock screen warns before the last 3.
+    Each right PIN also renews a token the server asks for next time, so an
+    older copy of the device's data (a cloned disk, a restored phone) can't
+    try PINs at all: its tries are refused unread, and counted. See
+    [the unlock token](#lock-token).
   - **Lock after:** right away when cha7 goes to the background, or after 1
     minute (the start value), 5 minutes or 1 hour there. Closing or
     reloading cha7 always locks it. **Lock now** is in the same card, and on
@@ -846,7 +861,7 @@ signed envelopes along and deletes them once they're delivered.
     sends the app to the background on phones) gets 5 minutes.
   - **While locked** there is only the lock screen: no connection to the
     server, nothing decrypted, nothing in memory. Push still says only "New
-    message"; tapping it opens the lock screen.
+    message" or "Incoming call"; tapping it opens the lock screen.
   - **Change PIN**, **Remove PIN** (turns the lock off and decrypts
     everything again, with a progress bar) and **Add Panic PIN** are in the
     same card.
@@ -921,8 +936,10 @@ signed envelopes along and deletes them once they're delivered.
   never on the server. Your name wins over the contact name; an empty name
   goes back to it. The short key stays under a renamed member.
 - Server settings, changed from Settings › Admin without a deploy, in groups:
-  - *Free-plan safety:* daily read limit per inbox, daily read limit for the
-    registry, connects per minute per inbox;
+  - *Free-plan safety:* daily read limit per inbox, the share of it one
+    sender may use (10% by default, 1 to 100; see
+    [the Free plan](#staying-within-the-cloudflare-free-plan)), daily read
+    limit for the registry, connects per minute per inbox;
   - *Messages:* messages per minute per sender, stranger messages before
     acceptance, days undelivered messages and files are kept (up to 30);
   - *Files:* file sharing limit (photo, audio, files: the largest one file
@@ -1488,7 +1505,8 @@ signed envelopes along and deletes them once they're delivered.
   included) can swap it: the data channel (DTLS 1.2+, SCTP) is authenticated
   and encrypted end to end without a second cha7 encryption layer inside
   it. These payloads are sent at once, never through the outbox (an
-  offer is useless a minute later), with no push, no receipt and no `sync`
+  offer is useless a minute later), with no push (but see voice calls,
+  below), no receipt and no `sync`
   copy; the receiving app takes them only from accepted contacts, ignores
   any older than 60 s (by the server's stamp; the sender's clock gets the
   usual 2 minutes on top), and writes nothing for them (no message, no seen
@@ -1522,9 +1540,12 @@ signed envelopes along and deletes them once they're delivered.
   the caller on the first answer so the contact's other devices stop
   ringing. `decline` and `end` are shared with P2P chat: the session id says
   which session is meant. All the rules above hold: sealed and signed, sent
-  at once and never through the outbox, no push, no receipt, no `sync` copy,
-  accepted contacts only, ignored when older than 60 s, nothing written,
-  whole SDP with no trickle ICE, relay-only filtering. The audio is
+  at once and never through the outbox, no receipt, no `sync` copy,
+  accepted contacts only, nothing written,
+  whole SDP with no trickle ICE, relay-only filtering. Two things differ
+  for the offer (`call`), see "Ringing when the app is closed" below: it is
+  sent marked as a call, and it stays good for 60 s counted from when the
+  server took it. The audio is
   DTLS-SRTP: its keys come from a DTLS handshake between the two browsers,
   and each side checks the other's certificate against the fingerprint in
   the SDP. That SDP arrived inside an envelope signed by the contact's key,
@@ -1532,12 +1553,50 @@ signed envelopes along and deletes them once they're delivered.
   the middle or read the audio: it is end-to-end encrypted as it is, and
   cha7 adds no second layer inside it. A small data channel in the same
   connection carries `{t: 'end'}`, so hanging up arrives at once even when
-  the server can't be reached. States: caller `calling` (40 s) →
+  the server can't be reached. States: caller `calling` (75 s) →
   `connecting` (20 s) → `connected` ⇄ `reconnecting` (20 s); the called side
-  `ringing` (30 s) → `connecting` → the same. If both call at once, the
+  `ringing` (until the offer is 60 s old) → `connecting` → the same. If both call at once, the
   call of the lower public key stands and the other side answers it. The
   call itself is `web/src/lib/call.svelte.ts`; what both share is
   `web/src/lib/rtc.ts`.
+  - <a id="call-ring"></a>**Ringing when the app is closed (phase 2).** The server can't
+    read an envelope, so it can't know that one is a call. The caller's app
+    says so: it sends the `call` envelope with the request header
+    `Cha7-Push: call` (a message has `1`, everything else `0`). The inbox
+    takes the mark only when all of this holds: one envelope alone (not a
+    batch), not from the owner, the envelope had to be stored (some device
+    of the owner isn't open and in front), the sender is an **accepted**
+    contact of the owner, and the sender has made fewer than 4 such rings
+    this minute. Then every device of the owner that isn't open and in
+    front, and has push set up, gets a push whose payload is the 12 bytes
+    `{"t":"call"}`, encrypted for that device (see [Web Push](#web-push)).
+    No caller, no key, no session id: the service worker shows "Incoming
+    call" (tag `cha7-call`, so a second one replaces the first), a tap
+    focuses or opens the app, and the app learns everything else the usual
+    way, from the stored envelope it receives when it connects. A mark
+    that doesn't qualify is treated as `1` (the usual empty push, with its
+    15 s gap per device); a ring push ignores that gap and writes nothing.
+    A modified app can mark any envelope as a call: all it gains is that
+    an accepted contact's phone says "Incoming call" instead of "New
+    message", at most 4 times a minute.
+  - **Timing** (`CALL_RING_MS` and friends in `shared/src/payload.ts`).
+    Before, an offer rang for 30 s from when it reached a device and the
+    caller gave up after 40 s; an offer older than 60 s was dropped. That is
+    too short for "notification, tap, app starts, PIN, connect". Now one
+    clock counts for both sides, the offer's age by the server's stamp: it
+    rings on any device, whenever it gets there, until it is **60 s** old
+    (an app opened 20 s after the call rings for the other 40), and the
+    caller waits **75 s**: the 60, plus 15 for an Accept at the last second
+    (microphone prompt, gathering addresses, the answer's way back). The
+    push itself has a TTL of 60 s, so a phone that was off doesn't show a
+    call from an hour ago. An offer that reaches a device with less than 3 s
+    left, or later, doesn't ring; the app notes a **missed call** instead
+    (it used to be dropped without a word), unless a `taken` for the same
+    session came with it (answered on another device of mine). Longer than
+    this would mostly make the caller wait: nothing after 75 s can still be
+    answered, the caller's app has let go of the connection by then. The
+    envelope itself stays on the server like any other until a device
+    takes it (that is what makes the late "Missed call" possible).
 - <a id="rotating-keys"></a>**Rotating keys (forward secrecy, light version).** Code:
   `shared/src/rkey.ts` (epochs and rules), `web/src/lib/e2e.ts` (chain and
   message key), `web/src/lib/keys.ts` (what a device keeps and does),
@@ -1877,7 +1936,8 @@ signed envelopes along and deletes them once they're delivered.
       and a fraction of a second on a phone), `proof = HKDF-SHA256(P,
       "cha7-lock-proof")`, `pinKey = HKDF(P, "cha7-lock-key")`. The account's
       inbox keeps, per lock id: 32 random bytes `S` it made itself, SHA-256
-      of the proof, and a count of wrong tries. The wrapping key is
+      of the proof, a count of wrong tries, and the hash of an unlock token
+      (below). The wrapping key is
       `HKDF(pinKey || S, "cha7-lock-wrap")`. So the PIN alone (with a copy
       of the device's data) opens nothing: each guess has to go through the
       inbox, and the inbox counts.
@@ -1892,21 +1952,73 @@ signed envelopes along and deletes them once they're delivered.
     - `set`, `panic`, `del` (a new record; set or clear the panic proof;
       remove a record) are signed by the account key over the inbox, the
       operation, every field, a timestamp and a single-use nonce. `set`
-      answers with `S`. A changed PIN is a new record with a new id and a
-      new `S` (it names the record it replaces, whose panic proof is kept);
+      answers with `S` and the record's first unlock token. A changed PIN is a new record with a new id, a
+      new `S` and a new token (it names the record it replaces, whose panic proof is kept);
       the old record is deleted afterwards, and until the server confirmed
       that, its id waits in `lockDrop`. So there is no moment in which a
       crash leaves a device whose record and server half don't match.
     - `open` is not signed (the account key is sealed on that device): it
       names the lock id (random, 16 bytes, stored on the device) and shows
-      the proof. The answer is always 200: the secret; `wrong` with the
-      tries left; `gone` (no such record, or its secret was deleted);
+      the proof and the device's unlock token. The answer is always 200:
+      `ok` with the secret and the next token; `wrong` with the
+      tries left; `stale` with the tries left (not this record's token: the
+      PIN was not looked at); `gone` (no such record, or its secret was deleted);
       `wiped` (the panic PIN; the app does not wipe for this answer, see
-      below). A right PIN sets the count back to 0; the 10th wrong one in a
-      row deletes `S` for good. The row is read, compared (both proofs, in
-      constant time) and written back with nothing awaited in between, so
+      below). A right PIN sets the count back to 0; the 10th wrong or stale try in a
+      row deletes `S` for good. The row is read, compared (the proofs and
+      the tokens, in constant time; every hash is made before the row is
+      read) and written back with nothing awaited in between, so
       parallel guesses can't share one try. At most 12 tries a minute per
       lock id; an id nobody registered costs one row read and no write.
+    - `ack` (not signed either) shows the token an `open` just handed out:
+      the device has saved it. Answered 204 whatever happened.
+  - <a id="lock-token"></a>**The unlock token** (the rule is one pure function,
+    `lockOpenStep` in `shared/src/lock.ts`, tested in `scripts/lock-test.ts`).
+    Why: without it the count started again after every right PIN, so
+    someone with a copy of the device's data got up to 9 guesses between
+    any two of the owner's unlocks, for as long as they liked. Now:
+    - The inbox keeps, per record, the SHA-256 of two tokens (32 random
+      bytes each, made by the inbox): `tok`, the one the device has
+      confirmed it holds, and `next`, the one handed out with the last
+      right PIN and not confirmed yet. The device keeps its token in the
+      plain `lock` record, next to the other things the lock screen needs.
+    - A PIN is **only looked at** for an `open` that shows `tok` or `next`.
+      With the right PIN, the count goes to 0, a fresh token becomes
+      `next` and is in the answer. The app saves it (waiting until it is on
+      the disk, `durability: 'strict'`), then sends `ack`: `next` becomes
+      `tok`, and the token before is dead. Showing `next` in a later `open`
+      confirms it the same way, so a lost `ack` changes nothing.
+    - Any other token, or none: `stale`. Nothing about the PIN is compared,
+      so the answer is the same for the right PIN and a wrong one, and the
+      try is counted: the count only ever goes up for such a request.
+    - *The device loses the answer* (the page dies, the phone's battery
+      does, between the inbox's answer and the save): it still holds the
+      old token, which is still `tok`, because nothing was confirmed. The
+      next unlock works and gets a new `next`. This is why the token turns
+      only on confirmation, and not the moment a right PIN is seen ("accept
+      the previous token once" would do the same for the device, but would
+      also take that token once from a stale copy, with the count set back).
+    - *What a stale copy can still do.* A copy made **after** the owner's
+      last PIN unlock holds the current token: until the owner's next PIN
+      unlock it is the device, as far as the inbox can tell, and has what
+      is left of the 10 tries. A copy from **before** the last confirmed
+      unlock gets `stale` for everything. In between there is one narrow
+      case: the owner unlocked but the `ack` didn't arrive (no later
+      request either); then the token before still counts until the next
+      PIN unlock or `ack`, exactly as for the crash above. The inbox can't
+      tell those two apart, and the copy still needs the PIN.
+    - *Two tabs.* The app reads the token from storage right before each
+      try (not from the page's memory), makes one try at a time across tabs
+      (the Web Locks API, where the browser has it), and when it saves the
+      lock record for any other reason it keeps the token that is stored,
+      never the one in memory.
+    - *Biometric unlock* doesn't touch the token (it makes no request), so
+      a device opened only by fingerprint keeps one token for a long time.
+    - *The panic PIN* is compared for every `open`, with any token or none:
+      it only ever deletes, and the device may be a copy that fell behind.
+    - *Records from before* (inbox schema below 14) have no token: an
+      `open` without one is taken until the first right PIN hands one out
+      and it is confirmed. From then on that record needs it.
   - **Panic PIN.** Its proof (same salt, so one slow hash covers both) is a
     second hash on the lock record. When it matches, the inbox deletes the
     record and forgets the device exactly as the `unlink` frame does (queue
@@ -1918,8 +2030,8 @@ signed envelopes along and deletes them once they're delivered.
     too, and never because the server said `wiped`. An open request is not
     signed, so the answer proves nothing; `wiped` for a PIN the device
     doesn't know as its panic PIN is shown like `gone` and deletes nothing.
-  - **Server table** (inbox schema v12): `locks (id, device, s, proof, panic,
-    tries, at)`, at most 16 rows per inbox. Forgetting a device deletes its
+  - **Server table** (inbox schema v12; `tok` and `next` since v14): `locks (id, device, s, proof, panic,
+    tries, at, tok, next)`, at most 16 rows per inbox. Forgetting a device deletes its
     rows; a device that just wasn't seen for 30 days keeps them (it may
     still come back and unlock).
   - **Locking** is a page reload: the key exists only in the page's memory,
@@ -1931,11 +2043,31 @@ signed envelopes along and deletes them once they're delivered.
   - **Headers:** nothing changed. Passkey calls are allowed for the page's
     own origin by default (`publickey-credentials-get` / `-create`), and the
     lock's requests go to the same origin (`connect-src 'self'`).
-- <a id="web-push"></a>**Web Push:** one endpoint per device, only real push services allowed.
+- <a id="web-push"></a>**Web Push:** one subscription per device, only real push services allowed.
   Real messages that had to be stored wake devices that are closed, away, or
-  didn't ack a live delivery (at most once every 15 s). The push has no
+  didn't ack a live delivery (at most once every 15 s). That push has no
   payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
   secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
+  - *One push has a payload: a call ringing* (see
+    [Ringing when the app is closed](#call-ring)). It is `{"t":"call"}` and
+    nothing else, encrypted for the device as RFC 8291 says
+    (`worker/src/webpush.ts`, WebCrypto only): a one-time P-256 key and a
+    random 16-byte salt per push; ECDH with the subscription's public key
+    (`p256dh`); HKDF-SHA256 with the subscription's auth secret and then
+    the salt gives a 16-byte key and a 12-byte nonce; AES-128-GCM over the
+    text plus the one-byte record delimiter; in front, the `aes128gcm`
+    header (salt, record size 4096, the one-time public key). One record,
+    no padding. Sent with `Content-Encoding: aes128gcm`, `TTL: 60`,
+    `Urgency: high`, `Topic: cha7-call`. The unit test
+    (`scripts/webpush-test.ts`) checks the output against the example in
+    the RFC, byte for byte. For this the inbox now keeps each
+    subscription's `p256dh` and `auth` next to the endpoint (the `push`
+    frame carries them; inbox schema v14). They are no secret from the
+    server's side: they only let it encrypt *to* that browser. A device
+    whose keys the inbox doesn't have yet (it hasn't connected since the
+    update) gets the empty push instead. The push service can't read the
+    payload, but it sees that this push has one, its size and its headers:
+    it can tell "a call" from "a message".
   - *Errors are logged:* a push the service doesn't accept is logged with
     the service's host and status (never the endpoint), visible with
     `wrangler tail`; a subscription the service calls gone (404 / 410) is
@@ -1978,8 +2110,12 @@ signed envelopes along and deletes them once they're delivered.
   looked up among the stored messages from its timestamp on (minus the
   10-minute clock allowance), so it is stored only once. The lookup reads at
   most 50 rows and runs only for my own devices and accepted contacts, so
-  nobody can make it scan the backlog and use up the inbox's daily reads;
-  new messages skip it. A missed duplicate is harmless (the app drops it).
+  nobody can make it scan the backlog and use up the inbox's daily reads
+  (and what it reads counts toward that sender's own daily budget).
+  Messages written more than 10 minutes after the inbox last woke skip it
+  (not simply "new messages", as this said before: an inbox that has just
+  woken looks for every message of its first 10 minutes). A missed
+  duplicate is harmless (the app drops it).
 - **Rate limits** are counted in memory and saved at a few checkpoints
   (half, three quarters, full), so an inbox that sleeps between messages
   doesn't forget a busy sender.
@@ -1992,7 +2128,9 @@ signed envelopes along and deletes them once they're delivered.
   keeps it for up to 30 days) doesn't count toward the sender's 1,000, so a
   forgotten device can't block a long chat. 30 WebSocket connects a minute,
   counted only after the signature check, so connects without the key can't
-  lock the owner out.
+  lock the owner out. And a daily budget of SQL rows per sender (429 with a
+  reason once it is used up; see
+  [the Free plan](#staying-within-the-cloudflare-free-plan)).
 - **Stored counts:** exact while an inbox holds fewer than 100 messages;
   above that the total and the per-sender "waiting" counts are kept in the
   inbox's KV and adjusted on every store, first delivery and delete (the
@@ -2256,10 +2394,10 @@ signed envelopes along and deletes them once they're delivered.
 - **Settings** (gear icon): my contact link (QR), backup, devices, invite,
   General (notifications, photos, audio and files, delete account); Admin for the
   admin (server settings, members).
-- **Attach** (square-plus button left of the message box): a small menu
-  that opens upwards: **Photos or files**, **Contact** (when there is a
-  contact to share), **Location** (when the browser can tell it). Photos or
-  files opens the file picker, where up to 10 can be picked at once; drag
+- **Attach** (plus button left of the message box): a small menu
+  that opens upwards: **Media / File**, **Contact** (when there is a
+  contact to share), **Location** (when the browser can tell it). Media /
+  File opens the file picker, where up to 10 can be picked at once; drag
   and drop and paste take files directly. One file: the preview shows the
   photo with **Edit** on it (or the video in a player, the audio's name and player, or a file's icon and name)
   with its size, and a caption field with the view-once button, Cancel (✕)
@@ -2794,10 +2932,40 @@ What keeps usage low:
   Past the cap (default 300,000, admin-adjustable) it refuses work with 503
   and closes sockets with "try again later" until 00:00 UTC, so one runaway
   inbox or an unknown bug can never use up the 5,000,000 rows the whole app
-  shares. The rows other people's requests make it read count too, so one
-  hostile contact or group member who sends at the rate limit all day (or
-  a blocked one who keeps sending) can push someone's inbox past its cap
-  and pause it until midnight UTC (see [Known limits](#limits-read-cap)).
+  shares. The rows other people's requests make it read count too, which is
+  what the next point is for.
+- <a id="sender-budget"></a>**Daily read budget per sender:** the rows an inbox reads for someone
+  else's request (a send, a file upload, a download by a reader of a group
+  file, a key lookup) are counted for that sender, by public key. Each
+  sender may use a share of the inbox's daily cap: 10% by default (30,000
+  rows; the admin sets 1 to 100%). Past it, that sender gets **429** at
+  that inbox until 00:00 UTC, with the text "You reached the daily limit
+  for this inbox…" (their app says so and keeps the message in the
+  outbox); the owner, the owner's own devices and every other sender go on
+  as before. How it stays cheap:
+  - *Counted exactly, per sender:* the SQL meter marks each query with the
+    sender it runs for (`as(who, …)` in `worker/src/meter.ts`), one
+    synchronous piece of a request at a time, so requests that overlap
+    don't get each other's rows.
+  - *Saved by chance, not per request:* a sender's count lives in the
+    inbox's KV (`sr:<key>`: day, rows). For a request that read *n* rows it
+    is raised by one whole step (1/50 of the budget: 600 rows) with a
+    chance of *n* / 600, else not at all (`budgetCharge` in
+    `shared/src/config.ts`). On average that adds exactly what was read,
+    with about one KV read and write per 600 rows: around 50 from nothing
+    to the budget, one or two a day for a contact who just chats. Nothing
+    is kept in memory, so an inbox that sleeps between a sender's requests
+    (they do, after about 10 s) loses no count; a sender can't stay under
+    the radar by sending slowly. The price is that the cut-off is not
+    sharp: a sender is stopped somewhere around the budget (in the unit
+    test, 200 runs of 4-row requests stop between half and twice of it).
+  - *Turned away before a row is read:* senders over budget today, and the
+    owner's **block list**, are kept in one KV value (`gate`), read once
+    per wake into memory. A request from either costs no SQL row: over
+    budget gets 429, blocked gets the usual 202 (a blocked sender learns
+    nothing). The block list there is a copy of the `blocked` rows of
+    `contacts`, updated when one changes.
+  - Old `sr:` counts are deleted by the inbox's alarm.
 - **Malformed junk never wakes a Durable Object:** the Pages Functions first
   check method, required auth fields and their shape, timestamps (within
   2 min), origin and declared body size (`shared/src/prefilter.ts`), and
@@ -2863,8 +3031,9 @@ with the registry at most once per reader, inbox and day. The contact list
 an app sends on connect also names group-only members: one row read each.
 
 The app lock costs requests only when it is used: one request (a few rows)
-to set it, change the PIN or the panic PIN, or remove it, and one per PIN
-unlock (one row read; one row written only for a wrong PIN or after one).
+to set it, change the PIN or the panic PIN, or remove it, and two per PIN
+unlock (`open`: one row read, one written; `ack`: the same; a wrong PIN is
+one request, one row read and one written).
 Biometric unlock makes no request. The Pages Function refuses lock requests
 that aren't a small JSON POST from the app's own origin before any Durable
 Object wakes, and an unlock try with an unknown lock id writes nothing.
@@ -2960,13 +3129,32 @@ rows per request; measure before and after any server change.
   Checking signatures in the Pages Function would only move the cost, not
   remove it. Only a custom domain with a Cloudflare rate-limiting rule (or
   the paid plan) closes that.
-- <a id="limits-read-cap"></a>**One hostile member can pause an inbox for
-  the day.** An inbox's daily read cap counts the rows read for requests
-  from others too: a contact or group member sending at the rate limit all
-  day, with old timestamps, or a blocked member who keeps sending, can push
-  it over the cap; the inbox then refuses work until 00:00 UTC. Blocking or
-  removing them (admin) stops it the next day. A per-sender budget is on
-  the roadmap.
+- <a id="limits-read-cap"></a>**The daily read cap and other people's requests.** An inbox's
+  daily read cap counts the rows read for requests from others too. One
+  sender can no longer use it up: each has a
+  [daily budget](#sender-budget) (10% of the cap by default), and a blocked
+  sender costs no row at all. What is left:
+  - **Several members together** still can: at the default 10%, ten of
+    them, each at their budget, pause an inbox until 00:00 UTC. The admin
+    can lower the share (and remove such members).
+  - **The cut-off is not sharp.** The count is sampled (that is what keeps
+    it to a few writes a day), so a sender is stopped around the budget,
+    not at it: sometimes well before, sometimes at up to about twice.
+  - **A heavy but honest sender is stopped too,** for the rest of the UTC
+    day at that one inbox: their messages wait in their outbox and go out
+    after midnight UTC. Normal chatting reads a few rows per message and
+    is far away from 30,000; a long backlog sent to someone whose inbox
+    already holds many undelivered messages costs more per message. While
+    refused, their app keeps trying about once a minute: requests, no rows.
+  - **Requests still count.** A sender over budget (or blocked) still costs
+    one Workers and one Durable Object request per try, as any request
+    does; see the point about public endpoints above.
+  - **Not counted for a sender:** app lock requests (they are the owner's
+    device, and aren't signed), and pushes sent after a message.
+  - **The inbox's own total** is still saved only every 10,000 rows, so an
+    inbox that goes to sleep in between can read more in a day than its
+    cap says (each sleep can forget up to 9,999 rows of the total). The
+    per-sender counts don't have that gap.
 - **Edit and delete windows** are checked against the original message's
   timestamp *and* the time the change really arrived (the server's queue
   key, or the receiving device's clock for a live delivery), neither of which
@@ -2985,7 +3173,8 @@ rows per request; measure before and after any server change.
     who gets a copy of what the browser stored. A copy can't be opened by
     guessing: the biometric secret never leaves the device's secure
     hardware, and PIN guesses are counted by the server: 10 wrong in a row
-    and the PIN stops working for good.
+    and the PIN stops working for good. A copy that is older than the
+    owner's last PIN unlock can't even have a guess looked at.
   - **What stays readable** in such a copy: who you talk to (account keys
     and group ids), when and how often (times and ids of messages, whether
     each was sent or received and how far it got), how many files there are
@@ -3012,12 +3201,28 @@ rows per request; measure before and after any server change.
   - **The PIN needs the server.** No internet, or the server down, means no
     PIN unlock (biometric still works). The server could also refuse, or
     delete its half: then the PIN never works again.
-  - **The count starts again after every right PIN.** Someone with a copy
-    of the data, while the owner keeps using the device, gets up to 9
-    guesses between two of the owner's unlocks (and at most 12 a minute):
-    with 20 unlocks a day about 180 guesses a day. A 6-digit PIN still takes
-    years on average, a guessable one much less. A per-unlock token that a
-    stale copy can't present is on the roadmap.
+  - **A copy is as good as the device until the owner's next PIN unlock.**
+    Every right PIN replaces the record's [unlock token](#lock-token), and
+    a copy of the data made before that gets `stale` for every try. But a
+    copy made *since* the last PIN unlock holds the current token: until
+    the owner unlocks with the PIN again, it has whatever is left of the 10
+    tries (at most 12 a minute). So one copy is worth at most 9 guesses, not
+    9 after each of the owner's unlocks as before. Three things keep that
+    window open longer: **biometric unlocks don't replace the token** (a
+    device opened only by fingerprint or Face ID keeps one token for
+    weeks; unlock with the PIN now and then), a device that isn't used,
+    and an unlock whose confirmation never reached the server (the token
+    before then counts until the next PIN unlock).
+  - **A restored copy of your own is a stale copy.** If the browser's data
+    is put back from an older state (a restored phone or profile, a cloned
+    disk, a sync tool that copies browser profiles), its token is old and
+    the PIN no longer opens it: the lock screen says so, and each try
+    counts. Biometric unlock still works there; then set the PIN again in
+    the settings (a new record, a new token). Without biometrics: delete
+    the data on that device and link it again, or restore a backup.
+  - **Two tabs unlocking in the same instant** are kept apart with the
+    browser's Web Locks. A browser without them (very old ones) could end
+    up with the token of the try that lost, which is the case above.
   - **No integrity for the stored data.** Rows are encrypted but the lock's
     own record and the rows aren't checked as a whole: someone who can
     *write* to the browser's storage of the locked app (not just copy it)
@@ -3027,8 +3232,10 @@ rows per request; measure before and after any server change.
     so cha7 doesn't defend this case separately.
   - **Someone with a copy of the data can use up the 10 tries** from
     anywhere (the lock id and the account key are in the copy), which
-    disables the PIN on purpose. Without the copy nobody can: the id is
-    random.
+    disables the PIN on purpose; a stale copy can do that too, since its
+    tries are counted (that is what stops it from guessing). Without the
+    copy nobody can: the id is random. The same copy can make the inbox
+    forget the device with the panic PIN, if it knows it.
   - **While unlocked** everything is in memory as before, and JavaScript
     can't scrub memory. The system's app switcher shows a picture of the
     app: with "Hide cha7 in the app switcher" (on by itself with the lock)
@@ -3473,14 +3680,50 @@ rows per request; measure before and after any server change.
     the retention (their app deletes its own copy after 14 days).
   - **Notifications** say "View once message", never more; a mention inside
     one still notifies.
-- <a id="limits-voice-calls"></a>**Voice calls** (phase 1):
-  - Both must have cha7 open. Nothing wakes a closed app for a call: no
-    push is sent for it, and Brave on Android has no push at all. A call to
-    someone whose app is closed rings nowhere; the caller sees "No answer",
-    and the other side sees nothing later (the call is dropped as too old
-    when the app opens). An app that is open but hidden counts as away
-    unless pop-ups are on (Settings): it may get the call only when it is
-    shown again, and rings then if that is within a minute.
+- <a id="limits-voice-calls"></a>**Voice calls:**
+  - **A closed app rings only as a notification, and only where push
+    works.** "Notify me when the app is closed" must be on, on that device.
+    Brave on Android has no push at all, and an iPhone or iPad only gets
+    one with cha7 on the Home Screen: there a call to a closed app rings
+    nowhere, the caller sees "No answer", and the other side sees "Missed
+    call" the next time the app is opened. A device that hasn't opened
+    cha7 since this update gets "New message" instead of "Incoming call"
+    (the server doesn't have its subscription keys yet).
+  - **The notification is not a ringing phone.** It is one notification
+    with the system's sound and a short vibration, not a full-screen call
+    with a ring tone: a web app can't show that from the background. It
+    doesn't name the caller (by design). It has to be tapped, cha7 has to
+    start, the app lock (if on) has to be opened, and only then does the
+    real call screen ring, silently until the first tap on the page
+    (browser rule for sound). All of that within 60 seconds of the call
+    being made, or it is a missed call. On a slow phone that is tight.
+  - **The notification doesn't go away by itself** when the caller gives
+    up or another device of mine answers: nothing tells a closed app. It
+    goes when cha7 is opened. So "Incoming call" on a lock screen can be
+    minutes old; tapping it then shows "Missed call" (or nothing, if the
+    call was answered on another device of mine; a call I *declined* on
+    another device shows as missed on the one that opens later).
+  - **How long it took to arrive is up to the push service.** Google,
+    Apple and Mozilla deliver when they deliver; phones in battery-saving
+    modes hold pushes back. The push is dropped by the service after 60
+    seconds, so a phone that was offline doesn't ring for an old call.
+  - **The push service learns more than before:** that this device is
+    being called, and when. Not by whom. A message push has no payload and
+    a call push has one, so the two can be told apart (and the server
+    sends them with different `Topic` and `TTL` headers). The payload
+    itself is encrypted for the device.
+  - **Who can make my phone say "Incoming call":** only an accepted
+    contact, at most 4 times a minute each. The server can't check that
+    the envelope really is a call (it can't read it), so a contact with a
+    modified app can show "Incoming call" for something that isn't one.
+    Blocking them ends it.
+  - **Both clocks matter.** Ringing time is counted from the server's
+    stamp on the offer against the device's own clock; a device whose
+    clock is off by half a minute rings shorter, or not at all.
+  - An app that is open but hidden counts as away
+    unless pop-ups are on (Settings): it gets the push like a closed one,
+    and the call itself when it is shown again, ringing for what is left
+    of the 60 seconds.
   - In the background: a call goes on while the browser keeps the page
     running. Computers do. iPhone and Android may stop the microphone or
     freeze the page soon after the app leaves the screen or the phone
@@ -3499,7 +3742,7 @@ rows per request; measure before and after any server change.
     another waits 20 s and then says it couldn't connect. A Decline on one
     device stops the ringing on all.
   - If both call each other at once and the microphone is then refused on
-    the side whose call stands, the other side waits out its 40 seconds.
+    the side whose call stands, the other side waits out its 75 seconds.
   - Speaker: phones mostly don't let a web page choose between earpiece
     and loudspeaker; the button then doesn't show and the system decides.
   - An app from before voice calls drops the `call` payload silently (it
@@ -3550,9 +3793,10 @@ rows per request; measure before and after any server change.
 | Path | What |
 |---|---|
 | `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, rotating-key rules (`rkey.ts`), invite and link helpers. |
-| `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. |
+| `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts the one push with a payload (RFC 8291); `src/meter.ts` counts SQL rows, per sender too. |
+| `scripts/webpush-test.ts` | Unit test (`npm run test:webpush`): the RFC 8291 example byte for byte, round trips, the `push` frame with its keys, and the per-sender read budget's arithmetic. |
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
-| `scripts/smoke.ts` | End-to-end test against local dev servers (127 checks). |
+| `scripts/smoke.ts` | End-to-end test against local dev servers (app lock and unlock token, per-sender read budget and the call push included). |
 | `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (one file: `dist/cha7.mjs`), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
 | `scripts/cli-smoke.ts` | End-to-end test of the command line against local dev servers (`npm run smoke:cli`). |
 | `web/src/lib/blobcrypt.ts` | A file's key and its encrypted chunks: the pure half of `media.ts`, shared with the command line. |
@@ -3561,7 +3805,7 @@ rows per request; measure before and after any server change.
 | `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
 | `web/src/lib/expire.ts` | Disappearing messages: the timers, when a message goes, the content-free quote, the line in the chat. The sweep is `takeExpired` in `db.ts` and `sweepExpired` in `chats.svelte.ts`. Tests: in `batch-test.ts`, `backup-test.ts`, `lock-test.ts`. |
 | `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy), disappearing messages (timer changes, also from a message request, expiry, late arrivals, quotes, sync, backup), verified / pin / archive / marked as unread from another device, the new-chat notice for the default timer, GIF blocks (`media-test.ts`: frames, what is stripped). |
-| `web/src/lib/lockcrypto.ts`, `lock.svelte.ts`, `shared/src/lock.ts`, `web/src/components/LockScreen.svelte`, `LockSettings.svelte` | App lock: the crypto and sealed rows, the lock's record and unlocking, its requests, the lock screen, its settings. Unit test: `scripts/lock-test.ts`. |
+| `web/src/lib/lockcrypto.ts`, `lock.svelte.ts`, `shared/src/lock.ts`, `web/src/components/LockScreen.svelte`, `LockSettings.svelte` | App lock: the crypto and sealed rows, the lock's record and unlocking, its requests, the lock screen, its settings. Unit test: `scripts/lock-test.ts` (also: the unlock token, every case of `lockOpenStep`). |
 | `web/src/lib/cover.ts`, `textsize.ts` | The app-switcher cover; the text size (applied before the first paint). |
 | `web/src/lib/text.ts`, `web/src/components/FormattedText.svelte` | Links, link cleaning and formatting (bold, italic, strike, inline code, code blocks, spoilers) as a list of spans; the one component that draws them (text nodes only). Test: `scripts/text-test.ts`. |
 | `web/src/lib/location.ts`, `chatfilter.ts` | A shared place: rounding, the text of a bubble, the maps link per platform, the one position reading. The chat list's All / Unread / Groups tabs. Test: `scripts/share-test.ts` (also: the `contact`, `loc`, `pin` and album payloads, album rows of the log, export lines, backup rows). Received cards, places, albums and pins: `scripts/batch-test.ts`. |
@@ -3594,6 +3838,7 @@ npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the comman
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
   `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`,
+  `test:webpush` (the encrypted call push against the RFC 8291 example, the per-sender read budget),
   `test:share`, `test:safety` (safety number and its QR code), `test:photoedit` (the photo editor's geometry and pixelation), `test:video` (the video plan, the `video` kind),
   `test:cli` (the command line: builds it, then unit tests and a run against a stand-in server on 127.0.0.1).
 
@@ -3623,6 +3868,38 @@ cha7"). One new bundled library, loaded only when a scan starts in a browser
 without its own QR reader: jsQR (Apache-2.0, see `THIRD_PARTY_NOTICES.md`).
 The command line (`cha7 bot` / `cha7 listen` now say when they start and
 stop listening) is rebuilt with `npm run build:cli`.
+
+The unlock token, the per-sender read budget and the call push come
+together (inbox schema v14) and need **Worker and app deployed together,
+the Worker first**:
+- Each inbox migrates itself on its next wake: two columns on `locks`
+  (`tok`, `next`), two on `push` (`p256dh`, `auth`), and the block list
+  copied into KV (`gate`). No data is moved or lost.
+- No new secret, no new binding, no change to `_headers` or the CSP (the
+  service worker is already allowed; a push payload needs nothing more).
+  One new server setting, `senderReadShare` (10 by default), shows up in
+  Settings › Admin by itself.
+- Protocol changes, all without a compatibility path: the `push` frame now
+  must carry `p256dh` and `auth` (an app from before sends it without; the
+  inbox ignores that frame instead of closing the socket, which would only
+  make that app reconnect in a loop); `open` on `/lock` carries `tok` and
+  its `ok` answer `next`, `set` answers with `tok`, and there is the new
+  `ack`; the signed lock requests have a new signature context
+  (`cha7-lock-v2`); `/send` takes `Cha7-Push: call`.
+- **Reload every open cha7 tab after the deploy** (the app offers the
+  update by itself). An app from before can't turn the lock on, change the
+  PIN or the panic PIN until it is reloaded (its signed lock requests are
+  refused with 401, on purpose: it would not keep the new record's token
+  and the PIN would then be dead). An old tab that sits at the lock screen
+  sends no token: fine for a record that has none yet, a counted `stale`
+  try for one that has.
+- Locked devices keep working: a lock record from before has no token, and
+  gets its first one at the next right PIN.
+- Push subscriptions made before keep working for messages. "Incoming
+  call" needs the subscription's keys, which each device sends by itself
+  on its first connect with the new app.
+- The command line is not affected (it uses none of the three); rebuild it
+  anyway with `npm run build:cli` so it ships the same shared code.
 
 The app lock needs both halves deployed, the Worker first: its inbox gets a
 new table (schema v12) by itself on its next wake, no data is moved, and an

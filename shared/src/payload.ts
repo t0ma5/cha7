@@ -380,6 +380,17 @@ export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delet
 export const MAX_SDP_CHARS = 8000;
 /** A P2P offer, answer or end older than this is ignored (it sat on the server for a device that was away). */
 export const P2P_SIGNAL_TTL_MS = 60_000;
+/**
+ * A voice call's offer (`call`) rings on a device until it is this old,
+ * counted from when the server took it, not from when it reached the device:
+ * an app that was closed (and opened from the "Incoming call" push) rings for
+ * what is left. An older one is a missed call.
+ */
+export const CALL_RING_MS = 60_000;
+/** Below this much ringing time left, an offer is not worth ringing for: a missed call. */
+export const CALL_MIN_RING_MS = 3_000;
+/** The caller waits this much longer than the ringing: an answer tapped at the last second still has to gather and arrive. */
+export const CALL_ANSWER_GRACE_MS = 15_000;
 /** SDP is lines of printable ASCII. Anything else is not from a browser. */
 const SDP_RE = /^v=0\r?\n[\x20-\x7e\r\n]+$/;
 /** Media lines of a call's SDP. */

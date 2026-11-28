@@ -30,11 +30,18 @@ import {
   encodePayload,
   fromB64url,
   envelopeSigningBytes,
+  lockSigningBytes,
   randomBytes,
   toB64url,
   utf8,
+  LOCK_MAX_TRIES,
+  PUSH_HEADER,
+  PUSH_RING,
+  RING_PAYLOAD,
   type Envelope,
+  type LockRequest,
 } from '../shared/src/index.ts';
+import { decryptPush } from '../worker/src/webpush.ts';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8788';
 const BOOTSTRAP = process.env.BOOTSTRAP ?? 'local-dev-bootstrap-secret-0001';
@@ -601,16 +608,29 @@ async function main() {
 
     // Push to a local fake push service (DEV_MODE allows 127.0.0.1).
     const http = await import('node:http');
-    const hits: { auth: string; ttl: string }[] = [];
+    const hits: { auth: string; ttl: string; enc: string; topic: string; body: Uint8Array }[] = [];
     const srv = http.createServer((req, res) => {
-      hits.push({ auth: String(req.headers.authorization ?? ''), ttl: String(req.headers.ttl ?? '') });
-      req.resume();
-      res.statusCode = 201;
-      res.end();
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        hits.push({
+          auth: String(req.headers.authorization ?? ''),
+          ttl: String(req.headers.ttl ?? ''),
+          enc: String(req.headers['content-encoding'] ?? ''),
+          topic: String(req.headers.topic ?? ''),
+          body: new Uint8Array(Buffer.concat(chunks)),
+        });
+        res.statusCode = 201;
+        res.end();
+      });
     });
     await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
     const port = (srv.address() as { port: number }).port;
-    B2.c.ws.send(JSON.stringify({ t: 'push', endpoint: `http://127.0.0.1:${port}/push/devB` }));
+    // What a browser's subscription has: a P-256 key pair and a 16-byte secret. The inbox gets the public half.
+    const subKeys = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
+    const sub = { p256dh: new Uint8Array(await crypto.subtle.exportKey('raw', subKeys.publicKey)), auth: randomBytes(16) };
+    const subFrame = { p256dh: toB64url(sub.p256dh), auth: toB64url(sub.auth) };
+    B2.c.ws.send(JSON.stringify({ t: 'push', endpoint: `http://127.0.0.1:${port}/push/devB`, ...subFrame }));
     await new Promise((r) => setTimeout(r, 300));
     await close(B2.c); // device B is now "closed": should get pushes
     const pushPost = (text: string, push: string) =>
@@ -625,6 +645,7 @@ async function main() {
     await pushPost('wake up', '1');
     await new Promise((r) => setTimeout(r, 1500));
     check('closed device gets one push', hits.length === 1, String(hits.length));
+    check('a message push has no payload', hits[0]?.body.length === 0 && hits[0]?.enc === '' && hits[0]?.topic === 'cha7-new');
     const auth = hits[0]?.auth ?? '';
     const jwt = /t=([^,]+)/.exec(auth)?.[1] ?? '';
     const k = /k=([A-Za-z0-9_-]+)/.exec(auth)?.[1] ?? '';
@@ -643,6 +664,42 @@ async function main() {
     await new Promise((r) => setTimeout(r, 1000));
     check('pushes throttled per device', hits.length === 1);
     check('open device gets no push (only B was pushed)', hits.length === 1);
+
+    // ---------- A call ringing: the one push with a payload ----------
+    const markedPost = (from: User, body: unknown) =>
+      fetch(`${BASE}/inbox/${m.pub}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: from.cert, [PUSH_HEADER]: PUSH_RING },
+        body: JSON.stringify(body),
+      }).then(async (r) => (await r.arrayBuffer(), r.status));
+    const payloads = () => hits.filter((h) => h.body.length > 0).length;
+    // Not from a stranger: a ring is only for an accepted contact. (Marked so, it is pushed as a message, and that was just done.)
+    await markedPost(a, envelope(a, m.pub, 'call offer from a stranger'));
+    await new Promise((r) => setTimeout(r, 800));
+    check('a call from someone not accepted rings nowhere', hits.length === 1, String(hits.length));
+    A2.c.ws.send(JSON.stringify({ t: 'contact', pub: a.pub, state: 'accepted' }));
+    await new Promise((r) => setTimeout(r, 300));
+    check('a call offer is taken like any message', (await markedPost(a, envelope(a, m.pub, 'call offer'))) === 202);
+    await new Promise((r) => setTimeout(r, 1500));
+    const ringHit = hits.find((h) => h.body.length > 0);
+    check('closed device gets a push with a payload, at once (not held back by the push before)', hits.length === 2 && !!ringHit, String(hits.length));
+    let ringText = '';
+    try {
+      ringText = ringHit ? new TextDecoder().decode(await decryptPush(ringHit.body, subKeys.privateKey, sub)) : '';
+    } catch (e) {
+      ringText = `could not decrypt: ${e instanceof Error ? e.message : e}`;
+    }
+    check('the payload opens with the subscription keys and says only {"t":"call"}', ringText === RING_PAYLOAD && RING_PAYLOAD === '{"t":"call"}', ringText);
+    check('ring push: aes128gcm, a TTL of the ringing time, its own topic, VAPID as usual', ringHit?.enc === 'aes128gcm' && ringHit.ttl === '60' && ringHit.topic === 'cha7-call' && /^vapid t=/.test(ringHit.auth));
+    check('no caller key and no message text in the request', !!ringHit && !Buffer.from(ringHit.body).includes(Buffer.from(a.pub)) && !Buffer.from(ringHit.body).includes(Buffer.from('call')));
+    await markedPost(a, [envelope(a, m.pub, 'one'), envelope(a, m.pub, 'two')]);
+    await new Promise((r) => setTimeout(r, 800));
+    check('several envelopes marked as a call do not ring', payloads() === 1 && hits.length === 2, `${payloads()} / ${hits.length}`);
+    // At most 4 rings a minute from one sender (1 so far). 6 more: some must be refused, unless a new
+    // minute begins right inside this burst (fixed windows).
+    for (let i = 0; i < 6; i++) await markedPost(a, envelope(a, m.pub, `ring ${i}`));
+    await new Promise((r) => setTimeout(r, 1500));
+    check('rings from one sender are limited per minute', payloads() >= 4 && payloads() < 7, String(payloads()));
     srv.close();
     const errFrame = new Promise<string>((r) => {
       const t = setTimeout(() => r(''), 1500);
@@ -651,7 +708,7 @@ async function main() {
         if (f.t === 'error') { clearTimeout(t); r(f.code); }
       });
     });
-    A2.c.ws.send(JSON.stringify({ t: 'push', endpoint: 'https://evil.example/push' }));
+    A2.c.ws.send(JSON.stringify({ t: 'push', endpoint: 'https://evil.example/push', ...subFrame }));
     check('push endpoint outside push services refused', (await errFrame) === 'push-endpoint');
     const B3 = await openDev(devB);
     const b3Closed = new Promise<number>((r) => B3.c.ws.once('close', (code) => r(code)));
@@ -902,6 +959,183 @@ async function main() {
     check('hello tells the owner what the inbox holds', hello2?.rk?.e === cur && hello2.rk.x === k9.x && hello2.rk.sig === k9.sig && hello2.rk.to === cur);
     await close(again);
   }
+  // ---------- App lock: the inbox's half, the wrong-PIN count, the unlock token ----------
+  {
+    const x = user();
+    x.cert = (await api('join', joinBody(x, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    const lockPost = async (body: unknown, origin = ORIGIN) => {
+      const res = await fetch(`${BASE}/inbox/${x.pub}/lock`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body) });
+      const t = await res.text();
+      let json: any = null;
+      try { json = JSON.parse(t); } catch {}
+      return { status: res.status, json };
+    };
+    type SignedLock = Exclude<LockRequest, { op: 'open' | 'ack' }>;
+    type Unsigned<T> = T extends unknown ? Omit<T, 'ts' | 'nonce' | 'sig'> : never;
+    const signed = (u: User, r: Unsigned<SignedLock>) => {
+      const full = { ...r, ts: Date.now(), nonce: toB64url(randomBytes(16)), sig: '' } as SignedLock;
+      full.sig = u.sign(lockSigningBytes(x.pub, full));
+      return lockPost(full);
+    };
+    const proofOf = () => toB64url(randomBytes(32)); // stands for the PIN proof (the server only ever hashes it)
+    const id = toB64url(randomBytes(16));
+    const dev = toB64url(randomBytes(16));
+    const pin = proofOf();
+    const panic = proofOf();
+    const open1 = (proof: string, tok: string | null, lockId = id) => lockPost({ op: 'open', id: lockId, proof, tok });
+    const ackTok = (tok: string, lockId = id) => lockPost({ op: 'ack', id: lockId, tok });
+
+    check('lock: set signed by another key -> 401', (await signed(a, { op: 'set', id, proof: pin, panic: null, from: null, device: dev })).status === 401);
+    const set = await signed(x, { op: 'set', id, proof: pin, panic: null, from: null, device: dev });
+    const S = set.json?.s as string;
+    const t0 = set.json?.tok as string;
+    check('lock: set answers with the secret and a first token', set.status === 200 && /^[A-Za-z0-9_-]{43}$/.test(S ?? '') && /^[A-Za-z0-9_-]{43}$/.test(t0 ?? '') && S !== t0, JSON.stringify(set.json));
+    check('lock: the same id again -> 409', (await signed(x, { op: 'set', id, proof: pin, panic: null, from: null, device: dev })).status === 409);
+    check('lock: from a foreign origin -> 403', (await lockPost({ op: 'open', id, proof: pin, tok: t0 }, 'https://evil.example')).status === 403);
+    check('lock: unknown id -> gone', (await open1(pin, t0, toB64url(randomBytes(16)))).json?.r === 'gone');
+
+    const w = await open1(proofOf(), t0);
+    check('lock: wrong PIN with the token -> wrong, 9 left', w.json?.r === 'wrong' && w.json.left === LOCK_MAX_TRIES - 1, JSON.stringify(w.json));
+    const o1 = await open1(pin, t0);
+    const t1 = o1.json?.next as string;
+    check('lock: right PIN with the token -> the secret and a new token', o1.json?.r === 'ok' && o1.json.s === S && /^[A-Za-z0-9_-]{43}$/.test(t1 ?? '') && t1 !== t0, JSON.stringify(o1.json));
+    // The answer got lost on the device (not saved, not confirmed): the old token still opens.
+    const o2 = await open1(pin, t0);
+    const t2 = o2.json?.next as string;
+    check('lock: not confirmed yet -> the old token still opens (a crash loses nothing)', o2.json?.r === 'ok' && o2.json.s === S && t2 !== t1);
+    check('lock: the token of the lost answer is worth nothing', (await ackTok(t1)).status === 204 && (await open1(pin, t1)).json?.r === 'stale');
+    check('lock: ack -> 204', (await ackTok(t2)).status === 204);
+    // A stale copy: holds the token from before the owner's last confirmed unlock.
+    const st = await open1(pin, t0);
+    check('lock: stale token with the RIGHT PIN -> stale, no secret', st.json?.r === 'stale' && st.json.s === undefined && typeof st.json.left === 'number', JSON.stringify(st.json));
+    const st2 = await open1(proofOf(), t0);
+    check('lock: stale token with a wrong PIN -> the same kind of answer', st2.json?.r === 'stale' && st2.json.left === st.json.left - 1, JSON.stringify(st2.json));
+    check('lock: no token at all -> stale', (await open1(pin, null)).json?.r === 'stale');
+    const w2 = await open1(proofOf(), t2);
+    check('lock: stale tries are counted like wrong ones (never set back by them)', w2.json?.r === 'wrong' && w2.json.left === st2.json.left - 2, JSON.stringify(w2.json));
+    const o3 = await open1(pin, t2);
+    const t3 = o3.json?.next as string;
+    check('lock: the owner (current token, right PIN) still opens', o3.json?.r === 'ok' && o3.json.s === S);
+    const w3 = await open1(proofOf(), t3);
+    check('lock: showing the new token confirms it (no ack needed), and the count was set back', w3.json?.r === 'wrong' && w3.json.left === LOCK_MAX_TRIES - 1, JSON.stringify(w3.json));
+    check('lock: the token before that is dead now', (await open1(pin, t2)).json?.r === 'stale');
+
+    // The panic PIN: set while unlocked; wipes from any copy.
+    check('lock: panic PIN equal to the PIN -> 409', (await signed(x, { op: 'panic', id, panic: pin })).status === 409);
+    check('lock: panic PIN set', (await signed(x, { op: 'panic', id, panic })).status === 204);
+    // A changed PIN is a new record with its own token; the panic PIN comes along.
+    const id2 = toB64url(randomBytes(16));
+    const pin2 = proofOf();
+    const set2 = await signed(x, { op: 'set', id: id2, proof: pin2, panic: null, from: id, device: dev });
+    check('lock: a changed PIN is a new record with a new secret and token', set2.status === 200 && set2.json?.s !== S && set2.json?.tok !== t3 && !!set2.json?.tok);
+    check('lock: old record removed', (await signed(x, { op: 'del', id })).status === 204 && (await open1(pin, t3)).json?.r === 'gone');
+    check('lock: the new record opens with its own token', (await open1(pin2, set2.json?.tok, id2)).json?.r === 'ok');
+    // The device must be known to be forgotten: connect once as that device.
+    const xc = await open(wsUrl(x, ORIGIN, dev));
+    const xClosed = new Promise<number>((r) => xc.ws.once('close', (code) => r(code)));
+    const wiped = await open1(panic, toB64url(randomBytes(32)), id2);
+    check('lock: the panic PIN works with any token -> wiped', wiped.json?.r === 'wiped', JSON.stringify(wiped.json));
+    // Its open socket is closed by the inbox (local workerd may leave it "closing" for a while),
+    // and what counts: the device can't connect again.
+    const xCode = await Promise.race([xClosed, new Promise<number>((r) => setTimeout(() => r(0), 3000))]);
+    check("lock: the panic PIN closes the device's socket", xCode === 4003 || xc.ws.readyState >= 2, `code ${xCode}, state ${xc.ws.readyState}`);
+    const again = await open(wsUrl(x, ORIGIN, dev)).catch(() => null);
+    const againCode = again ? await Promise.race([new Promise<number>((r) => again.ws.once('close', (c) => r(c))), new Promise<number>((r) => setTimeout(() => r(0), 3000))]) : -1;
+    check('lock: and the device is forgotten (a reconnect is turned away, 4003)', againCode === 4003, `code ${againCode}`);
+    check('lock: its record is gone', (await open1(pin2, set2.json?.tok, id2)).json?.r === 'gone');
+
+    // Ten tries in a row, stale ones included, delete the secret.
+    const id3 = toB64url(randomBytes(16));
+    const pin3 = proofOf();
+    const set3 = await signed(x, { op: 'set', id: id3, proof: pin3, panic: null, from: null, device: toB64url(randomBytes(16)) });
+    let lastLeft = -1;
+    for (let i = 0; i < LOCK_MAX_TRIES; i++) lastLeft = (await open1(pin3, toB64url(randomBytes(32)), id3)).json?.left;
+    check('lock: 10 stale tries use up the count', lastLeft === 0, String(lastLeft));
+    check('lock: then the right PIN with the right token gets nothing either', (await open1(pin3, set3.json?.tok, id3)).json?.r === 'gone');
+    const flood = await Promise.all(Array.from({ length: 14 }, () => open1(pin3, set3.json?.tok, id3).then((r) => r.status)));
+    check('lock: more than 12 tries a minute -> 429', flood.includes(429), flood.join());
+  }
+
+  // ---------- Read budget per sender: one sender can't pause someone's inbox ----------
+  {
+    const cfgReq = (set = '') => {
+      const ts = Date.now();
+      const nonce = toB64url(randomBytes(16));
+      return api('config', { by: admin.pub, ts, nonce, sig: admin.sign(adminSigningBytes('config', [set], ts, nonce)), set });
+    };
+    const defaults = (await cfgReq()).json?.defaults ?? {};
+    check('settings: a sender may use 10% of an inbox\'s daily reads by default', defaults.senderReadShare === 10, JSON.stringify(defaults.senderReadShare));
+    // The smallest budget there is: 1% of 10,000 rows = 100 rows a day per sender.
+    const set = await cfgReq(JSON.stringify({ inboxDailyReads: 10_000, senderReadShare: 0, sendsPerMinute: 600 }));
+    check('settings: the share is clamped to 1..100', set.json?.config?.senderReadShare === 1 && set.json?.config?.inboxDailyReads === 10_000);
+    const join = async () => {
+      const u = user();
+      u.cert = (await api('join', joinBody(u, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+      return u;
+    };
+    const x = await join(); // the inbox under attack (its app is closed)
+    const hog = await join();
+    const other = await join();
+    const send = async (from: User, text: string) => {
+      const res = await fetch(`${BASE}/inbox/${x.pub}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: from.cert, Origin: ORIGIN },
+        body: JSON.stringify(envelope(from, x.pub, text)),
+      });
+      return { status: res.status, text: await res.text() };
+    };
+    // The owner accepts both, so every message is stored (rows read and written for each).
+    const xc = await open(wsUrl(x));
+    xc.ws.send(JSON.stringify({ t: 'contacts', accepted: [hog.pub, other.pub], blocked: [] }));
+    await new Promise((r) => setTimeout(r, 300));
+    await close(xc);
+    let sent = 0;
+    let over: { status: number; text: string } | null = null;
+    while (sent < 500 && !over) {
+      const r = await send(hog, `hog ${sent}`);
+      sent++;
+      if (r.status === 429) over = r;
+      else if (r.status !== 202) break;
+    }
+    check('a sender past the read budget gets 429', over?.status === 429 && /daily limit/i.test(over.text), `after ${sent} sends: ${over?.status} ${over?.text ?? ''}`);
+    check('and stays refused', (await send(hog, 'again')).status === 429);
+    check('another sender still gets through', (await send(other, 'hello')).status === 202);
+    // Other requests of the same sender are refused too, before anything is read.
+    {
+      const ts = Date.now();
+      const res = await fetch(`${BASE}/inbox/${x.pub}/key`, { headers: { [H_FROM]: hog.pub, [H_TS]: String(ts), [H_SIG]: hog.sign(rkeyGetSigningBytes(x.pub, hog.pub, ts)), [MEMBER_HEADER]: hog.cert } });
+      await res.arrayBuffer();
+      check('key lookup by the sender over budget -> 429', res.status === 429, String(res.status));
+      const blobId = toB64url(randomBytes(16));
+      const chunk = randomBytes(64);
+      const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', chunk)));
+      const put = await fetch(`${BASE}/inbox/${x.pub}/blob/${blobId}/0?n=1`, {
+        method: 'PUT',
+        headers: { [H_FROM]: hog.pub, [H_TS]: String(ts), [H_SIG]: hog.sign(blobPutSigningBytes(x.pub, blobId, 0, 1, ts, hash)), [MEMBER_HEADER]: hog.cert },
+        body: chunk,
+      });
+      await put.arrayBuffer();
+      check('upload by the sender over budget -> 429', put.status === 429, String(put.status));
+    }
+    // The owner is not limited by it, and gets what was stored before the budget ran out.
+    const back = await open(wsUrl(x));
+    check('the owner still connects and gets the stored messages', await back.waitFor(2, 4000), String(back.received.length));
+    check("including the other sender's", await back.waitFor(sent, 6000) && back.received.some((e) => e.from === other.pub), String(back.received.length));
+    // A blocked sender: the usual 202, nothing delivered (turned away from the list kept outside the tables).
+    back.ws.send(JSON.stringify({ t: 'contact', pub: other.pub, state: 'blocked' }));
+    await new Promise((r) => setTimeout(r, 300));
+    const before = back.received.length;
+    check('a blocked sender still gets 202', (await send(other, 'blocked?')).status === 202);
+    await new Promise((r) => setTimeout(r, 800));
+    check('and nothing of it is delivered', back.received.length === before);
+    back.ws.send(JSON.stringify({ t: 'contact', pub: other.pub, state: 'accepted' }));
+    await new Promise((r) => setTimeout(r, 300));
+    check('unblocked: delivered again', (await send(other, 'back')).status === 202 && (await back.waitFor(before + 1, 2500)));
+    await close(back);
+    const reset = await cfgReq(JSON.stringify(defaults));
+    check('settings reset to defaults', reset.status === 200 && reset.json?.config?.senderReadShare === 10 && reset.json?.config?.inboxDailyReads === 300_000);
+  }
+
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);
 }

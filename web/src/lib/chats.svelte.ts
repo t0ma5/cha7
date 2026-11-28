@@ -105,7 +105,7 @@ import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import { countQueued, ctrlKey, groupKey, groupKeyPrefix, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
 import { cleanLinks, plainText } from './text.ts';
-import { pushSupported, pushWanted, subscribePush } from './push.ts';
+import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
 import { Calls, callSupported } from './call.svelte.ts';
 
@@ -270,7 +270,9 @@ export class Chats {
   private downloading = new Set<string>();
 
   constructor(private me: Identity) {
-    const signal = (peer: string, payload: P2pPayload) => this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), payload);
+    // A call's offer is marked as one: the other side's closed apps then show "Incoming call" (a push that says only that).
+    const signal = (peer: string, payload: P2pPayload) =>
+      this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), payload, false, payload.kind === 'call');
     const relays = (fresh: boolean) => turnServers(me, fresh);
     this.p2p = new P2p(me.pub, signal, relays);
     this.calls = new Calls(me.pub, signal, relays, () => this.p2p.relayOnly);
@@ -812,8 +814,9 @@ export class Chats {
         else if (e.t === 'p2p') {
           // P2P chat and voice calls share the payload: each takes its own kinds, and
           // decline / end go to both (the session id tells whose it is).
-          this.p2p.onSignal(e.from, e.payload);
-          this.calls.onSignal(e.from, e.payload);
+          // A late one is only for the calls: a call that rang while this device was away shows as missed.
+          if (!e.late) this.p2p.onSignal(e.from, e.payload);
+          this.calls.onSignal(e.from, e.payload, e.age, e.late);
         }
         else if (e.t === 'share') this.later(() => this.shareFile(e.peer, e.id));
         else if (e.t === 'gtimer') this.later(() => this.tellTimer(e.g, e.who));
@@ -900,14 +903,14 @@ export class Chats {
   private async refreshPush(): Promise<void> {
     if (!this.vapid || !pushSupported() || !(await pushWanted()) || Notification.permission !== 'granted') return;
     try {
-      this.inbox.sendFrame({ t: 'push', endpoint: await subscribePush(this.vapid) });
+      this.inbox.sendFrame({ t: 'push', ...(await subscribePush(this.vapid)) });
     } catch {
       // Push service unreachable: try again next connect.
     }
   }
 
-  setPush(endpoint: string | null): void {
-    this.inbox.sendFrame({ t: 'push', endpoint });
+  setPush(sub: PushSub | null): void {
+    this.inbox.sendFrame(sub ? { t: 'push', ...sub } : { t: 'push', endpoint: null });
   }
 
   unlinkDevice(id: string): void {

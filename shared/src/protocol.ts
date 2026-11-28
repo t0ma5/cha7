@@ -29,6 +29,9 @@ export const MSG_ID_RE = /^[A-Za-z0-9_-]{22}$/;
 export const NONCE16_RE = MSG_ID_RE;
 /** Ed25519 signature, 64 bytes as base64url (86 chars). */
 export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
+/** A push subscription's public key (P-256, uncompressed: 65 bytes) and auth secret (16 bytes), base64url. */
+export const PUSH_P256DH_RE = /^[A-Za-z0-9_-]{87}$/;
+export const PUSH_AUTH_RE = /^[A-Za-z0-9_-]{22}$/;
 
 export const MAX_TEXT_BYTES = 10 * 1024;
 /** Max encoded payload (JSON) before encryption. JSON escaping can grow text. */
@@ -210,8 +213,13 @@ export type ClientFrame =
   | { t: 'away' }
   | { t: 'here' }
   | { t: 'blobdone'; id: string }
-  /** This device's Web Push endpoint, or null to stop pushes. */
-  | { t: 'push'; endpoint: string | null }
+  /**
+   * This device's Web Push subscription, or (endpoint null) stop pushes.
+   * `p256dh`, `auth`: the subscription's public key and auth secret, which
+   * the inbox needs to encrypt the one push that has a payload (a call ringing).
+   */
+  | { t: 'push'; endpoint: string; p256dh: string; auth: string }
+  | { t: 'push'; endpoint: null }
   /**
    * Forget another device of this account (it stops holding messages, and
    * wipes itself). `ts`, `sig`: the statement signed by the account key
@@ -278,7 +286,9 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   if (o.t === 'push') {
     if (o.endpoint === null) return { t: 'push', endpoint: null };
     if (typeof o.endpoint !== 'string' || o.endpoint.length > 1024) return null;
-    return { t: 'push', endpoint: o.endpoint };
+    if (typeof o.p256dh !== 'string' || !PUSH_P256DH_RE.test(o.p256dh)) return null;
+    if (typeof o.auth !== 'string' || !PUSH_AUTH_RE.test(o.auth)) return null;
+    return { t: 'push', endpoint: o.endpoint, p256dh: o.p256dh, auth: o.auth };
   }
   if (o.t === 'unlink') {
     if (typeof o.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(o.id)) return null;

@@ -33,9 +33,9 @@ export async function requestNotifyPermission(): Promise<boolean> {
  * Shows a notification. Uses the service worker when there is one (needed on
  * Android); `onOpen` runs when the user clicks a page-created notification.
  */
-export async function showNotification(title: string, body: string, pub: string, onOpen: (pub: string) => void) {
+export async function showNotification(title: string, body: string, pub: string, onOpen: (pub: string) => void, tag = `chat-${pub}`) {
   if (notifyPermission() !== 'granted') return;
-  const opts: NotificationOptions = { body, tag: `chat-${pub}`, icon: '/icon-192.png', data: { pub } };
+  const opts: NotificationOptions = { body, tag, icon: '/icon-192.png', data: { pub } };
   const reg = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
   if (reg) {
     await reg.showNotification(title, opts);
@@ -57,4 +57,17 @@ export function onNotificationClick(fn: (pub: string) => void): () => void {
   };
   navigator.serviceWorker?.addEventListener('message', handler);
   return () => navigator.serviceWorker?.removeEventListener('message', handler);
+}
+
+/** The tag of "Incoming call" notifications: the service worker's (from a push) and the page's replace each other. */
+export const CALL_TAG = 'cha7-call';
+
+/** The app is on screen: an "Incoming call" notification has done its job (the call screen shows what there is). */
+export async function clearCallNotifications(): Promise<void> {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    for (const n of (await reg?.getNotifications({ tag: CALL_TAG })) ?? []) n.close();
+  } catch {
+    // no service worker, or no permission: nothing to clear
+  }
 }

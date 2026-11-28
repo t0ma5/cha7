@@ -3657,7 +3657,7 @@
               onclick={() => (attOpen = !attOpen)}>{#if preparing}<span class="prep">{prepProgress ? `${prepProgress.done}/${prepProgress.of}` : '…'}</span>{:else}<Icon name="attach" />{/if}</button>
             {#if attOpen}
               <div class="attmenu" role="menu" use:menuKeys>
-                <button type="button" role="menuitem" onclick={() => ((attOpen = false), fileInput?.click())}><Icon name="photos" /> Photos or files</button>
+                <button type="button" role="menuitem" onclick={() => ((attOpen = false), fileInput?.click())}><Icon name="photos" /> Media / File</button>
                 {#if shareable.length}
                   <button type="button" role="menuitem" onclick={openShare}><Icon name="contact" /> Contact</button>
                 {/if}

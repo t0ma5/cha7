@@ -12,7 +12,7 @@ ICONS = {
     'back': ('solid', 'arrow-left'),
     'info': ('solid', 'info'),
     'fingerprint': ('solid', 'fingerprint'),
-    'attach': ('solid', 'square-plus'),
+    'attach': ('solid', 'plus'),
     'mic': ('solid', 'microphone'),
     'send': ('solid', 'paper-plane'),
     'check': ('solid', 'check'),

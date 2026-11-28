@@ -1,9 +1,15 @@
-// Web Push without a payload: the push service (Google/Mozilla/Apple/
-// Microsoft) only learns "this device has something new". No sender, no
-// text, so nothing needs the RFC 8291 payload encryption. The service
-// worker shows a generic "New message".
+// Web Push. A message's push has no payload: the push service (Google/
+// Mozilla/Apple/Microsoft) only learns "this device has something new", and
+// the service worker shows a generic "New message".
+//
+// One push has a payload: a call ringing. It says only RING_PAYLOAD
+// ({"t":"call"}; no caller, no key), encrypted for the device (RFC 8291,
+// webpush.ts), so the service worker can show "Incoming call" instead. The
+// push service can't read it, but it can tell this push from the empty kind
+// by its size and headers.
 
-import { PUSH_HOSTS, toB64url, utf8 } from '@cha7/shared';
+import { CALL_RING_MS, PUSH_HOSTS, RING_PAYLOAD, fromB64url, toB64url, utf8 } from '@cha7/shared';
+import { encryptPush } from './webpush.ts';
 
 let keyPromise: Promise<CryptoKey> | null = null;
 
@@ -41,20 +47,34 @@ export function pushEndpointOk(env: Env, endpoint: string): boolean {
   return u.protocol === 'https:' && PUSH_HOSTS.some((re) => re.test(u.hostname)) && !u.username && !u.password;
 }
 
-/** Sends an empty push. Returns the HTTP status (404/410 = subscription gone). */
-export async function sendPush(env: Env, endpoint: string): Promise<number> {
+/**
+ * Sends a push. Returns the HTTP status (404/410 = subscription gone).
+ * Without `ring`: empty, kept by the push service for a day, and a newer one
+ * replaces it (Topic). With `ring` (the subscription's keys, base64url): the
+ * encrypted "a call is ringing", dropped by the push service if it can't be
+ * delivered while the call still rings.
+ */
+export async function sendPush(env: Env, endpoint: string, ring?: { p256dh: string; auth: string }): Promise<number> {
   const jwt = await vapidJwt(env, new URL(endpoint).origin);
   try {
+    let body: Uint8Array<ArrayBuffer> | null = null;
+    if (ring) {
+      const p256dh = fromB64url(ring.p256dh);
+      const auth = fromB64url(ring.auth);
+      if (!p256dh || !auth) return 0;
+      body = await encryptPush(utf8(RING_PAYLOAD), { p256dh, auth });
+    }
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
-        TTL: String(24 * 3600),
+        TTL: String(body ? CALL_RING_MS / 1000 : 24 * 3600),
         Urgency: 'high',
-        Topic: 'cha7-new',
+        Topic: body ? 'cha7-call' : 'cha7-new',
         Authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLIC}`,
-        'Content-Length': '0',
+        ...(body ? { 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream' } : {}),
+        'Content-Length': String(body ? body.length : 0),
       },
-      body: '',
+      body: body ?? '',
     });
     await res.arrayBuffer().catch(() => {});
     return res.status;

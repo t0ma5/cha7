@@ -1,4 +1,4 @@
-// Voice calls, phase 1: both people have cha7 open. A call is a WebRTC audio
+// Voice calls. A call is a WebRTC audio
 // connection straight between the two browsers, set up like a P2P chat (see
 // p2p.svelte.ts): two sealed, signed envelopes carry the whole SDP (`call`,
 // `callanswer`; no trickle ICE). The DTLS fingerprint is inside those
@@ -7,9 +7,14 @@
 // none, Cloudflare TURN relays the encrypted audio. "Relay only" applies here
 // too. Nothing is stored: how a call ended is a line on screen.
 //
+// Phase 2: the offer is sent marked as a call, so the other side's devices
+// that aren't open get a push that says only "Incoming call". Tapped, the
+// app opens, receives the waiting offer like any message, and rings for what
+// is left of CALL_RING_MS (counted from when the server took the offer).
+//
 // One call at a time. A P2P chat can be open next to it (its own connection).
 
-import { MAX_SDP_CHARS, randomBytes, toB64url, type P2pPayload } from '@cha7/shared';
+import { CALL_ANSWER_GRACE_MS, CALL_MIN_RING_MS, CALL_RING_MS, MAX_SDP_CHARS, randomBytes, toB64url, type P2pPayload } from '@cha7/shared';
 import { encodeFrame, parseFrame } from './p2pwire.ts';
 import { CONNECT_MS, gathered, newPeer, outgoingSdp, rtcSupported, waitRelays } from './rtc.ts';
 import { startRing } from './ring.ts';
@@ -28,10 +33,12 @@ export interface CallNote {
   secs: number;
 }
 
-/** An incoming call rings this long; then it is a missed call. */
-export const RING_MS = 30_000;
-/** The caller waits a little longer: an answer tapped at the last second still has to gather and arrive. */
-const ANSWER_MS = RING_MS + 10_000;
+/**
+ * The caller waits for an answer a little longer than the call can ring on
+ * the other side (CALL_RING_MS from the moment the offer was sent): an answer
+ * tapped at the last second still has to gather and arrive.
+ */
+const ANSWER_MS = CALL_RING_MS + CALL_ANSWER_GRACE_MS;
 /** A dropped path gets this long to come back before the call ends. */
 const RECONNECT_MS = 20_000;
 
@@ -106,6 +113,8 @@ export class Calls {
   private closed = new Set<string>();
   /** Session ids already handled: a replayed call doesn't ring again. */
   private seen = new Set<string>();
+  /** Calls noted as missed because their offer came late, by session id: the caller's key. */
+  private lateMissed = new Map<string, string>();
 
   constructor(
     private myPub: string,
@@ -307,19 +316,39 @@ export class Calls {
 
   // ---------- Signaling from the other side ----------
 
-  /** A fresh call payload from an accepted contact (the caller checked both). `decline` / `end` of a P2P chat come here too: the session id tells. */
-  onSignal(from: string, p: P2pPayload): void {
+  /**
+   * A call payload from an accepted contact (the caller checked that). `decline` / `end` of a P2P chat come here too: the session id tells.
+   * `age`: how long ago the server took it. `late`: too old to act on (only `call` and `taken` are passed on late).
+   */
+  onSignal(from: string, p: P2pPayload, age = 0, late = false): void {
     const s = this.cur;
     const mine = !!s && s.peer === from && s.sid === p.sid;
+    if (late) {
+      // This device was away while it rang (or opened too late from the push): a missed call,
+      // unless another device of mine took it (`taken` comes after the offer).
+      if (p.kind === 'call' && !this.seen.has(p.sid) && callSupported()) {
+        this.seen.add(p.sid);
+        if (s?.peer === from) return;
+        this.notes[from] = { kind: 'missed', secs: 0 };
+        this.lateMissed.set(p.sid, from);
+      } else if (p.kind === 'taken' && this.lateMissed.get(p.sid) === from) {
+        this.lateMissed.delete(p.sid);
+        if (this.notes[from]?.kind === 'missed') delete this.notes[from];
+      }
+      if (this.lateMissed.size > 50) this.lateMissed.clear();
+      return;
+    }
     if (p.kind === 'call') {
       if (this.seen.has(p.sid) || !callSupported()) return;
       this.seen.add(p.sid);
+      /** What is left of the ringing time (the offer may have waited for this app to open). */
+      const left = Math.max(CALL_MIN_RING_MS, CALL_RING_MS - age);
       if (s && s.peer === from && s.out && this.call?.state === 'calling') {
         // Both called at once. The lower key's call stands; the other side answers it.
         if (this.myPub < from) return;
         this.tell(from, 'end', s.sid); // my call is off: their other devices stop ringing
         this.finish(s, null);
-        this.ring(from, p.sid, p.sdp, false);
+        this.ring(from, p.sid, p.sdp, false, left);
         void this.accept();
         return;
       }
@@ -329,7 +358,7 @@ export class Calls {
         if (s.peer !== from) this.notes[from] = { kind: 'missed', secs: 0 };
         return;
       }
-      this.ring(from, p.sid, p.sdp, true);
+      this.ring(from, p.sid, p.sdp, true, left);
       return;
     }
     if (p.kind === 'callanswer') {
@@ -360,11 +389,11 @@ export class Calls {
     }
   }
 
-  /** Their call rings here for RING_MS. Nothing is set up, and the microphone is not asked for, before Accept. */
-  private ring(from: string, sid: string, sdp: string, loud: boolean): void {
+  /** Their call rings here for `ms` (until the offer is CALL_RING_MS old). Nothing is set up, and the microphone is not asked for, before Accept. */
+  private ring(from: string, sid: string, sdp: string, loud: boolean, ms: number): void {
     const s = this.begin(from, sid, false, 'ringing');
     s.offer = sdp;
-    s.timer = setTimeout(() => this.finish(s, 'missed'), RING_MS);
+    s.timer = setTimeout(() => this.finish(s, 'missed'), ms);
     if (!loud) return;
     s.stopRing = startRing('in');
     this.onRing?.(from);

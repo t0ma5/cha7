@@ -21,6 +21,13 @@
 // media, uploaded once): each reader downloads it with a GET signed by their
 // own key, and it is deleted a little after every reader was given every
 // chunk and the owner's devices have it (or with the retention).
+//
+// Rows this inbox reads for someone else's request (a send, an upload, a
+// download by a reader, a key lookup) are counted for that sender: each has a
+// daily budget, a share of the inbox's own daily limit. Past it the sender
+// gets 429 until 00:00 UTC, before anything is read; the owner and everyone
+// else go on. Senders on the owner's block list are turned away the same way,
+// from a list kept outside the tables.
 
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -35,6 +42,11 @@ import {
   unlinkSigningBytes,
   PUSH_HEADER,
   PUSH_MIN_GAP_MS,
+  PUSH_RING,
+  RINGS_PER_MINUTE,
+  budgetCharge,
+  budgetStep,
+  senderBudget,
   H_FROM,
   H_NONCE,
   H_READERS,
@@ -82,12 +94,16 @@ import {
   LOCK_OPENS_PER_MINUTE,
   MAX_LOCKS,
   MAX_LOCK_BODY,
-  fromB64url,
+  lockAckStep,
+  lockOpenStep,
   lockSigningBytes,
   parseLockRequest,
   randomBytes,
+  sameB64,
   type LockOpenResponse,
   type LockRequest,
+  type LockRow,
+  type LockSetResponse,
   type ContactState,
   type Envelope,
   type Rkey,
@@ -96,7 +112,7 @@ import {
 } from '@cha7/shared';
 import { SAFE_HEADERS, json, noContent, readBodyCapped, readBytesCapped, sha256b64, text, verifyCert, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
-import { meteredSql } from './meter.ts';
+import { meteredSql, type Metered } from './meter.ts';
 
 
 interface Attachment {
@@ -112,7 +128,7 @@ interface Attachment {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 /** Small tables that are rewritten without a rowid (v8). Same columns as in ensureSchema. */
 const SMALL_TABLES: [string, string][] = [
   ['meta', 'k TEXT PRIMARY KEY, v TEXT NOT NULL'],
@@ -171,19 +187,34 @@ const KEY_PUBLISHES_PER_MINUTE = 12;
 /** Signed lock changes (set, panic PIN, remove) an owner may make per minute. */
 const LOCK_CHANGES_PER_MINUTE = 12;
 
-/** Are two base64url values of the same length equal? Compared in constant time, with nothing awaited. */
-function sameB64(a: string, b: string): boolean {
-  const x = fromB64url(a);
-  const y = fromB64url(b);
-  if (!x || !y || x.length !== y.length) return false;
-  let d = 0;
-  for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
-  return d === 0;
+/**
+ * KV "gate": who is turned away before a row is read. `blk`: the owner's
+ * block list (a copy of the `blocked` rows of `contacts`). `over`: senders
+ * past their read budget on UTC day `day`.
+ */
+interface Gate {
+  blk: string[];
+  day: number;
+  over: string[];
 }
+const utcDay = (now = Date.now()) => Math.floor(now / 86_400_000);
+/** A number in [0, 1), for the budget's sampled count (not a secret, but nobody should be able to predict it). */
+const rand01 = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+const OVER_BUDGET = 'You reached the daily limit for this inbox. It takes your messages again after 00:00 UTC.';
 
 /** An answer to an unlock try: always 200 and never cached. */
 const lockAnswer = (r: LockOpenResponse) =>
   new Response(JSON.stringify(r), { status: 200, headers: { ...SAFE_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+
+/** A `push` frame from an app that doesn't send the subscription's keys yet (it does after a reload)? */
+function stalePush(message: string): boolean {
+  try {
+    const o = JSON.parse(message) as { t?: unknown; endpoint?: unknown } | null;
+    return o?.t === 'push' && typeof o.endpoint === 'string';
+  } catch {
+    return false;
+  }
+}
 
 /** The id of a `self` frame whose envelope isn't one this server reads (an older format), or null. */
 function staleSelfId(message: string): string | null {
@@ -198,7 +229,11 @@ function staleSelfId(message: string): string | null {
 
 export class InboxDO extends DurableObject<Env> {
   private sql: SqlStorage;
-  private meter: (label: string) => { read: number; written: number };
+  private meter: Metered['flush'];
+  /** Runs a synchronous piece of work with its rows counted for a sender (null: for nobody). */
+  private as: Metered['as'];
+  /** KV "gate", loaded once per wake. */
+  private gateCache: { blk: Set<string>; day: number; over: Set<string> } | undefined;
   /** Server settings from the registry (admin-editable); defaults until known. */
   private cfgCache: ServerConfig | undefined;
   /** Rows read today (UTC), for the daily cap. Saved to KV every 10,000. */
@@ -234,6 +269,7 @@ export class InboxDO extends DurableObject<Env> {
     const m = meteredSql(ctx.storage.sql, env);
     this.sql = m.sql;
     this.meter = m.flush;
+    this.as = m.as;
     queueMicrotask(() => this.meter('inbox:wake'));
     const v = ctx.storage.kv.get<number>('schema') ?? 0;
     if (v >= SCHEMA_VERSION) {
@@ -306,8 +342,11 @@ export class InboxDO extends DurableObject<Env> {
       -- v11: readers of a file the owner uploaded here for a group (shared upload), and
       -- which of its chunks each was given (bits). No rows: a file only the owner reads.
       CREATE TABLE IF NOT EXISTS blob_share (id TEXT NOT NULL, reader TEXT NOT NULL, got INTEGER NOT NULL, PRIMARY KEY (id, reader)) WITHOUT ROWID;
-      -- One Web Push endpoint per device.
-      CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
+      -- One Web Push subscription per device. v14: p256dh, auth: its public key and auth secret
+      -- (base64url), for the one push with a payload, a call ringing (NULL: a row from before).
+      CREATE TABLE IF NOT EXISTS push (
+        device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL, p256dh TEXT, auth TEXT
+      ) WITHOUT ROWID;
       -- v9: devices forgotten by another device of the owner. They are turned away
       -- on connect (close 4003). Kept GONE_KEEP_DAYS.
       -- v13: ts, sig: the statement signed by the owner's key that the device was
@@ -320,11 +359,27 @@ export class InboxDO extends DurableObject<Env> {
       -- v12: app lock (shared/src/lock.ts), one row per locked device. s: this inbox's half of
       -- the key that opens the device's data (NULL: deleted after too many wrong PINs).
       -- proof / panic: SHA-256 of the PIN proof and of the panic PIN's. tries: wrong PINs in a row.
+      -- v14: tok, next: SHA-256 of the unlock token the device has confirmed, and of the one handed
+      -- out with the last right PIN (see lockOpenStep). tok NULL: a row from before, no token yet.
       CREATE TABLE IF NOT EXISTS locks (
         id TEXT PRIMARY KEY, device TEXT NOT NULL, s TEXT, proof TEXT NOT NULL, panic TEXT,
-        tries INTEGER NOT NULL, at INTEGER NOT NULL
+        tries INTEGER NOT NULL, at INTEGER NOT NULL, tok TEXT, next TEXT
       ) WITHOUT ROWID;
     `);
+    // v14: the token columns of `locks`, the key columns of `push`, and the block list outside the tables.
+    if (from < 14) {
+      const cols = (table: string) => this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((c) => c.name);
+      if (!cols('locks').includes('tok')) {
+        this.sql.exec('ALTER TABLE locks ADD COLUMN tok TEXT');
+        this.sql.exec('ALTER TABLE locks ADD COLUMN next TEXT');
+      }
+      if (!cols('push').includes('p256dh')) {
+        this.sql.exec('ALTER TABLE push ADD COLUMN p256dh TEXT');
+        this.sql.exec('ALTER TABLE push ADD COLUMN auth TEXT');
+      }
+      const blk = this.sql.exec<{ pub: string }>("SELECT pub FROM contacts WHERE state = 'blocked'").toArray().map((r) => r.pub);
+      if (blk.length) this.ctx.storage.kv.put('gate', { blk, day: 0, over: [] } satisfies Gate);
+    }
     // v13: the proof columns of `gone`. Rows from before have none (those devices are turned away, not wiped).
     if (from < 13 && !this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('gone')").toArray().some((c) => c.name === 'sig')) {
       this.sql.exec('ALTER TABLE gone ADD COLUMN ts INTEGER');
@@ -356,6 +411,7 @@ export class InboxDO extends DurableObject<Env> {
     this.hasSchema = false;
     this.ownerCache = undefined;
     this.rkCache = undefined;
+    this.gateCache = undefined;
     this.alarmSet = false;
     this.invalidate();
   }
@@ -464,44 +520,56 @@ export class InboxDO extends DurableObject<Env> {
     const signed = readers ? blobSharePutSigningBytes(inbox, id, idx, total, ts, hash, readers) : blobPutSigningBytes(inbox, id, idx, total, ts, hash);
     if (!(await verifyEd25519(from, sig, signed))) return text(401);
     if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
-    if (this.owner() !== inbox) return text(202); // inactive inbox: write nothing
+    // Blocked by the owner, or past today's read budget: turned away before a row is read.
+    // Blocked gets the same answer as a stored chunk: blocked senders learn nothing.
+    const gate = this.gateFor(from, inbox);
+    if (gate === 'blocked') return text(202);
+    if (gate === 'over') return text(429, OVER_BUDGET);
+    const who = from === inbox ? null : from;
+    if (this.as(who, () => this.owner()) !== inbox) return text(202); // inactive inbox: write nothing
     // Removed or deleted: dropped with the usual answer, so an ex-member can't
     // tell active accounts from inactive ones (audit L7).
     if (!(await this.memberOk(from))) return text(202);
     if (!this.rateOk(`blob:${from}`, BLOB_RATE_PER_MINUTE)) return text(429);
-    // Same answer as a stored chunk: blocked senders learn nothing.
-    const state = from === inbox ? 'accepted' : this.contactState(from);
-    if (state === 'blocked') return text(202);
-    // Strangers (message requests) get a small file budget, enough for a photo,
-    // so nobody can fill this inbox's file quota with files nobody asked for.
-    // A member of one of the owner's groups is no stranger. The owner's own
-    // uploads (copies for their devices, group media) may use the whole inbox.
-    const senderCap =
-      from === inbox ? MAX_BLOB_BYTES_TOTAL : state === 'accepted' || state === 'group' ? MAX_BLOB_BYTES_PER_SENDER : this.cfg().strangerFileMB * MB;
-    if (senderCap === 0) return text(202); // strangers may send no files at all
-    const existing = this.sql
-      .exec<{ sender: string; total: number }>('SELECT sender, total FROM blobs WHERE id = ? LIMIT 1', id)
-      .toArray()[0];
-    if (existing && (existing.sender !== from || existing.total !== total)) return text(202); // not yours: ignore
-    this.blobBytes ??= this.sql.exec<{ n: number | null }>('SELECT SUM(size) AS n FROM blobs').one().n ?? 0;
-    if (this.blobBytes + body.length > MAX_BLOB_BYTES_TOTAL) return text(429);
-    // A sender can't exceed their share while the whole inbox is below it.
-    if (this.blobBytes + body.length > senderCap) {
-      const mine = this.sql.exec<{ n: number | null }>('SELECT SUM(size) AS n FROM blobs WHERE sender = ?', from).one().n ?? 0;
-      if (mine + body.length > senderCap) return text(429);
-    }
-    // Chunks are deterministic: a re-upload (retry) is the same bytes, keep the first.
-    const put = this.sql.exec(
-      'INSERT INTO blobs (id, idx, sender, total, size, created, data) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id, idx) DO NOTHING',
-      id, idx, from, total, body.length, now, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
-    );
-    if (put.rowsWritten) this.blobBytes += body.length;
-    // The readers are taken from the first chunk stored (every chunk carries the same signed list).
-    if (readers && !existing) {
-      for (const r of readers) this.sql.exec('INSERT OR IGNORE INTO blob_share (id, reader, got) VALUES (?, ?, 0)', id, r);
-    }
-    await this.ensureAlarm(now + this.retention());
-    return text(202);
+    let stored = false;
+    // One synchronous piece: its rows are counted for the sender.
+    const status = this.as(who, () => {
+      // Same answer as a stored chunk: blocked senders learn nothing.
+      const state = from === inbox ? 'accepted' : this.contactState(from);
+      if (state === 'blocked') return 202;
+      // Strangers (message requests) get a small file budget, enough for a photo,
+      // so nobody can fill this inbox's file quota with files nobody asked for.
+      // A member of one of the owner's groups is no stranger. The owner's own
+      // uploads (copies for their devices, group media) may use the whole inbox.
+      const senderCap =
+        from === inbox ? MAX_BLOB_BYTES_TOTAL : state === 'accepted' || state === 'group' ? MAX_BLOB_BYTES_PER_SENDER : this.cfg().strangerFileMB * MB;
+      if (senderCap === 0) return 202; // strangers may send no files at all
+      const existing = this.sql
+        .exec<{ sender: string; total: number }>('SELECT sender, total FROM blobs WHERE id = ? LIMIT 1', id)
+        .toArray()[0];
+      if (existing && (existing.sender !== from || existing.total !== total)) return 202; // not yours: ignore
+      this.blobBytes ??= this.sql.exec<{ n: number | null }>('SELECT SUM(size) AS n FROM blobs').one().n ?? 0;
+      if (this.blobBytes + body.length > MAX_BLOB_BYTES_TOTAL) return 429;
+      // A sender can't exceed their share while the whole inbox is below it.
+      if (this.blobBytes + body.length > senderCap) {
+        const mine = this.sql.exec<{ n: number | null }>('SELECT SUM(size) AS n FROM blobs WHERE sender = ?', from).one().n ?? 0;
+        if (mine + body.length > senderCap) return 429;
+      }
+      // Chunks are deterministic: a re-upload (retry) is the same bytes, keep the first.
+      const put = this.sql.exec(
+        'INSERT INTO blobs (id, idx, sender, total, size, created, data) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id, idx) DO NOTHING',
+        id, idx, from, total, body.length, now, body.buffer.slice(body.byteOffset, body.byteOffset + body.length),
+      );
+      if (put.rowsWritten) this.blobBytes += body.length;
+      // The readers are taken from the first chunk stored (every chunk carries the same signed list).
+      if (readers && !existing) {
+        for (const r of readers) this.sql.exec('INSERT OR IGNORE INTO blob_share (id, reader, got) VALUES (?, ?, 0)', id, r);
+      }
+      stored = true;
+      return 202;
+    });
+    if (stored) await this.ensureAlarm(now + this.retention());
+    return text(status);
   }
 
   /**
@@ -540,22 +608,32 @@ export class InboxDO extends DurableObject<Env> {
     if (!PUBKEY_RE.test(from)) return text(400);
     if (!(await verifyEd25519(from, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401);
     if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
-    if (this.owner() !== inbox) return text(404);
+    // Past today's read budget: turned away before a row is read.
+    if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET);
     // The reader list first (one row): only a real reader can make this inbox ask the registry about them.
-    const share = this.sql.exec<{ got: number }>('SELECT got FROM blob_share WHERE id = ? AND reader = ?', id, from).toArray()[0];
+    const share = this.as(from, () =>
+      this.owner() !== inbox ? undefined : this.sql.exec<{ got: number }>('SELECT got FROM blob_share WHERE id = ? AND reader = ?', id, from).toArray()[0],
+    );
     if (!share) return text(404);
     if (!(await this.memberOk(from))) return text(404);
     if (!this.rateOk(`bget:${from}`, BLOB_RATE_PER_MINUTE)) return text(429);
-    const row = this.sql
-      .exec<{ data: ArrayBuffer; total: number }>('SELECT data, total FROM blobs WHERE id = ? AND idx = ?', id, idx)
-      .toArray()[0];
+    // Synchronous pieces, so the rows are counted for the reader (shareSettle reads before its first await).
+    let settling: Promise<void> | undefined;
+    const row = this.as(from, () => {
+      const r = this.sql
+        .exec<{ data: ArrayBuffer; total: number }>('SELECT data, total FROM blobs WHERE id = ? AND idx = ?', id, idx)
+        .toArray()[0];
+      if (!r) return undefined;
+      const got = chunkMaskAdd(share.got, idx);
+      if (got !== share.got) {
+        this.sql.exec('UPDATE blob_share SET got = ? WHERE id = ? AND reader = ?', got, id, from);
+        // This reader now has every chunk: maybe the last one the file waited for.
+        if (got === chunkMaskAll(r.total)) settling = this.shareSettle(id, r.total);
+      }
+      return r;
+    });
     if (!row) return text(404);
-    const got = chunkMaskAdd(share.got, idx);
-    if (got !== share.got) {
-      this.sql.exec('UPDATE blob_share SET got = ? WHERE id = ? AND reader = ?', got, id, from);
-      // This reader now has every chunk: maybe the last one the file waited for.
-      if (got === chunkMaskAll(row.total)) await this.shareSettle(id, row.total);
-    }
+    await settling;
     return new Response(row.data, {
       status: 200,
       headers: { ...SAFE_HEADERS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' },
@@ -611,8 +689,69 @@ export class InboxDO extends DurableObject<Env> {
     try {
       return await this.route(req);
     } finally {
-      this.countReads(this.meter(`inbox:${new URL(req.url).pathname.split('/')[3] ?? '?'}`).read);
+      this.settle(`inbox:${new URL(req.url).pathname.split('/')[3] ?? '?'}`);
     }
+  }
+
+  /** After an event: the rows read since the last time go on the day's total, and on each sender's count. */
+  private settle(label: string): void {
+    const m = this.meter(label);
+    this.countReads(m.read);
+    for (const [who, rows] of m.by) this.charge(who, rows);
+  }
+
+  // ---------- Turned away before a row is read: blocked senders, senders past their budget ----------
+
+  private gate(): { blk: Set<string>; day: number; over: Set<string> } {
+    if (!this.gateCache) {
+      const g = this.ctx.storage.kv.get<Gate>('gate');
+      this.gateCache = { blk: new Set(g?.blk), day: g?.day ?? 0, over: new Set(g?.over) };
+    }
+    return this.gateCache;
+  }
+
+  private saveGate(): void {
+    const g = this.gate();
+    this.ctx.storage.kv.put('gate', { blk: [...g.blk], day: g.day, over: [...g.over] } satisfies Gate);
+  }
+
+  /**
+   * Asked before anything is read for `from`'s request. `blocked`: on the
+   * owner's block list. `over`: past today's read budget. Costs one KV read
+   * per wake and no SQL row. The owner's own requests are never limited.
+   */
+  private gateFor(from: string, inbox: string): 'blocked' | 'over' | null {
+    if (from === inbox || !this.hasSchema) return null;
+    const g = this.gate();
+    if (g.blk.has(from)) return 'blocked';
+    return g.day === utcDay() && g.over.has(from) ? 'over' : null;
+  }
+
+  /**
+   * `rows` were read for `who`'s requests. The count is kept in KV
+   * ("sr:<sender>": the day and the rows), and written about once per step
+   * (1/50 of the budget), not per request: see budgetCharge. Nothing about it
+   * lives in memory, so an inbox that sleeps between a sender's requests
+   * loses no count. Past the budget the sender goes on today's `over` list.
+   */
+  private charge(who: string, rows: number): void {
+    if (!this.hasSchema || who === this.ownerCache) return;
+    const budget = senderBudget(this.cfg());
+    const add = budgetCharge(rows, budgetStep(budget), rand01());
+    if (!add) return;
+    const day = utcDay();
+    const saved = this.ctx.storage.kv.get<{ day: number; n: number }>(`sr:${who}`);
+    const n = (saved && saved.day === day ? saved.n : 0) + add;
+    this.ctx.storage.kv.put(`sr:${who}`, { day, n });
+    if (n < budget) return;
+    const g = this.gate();
+    if (g.day !== day) {
+      g.day = day;
+      g.over.clear();
+    }
+    if (g.over.has(who)) return;
+    g.over.add(who);
+    this.saveGate();
   }
 
   // ---------- Settings and the daily read cap ----------
@@ -808,8 +947,9 @@ export class InboxDO extends DurableObject<Env> {
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
     if (!(await verifyEd25519(from, sig, rkeyGetSigningBytes(inbox, from, ts)))) return text(401);
     if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
+    if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET);
     // No such inbox, or the asker was removed: nothing to hand out.
-    if (this.owner() !== inbox || !(await this.memberOk(from))) return text(404);
+    if (this.as(from === inbox ? null : from, () => this.owner()) !== inbox || !(await this.memberOk(from))) return text(404);
     if (!this.rateOk(`key:${from}`, KEY_LOOKUPS_PER_MINUTE)) return text(429);
     const r = currentRkey(this.rkeys(), now);
     if (!r) return text(404);
@@ -823,10 +963,13 @@ export class InboxDO extends DurableObject<Env> {
 
   /**
    * POST: the app lock of one of the owner's devices (shared/src/lock.ts).
-   * `open` is the only request here that isn't signed (the account key is
-   * locked on that device): it names a lock record by its random id and shows
-   * a proof of the PIN. Everything between reading a record and writing it
-   * back runs without an await, so parallel guesses can't share one try.
+   * `open` and `ack` are the only requests here that aren't signed (the
+   * account key is locked on that device): `open` names a lock record by its
+   * random id and shows a proof of the PIN and the record's token; `ack` says
+   * the device stored the token it was just handed. What is done with them is
+   * decided in lockOpenStep / lockAckStep. Everything between reading a record
+   * and writing it back runs without an await (every hash is made before), so
+   * parallel guesses can't share one try.
    */
   private async handleLock(req: Request, inbox: string): Promise<Response> {
     if (req.method !== 'POST') return text(405);
@@ -841,36 +984,50 @@ export class InboxDO extends DurableObject<Env> {
     if (!r) return text(400);
     const now = Date.now();
 
+    if (r.op === 'ack') {
+      const tokHash = await sha256b64(r.tok);
+      if (this.owner() !== inbox) return noContent();
+      const row = this.sql.exec<{ next: string | null }>('SELECT next FROM locks WHERE id = ?', r.id).toArray()[0];
+      // An id nobody registered: nothing is counted or written. The answer never says what happened.
+      if (!row || !this.rateOk(`lockack:${r.id}`, LOCK_OPENS_PER_MINUTE)) return noContent();
+      const tok = lockAckStep(row, tokHash);
+      // The device has the new token: the one before stops working.
+      if (tok !== null) this.sql.exec('UPDATE locks SET tok = ?, next = NULL WHERE id = ?', tok, r.id);
+      return noContent();
+    }
+
     if (r.op === 'open') {
       const hash = await sha256b64(r.proof);
+      const tokHash = r.tok === null ? null : await sha256b64(r.tok);
+      // The token a right PIN is answered with, made (and hashed) before the record is read.
+      const fresh = toB64url(randomBytes(32));
+      const freshHash = await sha256b64(fresh);
       if (this.owner() !== inbox) return lockAnswer({ r: 'gone' });
       const row = this.sql
-        .exec<{ device: string; s: string | null; proof: string; panic: string | null; tries: number }>(
-          'SELECT device, s, proof, panic, tries FROM locks WHERE id = ?',
-          r.id,
-        )
+        .exec<LockRow & { device: string }>('SELECT device, s, proof, panic, tries, tok, next FROM locks WHERE id = ?', r.id)
         .toArray()[0];
       // An id nobody registered: nothing is counted or written.
       if (!row) return lockAnswer({ r: 'gone' });
       if (!this.rateOk(`lock:${r.id}`, LOCK_OPENS_PER_MINUTE)) return text(429);
-      // Both are always compared; what matched shows only in what was done.
-      const panic = row.panic !== null && sameB64(hash, row.panic);
-      const pin = sameB64(hash, row.proof);
-      if (panic) {
+      const step = lockOpenStep(row, hash, tokHash, freshHash);
+      if (step.r === 'wiped') {
         // The panic PIN: the record goes, and the device is forgotten as by "Forget device".
         this.sql.exec('DELETE FROM locks WHERE id = ?', r.id);
         this.forgetDevice(row.device);
         return lockAnswer({ r: 'wiped' });
       }
-      if (row.s === null) return lockAnswer({ r: 'gone' });
-      if (pin) {
-        if (row.tries) this.sql.exec('UPDATE locks SET tries = 0 WHERE id = ?', r.id);
-        return lockAnswer({ r: 'ok', s: row.s });
+      if (step.r === 'gone' || row.s === null) return lockAnswer({ r: 'gone' });
+      if (step.r === 'ok') {
+        // One write per right PIN: the count back to 0 and the new token on the record.
+        this.sql.exec('UPDATE locks SET tries = 0, tok = ?, next = ? WHERE id = ?', step.tok, step.next, r.id);
+        return lockAnswer({ r: 'ok', s: row.s, next: fresh });
       }
-      const tries = row.tries + 1;
-      if (tries >= LOCK_MAX_TRIES) this.sql.exec('UPDATE locks SET s = NULL, tries = ? WHERE id = ?', tries, r.id);
-      else this.sql.exec('UPDATE locks SET tries = ? WHERE id = ?', tries, r.id);
-      return lockAnswer({ r: 'wrong', left: Math.max(0, LOCK_MAX_TRIES - tries) });
+      // A wrong PIN, or a token that isn't this record's (the PIN wasn't looked at): one try less.
+      this.sql.exec(
+        'UPDATE locks SET s = CASE WHEN ? THEN NULL ELSE s END, tries = ?, tok = ?, next = ? WHERE id = ?',
+        step.drop ? 1 : 0, step.tries, step.tok, step.next, r.id,
+      );
+      return lockAnswer({ r: step.r, left: Math.max(0, LOCK_MAX_TRIES - step.tries) });
     }
 
     // Set, panic PIN, remove: signed by the account key, each request good once.
@@ -880,6 +1037,9 @@ export class InboxDO extends DurableObject<Env> {
     if (!this.rateOk('lockset', LOCK_CHANGES_PER_MINUTE)) return text(429);
     const proof = r.op === 'set' ? await sha256b64(r.proof) : '';
     const panic = r.op !== 'del' && r.panic !== null ? await sha256b64(r.panic) : null;
+    // A new record's first token (hashed here: nothing is awaited once the tables are touched).
+    const firstTok = toB64url(randomBytes(32));
+    const firstTokHash = await sha256b64(firstTok);
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
     if (this.sql.exec('INSERT OR IGNORE INTO auth_nonces (nonce, exp) VALUES (?, ?)', r.nonce, now + 2 * AUTH_SKEW_MS).rowsWritten === 0)
       return text(401); // replayed
@@ -911,10 +1071,10 @@ export class InboxDO extends DurableObject<Env> {
     }
     const secret = toB64url(randomBytes(32));
     this.sql.exec(
-      'INSERT INTO locks (id, device, s, proof, panic, tries, at) VALUES (?, ?, ?, ?, ?, 0, ?)',
-      r.id, r.device, secret, proof, panicHash, now,
+      'INSERT INTO locks (id, device, s, proof, panic, tries, at, tok, next) VALUES (?, ?, ?, ?, ?, 0, ?, ?, NULL)',
+      r.id, r.device, secret, proof, panicHash, now, firstTokHash,
     );
-    return new Response(JSON.stringify({ s: secret }), {
+    return new Response(JSON.stringify({ s: secret, tok: firstTok } satisfies LockSetResponse), {
       status: 200,
       headers: { ...SAFE_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
@@ -1165,20 +1325,30 @@ export class InboxDO extends DurableObject<Env> {
     this.devIds = undefined;
   }
 
-  /** Pushes to devices that have no open socket (throttled per device). */
   /**
    * Pushes to devices that are not connected-and-here (closed, hidden, or a
    * socket that didn't ack a live delivery: `missed`), throttled per device.
+   * `ring`: a call is ringing. Devices whose subscription keys are known get
+   * the push with the "Incoming call" payload, whatever was pushed a moment
+   * ago (the sender's rings are limited instead), and nothing is written for
+   * it. The others get the usual empty push.
    */
-  private async pushAll(now: number, missed?: Set<string>): Promise<void> {
+  private async pushAll(now: number, missed?: Set<string>, ring = false): Promise<void> {
     const here = this.hereDevices();
     const rows = this.sql
-      .exec<{ device: string; endpoint: string }>('SELECT device, endpoint FROM push WHERE last < ?', now - PUSH_MIN_GAP_MS)
+      .exec<{ device: string; endpoint: string; last: number; p256dh: string | null; auth: string | null }>(
+        ring ? 'SELECT device, endpoint, last, p256dh, auth FROM push' : 'SELECT device, endpoint, last, p256dh, auth FROM push WHERE last < ?',
+        ...(ring ? [] : [now - PUSH_MIN_GAP_MS]),
+      )
       .toArray()
       .filter((r) => !here.has(r.device) || missed?.has(r.device));
     for (const r of rows) {
-      this.sql.exec('UPDATE push SET last = ? WHERE device = ?', now, r.device);
-      const status = await sendPush(this.env, r.endpoint).catch((e: unknown) => {
+      const keys = ring && r.p256dh !== null && r.auth !== null ? { p256dh: r.p256dh, auth: r.auth } : undefined;
+      if (!keys) {
+        if (r.last >= now - PUSH_MIN_GAP_MS) continue;
+        this.sql.exec('UPDATE push SET last = ? WHERE device = ?', now, r.device);
+      }
+      const status = await sendPush(this.env, r.endpoint, keys).catch((e: unknown) => {
         console.error('push failed', e instanceof Error ? e.message : e);
         return 0;
       });
@@ -1284,7 +1454,7 @@ export class InboxDO extends DurableObject<Env> {
     try {
       await this.onFrame(ws, message);
     } finally {
-      this.countReads(this.meter(`inbox:frame`).read);
+      this.settle('inbox:frame');
     }
   }
 
@@ -1305,7 +1475,8 @@ export class InboxDO extends DurableObject<Env> {
       // makes it give that copy up until the app is reloaded.
       const id = staleSelfId(message);
       if (id) ws.send(JSON.stringify({ t: 'sent', id, s: 400 } satisfies ServerFrame));
-      else ws.close(1008, 'bad frame');
+      // The same for its push frame (sent on every connect): not taken, and not worth a reconnect loop.
+      else if (!stalePush(message)) ws.close(1008, 'bad frame');
       return;
     }
     const device = this.deviceOf(ws);
@@ -1334,11 +1505,14 @@ export class InboxDO extends DurableObject<Env> {
     if (frame.t === 'push') {
       if (frame.endpoint === null) this.sql.exec('DELETE FROM push WHERE device = ?', device);
       else if (pushEndpointOk(this.env, frame.endpoint))
-        // The app re-sends it on every connect: write only when it changed.
+        // The app re-sends it on every connect: write only when it changed
+        // (`IS NOT`: a row from before the keys were stored has none).
         this.sql.exec(
-          `INSERT INTO push (device, endpoint, last) VALUES (?, ?, 0)
-           ON CONFLICT(device) DO UPDATE SET endpoint = excluded.endpoint, last = 0 WHERE push.endpoint <> excluded.endpoint`,
-          device, frame.endpoint,
+          `INSERT INTO push (device, endpoint, last, p256dh, auth) VALUES (?, ?, 0, ?, ?)
+           ON CONFLICT(device) DO UPDATE SET endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth = excluded.auth,
+             last = CASE WHEN push.endpoint <> excluded.endpoint THEN 0 ELSE push.last END
+           WHERE push.endpoint <> excluded.endpoint OR push.p256dh IS NOT excluded.p256dh OR push.auth IS NOT excluded.auth`,
+          device, frame.endpoint, frame.p256dh, frame.auth,
         );
       else ws.send(JSON.stringify({ t: 'error', code: 'push-endpoint' } satisfies ServerFrame));
       return;
@@ -1427,6 +1601,13 @@ export class InboxDO extends DurableObject<Env> {
       ).rowsWritten;
       if (!w) return;
     }
+    // The block list kept outside the tables follows (written only when it changes).
+    const g = this.gate();
+    if (state === 'blocked' ? !g.blk.has(pub) : g.blk.has(pub)) {
+      if (state === 'blocked') g.blk.add(pub);
+      else g.blk.delete(pub);
+      this.saveGate();
+    }
     // Accepting gives a clean slate. Removing (null) keeps the stranger count,
     // so deleting a request doesn't hand the sender 10 fresh messages.
     // Blocking also discards anything from them still waiting here.
@@ -1485,11 +1666,20 @@ export class InboxDO extends DurableObject<Env> {
     const from = envs[0]?.from;
     if (!from || envs.some((e) => e !== null && e.from !== from)) return text(400);
     if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
+    const dropped = () => (batch ? json(200, { s: envs.map(() => 202) }) : text(202));
+    // Blocked by the owner, or past today's read budget: turned away before a row is read.
+    // Blocked gets the usual answer (they learn nothing); over budget is 429, the sender's app tries again later.
+    const gate = this.gateFor(from, inbox);
+    if (gate === 'blocked') return dropped();
+    if (gate === 'over') return text(429, OVER_BUDGET);
+    /** Whose rows these are: the sender's, or nobody's for the owner's own devices. */
+    const who = from === inbox ? null : from;
     // Inactive inbox: answer like any other send, write nothing.
-    if (this.owner() !== inbox) return batch ? json(200, { s: envs.map(() => 202) }) : text(202);
+    if (this.as(who, () => this.owner()) !== inbox) return dropped();
     // Removed or deleted: dropped with the usual answer (see the blob PUT).
-    if (!(await this.memberOk(from))) return batch ? json(200, { s: envs.map(() => 202) }) : text(202);
-    const push = req.headers.get(PUSH_HEADER) === '1' && from !== inbox;
+    if (!(await this.memberOk(from))) return dropped();
+    const mark = req.headers.get(PUSH_HEADER);
+    const push = (mark === '1' || mark === PUSH_RING) && from !== inbox;
     const now = Date.now();
     const checks = await Promise.all(
       envs.map(async (env) => {
@@ -1504,20 +1694,31 @@ export class InboxDO extends DurableObject<Env> {
     // Accepted ones run together (in order), so live deliveries share one ack wait.
     let stored = false;
     const missed = new Set<string>();
+    // Started in one synchronous piece (each runs up to its first await), so the rows are counted for the sender.
     const out = await Promise.all(
-      envs.map((env, i) => {
-        if (checks[i] || !env) return checks[i] || 400;
-        const onStored = (m?: Set<string>) => {
-          stored = true;
-          for (const d of m ?? []) missed.add(d);
-        };
-        return this.rateOk(from) ? this.acceptEnv(env, now, undefined, onStored) : 429;
-      }),
+      this.as(who, () =>
+        envs.map((env, i) => {
+          if (checks[i] || !env) return checks[i] || 400;
+          const onStored = (m?: Set<string>) => {
+            stored = true;
+            for (const d of m ?? []) missed.add(d);
+          };
+          return this.rateOk(from) ? this.acceptEnv(env, now, undefined, onStored) : 429;
+        }),
+      ),
     );
+    // A call's offer (the sender's app says so; the envelope can't be read
+    // here): the devices that aren't open show "Incoming call" instead of
+    // "New message". Only for one envelope alone, from an accepted contact,
+    // and a few times a minute; anything else marked so is pushed as a message.
+    const ring =
+      push && stored && mark === PUSH_RING && !batch &&
+      this.as(who, () => this.contactState(from)) === 'accepted' &&
+      this.rateOk(`ring:${from}`, RINGS_PER_MINUTE);
     // Wake apps for real messages that had to be stored: closed or hidden
     // devices, and connected ones that didn't ack in time (frozen phones). The
     // sender marks real messages; receipts, edits and self-sync don't push.
-    if (push && stored) this.ctx.waitUntil(this.pushAll(now, missed));
+    if (push && stored) this.ctx.waitUntil(this.pushAll(now, missed, ring));
     return batch ? json(200, { s: out }) : text(out[0]);
   }
 
@@ -1609,33 +1810,37 @@ export class InboxDO extends DurableObject<Env> {
     onStored?: (missed?: Set<string>) => void,
   ): Promise<number> {
     const got = await this.deliverLive(key, live, frame, except);
-    // A device that registered during the hold got neither the live frame nor
-    // (its connect came first) the stored copy: it still needs this one.
-    const late = [...this.deviceIds()].filter((d) => d !== except && !live.has(d));
-    if (got === null && !late.length) return 202; // all acked: zero writes
-    const acked = got ?? new Set(live);
-    // Some "here" device didn't ack (frozen, or a dead socket): store it and push those.
-    if (got) onStored?.(new Set([...live].filter((d) => !got.has(d))));
-    if (except) acked.add(except);
-    const seq = this.storeMsg(env, now, acked);
-    // Everyone that hasn't acked gets the stored copy: devices new since the
-    // push, and devices whose socket was replaced during the hold (a reload:
-    // the live frame went to the old socket, the new one connected before the
-    // store). A socket that just missed its ack gets it twice; the app
-    // drops duplicates.
-    const missing = new Set([...late, ...[...live].filter((d) => !acked.has(d))]);
-    if (missing.size) {
-      const stored = JSON.stringify({ t: 'msgs', envs: [env], ks: [seq] } satisfies ServerFrame);
-      for (const ws of this.ctx.getWebSockets()) {
-        if (!missing.has(this.deviceOf(ws))) continue;
-        try {
-          ws.send(stored);
-        } catch {
-          // closing: it stays stored for that device's next connect
+    // After the wait, again one synchronous piece counted for the sender.
+    const kept = this.as(env.from === this.ownerCache ? null : env.from, () => {
+      // A device that registered during the hold got neither the live frame nor
+      // (its connect came first) the stored copy: it still needs this one.
+      const late = [...this.deviceIds()].filter((d) => d !== except && !live.has(d));
+      if (got === null && !late.length) return false; // all acked: zero writes
+      const acked = got ?? new Set(live);
+      // Some "here" device didn't ack (frozen, or a dead socket): store it and push those.
+      if (got) onStored?.(new Set([...live].filter((d) => !got.has(d))));
+      if (except) acked.add(except);
+      const seq = this.storeMsg(env, now, acked);
+      // Everyone that hasn't acked gets the stored copy: devices new since the
+      // push, and devices whose socket was replaced during the hold (a reload:
+      // the live frame went to the old socket, the new one connected before the
+      // store). A socket that just missed its ack gets it twice; the app
+      // drops duplicates.
+      const missing = new Set([...late, ...[...live].filter((d) => !acked.has(d))]);
+      if (missing.size) {
+        const stored = JSON.stringify({ t: 'msgs', envs: [env], ks: [seq] } satisfies ServerFrame);
+        for (const ws of this.ctx.getWebSockets()) {
+          if (!missing.has(this.deviceOf(ws))) continue;
+          try {
+            ws.send(stored);
+          } catch {
+            // closing: it stays stored for that device's next connect
+          }
         }
       }
-    }
-    await this.ensureAlarm(now + this.retention());
+      return true;
+    });
+    if (kept) await this.ensureAlarm(now + this.retention());
     return 202;
   }
 
@@ -1724,6 +1929,8 @@ export class InboxDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM blobs WHERE created < ?', now - keep);
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
     this.sql.exec('DELETE FROM gone WHERE at < ?', now - GONE_KEEP_DAYS * DAY_MS);
+    // Senders' read counts of earlier days (they count for nothing any more).
+    for (const [k, v] of this.ctx.storage.kv.list<{ day: number }>({ prefix: 'sr:' })) if (v.day !== utcDay(now)) this.ctx.storage.kv.delete(k);
     const shareNext = await this.sweepShared(now);
     this.invalidate();
     const stored = this.sql

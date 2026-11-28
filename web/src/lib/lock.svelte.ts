@@ -10,6 +10,7 @@
 import {
   LOCK_ID_RE,
   LOCK_PROOF_RE,
+  LOCK_TOKEN_RE,
   MAX_PIN_DIGITS,
   MIN_PIN_DIGITS,
   fromB64url,
@@ -18,6 +19,8 @@ import {
   toB64url,
   type LockOpenResponse,
   type LockRequest,
+  type LockSetResponse,
+  type SignedLockRequest,
 } from '@cha7/shared';
 import { LOCK_DROP_KEY, LOCK_KEY, kvDel, kvGet, kvSet, kvUpdate, recryptAll, setDbKey, wipeLocal } from './db.ts';
 import type { Identity } from './identity.ts';
@@ -34,6 +37,13 @@ export interface LockRecord {
   salt: Uint8Array;
   /** The database key, wrapped for the PIN. */
   pinWrap: Uint8Array;
+  /**
+   * The unlock token: shown to the inbox with the next PIN, and replaced by
+   * the one a right PIN is answered with. An older copy of this record holds
+   * an older token, which the inbox no longer takes. Missing: a record from
+   * before tokens (the next right PIN brings the first one).
+   */
+  tok?: string;
   /** Biometric unlock: the passkey's id, the PRF input, and the database key wrapped for its PRF output. */
   bio?: { cred: Uint8Array; salt: Uint8Array; wrap: Uint8Array; transports?: string[] };
   /** The panic PIN, to recognise it without the network: its own salt, and a hash of its slow hash. */
@@ -82,13 +92,56 @@ export async function readLock(): Promise<LockRecord | null> {
   const r = await kvGet<LockRecord>(LOCK_KEY);
   if (!r || r.v !== 1 || typeof r.id !== 'string' || !LOCK_ID_RE.test(r.id) || typeof r.pub !== 'string') return null;
   if (!isBytes(r.salt) || !isBytes(r.pinWrap)) return null;
+  // A token that isn't one is left out (the record itself still says the lock is on).
+  if (r.tok !== undefined && (typeof r.tok !== 'string' || !LOCK_TOKEN_RE.test(r.tok))) {
+    const { tok: _bad, ...rest } = r;
+    return rest;
+  }
   return r;
 }
 
-const saveLock = async (rec: LockRecord): Promise<void> => {
-  await kvSet(LOCK_KEY, rec);
-  setCur(rec);
+/**
+ * Saves the record. The unlock token is never taken from this tab's memory:
+ * another tab may have unlocked since (each PIN unlock replaces the token),
+ * and writing an older one back would lock the PIN out for good. So the
+ * token already stored for the same lock id stays, unless `tok` names a new
+ * one (a new record at the inbox). One transaction, safe across tabs.
+ */
+const saveLock = async (rec: LockRecord, tok?: string): Promise<void> => {
+  const saved = await kvUpdate<LockRecord>(
+    LOCK_KEY,
+    (old) => {
+      const keep = tok ?? (old && old.id === rec.id ? old.tok : rec.tok);
+      const next = { ...rec };
+      if (keep) next.tok = keep;
+      else delete next.tok;
+      return next;
+    },
+    true,
+  );
+  setCur(saved);
 };
+
+/** The token an unlock was answered with replaces the stored one (same lock id only). Resolves once it is on the disk. */
+const saveToken = (id: string, tok: string): Promise<LockRecord> =>
+  kvUpdate<LockRecord>(
+    LOCK_KEY,
+    (old) => {
+      if (!old || old.id !== id) throw new Error('lock record changed');
+      return { ...old, tok };
+    },
+    true,
+  );
+
+/**
+ * One unlock try at a time across this browser's tabs: the token is read,
+ * shown and replaced as one step, so two tabs can't both show the same token
+ * and then each save a different new one.
+ */
+function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  return locks ? (locks.request('cha7-lock-open', fn) as Promise<T>) : fn();
+}
 
 /** Digits only, 6 or more. Returns what is wrong with it, or ''. */
 export function pinProblem(pin: string): string {
@@ -125,7 +178,7 @@ async function post(pub: string, body: LockRequest, timeoutMs = 15_000): Promise
 }
 
 type Unsigned<T> = T extends unknown ? Omit<T, 'ts' | 'nonce' | 'sig'> : never;
-type SignedRequest = Exclude<LockRequest, { op: 'open' }>;
+type SignedRequest = SignedLockRequest;
 
 /** A lock change, signed by the account key (only possible while unlocked). */
 async function signedPost(me: Identity, r: Unsigned<SignedRequest>): Promise<Response> {
@@ -139,12 +192,13 @@ async function signedPost(me: Identity, r: Unsigned<SignedRequest>): Promise<Res
   return res;
 }
 
-/** Registers a new lock record at my inbox; the answer is the inbox's half of the key. */
-async function registerLock(me: Identity, device: string, id: string, proof: string, from: string | null): Promise<Uint8Array> {
+/** Registers a new lock record at my inbox; the answer is the inbox's half of the key and the record's first unlock token. */
+async function registerLock(me: Identity, device: string, id: string, proof: string, from: string | null): Promise<{ s: Uint8Array; tok: string }> {
   const res = await signedPost(me, { op: 'set', id, proof, panic: null, from, device });
-  const s = fromB64url(((await res.json()) as { s?: string }).s ?? '');
-  if (!s || s.length !== 32) throw new Error('The server answered with something unexpected. Try again.');
-  return s;
+  const ans = (await res.json()) as Partial<LockSetResponse>;
+  const s = fromB64url(ans.s ?? '');
+  if (!s || s.length !== 32 || typeof ans.tok !== 'string' || !LOCK_TOKEN_RE.test(ans.tok)) throw new Error('The server answered with something unexpected. Try again.');
+  return { s, tok: ans.tok };
 }
 
 /**
@@ -192,7 +246,8 @@ function opened(rec: LockRecord, dk: Uint8Array): void {
   setCur(rec);
 }
 
-export type PinResult = { r: 'ok' } | { r: 'wrong'; left: number } | { r: 'gone' };
+/** `stale`: the inbox no longer takes this copy's unlock token, so the PIN wasn't looked at (the try was counted). */
+export type PinResult = { r: 'ok' } | { r: 'wrong'; left: number } | { r: 'stale'; left: number } | { r: 'gone' };
 
 /**
  * Tries a PIN. The inbox decides: it gives its half of the key for the right
@@ -200,21 +255,41 @@ export type PinResult = { r: 'ok' } | { r: 'wrong'; left: number } | { r: 'gone'
  * returns): it is recognised HERE, by the hash this device keeps, so it works
  * without a network, and only so: the inbox saying "wiped" deletes nothing
  * (a server must not be able to wipe a device by its answer alone).
+ *
+ * With the PIN goes the unlock token, read from storage right now (another
+ * tab may have replaced it since this one loaded). A right PIN is answered
+ * with a new one. It is saved first (and waited for until it is on the
+ * disk), and only then is the inbox told that the old one can go (`ack`): if
+ * the page dies in between, the old token still works. A lost `ack` does no
+ * harm either: showing the new token next time says the same.
  */
 export async function unlockWithPin(rec: LockRecord, pin: string): Promise<PinResult> {
   const p = await pinStretch(pin, rec.salt);
   const panic = !!rec.panic && sameBytes(panicLocalHash(await pinStretch(pin, rec.panic.salt)), rec.panic.hash);
-  let ans: LockOpenResponse | null = null;
-  let failure: unknown = null;
-  try {
-    // The panic PIN is sent too: the inbox then forgets this device. It doesn't wait long for it.
-    const res = await post(rec.pub, { op: 'open', id: rec.id, proof: pinProof(p) }, panic ? 6_000 : 15_000);
-    if (res.status === 429) failure = new Error('Too many tries. Wait a minute.');
-    else if (!res.ok) failure = new Error(`Server error (${res.status}). Try again.`);
-    else ans = (await res.json()) as LockOpenResponse;
-  } catch (e) {
-    failure = e;
-  }
+  const { ans, failure } = await oneAtATime(async (): Promise<{ ans: LockOpenResponse | null; failure: unknown }> => {
+    let ans: LockOpenResponse | null = null;
+    let failure: unknown = null;
+    try {
+      const now = await readLock().catch(() => null);
+      const tok = (now && now.id === rec.id ? now.tok : rec.tok) ?? null;
+      // The panic PIN is sent too: the inbox then forgets this device. It doesn't wait long for it.
+      const res = await post(rec.pub, { op: 'open', id: rec.id, proof: pinProof(p), tok }, panic ? 6_000 : 15_000);
+      if (res.status === 429) failure = new Error('Too many tries. Wait a minute.');
+      else if (!res.ok) failure = new Error(`Server error (${res.status}). Try again.`);
+      else ans = (await res.json()) as LockOpenResponse;
+    } catch (e) {
+      failure = e;
+    }
+    if (panic || ans?.r !== 'ok' || typeof ans.next !== 'string' || !LOCK_TOKEN_RE.test(ans.next)) return { ans, failure };
+    const next = ans.next;
+    try {
+      await saveToken(rec.id, next);
+    } catch {
+      return { ans, failure }; // not saved: the old token stays good, nothing to tell the inbox
+    }
+    void post(rec.pub, { op: 'ack', id: rec.id, tok: next }).catch(() => {});
+    return { ans, failure };
+  });
   if (panic) {
     await wipeDevice();
     return new Promise<PinResult>(() => {}); // the page is leaving
@@ -230,7 +305,7 @@ export async function unlockWithPin(rec: LockRecord, pin: string): Promise<PinRe
     opened(rec, dk);
     return { r: 'ok' };
   }
-  if (ans.r === 'wrong') return { r: 'wrong', left: Math.max(0, Number(ans.left) || 0) };
+  if (ans.r === 'wrong' || ans.r === 'stale') return { r: ans.r, left: Math.max(0, Number(ans.left) || 0) };
   return { r: 'gone' };
 }
 
@@ -426,11 +501,11 @@ export async function lockTurnOn(me: Identity, device: string, pin: string, onPr
   const salt = randomBytes(16);
   const p = await pinStretch(pin, salt);
   const id = toB64url(randomBytes(16));
-  const s = await registerLock(me, device, id, pinProof(p), null);
+  const { s, tok } = await registerLock(me, device, id, pinProof(p), null);
   const dk = newDbKey();
-  const rec: LockRecord = { v: 1, id, pub: me.pub, salt, pinWrap: wrapDbKey(pinWrapKey(p, s), 'pin', id, dk), after: DEFAULT_AFTER, mig: 'on' };
+  const rec: LockRecord = { v: 1, id, pub: me.pub, salt, pinWrap: wrapDbKey(pinWrapKey(p, s), 'pin', id, dk), tok, after: DEFAULT_AFTER, mig: 'on' };
   try {
-    await saveLock(rec);
+    await saveLock(rec, tok);
   } catch (e) {
     setCur(null);
     void signedPost(me, { op: 'del', id }).catch(() => {});
@@ -449,9 +524,10 @@ export async function lockChangePin(me: Identity, device: string, pin: string): 
   // The same salt: the panic PIN's proof at the inbox depends on it and stays valid.
   const p = await pinStretch(pin, rec.salt);
   const id = toB64url(randomBytes(16));
-  const s = await registerLock(me, device, id, pinProof(p), rec.id);
+  const { s, tok } = await registerLock(me, device, id, pinProof(p), rec.id);
   await queueDrop(rec.id);
-  await saveLock({ ...rec, id, pinWrap: wrapDbKey(pinWrapKey(p, s), 'pin', id, key) });
+  // The new record's id, wrap and token in one write: no moment in which they don't belong together.
+  await saveLock({ ...rec, id, pinWrap: wrapDbKey(pinWrapKey(p, s), 'pin', id, key), tok }, tok);
   reloadOthers(); // their copy of the record is old
   void dropOldLocks(me);
 }

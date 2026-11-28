@@ -25,6 +25,8 @@
 
 import {
   AUTH_SKEW_MS,
+  CALL_MIN_RING_MS,
+  CALL_RING_MS,
   DELETE_WINDOW_MS,
   EDIT_WINDOW_MS,
   P2P_SIGNAL_TTL_MS,
@@ -229,7 +231,13 @@ export type Effect =
   | { t: 'gtimer'; g: string; who: string }
   /** A chat with this contact began on this device (they joined with my invite): it gets my default timer, if I set one. */
   | { t: 'started'; pub: string }
-  | { t: 'p2p'; from: string; payload: P2pPayload };
+  /**
+   * Signaling of a P2P chat or a voice call. `age`: how long ago the server took it, ms.
+   * `late`: too old to act on, passed on only so a call that rang while this
+   * device was away shows as missed (`call`), unless it was answered on
+   * another device of mine (`taken`).
+   */
+  | { t: 'p2p'; from: string; payload: P2pPayload; age: number; late: boolean };
 
 export interface BatchPlan {
   writes: BatchWrites;
@@ -432,8 +440,13 @@ class Planner {
       // Only from accepted contacts, and only fresh: one that waited on the
       // server for a device that was away is dropped (`at` is the server's
       // stamp; the sender's own clock gets the usual allowance).
-      const fresh = now - m.at <= P2P_SIGNAL_TTL_MS && now - m.ts <= P2P_SIGNAL_TTL_MS + AUTH_SKEW_MS;
-      if (fresh && this.s.contacts.get(m.from)?.status === 'accepted') this.effects.push({ t: 'p2p', from: m.from, payload: p });
+      // A call's offer has its own limit: it rings until it is CALL_RING_MS old,
+      // also on an app that was closed and is opened from the "Incoming call" push.
+      const ttl = p.kind === 'call' ? CALL_RING_MS - CALL_MIN_RING_MS : P2P_SIGNAL_TTL_MS;
+      const age = Math.max(0, now - m.at);
+      const fresh = age <= ttl && now - m.ts <= ttl + AUTH_SKEW_MS;
+      const late = !fresh && (p.kind === 'call' || p.kind === 'taken');
+      if ((fresh || late) && this.s.contacts.get(m.from)?.status === 'accepted') this.effects.push({ t: 'p2p', from: m.from, payload: p, age, late });
       return false;
     }
     // Anything else from my own key does nothing; from others:

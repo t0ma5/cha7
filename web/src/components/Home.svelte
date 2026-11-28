@@ -35,6 +35,8 @@
     saveNotifySettings,
     showNotification,
     type NotifySettings,
+    CALL_TAG,
+    clearCallNotifications,
   } from '../lib/notify.ts';
   import { kvDel, kvGet, kvSet, wipeLocal } from '../lib/db.ts';
 
@@ -242,6 +244,12 @@
           unit: 'rows',
           hint: 'Past it, that inbox pauses until 00:00 UTC, so one runaway inbox can never use up the Free plan for everyone (5,000,000 rows a day in total).',
         },
+        {
+          key: 'senderReadShare',
+          label: 'Share of an inbox\'s daily reads one sender may use',
+          unit: '%',
+          hint: 'Past it, that sender is refused at that inbox until 00:00 UTC, so one member can\'t pause someone else\'s inbox. The owner\'s own devices are never limited.',
+        },
         { key: 'registryDailyReads', label: 'Daily read limit for the registry', unit: 'rows', hint: 'Joins, invites, admin and device links. Settings always stay reachable.' },
         { key: 'connectsPerMinute', label: 'Connects per minute per inbox', hint: 'Each app open or reconnect counts.' },
       ],
@@ -429,6 +437,7 @@
   const onVisible = () => {
     chats.setVisible(!document.hidden);
     if (!document.hidden) {
+      void clearCallNotifications();
       chats.poke();
       if (view === 'chat') chats.markRead();
       autoTick();
@@ -528,7 +537,7 @@
 
   // A call ringing while the tab is hidden: a pop-up, if pop-ups are on.
   chats.onCallNotify = (name, pub) => {
-    if (notify.enabled) void showNotification(name, 'Incoming call', pub, openChat);
+    if (notify.enabled) void showNotification(name, 'Incoming call', pub, openChat, CALL_TAG);
   };
 
   onMount(() => {
@@ -536,6 +545,8 @@
     // The app lock never cuts off a call or a P2P chat that runs in the background.
     setLockBusy(() => chats.calls.call !== null || chats.p2p.session !== null);
     chats.start();
+    // Opened from an "Incoming call" notification, or anyway: the app is on screen now.
+    if (!document.hidden) void clearCallNotifications();
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
     kvGet<boolean>('installDismissed').then((d) => (installDismissed = d === true));
     kvGet<number>(BACKUP_NOTE_KEY).then((t) => (backupHiddenUntil = typeof t === 'number' ? t : 0), () => (backupHiddenUntil = 0));
@@ -842,8 +853,8 @@
             </p>
           {:else}
             <p class="muted small">
-              Shows only “New message” — no name, no text. The push goes through your browser maker's push service
-              (Google, Apple, Mozilla or Microsoft): it sees when you get messages, never what.
+              Shows only “New message” or “Incoming call”: no name, no text. The push goes through your browser maker's push service
+              (Google, Apple, Mozilla or Microsoft): it sees when you get messages or a call, never what or from whom.
             </p>
           {/if}
           {#if pushMsg}<p class="error small">{pushMsg}</p>{/if}

@@ -15,6 +15,8 @@
   let left = $state<number | null>(null);
   /** The server no longer has its half of the key: the PIN can't open this device any more. */
   let gone = $state(false);
+  /** The server no longer takes this copy's unlock token (an old copy of the data): the PIN can't open it. */
+  let stale = $state(false);
   let online = $state(typeof navigator === 'undefined' ? true : navigator.onLine);
   /** Finishing an interrupted change of the lock, 0..1. */
   let progress = $state<number | null>(null);
@@ -71,6 +73,7 @@
       pin = '';
       if (r.r === 'ok') return await opened();
       if (r.r === 'gone') gone = true;
+      else if (r.r === 'stale') stale = true;
       else {
         left = r.left;
         if (r.left === 0) gone = true;
@@ -105,7 +108,15 @@
       <button type="button" disabled={busy} onclick={withBio}><Icon name="fingerprint" /> Unlock with Face ID / fingerprint</button>
     {/if}
 
-    {#if gone}
+    {#if stale}
+      <p class="error small" role="alert">
+        The PIN can't open this copy of cha7's data: it is older than the last PIN unlock (for example a restored browser profile or a copied
+        phone). Nothing was checked, and the try was counted.
+        {rec.bio
+          ? 'Face ID / fingerprint still works; then set the PIN again in Settings.'
+          : 'Delete the data on this device, then restore a backup or link this device again.'}
+      </p>
+    {:else if gone}
       <p class="error small" role="alert">
         The PIN can't open this device any more: it was wrong {LOCK_MAX_TRIES} times, or this device was forgotten from another one.
         {rec.bio

@@ -9,6 +9,11 @@ export interface ServerConfig {
   inboxDailyReads: number;
   /** SQL rows the registry may read per UTC day (joins, invites, admin, device links). */
   registryDailyReads: number;
+  /**
+   * Share of an inbox's daily read limit that one sender (anyone but the inbox's
+   * owner) may use up, in percent. Past it that sender gets 429 until 00:00 UTC.
+   */
+  senderReadShare: number;
   /** WebSocket connects per minute per inbox. */
   connectsPerMinute: number;
   // Messages
@@ -45,6 +50,7 @@ export interface ServerConfig {
 export const DEFAULT_CONFIG: ServerConfig = {
   inboxDailyReads: 300_000,
   registryDailyReads: 1_000_000,
+  senderReadShare: 10,
   connectsPerMinute: 30,
   sendsPerMinute: 60,
   strangerMessages: 10,
@@ -68,6 +74,7 @@ type BoolKey = { [K in keyof ServerConfig]: ServerConfig[K] extends boolean ? K 
 export const CONFIG_RANGES: Record<NumKey, [number, number]> = {
   inboxDailyReads: [10_000, 4_000_000],
   registryDailyReads: [50_000, 4_000_000],
+  senderReadShare: [1, 100],
   connectsPerMinute: [5, 120],
   sendsPerMinute: [5, 600],
   strangerMessages: [0, 100],
@@ -96,3 +103,29 @@ export function parseConfig(x: unknown): ServerConfig {
 
 export const DAY_MS = 86_400_000;
 export const MB = 1024 * 1024;
+
+// ---------- The daily read budget of one sender (worker/src/inbox.ts) ----------
+
+/** SQL rows one sender may make an inbox read per UTC day. */
+export function senderBudget(cfg: Pick<ServerConfig, 'inboxDailyReads' | 'senderReadShare'>): number {
+  return Math.max(1, Math.floor((cfg.inboxDailyReads * cfg.senderReadShare) / 100));
+}
+
+/** A sender's saved count goes up in steps of this many rows: about 50 writes from nothing to the budget. */
+export function budgetStep(budget: number): number {
+  return Math.max(1, Math.round(budget / 50));
+}
+
+/**
+ * Rows to add to a sender's saved count for `rows` just read. Whole steps are
+ * added as they are; the rest is added as one full step with a chance of
+ * rest / step (`rand`: a number in [0, 1)). On average exactly `rows` are
+ * added, with one storage write per step instead of one per request, and
+ * nothing has to be remembered in memory: an inbox that sleeps between a
+ * sender's requests loses no count.
+ */
+export function budgetCharge(rows: number, step: number, rand: number): number {
+  if (rows <= 0) return 0;
+  const whole = Math.floor(rows / step) * step;
+  return whole + (rand < (rows - whole) / step ? step : 0);
+}

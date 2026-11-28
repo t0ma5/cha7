@@ -47,7 +47,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - Each file is encrypted on the device with its own key; see [Media](DOCS.md#media).
 
 **Calls & P2P**
-- [Voice calls](DOCS.md#voice-calls) (phase 1: both people have cha7 open).
+- [Voice calls](DOCS.md#voice-calls); a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
 - [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos, videos, voice notes and files.
 - STUN tries a direct path first; an optional Cloudflare TURN relay steps in when there is none.
 
@@ -56,7 +56,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Forward secrecy, light version](DOCS.md#rotating-keys): keys rotate daily and old ones are deleted.
 - [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared; in person, [scan the other phone's code](DOCS.md#safety-qr) and cha7 compares for you.
 - [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
-- Push notifications carry no content: "New message", no name, no text.
+- Push notifications carry no content: "New message" or "Incoming call", no name, no text.
 - [Hide message previews](DOCS.md#hide-previews) in the chat list, and [hide cha7 in the app switcher](DOCS.md#app-switcher).
 - [Link cleaning](DOCS.md#link-cleaning) removes tracking parameters; read receipts can be turned off; photos can stay blurred until tapped.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
@@ -85,7 +85,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - **One registry.** A single Durable Object (`RegistryDO`) handles the admin, invites, members and removals.
 - **Rotating daily keys.** Each message is sealed with a one-time key to a key of the recipient that changes every day; old keys are deleted. This is forward secrecy in a light version. See [Rotating keys](DOCS.md#rotating-keys).
 - **Invite-only.** Any member can make an invite link (within limits the admin sets); joining gives a membership certificate. See [Invites](DOCS.md#invites).
-- **Built for the free plan.** Live chats write nothing to the database, and junk requests never wake a Durable Object. See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
+- **Built for the free plan.** Live chats write nothing to the database, and malformed requests never wake a Durable Object. See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
 - **Honest about limits.** The server still sees who talks to whom and when. See [Known limits](DOCS.md#known-limits).
 
 ## Roadmap
@@ -94,28 +94,45 @@ In order:
 
 - **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
   Safari (the fixes themselves are done, see below).
-- **Voice calls, phase 2: ringing when the app is closed.** A Web Push
-  message with an encrypted payload (RFC 8291; today's push is a contentless
-  wake-up) that carries only "Incoming call", no name and no key: the
-  service worker shows it, a tap opens the app, and the call is answered
-  there if it is still ringing (the call payload then has to wait longer
-  than today's 60 s, and the caller has to ring longer). Not for Brave on
-  Android (no push), and iPhone only with the app on the Home Screen.
+- **Demo at `/demo`: try the app without an account.** cha7.pages.dev/demo
+  runs the real app's screens on made-up data, with no server, no keys and
+  no account: a chat list with a few invented contacts and a group, one
+  conversation that shows the features (replies, reactions, `*bold*`,
+  `||spoilers||`, a checklist, an album, a voice note, a short video, a
+  location and a contact card, a pinned message, view once, a disappearing
+  timer, the verified tick), the media gallery, the safety-number screen,
+  Settings and the app lock screen (any PIN opens it). The visitor can type
+  and send; scripted replies come back after a moment. A "Demo: nothing
+  leaves this page" bar and a Reset button stay on screen.
+  - **Built from the real components,** so it never drifts from the app: a
+    separate Vite entry (`demo.html`) swaps the data and network modules
+    for in-memory ones by alias (as the CLI does with its stubs):
+    `lib/db.ts` becomes a memory store seeded from fixtures, `lib/inbox.ts`
+    a fake inbox that answers with scripted messages, push, keys, backup
+    and calls become harmless stand-ins. The main app's bundle is
+    untouched.
+  - **Must never touch a visitor's real cha7:** it is the same origin, so
+    the demo build has no IndexedDB, localStorage, service-worker, fetch or
+    WebSocket of its own (a build check fails on any), and it registers no
+    service worker.
+  - **Own media only:** pictures, a voice note and a clip made for the demo
+    and bundled (the CSP allows nothing else); no stock photos, no real
+    people's names.
+  - **Responsive like the app** (it is the app), linked from the start
+    page ("Try the demo") and the README.
+  - **The start page's hero shows the product, not a mood.** Next to the
+    tagline, a phone-sized frame with the demo's chat in it (live on wide
+    screens, a still picture on phones and with "reduce motion"), one
+    quiet entrance on load, and two actions: "Try the demo" and "How it
+    works" (DOCS). On phones the frame goes under the tagline. Built in the
+    same change as the demo, from the same components and fixtures, so the
+    hero always shows what the app really looks like.
+  - Cost: Pages static files only, no Worker requests. About 1.5–2.5 hours
+    of agent work, most of it the in-memory store and the fixtures.
 - **White paper.** A standalone document: threat model, what the server and
   Cloudflare can and cannot see, the crypto (keys, envelopes, rotating keys,
   groups, media, view once), honest limits, and how it compares to
   Signal/WhatsApp/Telegram on those points.
-- **PIN tries: a per-unlock token.** The server's wrong-PIN count starts
-  again after every right PIN, so a stolen copy of the device's data gets 9
-  guesses between two of the owner's unlocks. Each right PIN would hand the
-  device a fresh random token it must show next time, so a stale copy stops
-  working. See [Known limits › App lock](DOCS.md#limits-app-lock).
-- **Read cap: a budget per sender.** Rows an inbox reads for other people's
-  requests count toward its daily cap, so one hostile contact or group member
-  can pause someone's inbox until midnight UTC. Each sender would get their
-  own daily share (429 past it), and blocked senders would be turned away
-  from memory, without reading. See
-  [Known limits](DOCS.md#limits-read-cap).
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Saved Messages. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
@@ -156,6 +173,29 @@ Maybe:
   cha7 is hosted.
 
 Done from this list:
+
+- **Voice calls, phase 2: ringing when the app is closed**: built; see
+  [Voice calls](DOCS.md#voice-calls), [how it works](DOCS.md#call-ring)
+  and its [limits](DOCS.md#limits-voice-calls). As planned: the push
+  payload (RFC 8291) says only `{"t":"call"}`. The caller's app marks the
+  send as a call (the server can't read envelopes) and the inbox takes
+  that only from an accepted contact, 4 times a minute. A call now rings
+  until it is 60 s old, wherever it arrives, and the caller waits 75 s; a
+  call that arrives later shows as missed instead of being dropped.
+- **PIN tries: a per-unlock token**: built; see
+  [the unlock token](DOCS.md#lock-token) and
+  [Known limits › App lock](DOCS.md#limits-app-lock). Every right PIN
+  replaces the token, and a request with an older one is counted without
+  the PIN being looked at. The token turns only once the device confirmed
+  it saved the new one, so a crash in between locks nobody out. What stays:
+  a copy made since the last PIN unlock still has the tries that are left.
+- **Read cap: a budget per sender**: built; see
+  [the Free plan](DOCS.md#sender-budget) and
+  [Known limits](DOCS.md#limits-read-cap). Each sender gets 10% of an
+  inbox's daily reads (an admin setting), then 429 until midnight UTC;
+  blocked senders cost no row. The count is sampled, so it costs a few
+  writes a day and survives the inbox sleeping; ten members together can
+  still pause an inbox.
 
 - **`cha7 send`** (command-line sender, and replies as orders): built; see
   [Command line](DOCS.md#cli) and [`cli/README.md`](cli/README.md). As

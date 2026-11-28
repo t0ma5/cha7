@@ -119,13 +119,35 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// Web Push from the server carries no data (no sender, no text) by design.
+// Web Push from the server carries no data (no sender, no text) by design,
+// with one exception: a call ringing. That push has a payload, encrypted for
+// this device, that says only {"t":"call"}: no caller, no key. It shows
+// "Incoming call"; a tap opens the app, which gets the waiting call the usual
+// way and rings if it still does.
 self.addEventListener('push', (event) => {
+  let call = false;
+  try {
+    call = event.data?.json()?.t === 'call';
+  } catch {
+    // no payload, or not ours: a message
+  }
   event.waitUntil(
     (async () => {
-      // App already open and visible: the live connection shows the message.
+      // App already open and visible: the live connection shows the message (or the call).
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       if (wins.some((w) => w.visibilityState === 'visible' && w.focused)) return;
+      if (call) {
+        // One at a time: a second ring (or the page's own pop-up, same tag) replaces it.
+        await self.registration.showNotification('cha7', {
+          body: 'Incoming call',
+          tag: 'cha7-call',
+          renotify: true,
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
+          vibrate: [300, 200, 300, 200, 300],
+        });
+        return;
+      }
       await self.registration.showNotification('cha7', {
         body: 'New message',
         tag: 'cha7-new',

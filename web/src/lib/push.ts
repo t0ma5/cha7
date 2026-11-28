@@ -1,7 +1,10 @@
 // Web Push subscription for "notify me when the app is closed".
-// The push carries no data; the service worker shows "New message".
+// A message's push carries no data; the service worker shows "New message".
+// One push has a payload, encrypted for this subscription: a call ringing
+// ({"t":"call"}, nothing else), shown as "Incoming call". For that the inbox
+// gets the subscription's public key and auth secret with the endpoint.
 
-import { fromB64url } from '@cha7/shared';
+import { fromB64url, toB64url } from '@cha7/shared';
 import { kvGet, kvSet } from './db.ts';
 
 export const pushSupported = () =>
@@ -16,8 +19,15 @@ function sameKey(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
   return x.length === b.length && x.every((v, i) => v === b[i]);
 }
 
-/** Subscribes (or reuses the subscription) and returns the endpoint. Needs notification permission. */
-export async function subscribePush(vapid: string): Promise<string> {
+/** What the inbox keeps of this device's subscription: where to push, and the keys to encrypt a payload for it. */
+export interface PushSub {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+/** Subscribes (or reuses the subscription) and returns it. Needs notification permission. */
+export async function subscribePush(vapid: string): Promise<PushSub> {
   const key = fromB64url(vapid);
   if (!key || key.length !== 65) throw new Error('Push is not set up on the server.');
   const reg = await navigator.serviceWorker.ready;
@@ -32,7 +42,10 @@ export async function subscribePush(vapid: string): Promise<string> {
   } catch (e) {
     throw new Error(pushErrorHint(e));
   }
-  return sub.endpoint;
+  const p256dh = sub.getKey('p256dh');
+  const auth = sub.getKey('auth');
+  if (!p256dh || !auth) throw new Error("Push setup failed: the browser gave no keys for it.");
+  return { endpoint: sub.endpoint, p256dh: toB64url(new Uint8Array(p256dh)), auth: toB64url(new Uint8Array(auth)) };
 }
 
 /** Turns the browser's cryptic subscribe errors into something actionable. */

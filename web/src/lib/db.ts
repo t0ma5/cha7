@@ -420,13 +420,16 @@ export const kvGet = <T>(key: string) => run<unknown>('kv', 'readonly', (s) => s
  * serializes overlapping readwrite transactions, so this is safe across tabs
  * (an in-memory lock is not). `fn` must be synchronous, and safe to apply
  * twice: after a lost connection the update is retried once, and the first try
- * may have been saved already.
+ * may have been saved already. `strict`: resolves only once the change is on
+ * the disk (IndexedDB otherwise reports success a little before that), for
+ * the one value that must never fall back to an older state: the app lock's
+ * unlock token.
  */
-export function kvUpdate<T>(key: string, fn: (v: T | undefined) => T): Promise<T> {
+export function kvUpdate<T>(key: string, fn: (v: T | undefined) => T, strict = false): Promise<T> {
   return withDb(
     (d) =>
       new Promise<T>((resolve, reject) => {
-        const tx = d.transaction('kv', 'readwrite');
+        const tx = d.transaction('kv', 'readwrite', strict ? { durability: 'strict' } : undefined);
         const st = tx.objectStore('kv');
         let next: T;
         let failure: unknown;

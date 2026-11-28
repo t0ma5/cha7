@@ -29,6 +29,7 @@ import {
   MSG_ID_RE,
   PROTOCOL_VERSION,
   PUSH_HEADER,
+  PUSH_RING,
   PUBKEY_RE,
   RETENTION_MS,
   authSigningBytes,
@@ -120,12 +121,16 @@ export type KeyState = 'ready' | 'starting' | 'waiting';
 /** A rotating key to seal to (or to announce): its epoch and the X25519 public key. */
 type RKey = { e: number; x: string };
 
-/** One envelope to send. `push`: wake the recipient's closed apps (real messages only). */
+/**
+ * One envelope to send. `push`: wake the recipient's closed apps (real messages only).
+ * `ring`: a voice call's offer; their closed apps show "Incoming call" (only ever set for that payload).
+ */
 export interface Outgoing {
   id: string;
   ts: number;
   payload: Payload;
   push?: boolean;
+  ring?: boolean;
 }
 
 /** Under Cloudflare's ~100 s idle cutoff; fewer pings, fewer billed frames. */
@@ -805,8 +810,8 @@ export class Inbox {
   }
 
   /** One envelope. Throws SendError with a user-facing reason on failure. */
-  async send(to: string, id: string, ts: number, payload: Payload, push = false): Promise<void> {
-    const [r] = await this.sendMany(to, [{ id, ts, payload, push }]);
+  async send(to: string, id: string, ts: number, payload: Payload, push = false, ring = false): Promise<void> {
+    const [r] = await this.sendMany(to, [{ id, ts, payload, push, ring }]);
     if (r) throw r;
   }
 
@@ -817,7 +822,7 @@ export class Inbox {
    */
   async sendMany(to: string, items: Outgoing[]): Promise<(SendError | null)[]> {
     const out: (SendError | null)[] = items.map(() => null);
-    const envs: { i: number; env: Envelope; push: boolean }[] = [];
+    const envs: { i: number; env: Envelope; push: boolean; ring: boolean }[] = [];
     // Sealed now, to the newest key known for them: nothing sealed earlier waits in the outbox.
     let keys: { their: RKey; mine: RKey };
     try {
@@ -828,7 +833,7 @@ export class Inbox {
     }
     items.forEach((o, i) => {
       try {
-        envs.push({ i, env: this.seal(to, o, keys), push: !!o.push });
+        envs.push({ i, env: this.seal(to, o, keys), push: !!o.push, ring: !!o.ring });
       } catch (e) {
         out[i] = e instanceof SendError ? e : new SendError('Could not send.', false);
       }
@@ -849,12 +854,13 @@ export class Inbox {
       const part = chunk;
       chunk = [];
       bytes = 2;
-      const res = await this.post(to, part.map((p) => p.env), part.some((p) => p.push));
+      // A ring goes alone (the server takes the mark only for a single envelope).
+      const res = await this.post(to, part.map((p) => p.env), part.some((p) => p.push), part.length === 1 && part[0].ring);
       part.forEach((p, k) => (out[p.i] = res[k]));
     };
     for (const e of rest) {
       const size = JSON.stringify(e.env).length + 1;
-      if (chunk.length >= MAX_BATCH || bytes + size > BATCH_BYTES) await flush();
+      if (chunk.length >= MAX_BATCH || bytes + size > BATCH_BYTES || e.ring || chunk[0]?.ring) await flush();
       chunk.push(e);
       bytes += size;
     }
@@ -888,19 +894,22 @@ export class Inbox {
   }
 
   /** One POST: a single envelope as before, several as a JSON array. */
-  private async post(to: string, envs: Envelope[], push: boolean): Promise<(SendError | null)[]> {
+  private async post(to: string, envs: Envelope[], push: boolean, ring = false): Promise<(SendError | null)[]> {
     const all = (e: SendError | null) => envs.map(() => e);
     if (this.ended) return all(new SendError('Account removed, sorry.', false, 403));
     let res: Response;
     try {
       res = await fetch(`/inbox/${to}/send`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.me.cert, [PUSH_HEADER]: push ? '1' : '0' },
+        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.me.cert, [PUSH_HEADER]: ring ? PUSH_RING : push ? '1' : '0' },
         body: JSON.stringify(envs.length === 1 ? envs[0] : envs),
       });
     } catch {
       return all(new SendError('No connection.', true));
     }
+    // 429 with a reason: not "too fast" but this sender's daily share of their inbox is used up (it works again after 00:00 UTC).
+    if (res.status === 429 && /daily limit/i.test(await res.text().catch(() => '')))
+      return all(new SendError("You reached today's limit at their inbox. It goes out by itself after 00:00 UTC.", true, 429));
     if (envs.length === 1 || res.status !== 200) return all(outcome(res.status));
     const body = (await res.json().catch(() => null)) as { s?: unknown } | null;
     const s = Array.isArray(body?.s) && body.s.length === envs.length ? (body.s as unknown[]) : null;

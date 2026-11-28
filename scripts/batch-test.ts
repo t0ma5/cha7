@@ -385,6 +385,26 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   const p = d.run(items);
   check('P2P signaling opens no write transaction and writes nothing', needs.write === false && d.dump() === before);
   check('only a fresh one from a contact is passed on', eff(p, 'p2p').length === 1 && eff(p, 'p2p')[0].from === ANN && p.effects.length === 1);
+  check('a fresh one is not late, and says how old it is', eff(p, 'p2p')[0].late === false && eff(p, 'p2p')[0].age === 0);
+}
+{
+  // A call's offer rings until it is a minute old; an older one is passed on as late (a missed call).
+  const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'request'));
+  const sdp = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+  const call = (sid: string): Payload => ({ t: 'p2p', kind: 'call', sid, sdp });
+  const taken: Payload = { t: 'p2p', kind: 'taken', sid: 'c2' };
+  const p = d.run([
+    env(ANN, call('c1'), { ts: NOW - 40_000, at: NOW - 40_000 }),
+    env(ANN, call('c2'), { ts: NOW - 90_000, at: NOW - 90_000 }),
+    env(ANN, taken, { ts: NOW - 80_000, at: NOW - 80_000 }),
+    env(ANN, { t: 'p2p', kind: 'end', sid: 'c3' }, { ts: NOW - 90_000, at: NOW - 90_000 }),
+    env(BOB, call('c4'), { ts: NOW - 90_000, at: NOW - 90_000 }),
+  ]);
+  const e = eff(p, 'p2p');
+  check('an offer 40 s old still rings, with its age', e[0]?.late === false && e[0].age === 40_000 && e[0].payload.sid === 'c1');
+  check('an offer 90 s old is passed on as late', e[1]?.late === true && e[1].payload.sid === 'c2' && e[1].payload.kind === 'call');
+  check('so is a late "taken" (answered on another device of mine)', e[2]?.late === true && e[2].payload.kind === 'taken');
+  check('other late signaling is dropped, and so is a late offer from someone who is no contact', e.length === 3);
 }
 {
   const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'request'));
