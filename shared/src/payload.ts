@@ -402,7 +402,7 @@ export const MAX_SNIPPET_CHARS = 200;
 export const MAX_CAPTION_BYTES = 2 * 1024;
 export const MAX_THUMB_CHARS = 8 * 1024;
 /** Edit and delete-for-everyone windows (WhatsApp-like). Checked by both sides. */
-export const EDIT_WINDOW_MS = 15 * 60 * 1000;
+export const EDIT_WINDOW_MS = 60 * 60 * 1000;
 export const DELETE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
 
 /** Only these types are ever turned into blob: URLs (never HTML, SVG or scripts). */

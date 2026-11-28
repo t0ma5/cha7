@@ -234,7 +234,7 @@ const fresh = (...cs: Contact[]) => {
   const newest = text(ANN, 'newest');
   d.run([old, newest]);
   d.run([env(ANN, { t: 'edit', id: old.id, text: 'too late' })]);
-  check('an edit after the 15 minutes is refused', d.messages.get(rowKey(ANN, old.id))?.text === 'old');
+  check('an edit after the hour is refused', d.messages.get(rowKey(ANN, old.id))?.text === 'old');
   d.run([env(ANN, { t: 'edit', id: old.id, text: 'backdated' }, { ts: old.ts + 1000, at: NOW })]);
   check('also when only its own stamp says it was in time', d.messages.get(rowKey(ANN, old.id))?.text === 'old');
   d.run([env(ANN, { t: 'delete', id: old.id })]);
@@ -249,7 +249,7 @@ const fresh = (...cs: Contact[]) => {
   d.run([ancient]);
   d.run([env(ANN, { t: 'delete', id: ancient.id })]);
   check('a delete after 2 days is refused', d.messages.get(rowKey(ANN, ancient.id))?.deleted !== true);
-  check('the edit window constant is what the test assumes', EDIT_WINDOW_MS < 3600_000);
+  check('the edit window constant is what the test assumes (the old message is 3 h old)', EDIT_WINDOW_MS < 2 * 3600_000);
 }
 
 // ---------- strangers and blocked contacts ----------

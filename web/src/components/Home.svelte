@@ -1394,11 +1394,13 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The chat list column: the search and tabs on top, the chats scroll below them (ChatList's .lists). */
   .scroll {
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
   .col {
     display: flex;

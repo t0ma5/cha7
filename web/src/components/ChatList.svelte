@@ -136,79 +136,92 @@
   </div>
 {/if}
 
-{#if requestsShown.length}
-  <h3 class="section">Requests</h3>
-  <ul class="list">
-    {#each requestsShown as c (c.pub)}
-      <li>
-        <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
-          {#if c.group?.invite}
-            <!-- A group that waits for my Join or Ignore: someone added me, or added me back. Nothing of it is shown. -->
-            <span class="avatar req" aria-hidden="true"><Icon name="group" /></span>
+<!-- Only the chats scroll: the search and the tabs above stay put, and so does the scroll bar. -->
+<div class="lists">
+  {#if requestsShown.length}
+    <h3 class="section">Requests</h3>
+    <ul class="list">
+      {#each requestsShown as c (c.pub)}
+        <li>
+          <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
+            {#if c.group?.invite}
+              <!-- A group that waits for my Join or Ignore: someone added me, or added me back. Nothing of it is shown. -->
+              <span class="avatar req" aria-hidden="true"><Icon name="group" /></span>
+              <span class="mid">
+                <span class="name"><span class="nm">{c.group.invite.state.name}</span></span>
+                <span class="last"><span class="you">{chats.memberName(c.group.invite.by, c.pub)} added you{c.group.out === 'invited' ? '' : ' back'}</span></span>
+              </span>
+              <span class="meta">
+                <span class="time">{when(c.group.invite.at)}</span>
+                <span class="badge">1</span>
+              </span>
+            {:else}
+            <span class="avatar req" aria-hidden="true">?</span>
             <span class="mid">
-              <span class="name"><span class="nm">{c.group.invite.state.name}</span></span>
-              <span class="last"><span class="you">{chats.memberName(c.group.invite.by, c.pub)} added you{c.group.out === 'invited' ? '' : ' back'}</span></span>
+              <span class="name"><span class="nm">{displayName(c)}</span></span>
+              <span class="last">{chats.hidePreviews ? 'Message request' : c.lastText}</span>
             </span>
             <span class="meta">
-              <span class="time">{when(c.group.invite.at)}</span>
-              <span class="badge">1</span>
+              <span class="time">{when(c.lastTs)}</span>
+              {#if c.unread}<span class="badge">{c.unread}</span>{/if}
             </span>
-          {:else}
-          <span class="avatar req" aria-hidden="true">?</span>
-          <span class="mid">
-            <span class="name"><span class="nm">{displayName(c)}</span></span>
-            <span class="last">{chats.hidePreviews ? 'Message request' : c.lastText}</span>
-          </span>
-          <span class="meta">
-            <span class="time">{when(c.lastTs)}</span>
-            {#if c.unread}<span class="badge">{c.unread}</span>{/if}
-          </span>
-          {/if}
-        </button>
-      </li>
-    {/each}
-  </ul>
-{/if}
-
-{#if chatsShown.length}
-  {#if requestsShown.length}<h3 class="section">Chats</h3>{/if}
-  <ul class="list">
-    {#each chatsShown as c (c.pub)}
-      <li>{@render chatRow(c)}</li>
-    {/each}
-  </ul>
-{:else if q && !archivedShown.length}
-  <p class="empty">No chats match “{filter.trim()}”.</p>
-{:else if !q && tab !== 'all' && !requestsShown.length && !archivedAll.length}
-  <p class="empty">{tab === 'unread' ? 'No unread chats.' : 'No group chats yet.'}</p>
-{:else if !q && !requestsShown.length && !archivedAll.length}
-  <p class="empty">
-    No chats yet. Tap <strong>Add</strong> and paste a friend's contact link, or share yours from
-    <strong>Settings</strong>.
-  </p>
-{/if}
-
-{#if archivedAll.length && (!q || archivedShown.length)}
-  <button type="button" class="row archrow" aria-expanded={archOpen} onclick={() => (showArchived = !showArchived)}>
-    <span class="avatar req" aria-hidden="true"><Icon name="archive" /></span>
-    <span class="mid">
-      <span class="name"><span class="nm">Archived</span></span>
-      <span class="last">{archivedAll.length === 1 ? '1 chat' : `${archivedAll.length} chats`}</span>
-    </span>
-    <span class="meta">
-      {#if archivedUnread}<span class="badge" title="Unread in archived chats">{archivedUnread}</span>{/if}
-    </span>
-  </button>
-  {#if archOpen}
-    <ul class="list arch">
-      {#each archivedShown as c (c.pub)}
-        <li>{@render chatRow(c)}</li>
+            {/if}
+          </button>
+        </li>
       {/each}
     </ul>
   {/if}
-{/if}
+
+  {#if chatsShown.length}
+    {#if requestsShown.length}<h3 class="section">Chats</h3>{/if}
+    <ul class="list">
+      {#each chatsShown as c (c.pub)}
+        <li>{@render chatRow(c)}</li>
+      {/each}
+    </ul>
+  {:else if q && !archivedShown.length}
+    <p class="empty">No chats match “{filter.trim()}”.</p>
+  {:else if !q && tab !== 'all' && !requestsShown.length && !archivedAll.length}
+    <p class="empty">{tab === 'unread' ? 'No unread chats.' : 'No group chats yet.'}</p>
+  {:else if !q && !requestsShown.length && !archivedAll.length}
+    <p class="empty">
+      No chats yet. Tap <strong>Add</strong> and paste a friend's contact link, or share yours from
+      <strong>Settings</strong>.
+    </p>
+  {/if}
+
+  {#if archivedAll.length && (!q || archivedShown.length)}
+    <button type="button" class="row archrow" aria-expanded={archOpen} onclick={() => (showArchived = !showArchived)}>
+      <span class="avatar req" aria-hidden="true"><Icon name="archive" /></span>
+      <span class="mid">
+        <span class="name"><span class="nm">Archived</span></span>
+        <span class="last">{archivedAll.length === 1 ? '1 chat' : `${archivedAll.length} chats`}</span>
+      </span>
+      <span class="meta">
+        {#if archivedUnread}<span class="badge" title="Unread in archived chats">{archivedUnread}</span>{/if}
+      </span>
+    </button>
+    {#if archOpen}
+      <ul class="list arch">
+        {#each archivedShown as c (c.pub)}
+          <li>{@render chatRow(c)}</li>
+        {/each}
+      </ul>
+    {/if}
+  {/if}
+</div>
 
 <style>
+  .filter,
+  .tabs {
+    flex-shrink: 0;
+  }
+  .lists {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
   .filter {
     position: sticky;
     top: 0;

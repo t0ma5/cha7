@@ -41,7 +41,7 @@ signed envelopes along and deletes them once they're delivered.
 
 ### Messaging
 
-- 1:1 chats with delivered / read ticks, quote replies, edit (15 min), delete
+- 1:1 chats with delivered / read ticks, quote replies, edit (1 hour), delete
   for me or for everyone (2 days), multi-select forward, copy and delete, undo.
 - <a id="group-chats"></a>**Group chats** (phase 1): a chat for 3 to 10 people (how many is the
   admin's *Max group size*, 3 unless raised). Text, photos, audio, files,
@@ -224,7 +224,7 @@ signed envelopes along and deletes them once they're delivered.
     square, or a green ticked one. It may be indented; anywhere else in a
     line, or inside code, `[ ]` stays as typed. Bold, links and the rest work
     on the same line. The box is drawn, not tappable: to tick an item, edit
-    the message (within 15 minutes), or keep the list in Saved Messages and
+    the message (within an hour), or keep the list in Saved Messages and
     send it again. One-line places show `☐` / `☑`.
   - The same formatting is drawn in the P2P chat and in the view-once
     viewer (one component, `FormattedText.svelte`).
@@ -499,7 +499,7 @@ signed envelopes along and deletes them once they're delivered.
   screen; no ⋮ buttons on screen. "Select" in the menu starts picking several
   messages (then a long-press picks or unpicks one). Keyboard users Tab to a
   ⋮ that shows just outside the focused bubble. The entries come in order
-  of use: Reply, Copy text, Forward, Edit (with the minutes left of its 15),
+  of use: Reply, Copy text, Forward, Edit (with the minutes left of its hour),
   Select, Pin; then, under a line, **Delete…**, which asks "Delete for me" or
   "Delete for everyone" (and that one asks once more), so the two can't be
   mixed up; where only "for me" is possible the entry is just that. On a
@@ -513,7 +513,7 @@ signed envelopes along and deletes them once they're delivered.
     cursor there. A right-click on another message moves the menu to it.
 - **Swipe a message** (touch screens only; a mouse drag selects text): right
   on someone else's message starts a reply, right on my own starts an edit
-  (while it can still be edited: 15 minutes), left on my own deletes it for
+  (while it can still be edited: an hour), left on my own deletes it for
   me (a longer pull). Photo, audio and file messages swipe like text ones:
   editing one of mine edits its caption, as Edit in the message menu does.
   A swipe can start anywhere on the bubble, also on the photo or on the play

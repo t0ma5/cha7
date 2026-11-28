@@ -532,7 +532,7 @@
   let confirmAll = $state<string | null>(null);
   /** The message whose "Delete…" was tapped: its two choices show. */
   let delAsk = $state<string | null>(null);
-  /** "12 min left" on Edit (the 15 minutes count from when it was sent). */
+  /** "12 min left" on Edit (the hour counts from when it was sent). */
   const editLeft = (m: Message) => `${Math.max(1, Math.ceil((m.ts + EDIT_WINDOW_MS - Date.now()) / 60_000))} min left`;
 
   // Attachment preview

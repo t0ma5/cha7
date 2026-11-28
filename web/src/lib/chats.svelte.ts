@@ -2231,7 +2231,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   async edit(m: Message, text: string): Promise<void> {
-    if (!this.canEdit(m)) throw new Error('Messages can only be edited for 15 minutes.');
+    if (!this.canEdit(m)) throw new Error('Messages can only be edited for an hour.');
     const t = cleanLinks(text.trim());
     const limit = m.media ? MAX_CAPTION_BYTES : MAX_TEXT_BYTES;
     if (utf8(t).length > limit) throw new Error(m.media ? 'Caption is over 2 KB.' : 'Message is over 10 KB.');
