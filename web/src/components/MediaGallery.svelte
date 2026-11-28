@@ -1,9 +1,9 @@
 <script lang="ts">
-  // Every photo, audio, file and link of one chat, newest first: a grid of photos,
-  // lists of audio, files (name, size, Save) and links, each with its date. Photos stay
+  // Every photo, video, audio, file and link of one chat, newest first: grids of photos
+  // and videos, lists of audio, files (name, size, Save) and links, each with its date. Photos stay
   // shown like in the chat (blurred only if chosen in Settings); tap opens the viewer. "In chat" closes this and
   // scrolls to the message.
-  // "Clean up" removes this chat's stored photos, audio or files (or all of
+  // "Clean up" removes this chat's stored photos, videos, audio or files (or all of
   // them) from this device, after showing how much that frees. The messages
   // stay and say "Removed from this device". Nothing else is touched: not the
   // server, not my other devices, not the other side.
@@ -31,7 +31,7 @@
     onOpenImage: (url: string, mime: string) => void;
   } = $props();
 
-  let tab = $state<'image' | 'audio' | 'file' | 'link'>('image');
+  let tab = $state<'image' | 'video' | 'audio' | 'file' | 'link'>('image');
   let items = $state<Message[] | null>(null);
   let linkMsgs = $state<Message[]>([]);
 
@@ -52,9 +52,10 @@
   let cleanError = $state('');
   const CLEAN_KINDS: { id: CleanPick; label: string; kinds: CleanKind[] }[] = [
     { id: 'image', label: 'Photos', kinds: ['image'] },
+    { id: 'video', label: 'Videos', kinds: ['video'] },
     { id: 'audio', label: 'Audio', kinds: ['audio'] },
     { id: 'file', label: 'Files', kinds: ['file'] },
-    { id: 'all', label: 'All', kinds: ['image', 'audio', 'file'] },
+    { id: 'all', label: 'All', kinds: ['image', 'video', 'audio', 'file'] },
   ];
   /** How many files and bytes a choice covers. */
   function sumOf(stats: Stats, kinds: CleanKind[]): { n: number; bytes: number } {
@@ -117,6 +118,7 @@
   // Keep download state fresh: the chat's copy of a message changes when its file arrives.
   const live = (m: Message) => chats.messages.find((x) => x.id === m.id) ?? m;
   const photos = $derived((items ?? []).filter((m) => m.media?.kind === 'image').map(live));
+  const videos = $derived((items ?? []).filter((m) => m.media?.kind === 'video').map(live));
   const audio = $derived((items ?? []).filter((m) => m.media?.kind === 'audio').map(live));
   const files = $derived((items ?? []).filter((m) => m.media?.kind === 'file').map(live));
 
@@ -142,13 +144,14 @@
   };
   const tabs = $derived([
     { id: 'image' as const, icon: 'image' as const, label: 'Photos', n: photos.length },
+    { id: 'video' as const, icon: 'video' as const, label: 'Videos', n: videos.length },
     { id: 'audio' as const, icon: 'music' as const, label: 'Audio', n: audio.length },
     { id: 'file' as const, icon: 'file' as const, label: 'Files', n: files.length },
     { id: 'link' as const, icon: 'link' as const, label: 'Links', n: links.length },
   ]);
 </script>
 
-<div class="gallery" role="dialog" aria-modal="true" aria-label="Photos, audio, files and links" use:trapFocus>
+<div class="gallery" role="dialog" aria-modal="true" aria-label="Photos, videos, audio, files and links" use:trapFocus>
   <header>
     <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}><Icon name="back" /></button>
     <div class="title">Shared in this chat</div>
@@ -217,6 +220,22 @@
         </ul>
       {:else}
         <p class="empty"><Icon name="image" /><span>No photos in this chat yet.</span></p>
+      {/each}
+    {:else if tab === 'video'}
+      {#each byMonth(videos) as g (g.month)}
+        <h3 class="month">{g.month}</h3>
+        <ul class="grid vgrid">
+          {#each g.items as m (m.id)}
+            <li class="tile">
+              <!-- The same picture-and-play as in the chat; it plays right here, full screen from the player's own button. -->
+              <MediaView {chats} {m} {onOpenImage} />
+              <button type="button" class="goto" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>
+              <span class="tcap">{sentBy(m)} · {when(m.ts)} · {size(m.media!.size)}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="empty"><Icon name="video" /><span>No videos in this chat yet.</span></p>
       {/each}
     {:else if tab === 'audio'}
       {#each byMonth(audio) as g (g.month)}
@@ -377,6 +396,15 @@
   .tile :global(.img) {
     width: 100%;
     aspect-ratio: 1 / 1 !important;
+    border-radius: var(--radius-ctl);
+  }
+  /* Videos: wider tiles, each in its own shape (a player needs the room). */
+  .vgrid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    align-items: start;
+  }
+  .tile :global(.video) {
+    width: 100%;
     border-radius: var(--radius-ctl);
   }
   .tcap {

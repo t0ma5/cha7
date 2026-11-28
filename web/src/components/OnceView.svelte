@@ -3,7 +3,9 @@
   // content is already gone from the device's storage (chats.openOnce): it
   // lives only here, in memory, and is let go when the overlay closes.
   // A text is shown; a photo is shown without a save button; audio plays in
-  // a small player and closes when it ends; a file can be saved one time.
+  // a small player and closes when it ends; a video plays once the same way
+  // (no browser controls, so nothing to save it with or wind it back); a file
+  // can be saved one time.
   // None of this stops a screenshot or another camera, and the overlay says so.
   // At the bottom, a box to answer it: the reply is sent as view once too and
   // quotes this message without any of its content; sending closes the overlay.
@@ -34,6 +36,7 @@
 
   const isImage = $derived(content.k === 'image' && !!content.data);
   const isAudio = $derived((content.k === 'voice' || content.k === 'audio') && !!content.data);
+  const isVideo = $derived(content.k === 'video' && !!content.data);
   const isFile = $derived(content.k === 'file' && !!content.data);
   /** Made once, revoked when the overlay goes: nothing else holds the bytes. */
   let url = $state('');
@@ -45,6 +48,12 @@
     closeBtn?.focus();
   });
   onDestroy(() => {
+    // The player lets go of the file first (Safari keeps a media element's decoder until its source is gone).
+    if (audioEl) {
+      audioEl.pause();
+      audioEl.removeAttribute('src');
+      audioEl.load();
+    }
     if (url) URL.revokeObjectURL(url);
   });
 
@@ -54,8 +63,8 @@
     return n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`;
   });
 
-  // ---------- Audio ----------
-  let audioEl: HTMLAudioElement | undefined = $state();
+  // ---------- Audio and video (one player: the same rules) ----------
+  let audioEl: HTMLMediaElement | undefined = $state();
   let playing = $state(false);
   let pos = $state(0);
   let length = $state(0);
@@ -147,6 +156,26 @@
         <progress max={length || content.dur || 1} value={pos} aria-label="Position"></progress>
         <span class="t">{fmtDur(Math.round(playing || pos ? pos : length || content.dur || 0))}</span>
       </div>
+    {:else if isVideo && url}
+      <!-- No controls: no menu with "download", no winding back; it closes by itself when it ends. -->
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video
+        bind:this={audioEl}
+        class:done={played}
+        src={url}
+        playsinline
+        disablepictureinpicture
+        preload="auto"
+        onloadedmetadata={() => (length = Number.isFinite(audioEl?.duration) ? audioEl!.duration : (content.dur ?? 0))}
+        ontimeupdate={() => (pos = audioEl?.currentTime ?? 0)}
+        onplay={() => (playing = true)}
+        onpause={() => (playing = false)}
+        onended={ended}></video>
+      <div class="player">
+        <button type="button" class="icon-btn solid" aria-label={playing ? 'Pause' : 'Play'} disabled={played} onclick={toggle}><Icon name={playing ? 'pause' : 'play'} /></button>
+        <progress max={length || content.dur || 1} value={pos} aria-label="Position"></progress>
+        <span class="t">{fmtDur(Math.round(playing || pos ? pos : length || content.dur || 0))}</span>
+      </div>
     {:else if isFile}
       <div class="file">
         <span class="ficon" aria-hidden="true"><Icon name="file" /></span>
@@ -164,7 +193,7 @@
   <p class="foot">
     {#if isFile}
       It can be saved once. When you close this, it is gone from this device.
-    {:else if isAudio}
+    {:else if isAudio || isVideo}
       It plays once. When it ends or you close this, it is gone from this device.
     {:else}
       When you close this, it is gone from this device.
@@ -246,6 +275,19 @@
     height: auto;
     object-fit: contain;
     pointer-events: none;
+  }
+  video {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100dvh - 300px);
+    width: auto;
+    height: auto;
+    background: #000;
+    pointer-events: none;
+  }
+  /* Played to the end while a reply is being typed: the picture goes, the reply box stays. */
+  video.done {
+    visibility: hidden;
   }
   .text {
     max-width: 640px;

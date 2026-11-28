@@ -42,6 +42,7 @@ function body(m: Message): string {
   if (m.loc) return `[location ${m.loc.lat}, ${m.loc.lon}]`;
   if (m.kind === 'image') return m.text ? `[photo] ${m.text}` : '[photo]';
   if (m.kind === 'audio') return m.text ? `[audio] ${m.text}` : '[audio]';
+  if (m.kind === 'video') return m.text ? `[video] ${m.text}` : '[video]';
   if (m.kind === 'file') {
     const tag = `[file: ${m.media?.fname ?? 'file'}]`;
     return m.text ? `${tag} ${m.text}` : tag;

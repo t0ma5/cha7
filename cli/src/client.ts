@@ -572,18 +572,28 @@ export class Bot {
   // ---------- Things that must arrive (hello, a group "yes", a job's result) ----------
 
   /** Queues a payload in the state file; `flushOutbox` sends it, now or on a later run. */
-  queue(to: string, payload: Payload, push: boolean): void {
+  queue(to: string, payload: Payload, push: boolean): string {
     const item: OutboxItem = { id: toB64url(randomBytes(16)), ts: Date.now(), to, payload, push, tries: 0 };
     this.store.update((d) => void d.outbox.push(item));
+    return item.id;
+  }
+
+  /** Takes a queued payload back, if it is still waiting (a message that would be wrong when late). */
+  unqueue(id: string): void {
+    if (!this.d.outbox.some((x) => x.id === id)) return;
+    this.store.update((d) => {
+      const i = d.outbox.findIndex((x) => x.id === id);
+      if (i >= 0) d.outbox.splice(i, 1);
+    });
   }
 
   /** A text for the owner that is kept until the server took it (results of `cha7 listen`). */
-  queueText(raw: string): void {
+  queueText(raw: string): string | undefined {
     const owner = this.d.owner?.pub;
-    if (!owner) return;
+    if (!owner) return undefined;
     let text = raw.trim();
     while (utf8(text).length > MAX_TEXT_BYTES) text = text.slice(0, Math.floor(text.length * 0.9));
-    if (text) this.queue(owner, { t: 'text', text, name: this.d.name, ...this.ttlOf(owner) }, true);
+    return text ? this.queue(owner, { t: 'text', text, name: this.d.name, ...this.ttlOf(owner) }, true) : undefined;
   }
 
   private flushing: Promise<void> | null = null;

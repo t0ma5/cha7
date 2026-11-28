@@ -13,7 +13,7 @@ import { CliError } from '../src/errors.ts';
 import { sniffImage } from '../src/image.ts';
 import { applyIncoming, noEffects, type Item } from '../src/intake.ts';
 import { Runner } from '../src/listen.ts';
-import { firstChars, judgeOrder, parseDuration, tailText, type Candidate, type OrderCtx } from '../src/orders.ts';
+import { baseName, firstChars, judgeOrder, listeningText, parseDuration, stoppedText, tailText, type Candidate, type OrderCtx } from '../src/orders.ts';
 import { Store, blankState, openState, sealState, deriveKey, statePath, KDF } from '../src/state.ts';
 import { checkTemplate, fillTemplate, npmShimTarget, parseTemplate, resolveProgram } from '../src/template.ts';
 
@@ -144,6 +144,11 @@ check('tail: colours and control characters go', tailText('\x1b[31mred\x1b[0m\x0
 check('tail: a progress line keeps what was shown last', tailText('10%\r50%\r100%\ndone\n') === '100%\ndone');
 check('tail: at most 3000 bytes, cut at the front', (() => { const t = tailText('é'.repeat(5000)); return new TextEncoder().encode(t).length <= 3000 && t.startsWith('…'); })());
 check('first 60 characters, one line', firstChars('a\nb ' + 'x'.repeat(100)).length === 61 && !firstChars('a\nb').includes('\n'));
+check('alive: the start line names bot, computer, agent and the folder (its last part only)', listeningText('build-bot', 'box', 'claude', 'C:\\Users\\me\\Projects\\shop') === 'build-bot is listening on box (agent: claude, folder: shop)' && listeningText('b', 'h', 'codex', '/srv/app/') === 'b is listening on h (agent: codex, folder: app)');
+check('alive: the stop line', stoppedText('build-bot', 'box') === 'build-bot stopped listening on box');
+check('alive: one line, no control characters, never empty', !listeningText('a\nb', 'h\x07x', '', '/').includes('\n') && !listeningText('a', 'h\x07x', '', '/').includes('\x07') && listeningText('a', 'h', '', '/').includes('agent: ?'));
+check('alive: a program is named without its path and .exe', baseName('C:\\tools\\claude.exe', true) === 'claude' && baseName('/usr/bin/node', true) === 'node' && baseName('agent.sh') === 'agent.sh');
+check('args: --quiet for bot and listen only', parseArgs(['listen', '--run', 'x {text}', '--quiet']).flags.quiet === true && parseArgs(['bot', '--quiet']).flags.quiet === true && throws(() => parseArgs(['send', '--to', 'me', '--quiet', 'x']), 2));
 check('times', parseDuration('10m') === 600_000 && parseDuration('90') === 90_000 && parseDuration('2h') === 7_200_000 && parseDuration('1d') === 86_400_000 && parseDuration('x') === null && parseDuration('-1s') === null);
 
 // ---------- The state file ----------

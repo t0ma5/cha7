@@ -24,6 +24,8 @@ import {
 } from './p2pwire.ts';
 import { CONNECT_MS, gathered, newPeer, outgoingSdp, rtcSupported, waitRelays } from './rtc.ts';
 import { audioDuration, isImageFile, normalizeAudioMime, prepareGif, prepareImage } from './media.ts';
+import { convertVideo } from './transcode.ts';
+import { looksLikeVideo } from './videoplan.ts';
 
 /** A photo, audio or other file in a P2P chat. Held in memory as an object URL, never stored. */
 export interface P2pFile {
@@ -102,9 +104,11 @@ function drained(dc: RTCDataChannel): Promise<void> {
 
 /**
  * What goes over the channel for a picked file. Photos are shrunk and
- * re-encoded (which drops metadata like GPS); audio of a known type goes as
- * it is; anything else, a picture the browser can't read included, goes as a
- * plain file that is only ever saved, never shown.
+ * re-encoded (which drops metadata like GPS); a video is re-encoded to fit
+ * (lib/transcode.ts) and goes as a video the other side can play; audio of a
+ * known type goes as it is; anything else goes as a plain file that is only
+ * ever saved, never shown: a picture the browser can't read, and a video
+ * this browser can't re-encode (as videos always did here before).
  */
 async function prepareFile(file: Blob, name: string, dur?: number): Promise<{ head: Omit<P2pFileHead, 't' | 'id'>; data: Blob }> {
   if (file.size === 0) throw new Error('That file is empty.');
@@ -118,6 +122,14 @@ async function prepareFile(file: Blob, name: string, dur?: number): Promise<{ he
       return { head: { kind: 'image', mime: img.mime, size: img.data.size, name: `photo.${ext}`, w: img.w, h: img.h }, data: img.data };
     } catch {
       // not a picture this browser can read: as a plain file below
+    }
+  }
+  if (looksLikeVideo(file.type, name)) {
+    try {
+      const v = await convertVideo(file, P2P_MAX_FILE_BYTES);
+      return { head: { kind: 'video', mime: v.mime, size: v.data.size, name: v.mime === 'video/mp4' ? 'video.mp4' : 'video.webm', w: v.w, h: v.h, dur: v.dur }, data: v.data };
+    } catch {
+      // Never as a video without re-encoding: as a plain file below, if it fits.
     }
   }
   if (file.size > P2P_MAX_FILE_BYTES) throw new Error('File is over 25 MB.');

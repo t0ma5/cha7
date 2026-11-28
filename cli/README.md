@@ -32,6 +32,11 @@ Then it listens. In cha7, write to the bot:
   started it, or `--dir`); its answer comes back in the chat.
 - `/status`, `/stop`.
 
+When it starts listening, the bot tells you so in the chat:
+`build-bot is listening on <computer> (agent: claude, folder: shop)`; on
+Ctrl+C: `build-bot stopped listening on <computer>`. `--quiet` turns both
+off.
+
 Options (kept for the next run):
 
 - `--agent claude` (default; Claude Code, found on PATH or the copy that
@@ -42,6 +47,9 @@ Options (kept for the next run):
 - `--at-login`: start with your login (Windows Startup folder, macOS
   LaunchAgent, Linux systemd user service); `--no-at-login` undoes it.
 - `--forget`: drop the remembered passphrase.
+- `--quiet`: no "is listening" / "stopped listening" messages (not kept:
+  give it on each start; `--at-login --quiet` writes it into the start-up
+  entry).
 - `--reset`: start over with a new bot (the old file goes to `old/`), e.g.
   after you removed the bot in Admin › Members: removing it wipes its
   account on the server, so the old key can't log in again.
@@ -112,6 +120,7 @@ cha7 listen --run "claude -p {text}" --prefix /do
   always a whole argument: `{text}`, `{id}`, `{session}` (with `--session`).
 - You get `Started: …`, then `Done (exit 0)` with the end of the output, or
   `Failed (exit n)`. `/status`, `/stop` and `/stop all` work from the chat.
+- You are told when it starts and (Ctrl+C) stops listening; `--quiet`: not.
 - Windows: `claude` installed with npm is a `.cmd`; the bot starts what that
   launcher starts (`node …\cli.js`). Any other `.cmd` is refused: give the
   real program.

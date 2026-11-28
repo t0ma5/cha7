@@ -470,8 +470,8 @@
         </li>
         <li>
           <span class="fi"><Icon name="mic" /></span>
-          <h3>Photos, voice and files</h3>
-          <p>Albums, GIFs, voice notes and any file up to 10 MB, encrypted on your device. Photos can stay blurred until tapped.</p>
+          <h3>Photos, videos, voice and files</h3>
+          <p>Albums, GIFs, short videos, voice notes and any file up to 10 MB, encrypted on your device. Photos can stay blurred until tapped.</p>
         </li>
         <li>
           <span class="fi"><Icon name="device" /></span>

@@ -117,15 +117,43 @@ function deriveKey(passphrase: string, salt: Uint8Array, N: number, r: number, p
   return scryptAsync(utf8(passphrase.normalize('NFKC')), salt, { N, r, p, dkLen: 32, maxmem: 2 ** 31 });
 }
 
-export async function createBackup(
-  id: StoredIdentity,
-  passphrase: string,
-  extra: { chain: Chain; contacts: Contact[]; messages?: Message[]; invites?: Record<string, number>; labels?: Record<string, string> },
-): Promise<Blob> {
+/**
+ * A backup key made from a passphrase once, with the salt it was made with:
+ * what automatic backups keep instead of the passphrase (lib/autobackup.ts).
+ * Files sealed with it open in "Restore" with that passphrase like any other.
+ */
+export interface BackupKey {
+  /** 32 bytes: scrypt(passphrase, salt) with the parameters every new backup uses. */
+  key: Uint8Array;
+  /** The 16-byte salt, base64url (it goes into each file's header). */
+  salt: string;
+}
+
+/** The slow step (scrypt, a few seconds) of making a backup, on its own. */
+export async function deriveBackupKey(passphrase: string): Promise<BackupKey> {
   const salt = randomBytes(16);
+  return { key: await deriveKey(passphrase, salt, KDF.N, KDF.r, KDF.p), salt: toB64url(salt) };
+}
+
+export interface BackupExtra {
+  chain: Chain;
+  contacts: Contact[];
+  messages?: Message[];
+  invites?: Record<string, number>;
+  labels?: Record<string, string>;
+}
+
+export async function createBackup(id: StoredIdentity, passphrase: string, extra: BackupExtra): Promise<Blob> {
+  return createBackupWithKey(id, await deriveBackupKey(passphrase), extra);
+}
+
+/** A backup file sealed with a key made earlier (a fresh nonce per file; the same format as createBackup's). */
+export function createBackupWithKey(id: StoredIdentity, bk: BackupKey, extra: BackupExtra): Blob {
+  const salt = fromB64url(bk.salt);
+  if (bk.key.length !== 32 || !salt || salt.length !== 16) throw new Error('Bad backup key.');
+  const key = bk.key;
   const nonce = randomBytes(24);
-  const head = { v: VERSION, kdf: { ...KDF, salt: toB64url(salt) } };
-  const key = await deriveKey(passphrase, salt, KDF.N, KDF.r, KDF.p);
+  const head = { v: VERSION, kdf: { ...KDF, salt: bk.salt } };
   const payload: Payload = {
     seed: toB64url(id.seed),
     fs: packChain(extra.chain),

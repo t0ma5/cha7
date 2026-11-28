@@ -1,6 +1,7 @@
 // Unit test for web/src/lib/backup.ts. Run: node scripts/backup-test.ts
 
-import { cleanMessages, createBackup, restoreBackup } from '../web/src/lib/backup.ts';
+import { cleanMessages, createBackup, createBackupWithKey, deriveBackupKey, restoreBackup } from '../web/src/lib/backup.ts';
+import { AUTO_KEEP, agoText, autoBackupDue, autoBackupMayRetry, autoBackupName, autoBackupPrune, isAutoBackup, isAutoBackupName } from '../web/src/lib/autobackup.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import { newChain, rotatingPub } from '../web/src/lib/e2e.ts';
 
@@ -113,6 +114,42 @@ check('open invites restored, expired and malformed dropped', Object.keys(withIn
   const b = back[1];
   check('pin, archive, timer and verified are restored', a.pinned === true && a.archived === true && a.ttl === 3600 && a.ttlAt === 5 && a.verified === true);
   check('malformed ones are dropped', !!b && !('ttl' in b) && !('ttlAt' in b) && !('verified' in b) && !('archived' in b));
+}
+
+// ---------- Automatic backups to a folder ----------
+{
+  // The key is made once; every later file is sealed with it and opens with the passphrase.
+  const bk = await deriveBackupKey(pass);
+  const one = await createBackupWithKey(id, bk, { chain, contacts, messages }).text();
+  const two = await createBackupWithKey(id, bk, { chain, contacts }).text();
+  const r1 = await restoreBackup(one, pass);
+  const r2 = await restoreBackup(two, pass);
+  check('auto: a file sealed with the kept key restores with the passphrase', Buffer.from(r1.identity.seed).equals(Buffer.from(id.seed)) && r1.messages.length === 1 && r1.contacts.length === 1);
+  check('auto: a second file with the same key restores too, with its own nonce', r2.messages.length === 0 && JSON.parse(one).nonce !== JSON.parse(two).nonce && JSON.parse(one).kdf.salt === JSON.parse(two).kdf.salt);
+  check('auto: the same format as a backup by hand', Object.keys(JSON.parse(one)).join() === Object.keys(JSON.parse(file)).join() && JSON.parse(one).v === JSON.parse(file).v && JSON.parse(one).kdf.N === JSON.parse(file).kdf.N);
+  check('auto: another passphrase does not open it', await fails(restoreBackup(one, pass + 'x')));
+  check('auto: the key is 32 bytes, the passphrase is nowhere in what is kept', bk.key.length === 32 && !JSON.stringify({ k: [...bk.key], s: bk.salt }).includes(pass));
+  check('auto: a bad key or salt is refused', (() => { try { createBackupWithKey(id, { key: bk.key.slice(1), salt: bk.salt }, { chain, contacts }); return false; } catch { return true; } })() && (() => { try { createBackupWithKey(id, { key: bk.key, salt: 'x' }, { chain, contacts }); return false; } catch { return true; } })());
+
+  const cfg = { v: 1 as const, key: bk.key, salt: bk.salt, every: 'week' as const, history: false, folder: 'Dropbox' };
+  check('auto: the settings row is recognised, a damaged one is not', isAutoBackup(cfg) && isAutoBackup({ ...cfg, last: 5, error: 'x', errorAt: 6 }) && !isAutoBackup({ ...cfg, key: 'abc' }) && !isAutoBackup({ ...cfg, every: 'hour' }) && !isAutoBackup({ ...cfg, salt: '' }) && !isAutoBackup(null) && !isAutoBackup({ ...cfg, v: 2 }));
+
+  const DAY = 86_400_000;
+  const now = Date.UTC(2026, 10, 28, 12);
+  check('due: never made', autoBackupDue({ every: 'week' }, now, null) && autoBackupDue({ every: 'week' }, now, now));
+  check('due: weekly after 7 days, not before', !autoBackupDue({ every: 'week', last: now - 6 * DAY }, now, now) && autoBackupDue({ every: 'week', last: now - 7 * DAY }, now, now));
+  check('due: daily after a day, not before', !autoBackupDue({ every: 'day', last: now - DAY + 1000 }, now, now) && autoBackupDue({ every: 'day', last: now - DAY }, now, now));
+  check("due: at once when the account's keys changed since (backedUpAt cleared)", autoBackupDue({ every: 'week', last: now - 1000 }, now, null));
+  check('due: a last backup "in the future" (clock set back) counts as due', autoBackupDue({ every: 'week', last: now + 2 * DAY }, now, now) && !autoBackupDue({ every: 'week', last: now + 60_000 }, now, now));
+  check('retry: an hour after a failure, not before', !autoBackupMayRetry({ errorAt: now - 10 * 60_000 }, now) && autoBackupMayRetry({ errorAt: now - 61 * 60_000 }, now) && autoBackupMayRetry({}, now));
+
+  const local = new Date(2026, 10, 8, 9, 5).getTime();
+  check('name: cha7-auto-backup-YYYY-MM-DD.json, local date', autoBackupName(local) === 'cha7-auto-backup-2026-11-08.json' && isAutoBackupName(autoBackupName(local)));
+  check('name: nothing else is an automatic backup file', ['cha7-backup-Ann-2026-11-08.json', 'cha7-auto-backup-2026-11-08.json.bak', 'cha7-auto-backup-2026-11-8.json', 'x-cha7-auto-backup-2026-11-08.json', 'cha7-auto-backup-2026-11-08 (1).json', 'photo.jpg', ''].every((n) => !isAutoBackupName(n)));
+  const names = ['notes.txt', 'cha7-backup-Ann-2026-01-01.json', ...[1, 2, 3, 4, 5, 6].map((d) => `cha7-auto-backup-2026-11-0${d}.json`), 'cha7-auto-backup-2025-12-31.json'];
+  check(`prune: the newest ${AUTO_KEEP} stay, older automatic files go, nothing else is named`, autoBackupPrune(names).sort().join() === ['cha7-auto-backup-2025-12-31.json', 'cha7-auto-backup-2026-11-01.json', 'cha7-auto-backup-2026-11-02.json'].join());
+  check('prune: nothing to do with few files; never everything', autoBackupPrune(names.slice(0, 5)).length === 0 && autoBackupPrune(names, 0).length === 6);
+  check('ago: today, yesterday, n days', agoText(now, now) === 'today' && agoText(now - DAY, now) === 'yesterday' && agoText(now - 5 * DAY, now) === '5 days ago');
 }
 
 console.log(failures === 0 ? '\nAll backup checks passed.' : `\n${failures} failed.`);

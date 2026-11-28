@@ -87,6 +87,12 @@ ICONS = {
     'contact': ('solid', 'address-card'),
     'left': ('solid', 'chevron-left'),
     'right': ('solid', 'chevron-right'),
+    'folder': ('solid', 'folder'),
+    'crop': ('solid', 'crop-simple'),
+    'undo': ('solid', 'rotate-left'),
+    'hide-box': ('solid', 'square'),
+    'pixelate': ('solid', 'table-cells'),
+    'video': ('solid', 'video'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')

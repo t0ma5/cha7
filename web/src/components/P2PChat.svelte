@@ -104,6 +104,16 @@
   }
 
   /** A photo that finished loading made the list taller: stay at the bottom if we were there. */
+  /** Takes the file away from a player that is going (Safari keeps its decoder until then). */
+  function unloadMedia(node: HTMLMediaElement) {
+    return {
+      destroy() {
+        node.pause();
+        node.removeAttribute('src');
+        node.load();
+      },
+    };
+  }
   function grown() {
     if (log && bottomGap < 120) log.scrollTo({ top: log.scrollHeight });
   }
@@ -216,12 +226,24 @@
                   <img {src} alt="" class:blur={chats.blurPhotos} onload={grown} />
                   {#if chats.blurPhotos}<span class="tap"><Icon name="image" /> Tap to view</span>{/if}
                 </button>
+              {:else if f.kind === 'video' && f.url}
+                <!-- svelte-ignore a11y_media_has_caption -->
+                <video
+                  class="clip"
+                  use:unloadMedia
+                  style:aspect-ratio={f.w && f.h ? `${f.w} / ${f.h}` : undefined}
+                  controls
+                  playsinline
+                  preload="metadata"
+                  src={f.url}
+                  onloadedmetadata={grown}></video>
+                <div class="fmeta">Video{f.dur ? ` · ${fmtDur(f.dur)}` : ''} · {fmtSize(f.size)}</div>
               {:else if f.kind === 'audio' && f.url}
                 <audio controls preload="metadata" src={f.url}></audio>
                 <div class="fmeta">{f.name}{f.dur ? ` · ${fmtDur(f.dur)}` : ''} · {fmtSize(f.size)}</div>
               {:else}
                 <div class="frow">
-                  <Icon name={f.kind === 'image' ? 'image' : f.kind === 'audio' ? 'music' : 'file'} />
+                  <Icon name={f.kind === 'image' ? 'image' : f.kind === 'audio' ? 'music' : f.kind === 'video' ? 'video' : 'file'} />
                   <span class="fname">{f.name}</span>
                   <span class="fmeta">{fmtSize(f.size)}</span>
                   {#if f.url && !m.out}<a class="save" href={f.url} download={f.name}>Save</a>{/if}
@@ -279,7 +301,7 @@
         type="button"
         class="icon-btn"
         aria-label="Attach photos or files"
-        title="Photo, audio or file (up to 25 MB)"
+        title="Photo, video, audio or file (up to 25 MB)"
         disabled={st !== 'connected' || preparing > 0}
         onclick={() => fileInput?.click()}>{#if preparing}…{:else}<Icon name="attach" />{/if}</button>
       <textarea
@@ -412,6 +434,13 @@
     gap: 6px;
     padding: 6px;
     min-width: 0;
+  }
+  .clip {
+    display: block;
+    width: min(320px, 100%);
+    max-height: 360px;
+    border-radius: 6px;
+    background: #000;
   }
   .photo {
     position: relative;

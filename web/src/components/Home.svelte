@@ -9,6 +9,8 @@
   import { AUTO_CLEAN_DAYS, displayName, type AutoDownload, type StorageUse } from '../lib/chats.svelte.ts';
   import { canPromptInstall, isIOS, isInstalled, onInstallChange, persistStorage, promptInstall } from '../lib/pwa.ts';
   import Backup from './Backup.svelte';
+  import AutoBackup from './AutoBackup.svelte';
+  import { allowAutoBackup, runAutoBackup, type AutoResult } from '../lib/autobackup-run.ts';
   import LinkCard from './LinkCard.svelte';
   import ChatList from './ChatList.svelte';
   import ChatView from './ChatView.svelte';
@@ -182,6 +184,26 @@
     backupHiddenUntil = Date.now() + BACKUP_EVERY_MS;
     void kvSet(BACKUP_NOTE_KEY, backupHiddenUntil).catch(() => {});
   }
+  // ---------- Automatic backup to a folder (lib/autobackup.ts) ----------
+  /** A backup is due and the browser wants a tap before cha7 writes to the folder again: the folder's name. */
+  let autoAsk = $state<string | null>(null);
+  /** The "Allow backups" note was put away (until the app is opened again). */
+  let autoAskHidden = $state(false);
+  function onAutoResult(r: AutoResult) {
+    // A backup written by itself counts for the reminder like one saved by hand.
+    if (r.st === 'done') me = { ...me, backedUpAt: r.at };
+    if (r.st !== 'busy') autoAsk = r.st === 'ask' ? r.cfg.folder : null;
+  }
+  /** Writes a backup if automatic backups are on and one is due. Cheap when not. */
+  const autoTick = () => {
+    if (document.hidden || chats.status === 'removed') return;
+    void runAutoBackup().then(onAutoResult, () => {});
+  };
+  async function allowAuto() {
+    if (!(await allowAutoBackup())) return;
+    autoAsk = null;
+    onAutoResult(await runAutoBackup());
+  }
   /** Just restored or linked: old devices still count until forgotten. */
   let askForget = $state(false);
   const meTabs = $derived([
@@ -235,7 +257,7 @@
     {
       title: 'Files',
       fields: [
-        { key: 'maxFileMB', label: 'File sharing limit (photo, audio, files)', unit: 'MB', hint: 'The largest one file can be, in chats. P2P chat has its own limit.' },
+        { key: 'maxFileMB', label: 'File sharing limit (photo, video, audio, files)', unit: 'MB', hint: 'The largest one file can be, in chats. A video is shrunk to fit it, so a lower limit means shorter videos. P2P chat has its own limit.' },
         { key: 'strangerFileMB', label: 'File space for a stranger (message request)', unit: 'MB', hint: '0 = strangers can send no files.' },
       ],
     },
@@ -409,6 +431,7 @@
     if (!document.hidden) {
       chats.poke();
       if (view === 'chat') chats.markRead();
+      autoTick();
     }
   };
   const onOnline = () => chats.poke();
@@ -530,6 +553,9 @@
       installed = isInstalled();
       canInstall = canPromptInstall();
     });
+    // Automatic backups: a first look once the app has settled, then every half hour while it is open.
+    const autoFirst = setTimeout(autoTick, 20_000);
+    const autoEvery = setInterval(autoTick, 30 * 60_000);
     // No backup yet: the yellow card asks; using the app comes first.
     // svelte-ignore state_referenced_locally
     if (inviter) void connectInviter(inviter);
@@ -538,6 +564,8 @@
       off();
       offClick();
       offCover();
+      clearTimeout(autoFirst);
+      clearInterval(autoEvery);
     };
   });
   onDestroy(() => {
@@ -652,6 +680,15 @@
         </span>
         <button type="button" onclick={() => (show('me'), (mePanel = 'backup'))}>Back up</button>
         <button type="button" class="x" aria-label="Dismiss for 30 days" title="Dismiss for 30 days" onclick={hideBackupNote}><Icon name="close" /></button>
+      </div>
+    {/if}
+
+    {#if autoAsk && !autoAskHidden && view !== 'me' && chats.status !== 'removed'}
+      <!-- An automatic backup is due, and the browser asks before it lets a site write to the folder again. -->
+      <div class="note warn" role="status">
+        <span>An automatic backup is due.</span>
+        <button type="button" onclick={allowAuto}>Allow backups to {autoAsk}</button>
+        <button type="button" class="x" aria-label="Not now" title="Not now" onclick={() => (autoAskHidden = true)}><Icon name="close" /></button>
       </div>
     {/if}
 
@@ -780,6 +817,7 @@
           }}
           onCancel={() => (view = 'list')}
         />
+        <AutoBackup name={me.name} lockOn={lock.on} onResult={onAutoResult} />
       {:else if mePanel === 'devices'}
         <Devices {chats} {me} />
       {:else if mePanel === 'settings'}
@@ -917,7 +955,7 @@
           <LockSettings {me} {chats} />
         </section>
         <section class="panel">
-          <h2><Icon name="image" /> Photos, audio and files</h2>
+          <h2><Icon name="image" /> Photos, videos, audio and files</h2>
           <p class="small">Download received files by themselves:</p>
           {#each AUTO_DL as o (o.v)}
             <label class="check">
@@ -935,7 +973,7 @@
             to {keepDays} {keepDays === 1 ? 'day' : 'days'} and uses your inbox's space ({inboxMB} MB in all, {contactMB} MB per contact; when it's full, contacts
             can't send you files). After that it's gone.
           </p>
-          <p class="small">Remove local copies of photos, audio and files older than:</p>
+          <p class="small">Remove local copies of photos, videos, audio and files older than:</p>
           {#each AUTO_CLEAN_DAYS as o (o.days)}
             <label class="check">
               <input
@@ -949,7 +987,7 @@
           {/each}
           {#if cleanAsk}
             <p class="small">
-              Remove every photo, audio and file older than {cleanAsk} days from this device now, and keep doing so?
+              Remove every photo, video, audio and file older than {cleanAsk} days from this device now, and keep doing so?
               This can't be undone here.
             </p>
             <div class="row-actions">
@@ -971,10 +1009,10 @@
               </p>
             {/if}
             <p class="small">
-              Photos, audio and files: {fmtSize(storage.bytes)} in {storage.files === 1 ? '1 file' : `${storage.files.toLocaleString()} files`}
+              Photos, videos, audio and files: {fmtSize(storage.bytes)} in {storage.files === 1 ? '1 file' : `${storage.files.toLocaleString()} files`}
             </p>
             {#if storage.top.length}
-              <p class="muted small">Chats that use the most. Tap one to clean up its photos, audio or files.</p>
+              <p class="muted small">Chats that use the most. Tap one to clean up its photos, videos, audio or files.</p>
               <ul class="usage">
                 {#each storage.top as t (t.pub)}
                   <li>
@@ -988,7 +1026,7 @@
             {/if}
             <button type="button" class="link" disabled={storageBusy} onclick={loadStorage}>{storageBusy ? 'Reading…' : 'Refresh'}</button>
           {:else}
-            <p class="muted small">How much room cha7 takes on this device, and which chats hold the most photos, audio and files.</p>
+            <p class="muted small">How much room cha7 takes on this device, and which chats hold the most photos, videos, audio and files.</p>
             <button type="button" class="ghost" disabled={storageBusy} onclick={loadStorage}>{storageBusy ? 'Reading…' : 'Show storage'}</button>
           {/if}
           {#if storageMsg}<p class="error small" role="alert">{storageMsg}</p>{/if}

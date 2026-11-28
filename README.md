@@ -37,22 +37,24 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 **Media & files**
 - Photos, [animated GIFs](DOCS.md#gif), voice notes and audio files up to 10 MB, with a per-chat gallery.
+- [Short videos](DOCS.md#video): re-encoded on the device to fit the size limit (up to 720p), metadata dropped.
+- [Edit a photo before sending](DOCS.md#photo-editor): crop, rotate, and hide a face or a name under a black box.
 - [Several photos at once](DOCS.md#albums) (up to 10), shown as an album; [listen to a voice note](DOCS.md#voice-preview) before sending it.
-- [Clean up](DOCS.md#clean-up): free a chat's photos, audio or files from this device; the messages stay.
+- [Clean up](DOCS.md#clean-up): free a chat's photos, videos, audio or files from this device; the messages stay.
 - [Auto clean-up](DOCS.md#auto-clean-up) of files older than 30 or 90 days, and a [storage](DOCS.md#storage) page with the chats that use the most.
 - [File sharing](DOCS.md#file-sharing): any other file up to 10 MB.
-- [View once](DOCS.md#view-once): a text, photo, voice note, audio or file that can be opened one time.
+- [View once](DOCS.md#view-once): a text, photo, video, voice note, audio or file that can be opened one time.
 - Each file is encrypted on the device with its own key; see [Media](DOCS.md#media).
 
 **Calls & P2P**
 - [Voice calls](DOCS.md#voice-calls) (phase 1: both people have cha7 open).
-- [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos, voice notes and files.
+- [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos, videos, voice notes and files.
 - STUN tries a direct path first; an optional Cloudflare TURN relay steps in when there is none.
 
 **Privacy & security**
-- End-to-end encryption for text, photos, audio, files, receipts and sync between your devices.
+- End-to-end encryption for text, photos, videos, audio, files, receipts and sync between your devices.
 - [Forward secrecy, light version](DOCS.md#rotating-keys): keys rotate daily and old ones are deleted.
-- [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared.
+- [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared; in person, [scan the other phone's code](DOCS.md#safety-qr) and cha7 compares for you.
 - [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
 - Push notifications carry no content: "New message", no name, no text.
 - [Hide message previews](DOCS.md#hide-previews) in the chat list, and [hide cha7 in the app switcher](DOCS.md#app-switcher).
@@ -63,10 +65,11 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - One invite link creates the account and connects the new member with whoever invited them.
 - [Several devices](DOCS.md#linking-a-device) on one account, linked with a QR code plus a short code.
 - [Encrypted backup file](DOCS.md#backup), protected by a passphrase only you know, and a reminder when a single device has none in 30 days.
+- [Automatic backups to a folder](DOCS.md#auto-backup) (Chrome, Edge): weekly or daily, encrypted, into a folder you pick, for example one your cloud drive syncs.
 
 **Scripts & AI agents**
 - [`cha7 send`](DOCS.md#cli): a command-line program with its own account (a bot, invited like a person), so a script or an agent can message you, end-to-end encrypted, that a job is done or failed: `cha7 send --to me "Backup OK"`, also `--file` and groups.
-- [Replies as orders](DOCS.md#cli-listen): `cha7 listen` starts a command (an agent) for each message from the bot's owner, and only for those; the result comes back as a message.
+- [Replies as orders](DOCS.md#cli-listen): `cha7 listen` starts a command (an agent) for each message from the bot's owner, and only for those; the result comes back as a message. The bot says when it starts and stops listening.
 - [`cli/SKILL.md`](cli/SKILL.md) tells AI agents how to use it.
 
 **Admin**
@@ -140,7 +143,8 @@ Maybe:
   linked-device part is also the base for any later desktop client.
 - **Voice calls, phase 3: video.** A camera track in the same connection
   (new call kinds, so older apps refuse it cleanly), camera on/off and
-  front/back, `camera=(self)` in the Permissions-Policy.
+  front/back (`camera=(self)` is already in the Permissions-Policy, for
+  scanning a safety number).
 - **Deploy to Cloudflare button** in the repo. Cloudflare's button deploys
   Workers only (not Pages) and doesn't fully support monorepos (the
   subfolder must build on its own, but `web/` and `worker/` share
@@ -221,6 +225,6 @@ including as a website or server, must offer those users the source of that
 version. For an encrypted messenger that matters: anyone can check what the
 code they talk through actually does.
 
-Bundled third-party code (noble crypto, Svelte, qrcode-generator, Mediabunny,
+Bundled third-party code (noble crypto, Svelte, qrcode-generator, jsQR, Mediabunny,
 the Inter font, Font Awesome icons) keeps its own licenses: see
 `THIRD_PARTY_NOTICES.md`.

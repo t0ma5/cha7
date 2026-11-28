@@ -80,7 +80,7 @@ function canvasBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob
  * the total canvas memory of a page and keeps a canvas's backing store until
  * it is collected, which can be long after the photo was sent.
  */
-function freeCanvas(c: HTMLCanvasElement): void {
+export function freeCanvas(c: HTMLCanvasElement): void {
   c.width = 0;
   c.height = 0;
 }
@@ -102,8 +102,12 @@ function canEncodeWebp(): boolean {
   return webpEncode;
 }
 
-/** Shrinks to 1600 px on the long side and re-encodes (drops metadata like GPS too). */
-export async function prepareImage(file: Blob): Promise<PreparedImage> {
+/**
+ * Decodes a picture onto a canvas, at most 1600 px on its long side: the
+ * photo's working size. The caller owns the canvas and gives it back with
+ * `freeCanvas` (the photo editor works on it in between).
+ */
+export async function decodeToCanvas(file: Blob): Promise<HTMLCanvasElement> {
   let bmp: ImageBitmap;
   try {
     bmp = await createImageBitmap(file);
@@ -111,20 +115,36 @@ export async function prepareImage(file: Blob): Promise<PreparedImage> {
     throw new Error("Can't read that image.");
   }
   const c = document.createElement('canvas');
-  const t = document.createElement('canvas');
   try {
     const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bmp.width, bmp.height));
-    const w = Math.max(1, Math.round(bmp.width * scale));
-    const h = Math.max(1, Math.round(bmp.height * scale));
-    c.width = w;
-    c.height = h;
-    c.getContext('2d')!.drawImage(bmp, 0, 0, w, h);
-    // The thumbnail is drawn now, so the decoded photo can go before the slow encodes.
+    c.width = Math.max(1, Math.round(bmp.width * scale));
+    c.height = Math.max(1, Math.round(bmp.height * scale));
+    c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
+    return c;
+  } catch (e) {
+    freeCanvas(c);
+    throw e;
+  } finally {
+    // Every way out: the decoded photo is released right after it is drawn.
+    bmp.close();
+  }
+}
+
+/**
+ * Encodes a canvas as the photo that is sent (WebP, or JPEG where WebP can't
+ * be encoded) with its small preview. Nothing but pixels goes in, so no
+ * metadata comes out. The canvas stays the caller's (it is not freed here).
+ */
+export async function encodeCanvas(c: HTMLCanvasElement): Promise<PreparedImage> {
+  const w = c.width;
+  const h = c.height;
+  if (!w || !h) throw new Error("Can't encode that image.");
+  const t = document.createElement('canvas');
+  try {
     const ts = THUMB_SIDE / Math.max(w, h);
     t.width = Math.max(1, Math.round(w * ts));
     t.height = Math.max(1, Math.round(h * ts));
-    t.getContext('2d')!.drawImage(bmp, 0, 0, t.width, t.height);
-    bmp.close();
+    t.getContext('2d')!.drawImage(c, 0, 0, t.width, t.height);
 
     // Where WebP can't be encoded (Safari) the photo goes straight to JPEG, not through a wasted first encode.
     let data = canEncodeWebp() ? await canvasBlob(c, 'image/webp', 0.82) : null;
@@ -133,7 +153,6 @@ export async function prepareImage(file: Blob): Promise<PreparedImage> {
       data = null;
     }
     data ??= await canvasBlob(c, 'image/jpeg', 0.85);
-    freeCanvas(c);
     if (!data || !(IMAGE_MIMES as readonly string[]).includes(data.type)) throw new Error("Can't encode that image.");
     if (data.size > MAX_MEDIA_BYTES) throw new Error('Image is too big.');
 
@@ -141,10 +160,18 @@ export async function prepareImage(file: Blob): Promise<PreparedImage> {
     const thumb = tb ? toB64url(new Uint8Array(await tb.arrayBuffer())) : '';
     return { data, mime: data.type, w, h, thumb };
   } finally {
-    // Every way out, errors too: the decoded photo and both canvases are released.
-    bmp.close();
-    freeCanvas(c);
     freeCanvas(t);
+  }
+}
+
+/** Shrinks to 1600 px on the long side and re-encodes (drops metadata like GPS too). */
+export async function prepareImage(file: Blob): Promise<PreparedImage> {
+  const c = await decodeToCanvas(file);
+  try {
+    return await encodeCanvas(c);
+  } finally {
+    // Every way out, errors too: the canvas's pixel memory goes back at once.
+    freeCanvas(c);
   }
 }
 

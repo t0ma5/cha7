@@ -9,6 +9,7 @@
 import type { BlobRef, CardInfo, GroupState, LocInfo, MediaKind, OnceKind, Quote } from '@cha7/shared';
 import { linksOf } from './text.ts';
 import { diag, diagClear } from './diag.ts';
+import { AUTO_BACKUP_DIR_KEY } from './autobackup.ts';
 import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
 import {
   isSealedRow,
@@ -253,10 +254,14 @@ export interface Message {
 
 // ---------- App lock: sealing rows ----------
 
-/** kv keys that are never sealed: the lock's own record, and lock ids still to be removed from the server. */
+/**
+ * kv keys that are never sealed: the lock's own record, lock ids still to be
+ * removed from the server, and the folder handle of automatic backups (a
+ * handle can only be stored as the browser gives it; it names a folder, no secret).
+ */
 export const LOCK_KEY = 'lock';
 export const LOCK_DROP_KEY = 'lockDrop';
-const PLAIN_KV = new Set([LOCK_KEY, LOCK_DROP_KEY]);
+const PLAIN_KV = new Set([LOCK_KEY, LOCK_DROP_KEY, AUTO_BACKUP_DIR_KEY]);
 
 /** A sealed row was read while the app is locked (nothing should read then). */
 export class LockedError extends Error {
@@ -748,7 +753,7 @@ export function takeExpired(now: number, limit = 500): Promise<{ rows: ExpiredRo
   );
 }
 
-/** Photos, audio and files of one chat, as "Clean up" groups them. */
+/** Photos, audio, videos and files of one chat, as "Clean up" groups them. */
 export type CleanKind = MediaKind;
 
 /** A stored file "Clean up" may remove: on this device, not view once, and (mine) already sent. */
@@ -759,7 +764,7 @@ const cleanable = (m: Message): boolean => !!m.media && m.media.have && !m.delet
  * stored on this device and their size. Cursor walk, nothing kept in memory.
  */
 export async function mediaStats(peer: string): Promise<Record<CleanKind, { n: number; bytes: number }>> {
-  const out: Record<CleanKind, { n: number; bytes: number }> = { image: { n: 0, bytes: 0 }, audio: { n: 0, bytes: 0 }, file: { n: 0, bytes: 0 } };
+  const out: Record<CleanKind, { n: number; bytes: number }> = { image: { n: 0, bytes: 0 }, audio: { n: 0, bytes: 0 }, video: { n: 0, bytes: 0 }, file: { n: 0, bytes: 0 } };
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'next', (v) => {
     const m = mOut(v);
     if (cleanable(m) && out[m.media!.kind]) {

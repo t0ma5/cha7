@@ -35,7 +35,10 @@
     "test:import": "node scripts/import-test.ts",
     "test:media": "node --experimental-transform-types --no-warnings scripts/media-test.ts",
     "test:lock": "node scripts/lock-test.ts",
-    "test:share": "node scripts/share-test.ts"
+    "test:share": "node scripts/share-test.ts",
+    "test:safety": "node scripts/safety-test.ts",
+    "test:photoedit": "node scripts/photoedit-test.ts",
+    "test:video": "node --experimental-transform-types --no-warnings scripts/video-test.ts"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",

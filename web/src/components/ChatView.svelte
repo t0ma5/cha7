@@ -16,6 +16,10 @@
   import { TTL_CHOICES, isExpired, ttlLabel } from '../lib/expire.ts';
   import OnceView from './OnceView.svelte';
   import { safetyNumber } from '../lib/safety.ts';
+  import { safetyQrText } from '../lib/safetyqr.ts';
+  import { hasCamera } from '../lib/qrscan.ts';
+  import Qr from './Qr.svelte';
+  import SafetyScan from './SafetyScan.svelte';
   import type { Message } from '../lib/db.ts';
   import { firstMessageFrom, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { cleanLinks } from '../lib/text.ts';
@@ -25,8 +29,11 @@
   } from '../lib/groups.ts';
   import type { MemberState } from '../lib/db.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
-  import { fileAttachment, fmtDur, isGifFile, isImageFile, normalizeAudioMime, prepareAudio, prepareGif, prepareImage, stripId3, thumbUrl } from '../lib/media.ts';
-  import { shrinkAudio, wantsShrink } from '../lib/transcode.ts';
+  import { fileAttachment, fmtDur, isGifFile, isImageFile, normalizeAudioMime, prepareAudio, prepareGif, prepareImage, stripId3, thumbUrl, type PreparedImage } from '../lib/media.ts';
+  import type { EditStep } from '../lib/photoedit.ts';
+  import PhotoEditor from './PhotoEditor.svelte';
+  import { convertVideo, shrinkAudio, wantsShrink } from '../lib/transcode.ts';
+  import { VideoError, looksLikeVideo } from '../lib/videoplan.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
@@ -367,9 +374,9 @@
         const m = ms[0];
         error =
           ms.length > 1
-            ? 'Nothing was forwarded: those messages are deleted, or their photo, audio or file is not loaded on this device.'
+            ? 'Nothing was forwarded: those messages are deleted, or their photo, video, audio or file is not loaded on this device.'
             : m.media && !m.deleted
-              ? `Load the ${m.media.kind === 'file' ? 'file' : 'photo or audio'} first, then forward it.`
+              ? `Load the ${m.media.kind === 'file' ? 'file' : m.media.kind === 'video' ? 'video' : 'photo or audio'} first, then forward it.`
               : "That message can't be forwarded.";
         return;
       }
@@ -498,6 +505,13 @@
   });
   let alias = $state('');
   let safety = $state('');
+  /** The safety number as a QR code (for the other phone's "Scan their code"). */
+  const safetyQr = $derived(safetyQrText(safety));
+  /** This device has a camera: "Scan their code" is offered. */
+  let canScan = $state(false);
+  let qrScan = $state(false);
+  /** The chat `safety` belongs to. */
+  let safetyFor = '';
   let confirmDelete = $state(false);
   let confirmClear = $state(false);
   let log: HTMLOListElement | undefined = $state();
@@ -518,7 +532,38 @@
   let confirmAll = $state<string | null>(null);
 
   // Attachment preview
-  let pending = $state<{ a: Attachment; url: string } | null>(null);
+  let pending = $state.raw<{ a: Attachment; url: string } | null>(null);
+  /**
+   * A photo about to be sent can be edited (PhotoEditor): the file it was made
+   * from, and the steps done so far, so a second visit to the editor goes on
+   * where the first stopped and the photo is still encoded only once. Not for
+   * animated GIFs (an edit would make them a still photo): they have no entry.
+   */
+  const photoEdit = new WeakMap<Attachment, { src: Blob; steps: EditStep[] }>();
+  /** The photo open in the editor: the single one (`k` null), or one of the album. */
+  let photoInEdit = $state.raw<{ a: Attachment; k: number | null } | null>(null);
+  const canEditPhoto = (a: Attachment) => a.kind === 'image' && photoEdit.has(a);
+  function photoEdited(p: PreparedImage, steps: EditStep[]) {
+    const e = photoInEdit;
+    photoInEdit = null;
+    const was = e && photoEdit.get(e.a);
+    if (!e || !was) return;
+    if (p.data.size > chats.maxFile) {
+      error = `Photos can be at most ${Math.round(chats.maxFile / 1048576)} MB here. The edit was not kept.`;
+      return;
+    }
+    const a: Attachment = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
+    photoEdit.set(a, { src: was.src, steps });
+    if (e.k === null) {
+      if (pending?.a !== e.a) return;
+      URL.revokeObjectURL(pending.url);
+      pending = { a, url: URL.createObjectURL(a.data) };
+    } else if (album && album.photos[e.k] === e.a) {
+      const photos = [...album.photos];
+      photos[e.k] = a;
+      album = { photos, files: album.files };
+    }
+  }
   /**
    * Several files picked at once, ready to send: the photos (they go as one
    * album) and whatever else was among them (each goes as its own audio or
@@ -535,6 +580,7 @@
     const size = a.data.size >= 1024 * 1024 ? `${(a.data.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(a.data.size / 1024))} KB`;
     if (a.kind === 'image') return ['Photo', a.w && a.h ? `${a.w} × ${a.h}` : '', size].filter(Boolean).join(' · ');
     if (a.kind === 'file') return `File · ${size}`;
+    if (a.kind === 'video') return ['Video', a.w && a.h ? `${a.w} × ${a.h}` : '', a.dur ? fmtDur(a.dur) : '', size].filter(Boolean).join(' · ');
     return ['Audio', a.dur ? fmtDur(a.dur) : '', size].filter(Boolean).join(' · ');
   }
 
@@ -1190,6 +1236,8 @@
 
   onDestroy(() => {
     if (floatFrame) cancelAnimationFrame(floatFrame);
+    // Leaving the chat stops a video that is being prepared for it.
+    videoAbort?.abort();
     // Leaving the chat stops a running recording: mic off, nothing sent anywhere.
     if (recTimer) clearInterval(recTimer);
     recTimer = null;
@@ -1230,8 +1278,19 @@
       if (c.group) {
         if (gnameFor !== c.pub) gname = c.name;
         gnameFor = c.pub;
-      } else safetyNumber(myPub, c.pub).then((s) => (safety = s));
+      } else {
+        const pub = c.pub;
+        // Never the number of the chat that was open before: it is shown, and scanned against, only once it is this chat's.
+        if (safetyFor !== pub) {
+          safetyFor = pub;
+          safety = '';
+          qrScan = false;
+        }
+        void safetyNumber(myPub, pub).then((s) => safetyFor === pub && (safety = s));
+        void hasCamera().then((y) => (canScan = y));
+      }
     } else if (!menu) {
+      qrScan = false;
       gnameFor = null;
       gConfirm = null;
       confirmLeave = false;
@@ -2021,7 +2080,7 @@
    * animated GIF, audio (compressed where it pays), or any other file as it
    * is. Throws with a line for the screen.
    */
-  async function prepareFile(f: File): Promise<Attachment> {
+  async function prepareFile(f: File, asFile = false): Promise<Attachment> {
     if (f.size === 0) throw new Error('That file is empty.');
     let a: Attachment | null = null;
     // An animated GIF goes as the file it is (re-encoded like a photo it would stand still).
@@ -2033,8 +2092,17 @@
       try {
         const p = await prepareImage(f);
         a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
+        // Kept for "Edit": the editor works from the picked file, so an edited photo is encoded once, not twice.
+        photoEdit.set(a, { src: f, steps: [] });
       } catch {
         // Not a picture this browser can read (HEIC, a camera raw file): as a plain file below.
+      }
+    } else if (looksLikeVideo(f.type, f.name)) {
+      // Re-encoded here, always (lib/transcode.ts): smaller, and where and when it was filmed is gone.
+      // One that can't be is never sent as a video; `asFile` (the person said so) sends it as a plain file.
+      if (!asFile) {
+        const v = await videoWithProgress(f);
+        a = { kind: 'video', data: v.data, mime: v.mime, w: v.w, h: v.h, dur: v.dur, ...(v.thumb ? { thumb: v.thumb } : {}) };
       }
     } else if (f.type.startsWith('audio/')) {
       // The original file name can say a lot about the sender: never sent.
@@ -2065,19 +2133,51 @@
     if (!editing) draft = '';
   }
 
-  async function takeFile(f: File) {
+  async function takeFile(f: File, asFile = false) {
     error = '';
+    videoOffer = null;
     preparing = true;
     try {
-      const a = await prepareFile(f);
+      const a = await prepareFile(f, asFile);
       cancelPending();
       pending = { a, url: URL.createObjectURL(a.data) };
       draftToCaption();
     } catch (err) {
-      fail(err, "Can't use that file.");
+      if (err instanceof VideoError) {
+        // Stopped by the person: nothing to say. Otherwise: why, and (if it fits as it is) the offer to send it as a plain file.
+        if (err.code !== 'cancelled') videoOffer = { file: f, why: err.message, fits: f.size <= chats.maxFile };
+      } else fail(err, "Can't use that file.");
     } finally {
       preparing = false;
     }
+  }
+
+  // ---------- Video ----------
+  /** A video is being re-encoded: how far it is (0..1). */
+  let videoProgress = $state<number | null>(null);
+  let videoAbort: AbortController | null = null;
+  /** A picked video that could not be made into a video message: why, and whether it could go as a plain file instead. */
+  let videoOffer = $state.raw<{ file: File; why: string; fits: boolean } | null>(null);
+  async function videoWithProgress(f: File) {
+    videoProgress = 0;
+    const ac = new AbortController();
+    videoAbort = ac;
+    try {
+      return await convertVideo(f, chats.maxFile, (p) => (videoProgress = p), ac.signal);
+    } finally {
+      videoProgress = null;
+      if (videoAbort === ac) videoAbort = null;
+    }
+  }
+  /** Takes the file away from a player that is going (Safari keeps its decoder until then). */
+  function unloadMedia(node: HTMLMediaElement) {
+    return {
+      destroy() {
+        node.pause();
+        node.removeAttribute('src');
+        node.load();
+      },
+    };
   }
 
   /** What an album waiting to be sent may hold in memory at most (animated GIFs go as they are, up to 10 MB each). */
@@ -2117,6 +2217,8 @@
             (a.kind === 'image' ? photos : files).push(a);
           }
         } catch (err) {
+          // "Cancel" on a video being prepared: the whole pick is dropped.
+          if (err instanceof VideoError && err.code === 'cancelled') return;
           bad++;
           why = err instanceof Error ? err.message : '';
         }
@@ -2200,6 +2302,7 @@
     if (pending) URL.revokeObjectURL(pending.url);
     pending = null;
     album = null;
+    photoInEdit = null;
     caption = '';
   }
 
@@ -2725,10 +2828,15 @@
         <div class="sect topline">
           <span class="label"><Icon name="fingerprint" /> Safety number</span>
           <code class="safety">{safety}</code>
+          {#if safetyQr}<Qr text={safetyQr} label="Safety number as a QR code" />{/if}
           <p class="muted small">
             Ask {displayName(c)} to open this screen. If both numbers match, nobody swapped your contact links.
+            {#if canScan}Together in person? Scan the code on their screen and cha7 compares the numbers for you.{/if}
           </p>
           <div class="row">
+            {#if canScan && safetyQr}
+              <button type="button" onclick={() => (qrScan = true)}><Icon name="qr" /> Scan their code</button>
+            {/if}
             <button type="button" class:ghost={!!c.verified} onclick={() => gDo(() => chats.setVerified(c.pub, !c.verified))}>
               <Icon name="verified" /> {c.verified ? 'Remove verified' : 'Mark as verified'}
             </button>
@@ -2897,7 +3005,7 @@
                 <button type="button" class="quote" onclick={() => reveal(q.id)}>
                   <span class="qname">{authorName(q)}</span>
                   <span class="qtext">
-                    {#if q.kind === 'image'}<Icon name="image" />{:else if q.kind === 'audio'}<Icon name="music" />{:else if q.kind === 'file'}<Icon name="file" />{/if}
+                    {#if q.kind === 'image'}<Icon name="image" />{:else if q.kind === 'audio'}<Icon name="music" />{:else if q.kind === 'video'}<Icon name="video" />{:else if q.kind === 'file'}<Icon name="file" />{/if}
                     <span>{quoteText(q, onceIds.has(q.id))}</span>
                   </span>
                 </button>
@@ -3064,7 +3172,7 @@
             class:hit={searching && hitSet.has(m.id)}
             class:cur={searching && hitId === m.id}
             class:deleted={m.deleted}
-            class:pic={m.media?.kind === 'image' && !m.deleted && !m.once}
+            class:pic={(m.media?.kind === 'image' || m.media?.kind === 'video') && !m.deleted && !m.once}
             role="group"
             onpointerdown={(e) => swipeStart(e, m)}
             onpointermove={swipeMove}
@@ -3337,14 +3445,17 @@
               <span class="pthumb">
                 {#if a.thumb}<img src={thumbUrl(a.thumb)} alt="" />{:else}<Icon name="image" />{/if}
                 <button type="button" class="px" aria-label={`Remove photo ${k + 1}`} onclick={() => dropFromAlbum('photos', k)}><Icon name="close" /></button>
+                {#if canEditPhoto(a)}
+                  <button type="button" class="px pe" aria-label={`Edit photo ${k + 1}`} title="Edit" onclick={() => (photoInEdit = { a, k })}><Icon name="edit" /></button>
+                {/if}
               </span>
             {/each}
           </div>
         {/if}
         {#each album.files as a, k (a)}
           <div class="paudio">
-            <Icon name={a.kind === 'audio' ? 'music' : 'file'} />
-            <span class="pname">{a.fname ?? 'Audio'}</span>
+            <Icon name={a.kind === 'audio' ? 'music' : a.kind === 'video' ? 'video' : 'file'} />
+            <span class="pname">{a.kind === 'video' ? `Video · ${fmtDur(a.dur ?? 0)}` : (a.fname ?? 'Audio')}</span>
             <button type="button" class="icon-btn" aria-label="Remove file" onclick={() => dropFromAlbum('files', k)}><Icon name="close" /></button>
           </div>
         {/each}
@@ -3372,9 +3483,18 @@
     {/if}
 
     {#if pending}
-      <div class="panel preview" role="group" aria-label={pending.a.kind === 'image' ? 'Photo to send' : pending.a.kind === 'file' ? 'File to send' : 'Audio to send'}>
+      <div class="panel preview" role="group" aria-label={pending.a.kind === 'image' ? 'Photo to send' : pending.a.kind === 'file' ? 'File to send' : pending.a.kind === 'video' ? 'Video to send' : 'Audio to send'}>
         {#if pending.a.kind === 'image'}
-          <div class="pframe"><img src={pending.url} alt="To send" /></div>
+          <div class="pframe">
+            <img src={pending.url} alt="To send" />
+            {#if canEditPhoto(pending.a)}
+              <button type="button" class="pedit" onclick={() => pending && (photoInEdit = { a: pending.a, k: null })}><Icon name="crop" /> Edit</button>
+            {/if}
+          </div>
+        {:else if pending.a.kind === 'video'}
+          <!-- The clip as it will be sent (already re-encoded): the browser's own player. -->
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <div class="pframe"><video use:unloadMedia src={pending.url} controls playsinline preload="metadata"></video></div>
         {:else if pending.a.kind === 'file'}
           <!-- A file is never shown, only named. -->
           <div class="paudio">
@@ -3417,7 +3537,7 @@
         <div class="quote static">
           <span class="qname">Replying to {authorName(replyTo)}</span>
           <span class="qtext">
-            {#if replyTo.kind === 'image'}<Icon name="image" />{:else if replyTo.kind === 'audio'}<Icon name="music" />{:else if replyTo.kind === 'file'}<Icon name="file" />{/if}
+            {#if replyTo.kind === 'image'}<Icon name="image" />{:else if replyTo.kind === 'audio'}<Icon name="music" />{:else if replyTo.kind === 'video'}<Icon name="video" />{:else if replyTo.kind === 'file'}<Icon name="file" />{/if}
             <span>{quoteText(replyTo)}</span>
           </span>
         </div>
@@ -3433,6 +3553,28 @@
       </div>
     {/if}
 
+    {#if videoProgress !== null}
+      <!-- A video is re-encoded on this device before it is sent: how far it is, and a way out. -->
+      <div class="note vprog" role="status">
+        <span>
+          Preparing video… {Math.round(videoProgress * 100)}%
+          <progress max="1" value={videoProgress}></progress>
+        </span>
+        <button type="button" onclick={() => videoAbort?.abort()}>Cancel</button>
+      </div>
+    {/if}
+    {#if videoOffer}
+      <div class="note warn" role="alert">
+        <span>
+          {videoOffer.why}
+          {#if videoOffer.fits}It can still go as a plain file: it is then sent as it is, with whatever it says about where and when it was filmed, and only saved, not played, on the other side.{/if}
+        </span>
+        {#if videoOffer.fits}
+          <button type="button" onclick={() => videoOffer && void takeFile(videoOffer.file, true)}>Send as a file</button>
+        {/if}
+        <button type="button" class="x" aria-label="Dismiss" onclick={() => (videoOffer = null)}><Icon name="close" /></button>
+      </div>
+    {/if}
     {#if shrinking !== null}
       <p class="note" role="status"><span>Compressing audio… {Math.round(shrinking * 100)}%</span></p>
     {/if}
@@ -3559,6 +3701,17 @@
       </form>
     {/if}
   </section>
+{/if}
+
+{#if qrScan && c && !c.group && safety}
+  <SafetyScan number={safety} name={displayName(c)} onMatch={() => chats.setVerified(c.pub, true)} onClose={() => (qrScan = false)} />
+{/if}
+
+{#if photoInEdit}
+  {@const pe = photoEdit.get(photoInEdit.a)}
+  {#if pe}
+    <PhotoEditor src={pe.src} initial={pe.steps} onDone={photoEdited} onCancel={() => (photoInEdit = null)} />
+  {/if}
 {/if}
 
 {#if viewer}
@@ -4487,6 +4640,24 @@
     object-fit: cover;
     display: block;
   }
+  /* "Edit" on a photo of the album that waits: bottom left, the x is top right. */
+  /* "Preparing video": the bar under the line. */
+  .vprog span {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .vprog progress {
+    width: 100%;
+    height: 6px;
+    accent-color: var(--green);
+  }
+  .pthumb .px.pe {
+    top: auto;
+    right: auto;
+    bottom: 2px;
+    left: 2px;
+  }
   .pthumb .px {
     position: absolute;
     top: 2px;
@@ -4758,13 +4929,29 @@
     padding: 10px;
   }
   .pframe {
+    position: relative;
     display: flex;
     justify-content: center;
     background: var(--bg);
     border-radius: var(--radius-ctl);
     overflow: hidden;
   }
-  .pframe img {
+  /* "Edit" over a corner of the photo that waits to be sent. */
+  .pedit {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    font-size: 0.85rem;
+    background: rgb(0 0 0 / 0.7);
+    color: #fff;
+    border: 1px solid rgb(255 255 255 / 0.3);
+  }
+  .pframe img,
+  .pframe video {
     display: block;
     max-width: 100%;
     max-height: min(45vh, 420px);

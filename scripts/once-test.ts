@@ -287,7 +287,7 @@ const device = () => {
   check('restore: a closed one is not openable and has no content', back[0].once?.st === 'none' && back[0].text === '');
   check('restore: an "opened" row that still has content loses it', back[1].once?.st === 'opened' && back[1].media === undefined && back[1].text === '');
   check('restore: rows with a malformed view-once part are dropped (a received row is never "out")', back.length === 3 && back[2].text === 'the code is 4711' && back[2].once === undefined);
-  check('the view-once part of a stored row is checked', cleanOnce({ st: 'closed', k: 'text' }, false)?.st === 'closed' && cleanOnce({ st: 'out', k: 'text' }, true)?.st === 'out' && cleanOnce({ st: 'closed', k: 'text' }, true) === null && cleanOnce({ st: 'closed', k: 'video' }, false) === null && cleanOnce(null, false) === null);
+  check('the view-once part of a stored row is checked', cleanOnce({ st: 'closed', k: 'text' }, false)?.st === 'closed' && cleanOnce({ st: 'out', k: 'text' }, true)?.st === 'out' && cleanOnce({ st: 'closed', k: 'text' }, true) === null && cleanOnce({ st: 'closed', k: 'movie' }, false) === null && cleanOnce(null, false) === null);
 }
 
 // ---------- a reply that quotes a view-once message: no content in the quote ----------

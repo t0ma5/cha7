@@ -91,6 +91,7 @@ export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' |
   if (m.loc) return LOC_PREVIEW;
   if (m.kind === 'image') return m.text ? `Photo: ${plainText(m.text)}` : 'Photo';
   if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
+  if (m.kind === 'video') return m.text ? `Video: ${plainText(m.text)}` : 'Video';
   if (m.kind === 'file') return m.media?.fname ? `File: ${m.media.fname}` : 'File';
   return plainText(m.text);
 }

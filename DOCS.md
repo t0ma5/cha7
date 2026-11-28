@@ -139,8 +139,9 @@ signed envelopes along and deletes them once they're delivered.
   newest one for a message replaces the unsent older one (also the copy for
   my devices), so tapping through the row offline sends one message, not six.
   In the menu, Left / Right move along the reaction row and Up / Down leave it.
-- <a id="view-once"></a>**View once:** a text, photo, voice note, audio or file that the other
-  side can open **one time**. In 1:1 chats and group chats; not in Saved
+- <a id="view-once"></a>**View once:** a text, photo, video, voice note, audio or file that the other
+  side can open **one time** (a video plays once, without the browser's
+  controls: nothing to save it with or wind it back). In 1:1 chats and group chats; not in Saved
   Messages, not in a P2P chat, and never for a forward.
   - *Sending:* the eye button next to Attach switches it on for the **next**
     message (it turns green with a small "1", and the message box says
@@ -687,8 +688,43 @@ signed envelopes along and deletes them once they're delivered.
   or file (an animated GIF over it is refused with the reason, not sent as
   a still). A GIF with one picture goes the normal photo way (shrunk and
   re-encoded). See [Media](#media) for what is stripped from the file.
+- <a id="video"></a>**Short videos:** a video picked with the attach button, pasted or
+  dropped is **re-encoded on the device** before it is sent, so that it
+  fits the file-size limit (10 MB unless the admin set less) and carries
+  nothing but picture and sound: where and when it was filmed, the camera
+  and every other track of the file are gone. At most 720p and 30 frames a
+  second; the longer the clip, the smaller the picture (720p up to about
+  80 seconds at 10 MB, then 480p, then 360p). What can't fit even at 360p
+  is refused with how much would: "That video is too long: about 4 minutes
+  fit." A bar shows the progress, with **Cancel**. The preview before
+  sending plays the clip as it will arrive. In the chat a video shows its
+  first frame with a play button, its length and size; a tap opens the
+  browser's own player right there (full screen from the player's button).
+  Videos have their own tab in "Shared in this chat", count in Clean up,
+  Auto clean-up and Storage, work in groups, as view once, forwarded,
+  quoted and with a disappearing timer, and in the P2P chat. Each video is
+  its own message (never part of an album). A browser that can't re-encode
+  video (no WebCodecs, or no encoder for it), or a file it can't read,
+  never sends it as a video: the app says why and offers **Send as a
+  file** when the file fits as it is (then it travels unchanged, metadata
+  included, and can only be saved on the other side). Not downloaded by
+  itself with *Only up to 1 MB*: it waits for a tap, with its first frame
+  showing. See [Media](#media) and [Known limits](#limits-video).
+- <a id="photo-editor"></a>**Edit a photo before sending:** **Edit** on the photo that waits to
+  be sent (the pen on each photo of an album) opens a full-screen editor:
+  **Crop** (free, or square; drag over the part to keep, drag inside the
+  frame to move it), **Rotate** (a quarter turn), and **Hide**: drag a
+  rectangle over a face, a name or a number and it is covered by a **black
+  box** (the default, and the safest: nothing of what was under it is
+  sent) or **pixelated** in big blocks. **Undo** takes back the last
+  step, **Reset** all of them, **Cancel** leaves the photo as it was,
+  **Done** puts the edited photo in its place. Opening Edit again goes on
+  where it stopped (the steps can still be undone). Finger or mouse; Esc
+  and Ctrl+Z on a keyboard. View-once photos too. Not for animated GIFs
+  (an edit would make them a still photo, so they have no Edit button),
+  and not in the P2P chat. See [Media](#media).
 - <a id="clean-up"></a>**Clean up** ("Shared in this chat" › **Clean up**): removes this chat's
-  stored **Photos**, **Audio**, **Files** or **All** of them from this
+  stored **Photos**, **Videos**, **Audio**, **Files** or **All** of them from this
   device, to free browser storage. It first shows how many files and how
   much space each choice covers, and asks once. The messages stay, with
   "Removed from this device" where the photo, player or Save link was (a
@@ -712,20 +748,22 @@ signed envelopes along and deletes them once they're delivered.
 - <a id="storage"></a>**Storage** (same card, under a line; **Show storage**): how much
   room cha7 takes on this device as the browser counts it (everything:
   messages, files, the app itself; with the browser's limit where it
-  tells one), how much of that is photos, audio and files (the sizes the
+  tells one), how much of that is photos, videos, audio and files (the sizes the
   messages name) in how many files, and the **10 chats that hold the
   most**, largest first. A tap on one opens that chat on "Shared in this
   chat" with **Clean up** showing. It is read when asked for (and again
   with **Refresh**), never by itself.
 - <a id="file-sharing"></a>**File sharing:** any other file up to 10 MB (a PDF, a zip, a document, a
-  photo the browser can't read such as HEIC) through the attach button, drag
+  photo the browser can't read such as HEIC, a video the browser can't
+  re-encode when you choose "Send as a file") through the attach button, drag
   and drop or paste. It goes end-to-end encrypted like a photo and shows as a
   row with a file icon, its name and size, and **Save** once it's loaded. A
   file is never shown, played or opened in the app, whatever it is: it can
   only be saved. Caption, reply, forward, edit and delete work as for photos.
   See Media.
 - Export a chat as .txt or .json (with reactions: a `(reactions: …)` line in
-  the text, a `reactions: { me, them }` field in the JSON; a shared file as
+  the text, a `reactions: { me, them }` field in the JSON; a video as
+  `[video]`; a shared file as
   `[file: name]` in the text and with its name in the JSON; a contact card
   as `[contact: Name]` and `contact: { name, key }`; a location as
   `[location 60.16952, 24.93545]` and `location: { lat, lon,
@@ -746,6 +784,17 @@ signed envelopes along and deletes them once they're delivered.
   kept on my devices only (it follows to my other devices; the contact and
   the server never learn of it). A contact's key never changes in cha7, so
   the mark stays until I remove it, or remove the contact.
+- <a id="safety-qr"></a>**Verify by QR code.** Under the digits the same
+  number is shown as a QR code. Together in person: one opens the chat's
+  info, the other taps **Scan their code** and points the camera at it.
+  The same number: the contact is marked as verified (on all my devices,
+  like the button) and the app says so. Another number: "Doesn't match.
+  Don't trust this chat until you've checked why.", and nothing is
+  marked. A QR code that isn't a cha7 safety code (an invite, a device
+  link, anything else) is named as such and the scan goes on. Each side
+  scans the other to get the tick on both phones. The camera is on only
+  while that screen is open; no picture is kept or sent. A device without
+  a camera shows the code and the digits, and no Scan button.
 - **Blur photos** (Settings › General › Privacy, first option, off by
   default, kept on this device): photos in chats and in "Shared in this
   chat" stay blurred until tapped. Off, they show as they are. Audio has no
@@ -826,6 +875,30 @@ signed envelopes along and deletes them once they're delivered.
   `cha7` joins with an invite like a person and messages whoever invited
   it (`cha7 send --to me "Backup OK"`, files, groups); `cha7 listen` takes
   that person's replies as orders. See [Command line](#cli).
+- <a id="auto-backup"></a>**Automatic backup to a folder** (Settings › Backup, under "Save a
+  backup"; only in browsers that can write to a folder the person picked:
+  Chrome and Edge on computers, and Chrome on Android where it has the
+  folder picker; elsewhere one line says so): set a passphrase, choose
+  **Weekly** (the default) or **Daily**, with or without chat history,
+  then pick a folder once, for example one that Dropbox or OneDrive
+  syncs. cha7 writes the first backup at once and from then on whenever
+  the app is open and one is due (it looks 20 seconds after the start,
+  every half hour, and when the app comes back to the front). The files
+  are named `cha7-auto-backup-YYYY-MM-DD.json` (one per day; a second run
+  that day replaces it), are the same format as a backup saved by hand,
+  and open in **Restore** with the passphrase. The newest **4** are kept;
+  older automatic backup files are deleted, and nothing else in the
+  folder is ever touched (a backup saved there by hand has another name
+  and stays). The card shows the folder, when the last automatic backup
+  was written, and what went wrong if one failed (folder gone, no space,
+  no permission; it tries again after an hour). When the browser wants a
+  fresh OK before writing to the folder, a button says **Allow backups to
+  <folder>**, in the card and as a note above the chat list when a backup
+  is due. **Back up now** writes one right away; **Stop automatic
+  backups** makes cha7 forget the folder and the key (the files stay). An
+  automatic backup counts for the reminder below like one saved by hand.
+  See [how it works](#auto-backup-protocol) and its
+  [limits](#limits-auto-backup).
 - **Backup reminder:** a short yellow note above the chat list when the
   account has **only this one device** and no backup was saved in the last
   30 days ("Last backup 41 days ago…") or ever ("No backup yet…"). **Back
@@ -1303,8 +1376,9 @@ signed envelopes along and deletes them once they're delivered.
     lines. With the app lock on, all of these are inside the sealed part
     of their row like the text is.
   - *Location and the browser:* the page's `Permissions-Policy` header
-    (`web/public/_headers`) is `geolocation=(self)` (camera stays off,
-    microphone was already `self`), so the app itself may ask for the
+    (`web/public/_headers`) is `geolocation=(self)` (microphone was
+    already `self`; camera became `self` later, for
+    [scanning a safety number](#safety-qr)), so the app itself may ask for the
     position and nothing embedded could. The position is read once with
     `getCurrentPosition` (`enableHighAccuracy`, `maximumAge: 0`, a 20 s
     timeout); `watchPosition` is never used. Where the browser gets a
@@ -1384,21 +1458,25 @@ signed envelopes along and deletes them once they're delivered.
     this device" (it can still be opened where it is), an opened or expired
     one as that, mine as what kind it was. "Get it from my other devices"
     never serves a view-once file.
-- **Media payload:** `{t: 'media', kind: 'image' | 'audio' | 'file', name,
+- **Media payload:** `{t: 'media', kind: 'image' | 'audio' | 'video' | 'file', name,
   blob: {id, key, nb, n, size, at?}, mime, w?, h?, dur?, thumb?, fname?, caption?,
   reply?, fwd?, g?, mentions?, once?, ttl?}`. `blob.at` (group media only) is the account
   key of the inbox that holds the chunks: the sender's own (see [Media](#media)). The receiving app checks all of it and drops what doesn't
   fit: `mime` from a fixed list per kind (`image/webp | jpeg | png | gif`; the
-  audio types the app plays; exactly `application/octet-stream` for `file`,
+  audio types the app plays; `video/mp4 | webm` for `video`; exactly `application/octet-stream` for `file`,
   whatever the file really is, so its real type is never sent or trusted);
-  `size` from 1 byte to 10 MB. A `file` must have `fname`, already cleaned by
+  `size` from 1 byte to 10 MB. A `video` must have `w` and `h` (whole
+  pixels, 2 to 1920), may have `dur` and a `thumb` (its first frame, a
+  JPEG of at most 160 px, within the same 8,192 characters as a photo's
+  preview; none when it is view once), and has no `fname` and no album id.
+  The view-once copy between my devices names it (`once: 'video'`). A `file` must have `fname`, already cleaned by
   the sender (the same rules as P2P files, `cleanFileName` in
   `shared/src/filename.ts`: no folders, no control or invisible characters,
   nothing Windows refuses, no leading dot, at most 120 characters; a name
   that cleaning would change is refused), and no `w`, `h`, `dur` or `thumb`.
   The same kinds appear in a reply quote (`kind`) and in the `sync` copy of a
-  sent message (`op: 'msg'`, checked with the same rules). Only images and
-  audio of the listed types are ever shown or played; a `file` is only
+  sent message (`op: 'msg'`, checked with the same rules). Only images,
+  audio and video of the listed types are ever shown or played; a `file` is only
   offered for saving.
 - **P2P chat.** Setting up is two envelopes: `{t: 'p2p', kind: 'offer' |
   'answer', sid, sdp}` (`sid`: 16 random bytes, base64url; `sdp`: the whole
@@ -1419,19 +1497,22 @@ signed envelopes along and deletes them once they're delivered.
   anything malformed is ignored (`web/src/lib/p2pwire.ts`). The session
   itself is `web/src/lib/p2p.svelte.ts`.
 - **P2P files.** A file is a header frame `{t: 'file', id, kind: 'image' |
-  'audio' | 'file', mime, size, name, w?, h?, dur?}` followed by its bytes
+  'audio' | 'video' | 'file', mime, size, name, w?, h?, dur?}` followed by its bytes
   as binary frames of up to 16 KB. Each side sends one file at a time, so
   binary frames always belong to the last header (text frames may come in
   between). The sender keeps at most about 1 MB waiting in the channel
   (`bufferedAmount`, `bufferedAmountLowThreshold`). The header is checked
   strictly on both sides: `size` 1 to 25 MB; `mime` from a fixed list per
   kind (`image/webp | jpeg | png | gif`; the audio types of normal messages;
+  `video/mp4 | webm` for `video`;
   `application/octet-stream` for `file`, whatever the file really is);
-  `w`/`h` only on images, `dur` only on audio; the name cleaned. The
+  `w`/`h` only on images and videos (a video must have both), `dur` only on audio and video; the name cleaned. The
   receiver sets the announced size aside once and fills it; a frame that is
   empty, over 16 KB or past the size, or a new header before the last byte,
-  drops that file ("Not received"). Only images and audio of the listed
-  types are ever shown or played; a `file` is only offered for saving. The
+  drops that file ("Not received"). Only images, audio and video of the listed
+  types are ever shown or played; a `file` is only offered for saving. A
+  picked video is re-encoded as in a normal chat, to fit 25 MB; one this
+  browser can't re-encode goes as a plain file (as every video did before). The
   bytes need no encryption of their own: the channel is the end-to-end
   encrypted one above.
 - **Voice calls.** Two more kinds of the same payload: `{t: 'p2p', kind:
@@ -1561,6 +1642,23 @@ signed envelopes along and deletes them once they're delivered.
   sent to the contact or the server, and nothing checks it: it records that
   *I* compared the number. Keys can't change for a contact (the key is the
   contact), so there is nothing to reset; removing the contact removes it.
+  **As a QR code** (`lib/safetyqr.ts`): the text `cha7-safety-v1:` and the
+  60 digits without spaces, so both phones show the same code and no other
+  QR code (an invite, a device link) can ever count as a match. A scanned
+  code with that prefix and exactly my 60 digits is a match and calls the
+  same `setVerified` as the button; the prefix with anything else is a
+  mismatch and marks nothing; any other text is "not a safety code".
+  **Scanning** (`lib/qrscan.ts`): `getUserMedia` (video only, the back
+  camera preferred) into a `<video>`; a frame is looked at about five times
+  a second with the browser's `BarcodeDetector` where it reads QR codes
+  (Chrome and Edge on Android and macOS, Safari), else with jsQR, which
+  runs in the page and is loaded only when a scan starts (a frame is drawn
+  to a canvas of at most 720 px and read from there). On an answer, on
+  Cancel and when the screen goes away the camera tracks are stopped, the
+  `<video>` is emptied and the canvas zeroed. The page's
+  `Permissions-Policy` is `camera=(self)` for this: the app itself may ask
+  for the camera, nothing embedded could (there is nothing embedded: the
+  CSP has no `frame-src`).
 - <a id="backup"></a>**Backup** (format version 2): scrypt (N=2^17) + XChaCha20-Poly1305 with
   the file header as associated data; contains the account key, the chain of
   rotating keys as it was that day, contacts and blocks, group chats (an
@@ -1577,6 +1675,45 @@ signed envelopes along and deletes them once they're delivered.
   what has passed since). Photos, audio and files are never in the file: a
   restored message says "Not on this device". A restore works out today's keys from the chain in the file,
   however old it is.
+- <a id="auto-backup-protocol"></a>**Automatic backups, how they work.** Code: `web/src/lib/autobackup.ts`
+  (what is kept, when one is due, names, which files go),
+  `autobackup-run.ts` (the folder and the database), `backup.ts`
+  (`deriveBackupKey`, `createBackupWithKey`).
+  - *The passphrase is not stored.* When automatic backups are turned on,
+    its scrypt key is made once (the same N = 2^17, r = 8, p = 1, with a
+    fresh 16-byte salt) and kept with that salt in the `kv` row
+    `autoBackup`, next to the schedule, the folder's name and the time and
+    name of the last file. Every later file is sealed with that key and a
+    fresh 24-byte nonce; its header carries the salt, so `restoreBackup`
+    derives the same key from the passphrase: the file format is exactly
+    the one of a backup saved by hand (version 2), and nothing in it says
+    it was made by itself.
+  - *With the app lock on,* the row is sealed with the database key like
+    every other `kv` row, so the backup key is readable only while cha7
+    is unlocked. With the lock off it is stored as it is, like the account
+    key next to it.
+  - *The folder* is a `FileSystemDirectoryHandle` from
+    `showDirectoryPicker({ mode: 'readwrite' })`, stored in the `kv` row
+    `autoBackupDir`. A handle can only be stored the way the browser hands
+    it over, so this one row is never sealed (it is on the short list of
+    plain rows with the lock's own record); it names a folder and holds no
+    secret. Before every write `queryPermission({ mode: 'readwrite' })` is
+    asked; anything but `granted` shows the "Allow backups" button, which
+    calls `requestPermission` from the tap.
+  - *A run* (one at a time: a flag in the tab, the Web Lock
+    `cha7-auto-backup` across tabs): due when no file was written yet, the
+    day or week since the last one is up, the account's `backedUpAt` was
+    cleared (its keys changed, so the last file no longer brings it back),
+    or the last file is dated more than an hour in the future. It builds
+    the same payload as a backup by hand, writes
+    `cha7-auto-backup-<local date>.json` through `createWritable()` (the
+    browser writes a temporary file and swaps it in on `close()`), lists
+    the folder, deletes the automatic backup files beyond the newest 4
+    (only names matching `cha7-auto-backup-YYYY-MM-DD.json`), then records
+    the time and sets `backedUpAt`. A failure is recorded with its reason
+    and tried again after an hour. A linked device still waiting for the
+    account's keys waits with it. No network is involved: the browser
+    writes a local file, and whatever syncs that folder uploads it.
 - **Not provided:** a new key agreed with the other side for every message
   and recovery after a theft (a full Double Ratchet: all devices of an
   account share one chain, and it runs forward from whatever a thief got),
@@ -1882,6 +2019,63 @@ signed envelopes along and deletes them once they're delivered.
   it (`img-src 'self' data: blob:`). **Voice notes** are recorded mono at 24 kbps (Opus/WebM;
   AAC/MP4 on Safari) with the browser's echo cancelling, noise suppression
   and auto gain, about 180 KB a minute.
+- **The photo editor** (`web/src/lib/photoedit.ts`, `PhotoEditor.svelte`)
+  works on the photo at its working size: the picked file is decoded onto
+  one canvas of at most 1600 px (`decodeToCanvas`), the steps are applied
+  to it, and **Done** encodes that canvas the way every photo is encoded
+  (`encodeCanvas`: WebP, or JPEG where WebP can't be encoded, a new small
+  preview, nothing but pixels in, so no metadata out). The app keeps the
+  picked file and the list of steps with the waiting photo, so an edited
+  photo is encoded once from the original, not twice, and a second visit
+  to the editor can still undo. Steps are a list (`crop`, `rot`, `hide`
+  with `black` or `pixel`); Undo and Reset draw the remaining steps again
+  from the decoded photo. **Hide** paints into the pixels that are sent:
+  a black box is a filled rectangle, and what was under it does not exist
+  in the file. Pixelate replaces each block with one flat, coarsely
+  rounded colour (blocks of at least 24 px, at most about 6 along the
+  longer side of the rectangle): not a blur, and not reversible from the
+  file, but a handful of colours still says more than black does, which
+  is why black is the default and the editor says so. A crop sends only
+  the part kept. The selection is drawn on an SVG layer over the canvas
+  (attributes, not styles: the CSP stays as strict as it is).
+- **Videos** are re-encoded in the sender's browser
+  (`web/src/lib/videoplan.ts` for the plan, `transcode-video.ts` for the
+  encode, loaded only when a video is picked) with Mediabunny on top of
+  WebCodecs: **H.264 + AAC in MP4** where the browser can encode that
+  (Safari, Chrome and Edge on most systems; it plays everywhere), else
+  **VP9 or VP8 + Opus in WebM** (asked at run time with
+  `canEncodeVideo` / `canEncodeAudio` for the planned size and rate).
+  *The plan:* total bits per second = 92% of the size limit (`maxFile`
+  from the server's hello) divided by the clip's length; sound takes
+  64 kbps of it (stereo; 32 kbps mono when only that makes the smallest
+  picture fit); the picture gets the rest, at most 1.8 Mbps at 720p,
+  1.0 Mbps at 480p, 0.6 Mbps at 360p, and never more than the picked file
+  had. The largest of the three sizes whose lowest rate (0.9 / 0.5 /
+  0.25 Mbps) fits is taken, never larger than the source, sides rounded
+  to even numbers, aspect kept, 30 frames a second at most. Under
+  0.25 Mbps at 360p the clip is refused with the seconds that fit (about
+  4.5 minutes at 10 MB); clips over 10 minutes are refused unread. If the
+  encoder runs over the limit anyway, it is encoded once more, asking for
+  less by as much as it was over; still over is a refusal. *What goes
+  in:* the first video track and the first audio track only
+  (`tracks: 'primary'`, both always transcoded, never copied), the
+  rotation baked into the frames, no tags (`tags: {}`): no location, no
+  creation time, no device name, no subtitle or data tracks. A clip whose
+  sound the browser can't decode or encode is refused (never sent silent
+  without saying so) and offered as a plain file. *What comes
+  out:* the file in memory (at most the size limit), its size on screen,
+  its length, and the first frame as a JPEG of at most 160 px that fits
+  the message (smaller sizes are tried if it doesn't; none for view
+  once). One video is encoded at a time; **Cancel** stops the conversion
+  and releases the reader, decoders and encoders. From there a video is a
+  blob like any other: its own key, chunks, one upload for a group. It is
+  stored typed `video/mp4` or `video/webm` and played from an object URL
+  in a `<video controls playsinline preload="metadata">` (the CSP's
+  `media-src 'self' blob:` covers it; the preview picture is a `data:`
+  image, covered by `img-src`). The player and the file behind it exist
+  only after a tap on the first frame, and go again when the bubble is
+  scrolled far away while not playing; a player that goes is emptied
+  first (`removeAttribute('src')`, `load()`).
 - **Audio files** of any size are re-encoded to Opus/WebM in the sender's
   browser (64 kbps stereo, 40 kbps mono): a 3-minute song goes from ~5 MB
   (mp3) or ~30 MB (wav) to ~1.4 MB, and tags and cover art (artist, album,
@@ -1891,9 +2085,10 @@ signed envelopes along and deletes them once they're delivered.
   needed. If the browser has no Opus encoder, or the result would be clearly
   bigger, the original is sent: mp3s with their ID3 tags stripped, other
   formats unchanged.
-- **Other files** (anything that isn't a photo the browser can read or audio
-  of a type the app plays; so PDFs, zips, documents, video, HEIC photos, SVG,
-  rare audio formats): sent as they are, byte for byte, up to the file
+- **Other files** (anything that isn't a photo the browser can read, a
+  video it can re-encode, or audio
+  of a type the app plays; so PDFs, zips, documents, HEIC photos, SVG,
+  rare audio formats, and a video sent with "Send as a file"): sent as they are, byte for byte, up to the file
   sharing limit. Nothing is cleaned: metadata inside the file (author, GPS in
   a HEIC, tags) and the file name go along, unlike photos and audio. The name
   is cleaned (no folders, no invisible characters, at most 120 characters,
@@ -1933,11 +2128,11 @@ signed envelopes along and deletes them once they're delivered.
 - **Quotas per inbox:** 50 MB per contact (and per member of one of my
   groups), 2 MB per stranger (one photo),
   200 MB in total (the owner's own uploads, copies for their devices and
-  group media, may use all of it), 120 chunks a minute per sender. Image and audio types are
+  group media, may use all of it), 120 chunks a minute per sender. Image, audio and video types are
   allow-listed (no HTML or SVG); anything else is a file that is only saved.
   The server stores encrypted chunks and never learns which kind it holds.
-  The size limit (admin setting *File sharing limit (photo, audio, files)*,
-  at most 10 MB) is the same for all three.
+  The size limit (admin setting *File sharing limit (photo, video, audio, files)*,
+  at most 10 MB) is the same for all four; a lower limit means shorter videos.
 - **Auto-download** (Settings › General › Photos, audio and files): *Always* (default),
   *Only up to 1 MB* (a shrunk photo and a few minutes
   of voice are well under that; long audio files and bigger files wait), or *Never*. A file
@@ -1950,14 +2145,16 @@ signed envelopes along and deletes them once they're delivered.
   The setting says so, with the real number of days. Applies to copies from my other devices too.
 - **In the chat:** photos as they are, or blurred until opened with *Blur
   photos* on (the full-screen viewer can save them). Audio plays in the app's own compact player (play/pause, grey
-  seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. Neither stops a
+  seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. A video is its first frame
+  (blurred with *Blur photos* on) with a play button, its length and size; a tap opens the browser's
+  player in the same box, which starts playing. None of this stops a
   screenshot or a screen recording. A file is a row: file icon, name, size
   (or "Loading…", "Load file (size)" when it waits for a tap), and **Save**
   once it is on this device, on the sender's side too. The chat list and
   notifications say "File: name"; a reply quote shows the file icon and the
   name.
 - **Clean up** ("Shared in this chat"): `mediaStats` walks the chat's rows
-  with a cursor and adds up the files stored on this device per kind;
+  with a cursor and adds up the files stored on this device per kind (photos, videos, audio, files);
   `cleanMedia` then, in one transaction over `messages` and `media`,
   deletes those files and marks each row (`media.have` false,
   `media.removed` true). After it the app revokes every object URL of a
@@ -2049,8 +2246,9 @@ signed envelopes along and deletes them once they're delivered.
   that opening a chat sends anyway. **Reply privately** needs no new
   payload: it is a normal reply in the 1:1 chat whose quote names a
   message of the group (tapping the quote there finds nothing to jump to).
-- **Shared in this chat** (the image button): segmented tabs Photos / Audio /
+- **Shared in this chat** (the image button): segmented tabs Photos / Videos / Audio /
   Files / Links with counts, items grouped by month. Photos are square tiles (blurred with *Blur photos* on),
+  videos are wider tiles in their own shape that play in place,
   audio, files and links are cards (a file shows its name, size, who sent it
   and when, with Save or the load button; a link shows its site in bold and the address in
   the app green, not underlined); every item has a button to show it in the
@@ -2063,7 +2261,7 @@ signed envelopes along and deletes them once they're delivered.
   contact to share), **Location** (when the browser can tell it). Photos or
   files opens the file picker, where up to 10 can be picked at once; drag
   and drop and paste take files directly. One file: the preview shows the
-  photo (or the audio's name and player, or a file's icon and name)
+  photo with **Edit** on it (or the video in a player, the audio's name and player, or a file's icon and name)
   with its size, and a caption field with the view-once button, Cancel (✕)
   and Send at its right end; Enter sends, Esc cancels. Several: the same
   panel with the photos as small pictures (see [albums](#albums)). The
@@ -2139,7 +2337,17 @@ signed envelopes along and deletes them once they're delivered.
   album's preview uses the tiny previews made on the way (the photos are
   not decoded again for it), and the full-screen viewer holds one photo of
   an album at a time. A voice note stopped to listen to it has one object
-  URL, revoked (and the player emptied) when it is sent or deleted. Not
+  URL, revoked (and the player emptied) when it is sent or deleted. The
+  photo editor holds two canvases of at most 1600 px (the decoded photo
+  and the one on screen) plus a copy for the moment of a crop or a turn,
+  and zeroes all of them when it closes; one photo is edited at a time.
+  A video is encoded one at a time (a second one waits), read from the
+  file in pieces; the result (at most the size limit) is the only large
+  thing kept, and the reader, decoders and encoders are released on every
+  way out, Cancel included. A video in the chat has no player (and no
+  decoder) until it is tapped; the player is emptied when it goes. The QR
+  scanner stops the camera, empties its `<video>` and zeroes its canvas
+  when it closes. Not
   measured yet (heap snapshots in Chrome, Web Inspector for Safari).
 
 - **Received messages are stored a batch at a time.** Everything one frame
@@ -2369,6 +2577,17 @@ node cli/dist/cha7.mjs send --to me "Backup OK"
   older messages never are. `--timeout 1h`: a job is ended after that long.
   `--session <id>` fills `{session}` (e.g. `claude -p {text} --resume
   {session}`); `{id}` is the message's id.
+- <a id="cli-alive"></a>**It says it's alive.** When `cha7 bot` or
+  `cha7 listen` starts listening, the owner gets one message:
+  `build-bot is listening on <computer name> (agent: claude, folder: shop)`
+  (the folder's last part only, never its path; for `cha7 listen` the agent
+  is the program's name). On a clean stop (Ctrl+C, SIGTERM):
+  `build-bot stopped listening on <computer name>`. Both are best effort:
+  the first is queued like any reply and goes out with the first
+  connection, without holding the start back; the second gets 4 seconds
+  and is dropped if it can't leave (late, it would be wrong). Once per
+  start, not per reconnect. `--quiet` sends neither (with `--at-login`,
+  the start-up entry carries `--quiet` too).
 - **`cha7 whoami`** (exit 0 only if set up and the server took the
   connection), **`cha7 contacts`**, **`cha7 groups`**. `--json` on every
   command; `--profile <name>` for more than one bot.
@@ -2526,6 +2745,11 @@ job's process group gets SIGTERM, then SIGKILL after 5 s).
 - **Orders need the bot's clock to be right** (within `--max-age`), and a
   message sent while nobody listened is not run later than `--max-age`.
 - **A job that never ends** blocks the queue until `/stop` or `--timeout`.
+- **"Stopped listening" only on a clean stop.** A crash, a kill, a closed
+  terminal window on Windows, a power cut or a lost connection says
+  nothing: no "stopped" message does not mean the bot is up (`/status`
+  does). A bot that a service manager restarts in a loop says "is
+  listening" each time; `--quiet` stops that.
 - **Receipts are sent** (`delivered` when a run takes a message, `read` on
   `cha7 read` or when an order is accepted), whatever the owner's own
   read-receipt setting is.
@@ -2993,6 +3217,112 @@ rows per request; measure before and after any server change.
     that chat before I accept (I see the line, and can change it).
   - **With the app lock on,** when a disappearing message goes (`exp`) is
     readable on a locked device; what it says is not.
+- <a id="limits-video"></a>**Videos:**
+  - **Short clips only.** Everything has to fit one file of at most 10 MB
+    (less if the admin says so): about 40 seconds at the best quality,
+    about 80 seconds at 720p, about 4.5 minutes at the lowest (360p, mono
+    sound). Longer clips are refused, not cut.
+  - **Encoding takes time and battery,** roughly the clip's own length on
+    a phone, less on a computer. cha7 has to stay open and in front while
+    it runs (a phone may stop a page in the background); leaving the chat
+    cancels it.
+  - **Not every browser can do it.** It needs WebCodecs with a video
+    encoder, and for a clip with sound an audio decoder and encoder too:
+    current Chrome and Edge have them; Safari has video from 16.4 but the
+    sound half only from version 26 (so an older iPhone or Mac can convert
+    silent clips only); Firefox only on some systems; some browsers on
+    Linux none. There the video can only go as a plain file, unchanged,
+    with its metadata. Files the browser can't decode (some HEVC or 10-bit
+    clips outside Safari, AVI, old formats) are refused the same way.
+  - **A WebM with transparency can't be converted.** Reading one needs a
+    helper worker that the library starts from a `blob:` address, and the
+    Content Security Policy allows workers from cha7's own address only
+    (`worker-src 'self'`). Kept that way on purpose; such clips (some screen
+    and canvas recordings, never a camera's) go as a plain file instead.
+  - **A WebM video may not play on an older iPhone or Mac.** A sender
+    whose browser can't encode H.264 + AAC (some Linux builds, some
+    Firefox setups) sends VP9 or VP8 + Opus in WebM; Safari plays that
+    from 17.4 on. The message arrives; the player then shows an error.
+  - **The size is an estimate.** Encoders don't hit a bitrate exactly; the
+    plan leaves 8% of room and encodes a second time if the first result
+    is too big (the bar then starts its second half). A clip close to the
+    limit can therefore take twice as long, or be refused after all.
+  - **The first frame is the preview,** even when it is black (a fade-in).
+    It is small (160 px at most), so it looks soft until the video loads.
+  - **Every device must run the updated app.** An app from before drops a
+    video message as unknown ("A message came from a newer cha7. Reload
+    the app…"), like any new message type; the same for a quote of a video
+    and the copy on my own devices.
+  - **View once video:** it plays once in cha7's own player, without the
+    browser's controls. As with every view-once message, that does not
+    stop a screen recording or another camera.
+  - **Imports** (WhatsApp, Telegram) still keep videos as a note ("video
+    not included"), not as videos.
+  - **Not verified on real devices in this build:** see the hand-off
+    notes; encoding and playback differ per browser and phone.
+- <a id="limits-photo-editor"></a>**Photo editor:**
+  - **Pixelate is weaker than the black box.** Big flat blocks can't be
+    turned back into the picture, but they keep rough colours and shapes
+    (hair colour, the outline of a head, how long a word is). For anything
+    that matters use the black box.
+  - **Only what is covered is hidden.** A reflection, a second copy of the
+    name elsewhere in the picture, or the caption are yours to check.
+    Whoever already has the unedited photo still has it.
+  - **Crop is drawn, not dragged by handles,** and there is no zoom, free
+    rotation, drawing or text. Square is the only fixed shape.
+  - **The editor starts from the picked file** each time the photo is
+    opened in it, at 1600 px: on an old phone that takes a moment.
+  - **Not for animated GIFs, and not in the P2P chat.**
+- <a id="limits-auto-backup"></a>**Automatic backup to a folder:**
+  - **The key is on the device.** cha7 keeps the key made from the
+    passphrase so that it never has to ask again. Whoever can open cha7 on
+    this device can write backups, and whoever copies this device's
+    browser data (with the app lock off, or while it is unlocked) holds
+    the key to every automatic backup file in the folder, without knowing
+    the passphrase. With the app lock on the key is sealed like the rest.
+    A backup saved by hand with a passphrase used nowhere else doesn't
+    have this weakness.
+  - **A backup file opens the account.** As with every backup: the file
+    plus its passphrase is the account key, and everything sealed to the
+    account from about 40 days before the file's date on. A cloud folder
+    means the provider holds the encrypted files: it can't read them, but
+    a weak passphrase can be guessed offline by anyone who gets a file.
+    Four files in the folder are four chances; delete old ones elsewhere.
+  - **Changing the passphrase** means Stop, then set it up again. Old
+    files keep the old passphrase.
+  - **Only while cha7 is open,** and only in browsers with the folder
+    picker (Chrome, Edge; not Safari, not Firefox, not iPhone or iPad). A
+    device that is rarely opened backs up rarely.
+  - **The browser may ask again.** Chrome keeps the permission for a
+    folder for an installed app or when "Allow on every visit" was chosen;
+    otherwise it wants a tap after a restart. Until that tap no backup is
+    written (the note above the chat list says so when one is due).
+  - **The browser refuses some folders** (the root of a drive, system
+    folders, the Downloads folder in some versions): pick or make a
+    folder of your own.
+  - **Photos, videos, audio and files are not in a backup,** automatic or
+    not; with history off, messages aren't either.
+  - **Two devices writing into the same synced folder** on the same day
+    use the same file name: the sync service keeps one or makes a
+    "conflicted copy". Give each device its own folder.
+  - **Deleting old files only looks at the name.** A file you rename to
+    look like an automatic backup would be counted and, when old, deleted.
+- <a id="limits-safety-qr"></a>**Verify by QR code:**
+  - **A match proves the two screens show the same number,** nothing more:
+    scan the code on the other person's own phone, in person. A photo of
+    the code sent over another channel is only as good as that channel,
+    and scanning your own second device (or a screenshot of your own
+    screen) matches too, since both sides of a chat show the same code.
+  - **Each side has to scan** to get the tick on both phones: the mark is
+    only ever kept on the device (and account) that did the comparing.
+  - **Camera access** is asked by the browser on the first scan and can be
+    taken back in its site settings. The page's policy now allows the
+    camera for cha7 itself (`camera=(self)`); nothing but this screen uses
+    it. Without a camera, or with the permission refused, compare the
+    digits.
+  - **Poor light, a cracked or dim screen** can keep the code from being
+    read; where the browser has no QR reader of its own the bundled one
+    (jsQR) is slower.
 - <a id="limits-clean-up"></a>**Clean up, pin, archive, verified:**
   - **Clean up can't be undone on a single device.** The file is gone from
     this device and the server let it go long ago; only another device of
@@ -3185,15 +3515,18 @@ rows per request; measure before and after any server change.
   on one of my own devices that isn't updated. Update both apps (and all my
   devices), then send it again. No compatibility layer is built for this.
 - **Shared files:** sent unchanged, so whatever is inside (author, location,
-  history of a document) goes along, and so does the file name; only photos
-  and audio are cleaned. cha7 never opens a file, but the device does once
+  history of a document) goes along, and so does the file name; only photos,
+  videos and audio are cleaned (a video sent with "Send as a file" is a file: not cleaned). cha7 never opens a file, but the device does once
   it is saved and opened: the usual care with downloads applies. One file at
   a time, 10 MB at most (the admin can set less); the P2P chat takes 25 MB.
 - **P2P files:** both sides hold every file of the open chat in memory (a
   25 MB file takes about twice that for a moment on arrival); a phone short
   of memory may close the page, which ends the chat. A file that is cut off
   (chat ended, connection lost) is not resumed: send it again. Other files
-  are sent unchanged, metadata included; only photos are cleaned.
+  are sent unchanged, metadata included; only photos and videos the
+  browser can re-encode are cleaned (there is no progress bar or Cancel
+  for a video being prepared here, and no "Send as a file" question: a
+  video that can't be re-encoded goes as a plain file, as before).
 - **A device link on the clipboard:** the app empties the clipboard after a
   pasted device link, but not the system's clipboard history (Windows,
   Android keyboards) or a synced clipboard that already took a copy. The link
@@ -3233,6 +3566,10 @@ rows per request; measure before and after any server change.
 | `web/src/lib/text.ts`, `web/src/components/FormattedText.svelte` | Links, link cleaning and formatting (bold, italic, strike, inline code, code blocks, spoilers) as a list of spans; the one component that draws them (text nodes only). Test: `scripts/text-test.ts`. |
 | `web/src/lib/location.ts`, `chatfilter.ts` | A shared place: rounding, the text of a bubble, the maps link per platform, the one position reading. The chat list's All / Unread / Groups tabs. Test: `scripts/share-test.ts` (also: the `contact`, `loc`, `pin` and album payloads, album rows of the log, export lines, backup rows). Received cards, places, albums and pins: `scripts/batch-test.ts`. |
 
+| `web/src/lib/videoplan.ts`, `transcode.ts`, `transcode-video.ts`, `transcode-opus.ts` | Video: the plan that makes a clip fit the size limit (pure), the light entry points, and the two halves that load Mediabunny on demand (video, audio). Test: `scripts/video-test.ts` (the plan, the `video` kind in payloads, P2P headers, previews, view once, export). |
+| `web/src/lib/photoedit.ts`, `web/src/components/PhotoEditor.svelte` | The photo editor: steps, rectangles, pixelation, applying a step to a canvas; the full-screen editor. Test: `scripts/photoedit-test.ts`. |
+| `web/src/lib/autobackup.ts`, `autobackup-run.ts`, `web/src/components/AutoBackup.svelte` | Automatic backups to a folder: what is kept and when one is due (pure); the folder and the database; the card in Settings › Backup. Tests: in `scripts/backup-test.ts`. |
+| `web/src/lib/safety.ts`, `safetyqr.ts`, `qrscan.ts`, `web/src/components/SafetyScan.svelte` | The safety number, its QR text and what a scanned code means (pure), the camera scanner (BarcodeDetector or jsQR), the scan screen. Test: `scripts/safety-test.ts` (also: the app's QR code read back by jsQR). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
@@ -3257,6 +3594,7 @@ npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the comman
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
   `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`,
+  `test:share`, `test:safety` (safety number and its QR code), `test:photoedit` (the photo editor's geometry and pixelation), `test:video` (the video plan, the `video` kind),
   `test:cli` (the command line: builds it, then unit tests and a run against a stand-in server on 127.0.0.1).
 
 ## Deploy
@@ -3273,6 +3611,18 @@ Secrets (`CERT_KEY`, `ADMIN_BOOTSTRAP`, `VAPID_PRIVATE_JWK`) are set once with
 the Cloudflare dashboard (Realtime › TURN Server), then set `TURN_KEY_ID` and
 `TURN_KEY_API_TOKEN` the same way (`cd worker`, `npx wrangler secret put
 TURN_KEY_ID`, then `TURN_KEY_API_TOKEN`). Without them P2P chat uses STUN only.
+
+Videos, the photo editor, automatic backups and the QR check of a safety
+number are in the web app only: deploy Pages, the Worker is unchanged (it
+stores a video's chunks like any file's). `web/public/_headers` changed in
+one place: `Permissions-Policy` now has `camera=(self)` (it was `camera=()`),
+which "Scan their code" needs; the CSP is unchanged (`media-src 'self' blob:`
+already covers video). Every device has to run the new app to see videos: an
+older one drops a `video` message as unknown ("A message came from a newer
+cha7"). One new bundled library, loaded only when a scan starts in a browser
+without its own QR reader: jsQR (Apache-2.0, see `THIRD_PARTY_NOTICES.md`).
+The command line (`cha7 bot` / `cha7 listen` now say when they start and
+stop listening) is rebuilt with `npm run build:cli`.
 
 The app lock needs both halves deployed, the Worker first: its inbox gets a
 new table (schema v12) by itself on its next wake, no data is moved, and an

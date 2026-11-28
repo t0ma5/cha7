@@ -39,10 +39,11 @@ export const isTtl = (x: unknown): x is number => (TTL_OPTIONS as readonly unkno
 /**
  * What a media message carries. A `file` is any other file: it is only ever
  * offered for saving, never shown or played, whatever it really is.
- * (Apps from before `file` existed drop such a message as invalid.)
+ * A `video` is a short clip the sender's app re-encoded itself (MP4 or WebM,
+ * see VIDEO_MIMES); a video file that was not goes as a `file`.
  */
-export type MediaKind = 'image' | 'audio' | 'file';
-const isMediaKind = (x: unknown): x is MediaKind => x === 'image' || x === 'audio' || x === 'file';
+export type MediaKind = 'image' | 'audio' | 'video' | 'file';
+const isMediaKind = (x: unknown): x is MediaKind => x === 'image' || x === 'audio' || x === 'video' || x === 'file';
 
 export interface TextPayload {
   t: 'text';
@@ -85,14 +86,14 @@ export interface MediaPayload {
   kind: MediaKind;
   name: string;
   blob: BlobRef;
-  /** One of IMAGE_MIMES / AUDIO_MIMES; always FILE_MIME for a file (its real type is never sent). */
+  /** One of IMAGE_MIMES / AUDIO_MIMES / VIDEO_MIMES; always FILE_MIME for a file (its real type is never sent). */
   mime: string;
-  /** Image size in px. */
+  /** Image or video size in px (a video always has both). */
   w?: number;
   h?: number;
-  /** Audio length in seconds. */
+  /** Audio or video length in seconds. */
   dur?: number;
-  /** Tiny JPEG preview, base64url (images only). */
+  /** Small JPEG preview, base64url: a photo's tiny blurred one, a video's first frame. */
   thumb?: string;
   /** File name: required and cleaned (cleanFileName) for a file; a label for audio files. */
   fname?: string;
@@ -186,8 +187,8 @@ export interface PinPayload {
 }
 
 /** What a view-once message is, for its closed bubble ("Photo · view once"): the only thing kept once its content is gone. */
-export type OnceKind = 'text' | 'image' | 'voice' | 'audio' | 'file';
-const ONCE_KINDS: readonly string[] = ['text', 'image', 'voice', 'audio', 'file'];
+export type OnceKind = 'text' | 'image' | 'voice' | 'audio' | 'video' | 'file';
+const ONCE_KINDS: readonly string[] = ['text', 'image', 'voice', 'audio', 'video', 'file'];
 /** Does this label kind go with this message kind? (Audio: a voice note, or an audio file.) */
 export const onceFits = (once: unknown, kind: 'text' | MediaKind): once is OnceKind =>
   typeof once === 'string' && ONCE_KINDS.includes(once) && (kind === 'audio' ? once === 'voice' || once === 'audio' : once === kind);
@@ -398,6 +399,10 @@ export const IMAGE_MIMES = ['image/webp', 'image/jpeg', 'image/png', 'image/gif'
 export const AUDIO_MIMES = [
   'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/aac', 'audio/wav', 'audio/x-m4a', 'audio/flac',
 ] as const;
+/** A video is only ever one of these two: what the sender's app encodes (H.264 + AAC in MP4, or VP9 / VP8 + Opus in WebM). */
+export const VIDEO_MIMES = ['video/mp4', 'video/webm'] as const;
+/** A video's sides, in px: what the app encodes is at most 1280 x 720 (or 720 x 1280). */
+export const MAX_VIDEO_SIDE = 1920;
 
 export function encodePayload(p: Payload): Uint8Array {
   const b = utf8(JSON.stringify(p));
@@ -537,8 +542,13 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (typeof o.name !== 'string' || o.name.length > MAX_NAME_CHARS * 4) return null;
     const blob = parseBlob(o.blob);
     if (!blob) return null;
-    const mimes: readonly string[] = o.kind === 'image' ? IMAGE_MIMES : o.kind === 'audio' ? AUDIO_MIMES : [FILE_MIME];
+    const mimes: readonly string[] = o.kind === 'image' ? IMAGE_MIMES : o.kind === 'audio' ? AUDIO_MIMES : o.kind === 'video' ? VIDEO_MIMES : [FILE_MIME];
     if (typeof o.mime !== 'string' || !mimes.includes(o.mime)) return null;
+    if (o.kind === 'video') {
+      // A video says how large it is on screen (whole pixels, within what the app encodes) and has no name.
+      if (!Number.isInteger(o.w) || !Number.isInteger(o.h) || (o.w as number) < 2 || (o.h as number) < 2 || (o.w as number) > MAX_VIDEO_SIDE || (o.h as number) > MAX_VIDEO_SIDE) return null;
+      if (o.fname !== undefined) return null;
+    }
     if (o.kind === 'file') {
       // Only a name and a size: nothing that would make an app show or play it.
       if (o.w !== undefined || o.h !== undefined || o.dur !== undefined || o.thumb !== undefined) return null;

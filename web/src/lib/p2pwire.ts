@@ -1,15 +1,15 @@
 // Frames on a P2P chat's data channel.
 //   {t:'msg', id, text, ts}                              one text message
-//   {t:'file', id, kind, mime, size, name, w?, h?, dur?} a file starts; its bytes
+//   {t:'file', id, kind, mime, size, name, w?, h?, dur?} a file starts (kind: image, audio, video or file); its bytes
 //                                                        follow as binary frames
 //   <binary, up to 16 KB>                                the next bytes of that file
 //   {t:'end'}                                            the other side closed the chat
 // One file at a time per side, so binary frames always belong to the last
 // `file` frame. Pure functions, so the checks can be unit-tested without WebRTC.
 
-import { AUDIO_MIMES, FILE_MIME, IMAGE_MIMES, MAX_FILE_NAME_CHARS, MAX_TEXT_BYTES, MSG_ID_RE, cleanFileName, utf8 } from '@cha7/shared';
+import { AUDIO_MIMES, FILE_MIME, IMAGE_MIMES, MAX_FILE_NAME_CHARS, MAX_TEXT_BYTES, MAX_VIDEO_SIDE, MSG_ID_RE, VIDEO_MIMES, cleanFileName, utf8 } from '@cha7/shared';
 
-export type P2pFileKind = 'image' | 'audio' | 'file';
+export type P2pFileKind = 'image' | 'audio' | 'video' | 'file';
 
 /** Announces a file. `mime` is from a fixed list per kind; `name` is cleaned on both sides. */
 export interface P2pFileHead {
@@ -20,10 +20,10 @@ export interface P2pFileHead {
   /** Bytes that follow. */
   size: number;
   name: string;
-  /** Image size in px. */
+  /** Image or video size in px (a video always has both). */
   w?: number;
   h?: number;
-  /** Audio length in seconds. */
+  /** Audio or video length in seconds. */
   dur?: number;
 }
 
@@ -44,15 +44,18 @@ const isInt = (x: unknown, min: number, max: number): x is number => typeof x ==
 /** Strict check of a file header (sent or received); the name comes back cleaned. null if anything is off. */
 export function fileHead(o: Record<string, unknown>): P2pFileHead | null {
   if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
-  if (o.kind !== 'image' && o.kind !== 'audio' && o.kind !== 'file') return null;
-  const mimes: readonly string[] = o.kind === 'image' ? IMAGE_MIMES : o.kind === 'audio' ? AUDIO_MIMES : [P2P_FILE_MIME];
+  if (o.kind !== 'image' && o.kind !== 'audio' && o.kind !== 'video' && o.kind !== 'file') return null;
+  const mimes: readonly string[] = o.kind === 'image' ? IMAGE_MIMES : o.kind === 'audio' ? AUDIO_MIMES : o.kind === 'video' ? VIDEO_MIMES : [P2P_FILE_MIME];
   if (typeof o.mime !== 'string' || !mimes.includes(o.mime)) return null;
   if (!isInt(o.size, 1, P2P_MAX_FILE_BYTES)) return null;
   if (typeof o.name !== 'string' || o.name.length > 1000) return null;
   const image = o.kind === 'image';
-  if (o.w !== undefined && !(image && isInt(o.w, 1, 20000))) return null;
-  if (o.h !== undefined && !(image && isInt(o.h, 1, 20000))) return null;
-  if (o.dur !== undefined && !(o.kind === 'audio' && isInt(o.dur, 0, 24 * 3600))) return null;
+  const video = o.kind === 'video';
+  // A video (re-encoded by the sender's app) says its size on screen, within what the app encodes.
+  if (video && (!isInt(o.w, 2, MAX_VIDEO_SIDE) || !isInt(o.h, 2, MAX_VIDEO_SIDE))) return null;
+  if (o.w !== undefined && !((image || video) && isInt(o.w, 1, 20000))) return null;
+  if (o.h !== undefined && !((image || video) && isInt(o.h, 1, 20000))) return null;
+  if (o.dur !== undefined && !((o.kind === 'audio' || video) && isInt(o.dur, 0, 24 * 3600))) return null;
   return {
     t: 'file', id: o.id, kind: o.kind, mime: o.mime, size: o.size, name: cleanFileName(o.name),
     ...(o.w !== undefined ? { w: o.w } : {}),

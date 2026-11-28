@@ -305,6 +305,8 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   child.stderr!.on('data', (d) => (log += d));
   const events = () => log.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l) as { event: string; id?: string; why?: string });
   check('listen: connected', !!(await waitFor(() => events().some((e) => e.event === 'listening'))), log);
+  const hi = await waitFor(() => take(owner).map((x) => x.payload).find((p) => p?.t === 'text' && p.text.includes(' is listening on ')));
+  check('listen: the owner is told it is listening (computer, agent, folder)', hi?.t === 'text' && hi.text === `build-bot is listening on ${os.hostname()} (agent: ${path.basename(process.execPath).replace(/\.exe$/i, '')}, folder: ${path.basename(process.cwd())})`, hi?.t === 'text' ? hi.text : log);
   check('listen: an old message is ignored', !!(await waitFor(() => events().some((e) => e.event === 'ignored' && e.id === stale.id && e.why === 'too old'))), log);
   take(owner);
 
@@ -339,8 +341,26 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   const two = toBot(owner, { t: 'text', text: '/do second', name: 'Ann' });
   const done2 = await waitFor(() => take(owner).map((x) => x.payload).find((p) => p?.t === 'text' && p.text.startsWith('Done')), 15000);
   check('listen: still taking orders afterwards', done2?.t === 'text' && done2.text.includes(two.id));
-  child.kill();
+  // A clean stop says so. (Windows has no SIGINT for a child without a console: there the process is just ended.)
+  take(owner);
+  child.kill('SIGINT');
   await new Promise((r) => child.once('close', r));
+  if (process.platform !== 'win32')
+    check('listen: a clean stop tells the owner', take(owner).some((x) => x.payload?.t === 'text' && x.payload.text === `build-bot stopped listening on ${os.hostname()}`), log);
+
+  // --quiet: neither message.
+  take(owner);
+  let qlog = '';
+  const quiet: ChildProcess = spawn(process.execPath, [DIST, 'listen', '--run', run, '--quiet', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  quiet.stdout!.on('data', (d) => (qlog += d));
+  await waitFor(() => qlog.includes('"listening"'));
+  toBot(owner, { t: 'text', text: '/status', name: 'Ann' });
+  const said: string[] = [];
+  await waitFor(() => (said.push(...take(owner).map((x) => (x.payload?.t === 'text' ? x.payload.text : ''))), said.includes('Idle.')), 10000);
+  check('listen --quiet: answers, and says nothing about starting', said.includes('Idle.') && !said.some((t) => t.includes('listening')), qlog + said.join(' | '));
+  quiet.kill('SIGINT');
+  await new Promise((r) => quiet.once('close', r));
+  check('listen --quiet: nothing on stop either', !take(owner).some((x) => x.payload?.t === 'text' && x.payload.text.includes('listening')));
   check('no lock or temp files left', fs.readdirSync(home).filter((f) => f.startsWith('default.json')).join() === 'default.json');
 }
 

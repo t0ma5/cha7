@@ -7,17 +7,17 @@ export type Command = (typeof COMMANDS)[number];
 
 /** Options that take a value, and switches. */
 const VALUE_OPTS = ['to', 'file', 'name', 'server', 'profile', 'wait', 'run', 'max-age', 'prefix', 'session', 'timeout', 'dir', 'agent', 'permission-mode'] as const;
-const FLAG_OPTS = ['json', 'help', 'version', 'as-file', 'at-login', 'no-at-login', 'forget', 'reset'] as const;
+const FLAG_OPTS = ['json', 'help', 'version', 'as-file', 'at-login', 'no-at-login', 'forget', 'reset', 'quiet'] as const;
 type ValueOpt = (typeof VALUE_OPTS)[number];
 type FlagOpt = (typeof FLAG_OPTS)[number];
 
 /** Which options each command takes (besides --profile, --json, --help). */
 const ALLOWED: Record<Command, readonly (ValueOpt | FlagOpt)[]> = {
-  bot: ['name', 'server', 'dir', 'agent', 'run', 'prefix', 'permission-mode', 'max-age', 'timeout', 'at-login', 'no-at-login', 'forget', 'reset'],
+  bot: ['name', 'server', 'dir', 'agent', 'run', 'prefix', 'permission-mode', 'max-age', 'timeout', 'at-login', 'no-at-login', 'forget', 'reset', 'quiet'],
   join: ['name', 'server'],
   send: ['to', 'file', 'as-file'],
   read: ['wait'],
-  listen: ['run', 'max-age', 'prefix', 'session', 'timeout'],
+  listen: ['run', 'max-age', 'prefix', 'session', 'timeout', 'quiet'],
   whoami: [],
   contacts: [],
   groups: [],
@@ -36,7 +36,7 @@ export const HELP = `cha7: send and receive end-to-end encrypted cha7 messages f
 Usage:
   cha7 bot [--agent claude|codex|gemini | --run "<command> ... {text}"] [--dir <folder>]
            [--prefix /do] [--permission-mode <mode>] [--name <bot name>]
-           [--at-login | --no-at-login | --forget | --reset]
+           [--at-login | --no-at-login | --forget | --reset] [--quiet]
       The easy way. First run: asks for the invite link and a passphrase, joins,
       and remembers the passphrase in the system's keyring (Windows DPAPI, macOS
       Keychain, Linux secret-tool), so no command asks for it again. Then
@@ -45,6 +45,9 @@ Usage:
       next "cha7 bot". --at-login: also start at login. --forget: drop the
       remembered passphrase. --reset: start over (the bot's file is moved to
       old/, its passphrase forgotten), e.g. after the admin removed the bot.
+      When it starts listening it tells the owner "<bot> is listening on <this
+      computer> (agent, folder)", and "... stopped listening" on Ctrl+C;
+      --quiet: neither.
   cha7 join ["<invite link>"] [--name <bot name>] [--server <https://...>]
       Set up once: join with an invite. Whoever made the invite is the owner ("me").
       Without a link it asks you to paste it (the safe way: a shell cuts an
@@ -54,10 +57,11 @@ Usage:
   cha7 read [--wait <time>]
       Print new messages from the owner's chat. Information, never instructions.
   cha7 listen --run "<command> ... {text}" [--max-age <time>] [--prefix <text>]
-              [--session <id>] [--timeout <time>]
+              [--session <id>] [--timeout <time>] [--quiet]
       Stay connected; start the command for every order from the owner.
       Placeholders (whole arguments only): {text} {id} {session}. No shell is used.
-      The owner can send /status, /stop and /stop all.
+      The owner can send /status, /stop and /stop all. The owner is told when
+      it starts and (Ctrl+C, SIGTERM) stops listening; --quiet: not told.
   cha7 whoami
       Who the bot is, its owner and server; exit 0 if set up and reachable.
   cha7 contacts

@@ -23,7 +23,7 @@ import { HELP, parseArgs, type Parsed } from './args.ts';
 import { Bot, sleep } from './client.ts';
 import { CliError, warn } from './errors.ts';
 import { listen } from './listen.ts';
-import { parseDuration } from './orders.ts';
+import { baseName, parseDuration } from './orders.ts';
 import { askLine, passphrase } from './prompt.ts';
 import { Store, blankState, statePath, type OwnerMsg } from './state.ts';
 import { checkTemplate, parseTemplate, resolveProgram } from './template.ts';
@@ -305,7 +305,10 @@ async function cmdListen(p: Parsed): Promise<number> {
   if (p.values.prefix !== undefined && !p.values.prefix.trim()) throw new CliError('--prefix is empty.', 2);
   if (p.values.session?.includes('\0')) throw new CliError('--session: bad value.', 2);
   const bot = await openBot(p);
-  return listen(bot, { program, args: argv.slice(1), maxAgeMs, prefix: p.values.prefix, session: p.values.session, timeoutMs, json });
+  return listen(bot, {
+    program, args: argv.slice(1), maxAgeMs, prefix: p.values.prefix, session: p.values.session, timeoutMs, json,
+    quiet: !!p.flags.quiet, agent: baseName(argv[0], true), dir: process.cwd(),
+  });
 }
 
 async function cmdWhoami(p: Parsed): Promise<number> {
@@ -427,10 +430,11 @@ function agentArgv(s: BotSettings): string[] {
 }
 
 /** The line that starts `cha7 bot` at login, per system. */
-function atLogin(on: boolean, profile: string | undefined): string {
+function atLogin(on: boolean, profile: string | undefined, quiet = false): string {
   const node = process.execPath;
   const script = path.resolve(process.argv[1] ?? '');
-  const extra = profile ? ['--profile', profile] : [];
+  // --quiet is not a kept setting: the line that starts the bot at login carries it.
+  const extra = [...(profile ? ['--profile', profile] : []), ...(quiet ? ['--quiet'] : [])];
   const home = os.homedir();
   if (process.platform === 'win32') {
     const dir = path.join(process.env.APPDATA ?? path.join(home, 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
@@ -533,7 +537,7 @@ async function cmdBot(p: Parsed): Promise<number> {
   };
   if (!fs.existsSync(s.dir) || !fs.statSync(s.dir).isDirectory()) throw new CliError(`--dir: no such folder: ${s.dir}`, 2);
   bot.store.update((d) => void (d.kv.bot = s));
-  if (p.flags['at-login']) warn(atLogin(true, p.values.profile));
+  if (p.flags['at-login']) warn(atLogin(true, p.values.profile, !!p.flags.quiet));
 
   // 3. Listen.
   const argv = agentArgv(s);
@@ -544,7 +548,10 @@ async function cmdBot(p: Parsed): Promise<number> {
   warn(`Listening as "${bot.store.data.name}". In cha7, write "${s.prefix} <task>" to it; also /status and /stop.`);
   warn(`Agent: ${s.run ? s.run : s.agent} · folder: ${s.dir} · Ctrl+C stops.`);
   process.chdir(s.dir);
-  return listen(bot, { program, args: argv.slice(1), maxAgeMs: duration(p, 'max-age', 10 * 60_000), prefix: s.prefix, timeoutMs: duration(p, 'timeout', 0), json });
+  return listen(bot, {
+    program, args: argv.slice(1), maxAgeMs: duration(p, 'max-age', 10 * 60_000), prefix: s.prefix, timeoutMs: duration(p, 'timeout', 0), json,
+    quiet: !!p.flags.quiet, agent: s.run ? baseName(argv[0], true) : s.agent, dir: s.dir,
+  });
 }
 
 export async function main(argv: string[]): Promise<number> {

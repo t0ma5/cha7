@@ -44,18 +44,18 @@ export const ONCE_HINT = "View once: cha7 deletes it after one view. It can't st
 
 /** What kind of view-once message a payload (or a message about to be sent) is. */
 export function onceKindOf(kind: Message['kind'], fname?: string): OnceKind {
-  if (kind === 'image' || kind === 'file') return kind;
+  if (kind === 'image' || kind === 'video' || kind === 'file') return kind;
   // An audio file has a label ("Audio"); a recorded voice note has none.
   if (kind === 'audio') return fname ? 'audio' : 'voice';
   return 'text';
 }
 
-const NAMES: Record<OnceKind, string> = { text: 'Message', image: 'Photo', voice: 'Voice message', audio: 'Audio', file: 'File' };
+const NAMES: Record<OnceKind, string> = { text: 'Message', image: 'Photo', voice: 'Voice message', audio: 'Audio', video: 'Video', file: 'File' };
 export const onceName = (k: OnceKind): string => NAMES[k] ?? 'Message';
 
 /** The icon of a closed bubble (names of lib/fa.ts). */
-export function onceIcon(k: OnceKind): 'image' | 'music' | 'mic' | 'file' | 'eye' {
-  return k === 'image' ? 'image' : k === 'audio' ? 'music' : k === 'voice' ? 'mic' : k === 'file' ? 'file' : 'eye';
+export function onceIcon(k: OnceKind): 'image' | 'music' | 'mic' | 'video' | 'file' | 'eye' {
+  return k === 'image' ? 'image' : k === 'audio' ? 'music' : k === 'voice' ? 'mic' : k === 'video' ? 'video' : k === 'file' ? 'file' : 'eye';
 }
 
 /** A received view-once message nobody opened in time. */
@@ -132,7 +132,7 @@ export function carryOnce(m: Message): Message {
 }
 
 const ONCE_STATES: readonly string[] = ['closed', 'opened', 'expired', 'none', 'out'];
-const ONCE_KINDS: readonly string[] = ['text', 'image', 'voice', 'audio', 'file'];
+const ONCE_KINDS: readonly string[] = ['text', 'image', 'voice', 'audio', 'video', 'file'];
 
 /** The `once` part of a row from a backup or a device link, checked (null: malformed, the row is then dropped). */
 export function cleanOnce(x: unknown, out: boolean): OnceInfo | null {

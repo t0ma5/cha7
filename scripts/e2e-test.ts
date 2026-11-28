@@ -83,13 +83,13 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('file name over 120 characters refused, 120 accepted', decodePayload(enc({ ...fileMsg, fname: `${'a'.repeat(117)}.pdf` })) === null && decodePayload(enc({ ...fileMsg, fname: `${'a'.repeat(116)}.pdf` }))?.t === 'media' && decodePayload(enc({ ...fileMsg, fname: 'x'.repeat(5000) })) === null);
   check('file with picture size, length or preview refused', [{ w: 10 }, { h: 10 }, { dur: 3 }, { thumb: 'AAAA' }].every((x) => decodePayload(enc({ ...fileMsg, ...x })) === null));
   check('oversize or empty file refused', decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 10 * 1024 * 1024 + 1, n: 7 } })) === null && decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 0 } })) === null && decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 10 * 1024 * 1024, n: 7 } }))?.t === 'media');
-  check('a media kind a newer app might add is refused', decodePayload(enc({ ...fileMsg, kind: 'video' })) === null);
+  check('a media kind a newer app might add is refused', decodePayload(enc({ ...fileMsg, kind: 'sticker' })) === null);
   const syncFile = decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: 'G'.repeat(22), ts: 5, kind: 'file', text: 'cap', media: { kind: 'file', blob, mime: 'application/octet-stream', fname: 'a.zip' } } }));
   check('sync msg with a file accepted', syncFile?.t === 'sync' && syncFile.op === 'msg' && syncFile.msg.kind === 'file' && syncFile.msg.media?.kind === 'file' && syncFile.msg.media.fname === 'a.zip' && syncFile.msg.media.blob.id === blob.id);
   check('sync msg with a file of another type, or without a name, refused', decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: 'G'.repeat(22), ts: 5, kind: 'file', text: '', media: { blob, mime: 'text/html', fname: 'a.html' } } })) === null && decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: 'G'.repeat(22), ts: 5, kind: 'file', text: '', media: { blob, mime: 'application/octet-stream' } } })) === null);
   const reply = { id: 'F'.repeat(22), author: a.pub, kind: 'text', snippet: 'hi' };
   check('reply to a file accepted', (decodePayload(enc({ t: 'text', text: 'x', name: 'A', reply: { ...reply, kind: 'file', snippet: 'a.zip' } })) as { reply?: { kind?: string } })?.reply?.kind === 'file');
-  check('reply of an unknown kind refused', decodePayload(enc({ t: 'text', text: 'x', name: 'A', reply: { ...reply, kind: 'video' } })) === null);
+  check('reply of an unknown kind refused', decodePayload(enc({ t: 'text', text: 'x', name: 'A', reply: { ...reply, kind: 'sticker' } })) === null);
   check('reply accepted', (decodePayload(enc({ t: 'text', text: 'x', name: 'A', reply })) as { reply?: unknown })?.reply !== undefined);
   check('bad reply refused', decodePayload(enc({ t: 'text', text: 'x', name: 'A', reply: { ...reply, author: 'x' } })) === null);
   check('edit + delete accepted', decodePayload(enc({ t: 'edit', id: reply.id, text: 'y' }))?.t === 'edit' && decodePayload(enc({ t: 'delete', id: reply.id }))?.t === 'delete');
@@ -174,7 +174,7 @@ check('payload over 14 KB after escaping refused by seal', threw);
   const file = (o: object) => parseFrame(JSON.stringify({ t: 'file', id, kind: 'file', mime: P2P_FILE_MIME, size: 10, name: 'a.zip', ...o }));
   check('p2p plain file accepted', file({})?.t === 'file');
   check('p2p file: empty, fractional, negative or huge size refused', [0, 1.5, -1, P2P_MAX_FILE_BYTES + 1, '10', null].every((size) => file({ size }) === null));
-  check('p2p file: unknown kind or missing id refused', file({ kind: 'video' }) === null && file({ id: 'x' }) === null && file({ id: undefined }) === null);
+  check('p2p file: unknown kind or missing id refused', file({ kind: 'sticker' }) === null && file({ id: 'x' }) === null && file({ id: undefined }) === null);
   check('p2p file: type must fit the kind', [
     { kind: 'image', mime: 'image/svg+xml' }, { kind: 'image', mime: 'text/html' }, { kind: 'image', mime: 'audio/webm' }, { kind: 'image', mime: P2P_FILE_MIME },
     { kind: 'audio', mime: 'image/png' }, { kind: 'audio', mime: 'video/mp4' }, { kind: 'audio', mime: 'audio/webm;codecs=opus' },

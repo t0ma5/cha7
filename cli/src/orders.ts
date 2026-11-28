@@ -100,3 +100,24 @@ export function parseDuration(s: string): number | null {
   const ms = Number(m[1]) * unit;
   return Number.isFinite(ms) && ms >= 0 && ms <= 365 * 86_400_000 ? Math.round(ms) : null;
 }
+
+// ---------- "I am up" / "I stopped" ----------
+
+/** One line, no control characters, not too long: a name as it goes into a message. */
+const label = (x: string, n = 60): string => firstChars(x.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '), n) || '?';
+
+/** A program's or folder's last path part; `dropExt`: without ".exe" and the like (".../bin/claude.exe" -> "claude"). */
+export function baseName(p: string, dropExt = false): string {
+  const last = p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+  return dropExt ? last.replace(/\.(exe|cmd|bat|mjs|js|sh)$/i, '') || last : last;
+}
+
+/** What the owner is told when the listener starts. */
+export function listeningText(bot: string, host: string, agent: string, dir: string): string {
+  return `${label(bot)} is listening on ${label(host)} (agent: ${label(agent)}, folder: ${label(baseName(dir) || dir)})`;
+}
+
+/** What the owner is told on a clean stop. */
+export function stoppedText(bot: string, host: string): string {
+  return `${label(bot)} stopped listening on ${label(host)}`;
+}

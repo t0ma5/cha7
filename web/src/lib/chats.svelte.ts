@@ -195,7 +195,7 @@ export interface OnceContent {
   k: OnceKind;
   /** The message text, or the caption of its photo, audio or file. */
   text: string;
-  /** The photo, audio or file (a file: typed application/octet-stream, only good for saving). */
+  /** The photo, audio, video or file (a file: typed application/octet-stream, only good for saving). */
   data: Blob | null;
   mime: string;
   fname?: string;

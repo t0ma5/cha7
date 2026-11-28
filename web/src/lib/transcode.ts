@@ -9,6 +9,8 @@
 // original; then the original is sent (mp3s with their ID3 tags stripped).
 // The original file name is never sent.
 
+import { VideoError } from './videoplan.ts';
+
 /** Stereo music; mono sources get the lower rate. */
 const STEREO_BITRATE = 64_000;
 const MONO_BITRATE = 40_000;
@@ -37,4 +39,50 @@ export async function shrinkAudio(file: Blob, onProgress?: (p: number) => void):
   } catch {
     return null;
   }
+}
+
+// ---------- Video ----------
+// A picked video is re-encoded on the device (lib/transcode-video.ts) to a
+// short clip that fits the file-size limit: H.264 + AAC in MP4 where the
+// browser can encode that, else VP9 / VP8 + Opus in WebM; at most 720p and
+// 30 frames a second. It is never sent as a video without that step: a
+// browser that can't do it offers the file as a plain file instead.
+
+export interface PreparedVideo {
+  data: Blob;
+  mime: 'video/mp4' | 'video/webm';
+  w: number;
+  h: number;
+  dur: number;
+  /** The first frame, a small JPEG (base64url); '' when it couldn't be made. */
+  thumb: string;
+}
+
+/** Does this browser have what re-encoding a video needs (WebCodecs)? Which codecs it has is asked when a video is picked. */
+export function canConvertVideo(): boolean {
+  return typeof VideoEncoder !== 'undefined' && typeof VideoDecoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+}
+
+/** One video is encoded at a time (an encoder and a decoder each hold a lot of memory): the next waits for the one before. */
+let videoLine: Promise<unknown> = Promise.resolve();
+
+/**
+ * Re-encodes a video so that it fits `maxBytes`. Throws a VideoError
+ * (lib/videoplan.ts) with a line for the screen; `signal` cancels.
+ */
+export function convertVideo(file: Blob, maxBytes: number, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<PreparedVideo> {
+  const run = videoLine.then(async () => {
+    if (signal?.aborted) throw new VideoError('cancelled', 'Cancelled.');
+    if (!canConvertVideo()) throw new VideoError('unsupported', "This browser can't convert video.");
+    let mod: typeof import('./transcode-video.ts');
+    try {
+      // Loaded only when a video is picked.
+      mod = await import('./transcode-video.ts');
+    } catch {
+      throw new VideoError('failed', "The video converter couldn't be loaded. Check the connection and try again.");
+    }
+    return mod.encodeVideo(file, maxBytes, onProgress, signal);
+  });
+  videoLine = run.catch(() => {});
+  return run;
 }

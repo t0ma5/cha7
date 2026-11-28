@@ -10,7 +10,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { CliError, debug, warn } from './errors.ts';
 import { sleep, type Bot } from './client.ts';
-import { firstChars, judgeOrder, tailText } from './orders.ts';
+import * as os from 'node:os';
+import { firstChars, judgeOrder, listeningText, stoppedText, tailText } from './orders.ts';
 import { fillTemplate, type Program } from './template.ts';
 
 const MAX_QUEUE = 20;
@@ -189,6 +190,11 @@ export interface ListenOpts {
   session?: string;
   timeoutMs: number;
   json: boolean;
+  /** No "is listening" / "stopped listening" message to the owner. */
+  quiet?: boolean;
+  /** What the "is listening" message names: the agent (or program) and the folder it works in. */
+  agent: string;
+  dir: string;
 }
 
 const PING_MS = 50_000;
@@ -196,6 +202,8 @@ const PING_MS = 50_000;
 const REFRESH_MS = 12 * 3600_000;
 const POLL_MS = 2000;
 const OUTBOX_RETRY_MS = 60_000;
+/** On a clean stop, the "stopped listening" message gets this long to leave. */
+const GOODBYE_MS = 4000;
 
 function backoff(attempt: number): number {
   const cap = attempt >= 8 ? 10 * 60_000 : 30_000;
@@ -299,6 +307,9 @@ export async function listen(bot: Bot, o: ListenOpts): Promise<number> {
   }, OUTBOX_RETRY_MS);
 
   event('listening', { bot: bot.store.data.name, owner: owner.name || owner.pub.slice(0, 8) });
+  // Tells the owner it is up. Queued like any reply: it goes out with the first connection and never holds the start back.
+  const host = os.hostname();
+  if (!o.quiet) reply(listeningText(bot.store.data.name, host, o.agent, o.dir));
   let attempt = 0;
   while (!stopping) {
     let up = 0;
@@ -350,6 +361,21 @@ export async function listen(bot: Bot, o: ListenOpts): Promise<number> {
   process.off('SIGINT', shutdown);
   process.off('SIGTERM', shutdown);
   runner.killAll();
+  // A clean stop (Ctrl+C, SIGTERM) says so, if the connection is still there. One that can't leave now is dropped: late, it would be wrong.
+  if (stopping && exitCode === 0 && !o.quiet && bot.connected) {
+    let id: string | undefined;
+    try {
+      id = bot.queueText(stoppedText(bot.store.data.name, host));
+      await Promise.race([bot.retryOutbox().catch(() => {}), sleep(GOODBYE_MS)]);
+    } catch {
+      // best effort
+    }
+    try {
+      if (id) bot.unqueue(id);
+    } catch {
+      // the state file can't be written: nothing more to do
+    }
+  }
   bot.close();
   // The process ends by itself once the job's processes are gone and the socket is closed.
   return exitCode;
