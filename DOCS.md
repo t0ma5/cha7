@@ -2472,7 +2472,7 @@ signed envelopes along and deletes them once they're delivered.
 
 **cha7.pages.dev/demo** runs the real app on made-up data, with no server,
 no keys of anyone real and no account. A bar on top says "Demo: made-up
-chats, nothing leaves this page. Calls, P2P chat, invites and notifications need a real account", with a link to cha7 and **Reset** (a
+chats, nothing leaves this page. P2P chat & calls, invites and notifications need a real account", with a link to cha7 and **Reset** (a
 reload: everything starts over).
 
 - **What is in it:** an account "Alex" (the admin, so Settings › Members and
