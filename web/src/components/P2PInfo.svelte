@@ -25,6 +25,8 @@
       : "You'll both see each other's IP address.",
   );
   /** Why a P2P chat can't be started with this contact. */
+  /** The demo at /demo (demo/main.ts marks the page): WebRTC is off there on purpose, the browser is not to blame. */
+  const demo = typeof document !== 'undefined' && !!document.documentElement.dataset.demo;
   const why = $derived(
     chats.isNotes(c.pub)
       ? 'Not for Saved Messages: there is nobody on the other side.'
@@ -34,7 +36,9 @@
           ? 'Accept this contact first.'
           : chats.status === 'removed'
             ? 'Account removed.'
-            : "This browser can't make P2P connections.",
+            : demo
+              ? 'Not in the demo: P2P chat and calls need a real account.'
+              : "This browser can't make P2P connections.",
   );
 
   function start() {

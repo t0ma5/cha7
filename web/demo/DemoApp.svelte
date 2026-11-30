@@ -85,7 +85,7 @@
   <div class="demobar" role="note">
     <span
       ><b>Demo:</b>
-      {locked ? `any PIN of ${MIN_PIN_DIGITS} digits or more opens it.` : 'made-up chats, nothing leaves this page.'}</span>
+      {locked ? `any PIN of ${MIN_PIN_DIGITS} digits or more opens it.` : 'made-up chats, nothing leaves this page. Calls, P2P chat, invites and notifications need a real account.'}</span>
     <a href="/">cha7</a>
     <button type="button" class="ghost" onclick={() => location.reload()}>Reset</button>
   </div>

@@ -2472,7 +2472,7 @@ signed envelopes along and deletes them once they're delivered.
 
 **cha7.pages.dev/demo** runs the real app on made-up data, with no server,
 no keys of anyone real and no account. A bar on top says "Demo: made-up
-chats, nothing leaves this page", with a link to cha7 and **Reset** (a
+chats, nothing leaves this page. Calls, P2P chat, invites and notifications need a real account", with a link to cha7 and **Reset** (a
 reload: everything starts over).
 
 - **What is in it:** an account "Alex" (the admin, so Settings › Members and
@@ -2491,8 +2491,8 @@ reload: everything starts over).
   few lines each, then general ones). In a group the first member answers.
   Calls and P2P chats are not in the demo: WebRTC is switched off there
   (it would ask a public STUN server for the visitor's address): the call
-  button doesn't show, and P2P Chat only shows its info page ("This browser
-  can't make P2P connections").
+  button doesn't show, and P2P Chat only shows its info page ("Not in the
+  demo: P2P chat and calls need a real account").
 - **The lock screen:** the lock icon at the top shows the real lock screen;
   any PIN of 6 digits or more opens it. Turning the lock on or off, a panic
   PIN and biometrics say "Not in the demo" (they keep half a key on a
