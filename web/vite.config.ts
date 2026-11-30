@@ -1,25 +1,28 @@
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
-/** One id per build: baked into the app and written to /version.json. */
-const BUILD_ID = Date.now().toString(36);
-
-/** Emits /version.json so a running app can tell a newer deploy exists. */
+/**
+ * Emits /version.json so a running app can tell a newer deploy exists. The
+ * version is the app's own entry script and stylesheet (content-hashed), the
+ * same string lib/update.svelte.ts reads from the page: a deploy that changes
+ * nothing of the app (the demo, a picture, a document) is no update.
+ */
 function versionFile(): Plugin {
   return {
     name: 'cha7-version',
     apply: 'build',
-    generateBundle() {
-      this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: BUILD_ID }) });
+    generateBundle(_opts, bundle) {
+      const entry = Object.values(bundle).find((c) => c.type === 'chunk' && c.isEntry);
+      if (!entry || entry.type !== 'chunk') throw new Error('version.json: no app entry chunk');
+      const css = [...(entry.viteMetadata?.importedCss ?? [])].map((f) => `/${f}`).sort();
+      const build = [`/${entry.fileName}`, ...css].join('|');
+      this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build }) });
     },
   };
 }
 
 export default defineConfig({
   plugins: [svelte(), versionFile()],
-  define: {
-    __BUILD_ID__: JSON.stringify(BUILD_ID),
-  },
   server: {
     port: 5173,
     strictPort: true,

@@ -28,6 +28,7 @@ signed envelopes along and deletes them once they're delivered.
 - [Media](#media)
 - [The app](#the-app)
 - [Demo (/demo)](#demo)
+- [The white paper on the site](#whitepaper-page)
 - [Client storage and reliability](#client-storage-and-reliability)
 - [Command line (cha7 send)](#cli)
 - [Staying within the Cloudflare Free plan](#staying-within-the-cloudflare-free-plan)
@@ -2315,7 +2316,7 @@ signed envelopes along and deletes them once they're delivered.
 ## The app
 
 - **Landing page** (plain home URL): logo, short pitch, **Try the demo**
-  and **How it works** (this document), and beside them on wide screens (under
+  and **How it works** (the [white paper](WHITEPAPER.md) as a page, `/whitepaper`), and beside them on wide screens (under
   them on phones) a phone frame with the [demo](#demo) in it: the real app
   on made-up chats, live on screens 900 px and wider, a still picture
   (`web/public/demo-still.webp`) on phones and with "reduce motion". The
@@ -2517,6 +2518,17 @@ reload: everything starts over).
 - **Developing it:** `cd web && npm run demo` (port 5174, opens the demo;
   its `/` redirects there, since that server's app page would run with the
   stand-ins). Cost: static files only, no Worker request.
+
+## <a id="whitepaper-page"></a>The white paper on the site
+
+`/whitepaper` is [WHITEPAPER.md](WHITEPAPER.md) as a page, made by
+`web/whitepaper/build.mjs` at every `npm run build` (a small Markdown
+reader, no dependency, no script on the page, the site's CSP; links into
+DOCS and the README go to GitHub). Its **Download PDF** is
+`web/public/whitepaper.pdf`, printed from that page by
+`web/whitepaper/pdf.mjs` (headless Chrome or Brave, A4, light print
+style); make it again when the white paper changes (steps at the top of
+that file). The start page's **How it works** opens it.
 
 ## Client storage and reliability
 

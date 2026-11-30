@@ -4,7 +4,7 @@
 
 **📖 Documentation → [DOCS.md](DOCS.md)**
 
-**🔐 Security design → [WHITEPAPER.md](WHITEPAPER.md)**: threat model, what the server sees, the
+**🔐 Security design → [WHITEPAPER.md](WHITEPAPER.md)** ([on the site](https://cha7.pages.dev/whitepaper), [PDF](https://cha7.pages.dev/whitepaper.pdf)): threat model, what the server sees, the
 crypto, honest limits, and how cha7 compares to Signal, WhatsApp and Telegram.
 
 cha7 is a private, invite-only messenger for people who know each other:
@@ -93,53 +93,6 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - **Invite-only.** Any member can make an invite link (within limits the admin sets); joining gives a membership certificate. See [Invites](DOCS.md#invites).
 - **Built for the free plan.** Live chats write nothing to the database, and malformed requests never wake a Durable Object. See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
 - **Honest about limits.** The server still sees who talks to whom and when. See [Known limits](DOCS.md#known-limits).
-
-## Roadmap
-
-In order:
-
-- **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
-  Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
-- **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
-  Saved Messages. The text stays on my devices (synced between them,
-  encrypted); the inbox only learns "wake device X at time T" (a Durable
-  Object alarm, then the usual empty push), and the service worker shows the
-  reminder from local storage ("Reminder" only, while the app lock is on).
-  Brave on Android: shown only when cha7 is opened.
-- **Follow-up.** On a message I sent: "remind me if no reply in 2 days".
-  Built on Remind me; my device checks for a reply first and stays quiet if
-  there is one.
-- **Send later.** Write now, pick a time: the app seals and signs the message
-  now, the inbox holds the sealed envelope and delivers it at that time (it
-  learns when, never what). At most about a week ahead: it is sealed to the
-  recipient's current rotating key.
-
-Maybe:
-
-- **`cha7 tui`: chat from the terminal.** A full chat client for people, in
-  the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
-  inbox login, sending, groups, keyring). Unlike the bot it is a **linked
-  device of your own account**: linked with the QR / link and short code,
-  in step with your other devices (sent messages, read state, edits,
-  deletes), all contacts and message requests, history on disk with
-  search, received files saved to a folder. The app's `batch.ts` on a file
-  store instead of IndexedDB, so the logic is shared, not copied. The
-  linked-device part is also the base for any later desktop client.
-- **Voice calls, phase 3: video.** A camera track in the same connection
-  (new call kinds, so older apps refuse it cleanly), camera on/off and
-  front/back (`camera=(self)` is already in the Permissions-Policy, for
-  scanning a safety number).
-- **Deploy to Cloudflare button** in the repo. Cloudflare's button deploys
-  Workers only (not Pages) and doesn't fully support monorepos (the
-  subfolder must build on its own, but `web/` and `worker/` share
-  `shared/`). So it first needs: the web app served as Workers static assets
-  from the same Worker (replacing Pages and its Functions prefilter), one
-  self-contained build, secrets declared in `.dev.vars.example` (`CERT_KEY`,
-  `ADMIN_BOOTSTRAP`, VAPID keys; TURN optional) so the button prompts for
-  them, and Durable Object bindings with default names. A big change to how
-  cha7 is hosted.
-
-What is built is described in [DOCS.md](DOCS.md#features).
 
 ## <a id="self-hosting"></a>Run your own cha7
 
@@ -254,3 +207,50 @@ code they talk through actually does.
 Bundled third-party code (noble crypto, Svelte, qrcode-generator, jsQR, Mediabunny,
 the Inter font, Font Awesome icons) keeps its own licenses: see
 `THIRD_PARTY_NOTICES.md`.
+
+## Roadmap
+
+In order:
+
+- **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
+  Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
+- **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
+  Saved Messages. The text stays on my devices (synced between them,
+  encrypted); the inbox only learns "wake device X at time T" (a Durable
+  Object alarm, then the usual empty push), and the service worker shows the
+  reminder from local storage ("Reminder" only, while the app lock is on).
+  Brave on Android: shown only when cha7 is opened.
+- **Follow-up.** On a message I sent: "remind me if no reply in 2 days".
+  Built on Remind me; my device checks for a reply first and stays quiet if
+  there is one.
+- **Send later.** Write now, pick a time: the app seals and signs the message
+  now, the inbox holds the sealed envelope and delivers it at that time (it
+  learns when, never what). At most about a week ahead: it is sealed to the
+  recipient's current rotating key.
+
+Maybe:
+
+- **`cha7 tui`: chat from the terminal.** A full chat client for people, in
+  the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
+  inbox login, sending, groups, keyring). Unlike the bot it is a **linked
+  device of your own account**: linked with the QR / link and short code,
+  in step with your other devices (sent messages, read state, edits,
+  deletes), all contacts and message requests, history on disk with
+  search, received files saved to a folder. The app's `batch.ts` on a file
+  store instead of IndexedDB, so the logic is shared, not copied. The
+  linked-device part is also the base for any later desktop client.
+- **Voice calls, phase 3: video.** A camera track in the same connection
+  (new call kinds, so older apps refuse it cleanly), camera on/off and
+  front/back (`camera=(self)` is already in the Permissions-Policy, for
+  scanning a safety number).
+- **Deploy to Cloudflare button** in the repo. Cloudflare's button deploys
+  Workers only (not Pages) and doesn't fully support monorepos (the
+  subfolder must build on its own, but `web/` and `worker/` share
+  `shared/`). So it first needs: the web app served as Workers static assets
+  from the same Worker (replacing Pages and its Functions prefilter), one
+  self-contained build, secrets declared in `.dev.vars.example` (`CERT_KEY`,
+  `ADMIN_BOOTSTRAP`, VAPID keys; TURN optional) so the button prompts for
+  them, and Durable Object bindings with default names. A big change to how
+  cha7 is hosted.
+
+What is built is described in [DOCS.md](DOCS.md#features).

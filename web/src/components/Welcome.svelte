@@ -266,7 +266,7 @@
       {#if landing}
         <div class="acts">
           <a class="btn" href="/demo">Try the demo</a>
-          <a class="btn ghost" href="https://github.com/t0ma5/cha7/blob/main/DOCS.md" target="_blank" rel="noopener noreferrer">How it works</a>
+          <a class="btn ghost" href="/whitepaper">How it works</a>
         </div>
       {/if}
     </div>
@@ -468,7 +468,8 @@
         A small, private, invite-only messenger. No phone number, no email: your account is a key that lives on
         your device. It runs in the browser and installs like an app on phones and computers. Messages are
         encrypted on your device before they leave it: the server only passes sealed envelopes along and deletes
-        them once they're delivered. Anyone can run their own copy on Cloudflare's free plan.
+        them once they're delivered. Voice calls and P2P chats connect the two devices directly (or through a relay
+        that can't read them), end-to-end encrypted, and a P2P chat is saved nowhere. Anyone can run their own copy on Cloudflare's free plan.
       </p>
 
       <ul class="features">

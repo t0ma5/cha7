@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && vite build -c vite.demo.config.ts && node demo/check.mjs",
+    "build": "vite build && vite build -c vite.demo.config.ts && node demo/check.mjs && node whitepaper/build.mjs",
     "demo": "vite -c vite.demo.config.ts",
     "pages": "vite build && wrangler pages dev --port 8788",
     "types": "wrangler types",

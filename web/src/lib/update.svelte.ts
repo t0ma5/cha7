@@ -2,8 +2,20 @@
 // Checks /version.json when the app comes back to the foreground, when the
 // network returns, and every 5 minutes. Never reloads by itself (a message
 // being typed would be lost); the UI offers a reload button.
+//
+// A version is named by the app's own files: the entry script and the
+// stylesheet index.html loads (content-hashed, so they change exactly when
+// the app's code or styles do). A deploy that changes only other files (the
+// demo, pictures, documents) is not an update. vite.config.ts writes the
+// same string into /version.json.
 
-declare const __BUILD_ID__: string;
+/** This page's version: what index.html loaded, as `/assets/<entry>.js|/assets/<style>.css`. */
+function ownBuild(): string {
+  const js = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]');
+  const css = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href*="/assets/"]')];
+  const path = (u: string) => new URL(u, location.href).pathname;
+  return [js ? path(js.src) : '', ...css.map((l) => path(l.href)).sort()].join('|');
+}
 
 const CHECK_EVERY_MS = 5 * 60 * 1000;
 
@@ -15,7 +27,7 @@ async function check(): Promise<void> {
     const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
     if (!res.ok) return;
     const v = (await res.json()) as { build?: unknown };
-    if (typeof v.build === 'string' && v.build !== __BUILD_ID__) update.ready = true;
+    if (typeof v.build === 'string' && v.build !== ownBuild()) update.ready = true;
   } catch {
     // offline: try again later
   }
