@@ -1048,9 +1048,10 @@
         </section>
         <section class="panel">
           <h2><Icon name="text-size" /> Text size</h2>
-          <div class="seg">
+          <!-- Each choice is written at the size it gives, whatever size is on now. -->
+          <div class="seg sizes">
             {#each TEXT_SIZES as t (t.id)}
-              <button type="button" aria-pressed={textSize === t.id} onclick={() => pickTextSize(t.id)}>{t.label}</button>
+              <button type="button" class="sz-{t.id}" aria-pressed={textSize === t.id} onclick={() => pickTextSize(t.id)}>{t.label}</button>
             {/each}
           </div>
           <p class="muted small">The size of text in the whole app. Kept on this device.</p>
@@ -1408,6 +1409,19 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+  /* Text size choices at their real size: message text is 1rem = 16px x the scale (app.css: 0.9, 1, 1.15), in px so the current choice doesn't change them. */
+  .sizes button {
+    align-items: center;
+  }
+  .sizes .sz-small {
+    font-size: 14.4px;
+  }
+  .sizes .sz-normal {
+    font-size: 16px;
+  }
+  .sizes .sz-large {
+    font-size: 18.4px;
   }
   .col {
     display: flex;

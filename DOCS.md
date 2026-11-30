@@ -691,7 +691,9 @@ signed envelopes along and deletes them once they're delivered.
   photo, a call, the forward list).
 - <a id="text-size"></a>**Text size** (Settings › General › Text size): Small, Normal or
   Large, for the whole app, kept on this device. It is applied before the
-  first frame is drawn, on the lock screen too.
+  first frame is drawn, on the lock screen too. Each choice is written at
+  the size it gives (message text 14.4, 16 or 18.4 px), so the buttons
+  show what you pick.
 - Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
   photos, audio, files and links. Received files download by themselves, only up to
   1 MB, or on a tap (Settings › General › Photos, audio and files).
