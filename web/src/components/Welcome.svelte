@@ -476,7 +476,7 @@
         <li>
           <span class="fi"><Icon name="lock" /></span>
           <h3>End-to-end encrypted</h3>
-          <p>Text, photos and voice are encrypted on your device. The server never sees what you say.</p>
+          <p>Messages, photos, voice, files and calls are encrypted on your device. The server never sees what you say.</p>
         </li>
         <li>
           <span class="fi"><Icon name="incognito" /></span>
@@ -491,12 +491,12 @@
         <li>
           <span class="fi"><Icon name="fingerprint" /></span>
           <h3>Verify who you talk to</h3>
-          <p>Compare safety numbers once to be sure nobody swapped a key in between.</p>
+          <p>Compare safety numbers once, or scan each other's QR code, to be sure nobody swapped a key in between.</p>
         </li>
         <li>
           <span class="fi"><Icon name="mic" /></span>
           <h3>Photos, videos, voice and files</h3>
-          <p>Albums, GIFs, short videos, voice notes and any file up to 10 MB, encrypted on your device. Photos can stay blurred until tapped.</p>
+          <p>Albums, GIFs, short videos, voice notes and any file up to 10 MB. Crop a photo or hide parts of it before it goes; photos can stay blurred until tapped.</p>
         </li>
         <li>
           <span class="fi"><Icon name="device" /></span>
@@ -506,17 +506,17 @@
         <li>
           <span class="fi"><Icon name="eye-slash" /></span>
           <h3>Quiet notifications</h3>
-          <p>Push says only "New message": no name, no text, so your lock screen tells nobody anything.</p>
+          <p>Push says only "New message" or "Incoming call": no name, no text, so your lock screen tells nobody anything.</p>
         </li>
         <li>
           <span class="fi"><Icon name="key" /></span>
           <h3>Your backup, your key</h3>
-          <p>One encrypted file and a passphrase only you know. Nobody can recover it for you, not even the admin.</p>
+          <p>One encrypted file and a passphrase only you know, saved by hand or by itself to a folder. Nobody can recover it for you, not even the admin.</p>
         </li>
         <li>
           <span class="fi"><Icon name="group" /></span>
           <h3>Small groups</h3>
-          <p>Up to 10 people, with @mentions. The server can't even see that a group exists.</p>
+          <p>Up to 10 people (the admin sets the limit), with @mentions. The server can't even see that a group exists.</p>
         </li>
         <li>
           <span class="fi"><Icon name="timer" /></span>
@@ -531,7 +531,7 @@
         <li>
           <span class="fi"><Icon name="phone" /></span>
           <h3>Calls and P2P chat</h3>
-          <p>Voice calls, and a device-to-device chat where nothing is saved anywhere.</p>
+          <p>Voice calls that ring even when the app is closed, and a device-to-device chat where nothing is saved anywhere.</p>
         </li>
         <li>
           <span class="fi"><Icon name="link" /></span>
@@ -550,10 +550,11 @@
         </li>
         <li>
           <span class="fi"><Icon name="terminal" /></span>
-          <h3>Reports from scripts and AI agents</h3>
+          <h3>A bot for your scripts and AI agents</h3>
           <p>
-            The <a href="https://github.com/t0ma5/cha7/blob/main/DOCS.md#cli" target="_blank" rel="noopener noreferrer">cha7 send</a>
-            command line lets a script or an agent tell you a job is done, encrypted. Reply to give it the next task.
+            The <a href="https://github.com/t0ma5/cha7/blob/main/DOCS.md#cli" target="_blank" rel="noopener noreferrer">cha7 command line</a>
+            gives a script or an AI agent (Claude Code, Codex, Gemini) its own account: it reports when a job is
+            done, and <code>/do &lt;task&gt;</code> gives it the next one.
           </p>
         </li>
       </ul>
@@ -853,6 +854,13 @@
     margin: 4px 0 0;
     font-size: 0.98rem;
     letter-spacing: -0.01em;
+  }
+  .features code {
+    font: 0.88em ui-monospace, SFMono-Regular, Consolas, monospace;
+    background: var(--panel-2);
+    padding: 1px 4px;
+    border-radius: 4px;
+    white-space: nowrap;
   }
   .features p {
     font-size: 0.86rem;
