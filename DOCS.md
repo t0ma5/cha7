@@ -2433,9 +2433,9 @@ signed envelopes along and deletes them once they're delivered.
   backgrounds are neutral greys, never a second tone. One exception: in a
   group chat each member's name has one of eight fixed text colours
   (`memberColour` in `web/src/lib/groups.ts`), to tell senders apart. Chat
-  avatars in the list have nine colours: the logo's blue, red, green and
-  yellow, then orange, purple, lime, teal and beige, given out by the order
-  the chats were added, so no two share one until there are more than nine
+  avatars in the list have eight colours: the logo's blue, red, green and
+  yellow, then orange, purple, lime and teal, given out by the order
+  the chats were added, so no two share one until there are more than eight
   (`tints` in `ChatList.svelte`; a removed chat shifts the later ones). Icons are Font Awesome Free, generated into
   `web/src/lib/fa.ts` by `scripts/icons-fa.py` (SVG paths, CSP-safe).
 

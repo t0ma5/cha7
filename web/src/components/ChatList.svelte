@@ -54,11 +54,11 @@
   /** Open by a tap, and while a search finds something in there. */
   const archOpen = $derived(showArchived || (!!q && archivedShown.length > 0));
 
-  /** Avatar colours (see `.avatar.tN`): the logo's four first, then orange, purple, lime, teal, beige. */
-  const TINTS = 9;
+  /** Avatar colours (see `.avatar.tN`): the logo's four first, then orange, purple, lime, teal. */
+  const TINTS = 8;
   /**
    * Avatar colour per chat: by the order chats were added (oldest first), so
-   * no two chats share a colour until there are more than 9. Stable while
+   * no two chats share a colour until there are more than 8. Stable while
    * the list doesn't change; a removed chat shifts the ones added after it.
    */
   const tints = $derived.by(() => {
@@ -339,7 +339,7 @@
     font-weight: 700;
     flex-shrink: 0;
   }
-  /* Avatars: the logo's four colours, then five more, solid, letter in a readable ink. */
+  /* Avatars: the logo's four colours, then four more, solid, letter in a readable ink. */
   .avatar.t0 {
     background: var(--blue);
     color: #0b0d12;
@@ -371,10 +371,6 @@
   .avatar.t7 {
     background: #2f8f86;
     color: #fff;
-  }
-  .avatar.t8 {
-    background: #c9b8a0;
-    color: #0b0d12;
   }
   .avatar.req {
     background: var(--panel-2);
