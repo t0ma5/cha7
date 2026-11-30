@@ -258,5 +258,20 @@ Maybe:
   `ADMIN_BOOTSTRAP`, VAPID keys; TURN optional) so the button prompts for
   them, and Durable Object bindings with default names. A big change to how
   cha7 is hosted.
+- **Deniable messages (envelope version 4).** Today every envelope is
+  signed by the sender, so a recipient whose modified app keeps the signed
+  envelopes (or a server that logs them, if the recipient's keys leak
+  later) can prove who wrote a message. The plan: sign only the outside
+  (from, to, id, time, keys), not the text; the content stays
+  authenticated by the message key, which already includes both account
+  keys, so the recipient knows it is from the sender but could have made
+  it themselves, and nobody else can be convinced (as in Signal). The
+  server still checks senders for blocks, limits and membership; groups,
+  sync copies and calls follow. **The trade-off:** someone who steals *my*
+  key could then fake messages to me from any contact (today the
+  signatures stop that). Worth it if cha7 is used by people for whom a
+  leaked chat could be held against them, ideally after an outside review
+  of the crypto. All clients update at once (no old format kept). See
+  [the white paper](WHITEPAPER.md), section 8.2.
 
 What is built is described in [DOCS.md](DOCS.md#features).
