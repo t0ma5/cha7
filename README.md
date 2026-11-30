@@ -1,25 +1,31 @@
 <p align="center"><img src="web/public/icon.svg" width="96" height="96" alt="cha7 logo"></p>
 
-# cha7
+<h1 align="center">cha7</h1>
 
-**📖 Documentation → [DOCS.md](DOCS.md)**
+<p align="center"><b>A private messenger on a server you control.</b><br>
+End-to-end encrypted · invite only · no phone number · free on Cloudflare</p>
 
-**🔐 Security design → [WHITEPAPER.md](WHITEPAPER.md)** ([on the site](https://cha7.pages.dev/whitepaper), [PDF](https://cha7.pages.dev/whitepaper.pdf)): threat model, what the server sees, the
-crypto, honest limits, and how cha7 compares to Signal, WhatsApp and Telegram.
+<p align="center">
+  <a href="https://cha7.pages.dev/demo"><b>Try the demo</b></a> ·
+  <a href="https://cha7.pages.dev">Website</a> ·
+  <a href="https://cha7.pages.dev/whitepaper">White paper</a> ·
+  <a href="DOCS.md">Docs</a> ·
+  <a href="https://github.com/t0ma5/cha7/discussions">Discussions</a>
+</p>
 
-**💬 Questions and ideas → [Discussions](https://github.com/t0ma5/cha7/discussions)** · security problems: [report privately](SECURITY.md)
+<p align="center"><img src="docs/screenshot.png" width="720" alt="The cha7 start page, with the app in a phone frame"></p>
 
-cha7 is a private, invite-only messenger for people who know each other:
-1:1 chats and small groups, end-to-end encrypted in the browser. No phone
-number, no email: an account is a key that lives on your device. The server
-only passes sealed envelopes along and deletes them once they're delivered.
-It is an installable web app (PWA) for phones and computers, and it runs
-entirely on Cloudflare's free plan.
+cha7 is an invite-only messenger: 1:1 chats and small groups, photos, voice,
+video, files, P2P chats and calls, all end-to-end encrypted in the browser.
+No phone number, no email: an account is a key that lives on your device. The
+server only passes sealed envelopes along and deletes them once they're
+delivered. It installs as an app on phones and computers, and runs on
+Cloudflare's free plan, so you can [run your own](#self-hosting) in about 15 minutes.
 
-Live (beta): https://cha7.pages.dev
-
-**Try it without an account: [cha7.pages.dev/demo](https://cha7.pages.dev/demo)**: the real app on
-made-up chats; nothing leaves the page. See [Demo](DOCS.md#demo).
+The [demo](https://cha7.pages.dev/demo) is the real app on made-up chats, no
+account needed; nothing leaves the page. Security design, what the server can
+see and honest limits: the [white paper](WHITEPAPER.md) ([PDF](https://cha7.pages.dev/whitepaper.pdf)).
+Security problems: [report privately](SECURITY.md).
 
 ## Features
 
