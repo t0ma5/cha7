@@ -5,7 +5,8 @@
 //   localStorage,
 //   sessionStorage   -> in-memory Storage
 //   fetch            -> only this demo's own files (/demo-assets/), GET
-//   WebSocket, EventSource, XMLHttpRequest, BroadcastChannel,
+//   WebSocket, EventSource, XMLHttpRequest, WebRTC (calls and P2P chat would
+//   ask a public STUN server for the address), BroadcastChannel,
 //   navigator.locks, service worker, its caches (Cache Storage), push,
 //   notifications, folder picker, sendBeacon -> gone
 // demo/check.mjs fails the build if this file isn't the first thing the demo runs.
@@ -76,7 +77,7 @@ const demoFetch = (input: RequestInfo | URL, init?: RequestInit) => {
   return Promise.reject(new TypeError('Demo: no network.'));
 };
 put(g, 'fetch', demoFetch);
-const GONE = ['WebSocket', 'EventSource', 'XMLHttpRequest', 'BroadcastChannel', 'Notification', 'PushManager', 'showDirectoryPicker', 'showSaveFilePicker'];
+const GONE = ['WebSocket', 'EventSource', 'XMLHttpRequest', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'BroadcastChannel', 'Notification', 'PushManager', 'showDirectoryPicker', 'showSaveFilePicker'];
 const NAV_GONE = ['serviceWorker', 'locks', 'sendBeacon', 'storage'];
 for (const name of GONE) put(g, name, undefined);
 for (const name of NAV_GONE) put(navigator, name, undefined);

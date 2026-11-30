@@ -2489,8 +2489,10 @@ reload: everything starts over).
   forwarding, editing, deleting. The made-up people answer: delivered, then
   read ticks after a moment, a heart on a photo, then a scripted reply (a
   few lines each, then general ones). In a group the first member answers.
-  A call or a P2P chat is declined after a few seconds (there is nobody on
-  the other side).
+  Calls and P2P chats are not in the demo: WebRTC is switched off there
+  (it would ask a public STUN server for the visitor's address): the call
+  button doesn't show, and P2P Chat only shows its info page ("This browser
+  can't make P2P connections").
 - **The lock screen:** the lock icon at the top shows the real lock screen;
   any PIN of 6 digits or more opens it. Turning the lock on or off, a panic
   PIN and biometrics say "Not in the demo" (they keep half a key on a
@@ -2512,7 +2514,7 @@ reload: everything starts over).
   so `web/demo/lockdown.ts` runs before any app code and swaps or removes
   every way out: IndexedDB (in memory), `localStorage` and `sessionStorage`
   (in memory), `fetch` (only the demo's own files under `/demo-assets/`),
-  `WebSocket`, `EventSource`, `XMLHttpRequest`, `BroadcastChannel` (the app
+  `WebSocket`, `EventSource`, `XMLHttpRequest`, WebRTC, `BroadcastChannel` (the app
   lock's "reload the other tabs" channel), Web Locks, the service worker
   and its caches (Cache Storage), push, notifications, `navigator.storage`
   and the folder pickers. If any swap doesn't take (every one is checked),
