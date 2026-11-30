@@ -39,7 +39,22 @@
       );
       if (row || ++tries > 50) clearInterval(t);
       row?.click();
+      if (row) for (const ms of [600, 1500, 3000]) setTimeout(cleanTop, ms);
     }, 100);
+  }
+
+  /**
+   * The phone frame starts with a whole message, not half of one: rows cut by
+   * the top of the chat (and the ones above them) are hidden, as is the
+   * floating day label over them.
+   */
+  function cleanTop() {
+    const log = document.querySelector<HTMLElement>('ol.log');
+    if (!log) return;
+    const top = log.getBoundingClientRect().top;
+    for (const li of log.querySelectorAll<HTMLElement>(':scope > li')) {
+      if (li.classList.contains('floatday') || li.getBoundingClientRect().top < top + 1) li.style.visibility = 'hidden';
+    }
   }
 </script>
 

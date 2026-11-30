@@ -67,7 +67,7 @@ try {
     ready = r.result?.result?.value === true;
   }
   if (!ready) throw new Error('The demo did not open the chat.');
-  await sleep(1500);
+  await sleep(3500); // the hero hides rows cut by the top up to 3 s after opening (DemoApp cleanTop)
   const shot = await send('Page.captureScreenshot', { format: 'webp', quality: 86 });
   writeFileSync(out, Buffer.from(shot.result.data, 'base64'));
   console.log(`Saved ${out}`);

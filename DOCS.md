@@ -2455,8 +2455,8 @@ reload: everything starts over).
   the chat's pinned message, an album of three photos, a voice note and a
   short video, an edited
   message, a location, a contact card, an unread divider and a view-once
-  photo. *Maya* has disappearing messages on (1 day), *Tom* is new with
-  two unread messages, *Ines* is archived, *Saturday hike* is a group with
+  photo. *Ilke* has disappearing messages on (1 day), *Tom* is new with
+  two unread messages, *Maya* is archived, *Saturday hike* is a group with
   @mentions, per-member ticks and a reaction; Saved Messages has a note.
 - **Sending works:** text, photos, files, places, contact cards, view once,
   forwarding, editing, deleting. The made-up people answer: delivered, then
@@ -2500,7 +2500,8 @@ reload: everything starts over).
   `web/demo/media/not-used/` is skipped by the build and by git.
 - **On the start page** (`/demo?hero`) the demo has no bar and opens
   Taika's chat by itself, without its pinned message (the bar would cover
-  the chat in the small frame).
+  the chat in the small frame), and starts with a whole message: rows cut
+  by the top of the chat are hidden.
 - **Headers:** `/demo` (and `/demo.html`) may be framed by cha7 itself only:
   `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` instead of
   `'none'` / `DENY` (the `! Header` lines in `_headers` drop the general
