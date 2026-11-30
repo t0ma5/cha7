@@ -771,7 +771,7 @@
           }}><Icon name="close" /></button>
       </div>
     {/if}
-    <div class="scroll">
+    <div class="listcol">
       <ChatList {chats} onOpen={openChat} />
     </div>
   </aside>
@@ -1394,8 +1394,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* The chat list column: the search and tabs on top, the chats scroll below them (ChatList's .lists). */
+  /* Settings and the other full pages: the page scrolls. */
   .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  /* The chat list column: the search and tabs on top, only the chats scroll below them (ChatList's .lists). */
+  .listcol {
     flex: 1;
     min-height: 0;
     display: flex;

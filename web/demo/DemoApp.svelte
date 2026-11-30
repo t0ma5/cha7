@@ -1,7 +1,7 @@
 <script lang="ts">
   // The demo page: a bar that says what this is, and the real app (Home) on
   // the made-up account and chats of fixtures.ts. `?hero`: no bar, the chat
-  // with Maya open (the start page shows it in a phone frame).
+  // with Taika open (the start page shows it in a phone frame).
   import { onMount } from 'svelte';
   import { MIN_PIN_DIGITS } from '@cha7/shared';
   import { newSeed, saveIdentity, type Identity } from '../src/lib/identity.ts';
@@ -10,7 +10,7 @@
   import LockScreen from '../src/components/LockScreen.svelte';
   import { demoLock } from './stubs/lock.svelte.ts';
   import { seed } from './fixtures.ts';
-  import { MAYA } from './people.ts';
+  import { TAIKA } from './people.ts';
 
   const hero = new URLSearchParams(location.search).has('hero');
   let me = $state<Identity | null>(null);
@@ -22,20 +22,20 @@
   onMount(async () => {
     try {
       const id = await saveIdentity({ v: 1, seed: newSeed(), name: 'Alex', cert: '', admin: true, created: Date.now() - 120 * 86400_000, backedUpAt: Date.now() });
-      await seed(id);
+      await seed(id, hero);
       me = id;
-      if (hero) openMaya();
+      if (hero) openFirst();
     } catch (e) {
       failed = e instanceof Error ? e.message : 'The demo could not start.';
     }
   });
 
-  /** The hero shows a conversation, not the list: opens Maya's chat once the list is drawn. */
-  function openMaya() {
+  /** The hero shows a conversation, not the list: opens Taika's chat once the list is drawn. */
+  function openFirst() {
     let tries = 0;
     const t = setInterval(() => {
       const row = [...document.querySelectorAll<HTMLElement>('button.row')].find((b) =>
-        b.textContent?.includes(MAYA.name),
+        b.textContent?.includes(TAIKA.name),
       );
       if (row || ++tries > 50) clearInterval(t);
       row?.click();

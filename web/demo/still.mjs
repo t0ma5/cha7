@@ -59,11 +59,11 @@ try {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await send('Page.enable');
   await send('Page.navigate', { url: `${base}/demo?hero` });
-  // The chat with Maya, scrolled to its newest message.
+  // The chat with Taika, scrolled to its newest message.
   let ready = false;
   for (let i = 0; i < 60 && !ready; i++) {
     await sleep(250);
-    const r = await send('Runtime.evaluate', { expression: "!!document.querySelector('textarea') && document.body.innerText.includes('Maya')", returnByValue: true });
+    const r = await send('Runtime.evaluate', { expression: "!!document.querySelector('textarea') && document.body.innerText.includes('Taika')", returnByValue: true });
     ready = r.result?.result?.value === true;
   }
   if (!ready) throw new Error('The demo did not open the chat.');

@@ -210,7 +210,7 @@ export interface Span {
    * several spans with the same number, shown together.
    */
   sp?: number;
-  /** A checklist box at the start of a line: `[ ] milk` (open) or `[x] milk` (done). `text` is ☐ / ☑. */
+  /** A checklist box at the start of a line: `[ ] milk` (open) or `[x] milk` (done). `text` is ☐ / ✓. */
   box?: 'open' | 'done';
 }
 
@@ -268,7 +268,8 @@ function emphasis(text: string, style: Style, out: Span[]): void {
 /** A checklist line: optional indent, `[ ]` or `[x]`, a space. */
 const BOX_RE = /^([^\S\n]*)\[( |x|X)\][^\S\n]+/;
 export const BOX_OPEN = '☐';
-export const BOX_DONE = '☑';
+/** ✓, not ☑: the app's font (Inter) draws ☑ as a speaker-like shape. */
+export const BOX_DONE = '✓';
 
 /** Links and *bold* / _italic_ / ~strike~ runs of one stretch of a line. */
 function inlineRun(text: string, out: Span[]): void {

@@ -10,7 +10,7 @@ import { lastLine } from '../src/lib/batch.ts';
 import { encodeCanvas, freeCanvas, prepareAudio, prepareImage, type PreparedImage } from '../src/lib/media.ts';
 import { newBlobRef } from '../src/lib/blobcrypt.ts';
 import type { Identity } from '../src/lib/identity.ts';
-import { INES, JONAS, MAYA, THEO } from './people.ts';
+import { INES, MAYA, TAIKA, TOM } from './people.ts';
 import { hub } from './hub.ts';
 
 const MIN = 60_000;
@@ -155,8 +155,8 @@ async function media(s: Stored): Promise<MediaMeta> {
 
 const quote = (m: Message, author: string, snippet: string): Quote => ({ id: m.id, author, kind: m.kind ?? 'text', snippet });
 
-/** Writes the demo's chats. `me`: the demo account. */
-export async function seed(me: Identity): Promise<void> {
+/** Writes the demo's chats. `me`: the demo account. `hero`: for the start page's phone (no pinned message, it would hide the chat). */
+export async function seed(me: Identity, hero = false): Promise<void> {
   const now = Date.now();
   const [p1, p2, p3, p4] = await photos();
   const [vn, vid] = await Promise.all([voice(), clip()]);
@@ -173,8 +173,8 @@ export async function seed(me: Identity): Promise<void> {
     return m;
   };
 
-  // ---- Maya: the chat that shows most of the app ----
-  const M = MAYA.pub;
+  // ---- Taika: the chat that shows most of the app ----
+  const M = TAIKA.pub;
   let t = now - DAY - 5 * HOUR;
   theirs(M, t, 'Morning! Still on for Saturday? 🏔️');
   mine(M, (t += 3 * MIN), 'Yes! *Hike first*, food after. I bring the `thermos` and _too many_ snacks.');
@@ -189,25 +189,25 @@ export async function seed(me: Identity): Promise<void> {
   t = now - 3 * HOUR;
   if (vn) theirs(M, t, '', { kind: 'audio', media: await media(vn) });
   mine(M, (t += 4 * MIN), "Listening later, I'm on the train 🚆", { edited: t + MIN });
-  if (vid) theirs(M, (t += 50 * MIN), 'Sunrise from the top, last summer', { kind: 'video', media: await media(vid) });
+  if (vid) theirs(M, (t += 50 * MIN), 'Look what I found 😄', { kind: 'video', media: await media(vid) });
   const loc: LocInfo = { lat: 60.17188, lon: 24.94136, acc: 12 };
   mine(M, (t = now - 70 * MIN), '', { loc, kind: 'text' });
   mine(M, (t += MIN), 'Meet here at 8? 👆', { reactThem: '👍' });
-  theirs(M, (t = now - 40 * MIN), '', { card: { pub: THEO.pub, name: THEO.name } });
-  theirs(M, (t += MIN), 'Theo is coming too, add him 🙂', { status: 'received' });
+  theirs(M, (t = now - 40 * MIN), '', { card: { pub: TOM.pub, name: TOM.name } });
+  theirs(M, (t += MIN), 'Tom is coming too, add him 🙂', { status: 'received' });
   theirs(M, (t += 2 * MIN), '', { kind: 'image', media: await media(p4), once: { st: 'closed', k: 'image' }, status: 'received' });
 
-  // ---- Jonas: disappearing messages (1 day) ----
-  const J = JONAS.pub;
+  // ---- Maya: disappearing messages (1 day) ----
+  const J = MAYA.pub;
   const ttl = TTL_OPTIONS[1];
   t = now - 5 * HOUR;
   theirs(J, t, '', { kind: 'text', sys: { t: 'timer', by: J, ttl } });
   theirs(J, (t += MIN), 'Door code for the cabin is 4512. This one is gone tomorrow.', { ttl, exp: t + ttl * 1000 });
   mine(J, (t += 3 * MIN), 'Got it 👍', { ttl, exp: t + ttl * 1000 });
 
-  // ---- Theo: new, unread ----
-  const T = THEO.pub;
-  theirs(T, now - 25 * MIN, 'Hi! Maya said you are planning a hike?', { status: 'received' });
+  // ---- Tom: new, unread ----
+  const T = TOM.pub;
+  theirs(T, now - 25 * MIN, 'Hi! Taika said you are planning a hike?', { status: 'received' });
   theirs(T, now - 24 * MIN, 'Count me in. I can drive 🚗', { status: 'received' });
 
   // ---- Ines: archived ----
@@ -224,7 +224,7 @@ export async function seed(me: Identity): Promise<void> {
   theirs(gid, t, '', { sys: { t: 'create', by: me.pub } });
   theirs(gid, (t += MIN), 'Who drives?', { from: J });
   theirs(gid, (t += 2 * MIN), 'I can take three people', { from: T });
-  mine(gid, (t += MIN), '@Maya @Jonas we have a ride!', {
+  mine(gid, (t += MIN), '@Taika @Maya we have a ride!', {
     mentions: [M, J],
     mem: { [M]: { st: 'sent', d: t + 500, r: t + 900 }, [J]: { st: 'sent', d: t + 500, r: t + 2000 }, [T]: { st: 'sent', d: t + 700 } },
     status: 'delivered',
@@ -233,7 +233,7 @@ export async function seed(me: Identity): Promise<void> {
   theirs(gid, (t += 3 * MIN), 'Perfect. Bringing the map 🗺️', { from: M });
 
   // ---- Saved Messages ----
-  mine(me.pub, now - 2 * DAY, 'Gift idea for Maya: a better thermos', { status: 'sent' });
+  mine(me.pub, now - 2 * DAY, 'Gift idea for Taika: a better thermos', { status: 'sent' });
 
   for (const m of rows) await putMessage(m);
 
@@ -247,13 +247,13 @@ export async function seed(me: Identity): Promise<void> {
     for (const m of list) c = { ...c, ...lastLine(c, m) };
     return c;
   };
-  await putContact(contact(M, MAYA.name, { pinned: true, verified: true, pinMsg: { id: list.id, by: me.pub }, pinMsgAt: list.ts }));
-  await putContact(contact(J, JONAS.name, { ttl, ttlAt: now - 5 * HOUR }));
-  await putContact(contact(T, THEO.name, { added: now - 30 * MIN }));
+  await putContact(contact(M, TAIKA.name, { pinned: true, verified: true, ...(hero ? {} : { pinMsg: { id: list.id, by: me.pub }, pinMsgAt: list.ts }) }));
+  await putContact(contact(J, MAYA.name, { ttl, ttlAt: now - 5 * HOUR }));
+  await putContact(contact(T, TOM.name, { added: now - 30 * MIN }));
   await putContact(contact(I, INES.name, { archived: true }));
   await putContact(
     contact(gid, unsigned.name, {
-      group: { members, owner: me.pub, ver: 1, sig, names: { [M]: MAYA.name, [J]: JONAS.name, [T]: THEO.name } },
+      group: { members, owner: me.pub, ver: 1, sig, names: { [M]: TAIKA.name, [J]: MAYA.name, [T]: TOM.name } },
     }),
   );
   await putContact({ ...contact(me.pub, 'Saved Messages', { pinned: true }) });
@@ -263,9 +263,9 @@ export async function seed(me: Identity): Promise<void> {
   await kvSet('hideSwitcher', false);
 
   for (const p of [
-    { ...MAYA, reads: true, replies: ['Ha, I knew you would say that 😄', 'Rain jacket, really. The forecast says showers at noon ☔', 'See you at 8!'] },
-    { ...JONAS, reads: true, replies: ['👍', 'Remember: the code is gone tomorrow.'] },
-    { ...THEO, reads: true, replies: ['Great, thanks for adding me!', 'I will pick you up at 7:40.'] },
+    { ...TAIKA, reads: true, replies: ['Ha, I knew you would say that 😄', 'Rain jacket, really. The forecast says showers at noon ☔', 'See you at 8!'] },
+    { ...MAYA, reads: true, replies: ['👍', 'Remember: the code is gone tomorrow.'] },
+    { ...TOM, reads: true, replies: ['Great, thanks for adding me!', 'I will pick you up at 7:40.'] },
     { ...INES, reads: false, replies: ['Busy right now, talk later!'] },
   ])
     hub.addPerson(p);

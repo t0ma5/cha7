@@ -54,8 +54,18 @@
   /** Open by a tap, and while a search finds something in there. */
   const archOpen = $derived(showArchived || (!!q && archivedShown.length > 0));
 
-  /** Stable avatar tint per contact, from the logo's four colours. */
-  const tint = (pub: string) => `t${(pub.charCodeAt(0) + pub.charCodeAt(1)) % 4}`;
+  /** Avatar colours (see `.avatar.tN`): the logo's four first, then eight more. */
+  const TINTS = 12;
+  /**
+   * Avatar colour per chat: by the order chats were added (oldest first), so
+   * no two chats share a colour until there are more than 12. Stable while
+   * the list doesn't change; a removed chat shifts the ones added after it.
+   */
+  const tints = $derived.by(() => {
+    const order = [...chats.contacts].sort((a, b) => a.added - b.added || (a.pub < b.pub ? -1 : 1));
+    return new Map(order.map((c, i) => [c.pub, i % TINTS]));
+  });
+  const tint = (pub: string) => `t${tints.get(pub) ?? 0}`;
 
   const when = (ts: number) => {
     if (!ts) return '';
@@ -329,7 +339,7 @@
     font-weight: 700;
     flex-shrink: 0;
   }
-  /* Avatars: the logo's four colours, solid (no extra tints), letter in a readable ink. */
+  /* Avatars: the logo's four colours, then eight more, solid, letter in a readable ink. */
   .avatar.t0 {
     background: var(--blue);
     color: #0b0d12;
@@ -344,6 +354,38 @@
   }
   .avatar.t3 {
     background: var(--yellow);
+    color: #0b0d12;
+  }
+  .avatar.t4 {
+    background: #e07bd6;
+    color: #0b0d12;
+  }
+  .avatar.t5 {
+    background: #f08c3c;
+    color: #0b0d12;
+  }
+  .avatar.t6 {
+    background: #4fc3d9;
+    color: #0b0d12;
+  }
+  .avatar.t7 {
+    background: #a98bf0;
+    color: #0b0d12;
+  }
+  .avatar.t8 {
+    background: #9bc53d;
+    color: #0b0d12;
+  }
+  .avatar.t9 {
+    background: #8a5a44;
+    color: #fff;
+  }
+  .avatar.t10 {
+    background: #2f8f86;
+    color: #fff;
+  }
+  .avatar.t11 {
+    background: #c9b8a0;
     color: #0b0d12;
   }
   .avatar.req {

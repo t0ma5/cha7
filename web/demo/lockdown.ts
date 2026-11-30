@@ -69,7 +69,9 @@ const realFetch = fetch.bind(globalThis);
 put(g, 'fetch', (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input), location.href);
   const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-  if (url.origin === location.origin && url.pathname.startsWith('/demo-assets/') && method === 'GET') return realFetch(url.href);
+  // The demo's own files: /demo-assets/ when built, /demo/media/ on the dev server.
+  const own = url.pathname.startsWith('/demo-assets/') || (import.meta.env.DEV && url.pathname.startsWith('/demo/media/'));
+  if (url.origin === location.origin && own && method === 'GET') return realFetch(url.href);
   return Promise.reject(new TypeError('Demo: no network.'));
 });
 for (const name of ['WebSocket', 'EventSource', 'BroadcastChannel', 'Notification', 'PushManager', 'showDirectoryPicker', 'showSaveFilePicker'])

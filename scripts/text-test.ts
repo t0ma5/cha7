@@ -73,7 +73,7 @@ check('checklist needs a space after', boxes('[ ]x\n[x]') === '[ ]x\n[x]');
 check('checklist keeps bold and links', show(formatText('[ ] *buy* https://example.com')).includes('B:buy') && linksOf('[ ] https://example.com').length === 1);
 check('checklist not inside code', !formatText('```\n[ ] a\n```').some((p) => p.box));
 check('checklist after inline code is mid-line', !formatText('`x` [ ] a').some((p) => p.box));
-check('checklist in plain line', plainText('[ ] milk\n[x] bread') === '☐ milk\n☑ bread');
+check('checklist in plain line', plainText('[ ] milk\n[x] bread') === '☐ milk\n✓ bread');
 check('markers around spaces stay plain', show(formatText('* not bold *')) === ':* not bold *');
 check('links are never formatted inside', show(formatText('see https://a.example/_x_/ ok')) === ':see |[https://a.example/_x_/]|: ok');
 check('punctuation after a marker still closes it', show(formatText('*yes*, really')) === 'B:yes|:, really');

@@ -8,3 +8,6 @@ dist/
 .admin-bootstrap.txt
 # Command line (cli/): state files, if CHA7_HOME points into the repo
 .cha7/
+
+# Demo media kept out of the build and the repo (not ours to publish)
+web/demo/media/not-used/

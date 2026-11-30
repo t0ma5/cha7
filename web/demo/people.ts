@@ -5,11 +5,11 @@ import type { MembersResponse } from '@cha7/shared';
 
 const person = (name: string) => ({ name, pub: pubFromSeed(newSeed()) });
 
+export const TAIKA = person('Taika');
 export const MAYA = person('Maya');
-export const JONAS = person('Jonas');
-export const THEO = person('Theo');
+export const TOM = person('Tom');
 export const INES = person('Ines');
-export const ALL = [MAYA, JONAS, THEO, INES];
+export const ALL = [TAIKA, MAYA, TOM, INES];
 
 const DAY = 86400_000;
 
@@ -18,9 +18,9 @@ export function demoMembers(me: string): MembersResponse['members'] {
   const now = Date.now();
   return [
     { pub: me, joined: now - 120 * DAY, admin: true },
-    { pub: MAYA.pub, joined: now - 110 * DAY, admin: false, invitedBy: me },
-    { pub: JONAS.pub, joined: now - 95 * DAY, admin: false, invitedBy: me },
-    { pub: INES.pub, joined: now - 60 * DAY, admin: false, invitedBy: MAYA.pub },
-    { pub: THEO.pub, joined: now - 2 * DAY, admin: false, invitedBy: MAYA.pub },
+    { pub: TAIKA.pub, joined: now - 110 * DAY, admin: false, invitedBy: me },
+    { pub: MAYA.pub, joined: now - 95 * DAY, admin: false, invitedBy: me },
+    { pub: INES.pub, joined: now - 60 * DAY, admin: false, invitedBy: TAIKA.pub },
+    { pub: TOM.pub, joined: now - 2 * DAY, admin: false, invitedBy: TAIKA.pub },
   ];
 }

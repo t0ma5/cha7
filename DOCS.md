@@ -226,7 +226,7 @@ signed envelopes along and deletes them once they're delivered.
     line, or inside code, `[ ]` stays as typed. Bold, links and the rest work
     on the same line. The box is drawn, not tappable: to tick an item, edit
     the message (within an hour), or keep the list in Saved Messages and
-    send it again. One-line places show `☐` / `☑`.
+    send it again. One-line places show `☐` / `✓` (not ☑: the app's font, Inter, draws it as a speaker-like shape).
   - The same formatting is drawn in the P2P chat and in the view-once
     viewer (one component, `FormattedText.svelte`).
   - See [Known limits](#limits-sharing) for what a spoiler is not.
@@ -2444,12 +2444,12 @@ reload: everything starts over).
 
 - **What is in it:** an account "Alex" (the admin, so Settings › Members and
   the server settings are there too), four invented contacts and a group.
-  *Maya* (pinned, verified) shows most of the app: replies, reactions,
+  *Taika* (pinned, verified) shows most of the app: replies, reactions,
   `*bold*` / `_italic_`, inline code, a `||spoiler||`, a checklist that is
   the chat's pinned message, an album of three photos, a voice note and a
-  short video (when the demo was built with them, see below), an edited
+  short video, an edited
   message, a location, a contact card, an unread divider and a view-once
-  photo. *Jonas* has disappearing messages on (1 day), *Theo* is new with
+  photo. *Maya* has disappearing messages on (1 day), *Tom* is new with
   two unread messages, *Ines* is archived, *Saturday hike* is a group with
   @mentions, per-member ticks and a reaction; Saved Messages has a note.
 - **Sending works:** text, photos, files, places, contact cards, view once,
@@ -2488,9 +2488,13 @@ reload: everything starts over).
   stops swapping one of these, or when the built demo registers a service
   worker, lacks the lockdown, or the app's page loads demo files.
 - **Media:** photos, a voice note and a clip are taken from `web/demo/media/`
-  at build time (own files only, no stock photos, no real people). Without
-  photos there, drawn landscapes stand in; without a voice note or a clip,
-  those two messages are left out.
+  at build time (own files only: no stock photos, no TV or film stills, no
+  real people). Without photos there (as now), drawn landscapes stand in;
+  without a voice note or a clip, those two messages are left out.
+  `web/demo/media/not-used/` is skipped by the build and by git.
+- **On the start page** (`/demo?hero`) the demo has no bar and opens
+  Taika's chat by itself, without its pinned message (the bar would cover
+  the chat in the small frame).
 - **Headers:** `/demo` (and `/demo.html`) may be framed by cha7 itself only:
   `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` instead of
   `'none'` / `DENY` (the `! Header` lines in `_headers` drop the general
