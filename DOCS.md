@@ -3969,6 +3969,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 
 | Path | What |
 |---|---|
+| `SECURITY.md`, `.github/ISSUE_TEMPLATE/config.yml` | How to report a security problem privately (GitHub's private vulnerability reporting is on), what counts, the known limits that aren't bugs; the links a new issue offers (security, Discussions Q&A, Ideas). |
 | `WHITEPAPER.md` | Security design: threat model, what the server sees, the crypto, limits, comparison with Signal / WhatsApp / Telegram. |
 | `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, rotating-key rules (`rkey.ts`), invite and link helpers. |
 | `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts the one push with a payload (RFC 8291); `src/meter.ts` counts SQL rows, per sender too. |

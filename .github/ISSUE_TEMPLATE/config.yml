@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/t0ma5/cha7/security/advisories/new
+    about: Please report it privately, not in an issue (see SECURITY.md).
+  - name: Question, or help with your own instance
+    url: https://github.com/t0ma5/cha7/discussions/categories/q-a
+    about: Ask in Discussions › Q&A.
+  - name: Idea for a feature
+    url: https://github.com/t0ma5/cha7/discussions/categories/ideas
+    about: Share it in Discussions › Ideas (check the roadmap in the README first).

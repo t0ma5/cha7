@@ -7,6 +7,8 @@
 **🔐 Security design → [WHITEPAPER.md](WHITEPAPER.md)** ([on the site](https://cha7.pages.dev/whitepaper), [PDF](https://cha7.pages.dev/whitepaper.pdf)): threat model, what the server sees, the
 crypto, honest limits, and how cha7 compares to Signal, WhatsApp and Telegram.
 
+**💬 Questions and ideas → [Discussions](https://github.com/t0ma5/cha7/discussions)** · security problems: [report privately](SECURITY.md)
+
 cha7 is a private, invite-only messenger for people who know each other:
 1:1 chats and small groups, end-to-end encrypted in the browser. No phone
 number, no email: an account is a key that lives on your device. The server
