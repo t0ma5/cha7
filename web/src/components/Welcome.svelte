@@ -160,6 +160,11 @@
   /** The plain home URL (no invite, no device link): show the full promo page. */
   // svelte-ignore state_referenced_locally
   const landing = !invite && !deviceLink;
+  /** In the installed app the start screen is for pasting a link: no demo frame pushing it down. */
+  const installedApp = isInstalled();
+  /** The hero's phone runs the demo itself only where there is room and motion is welcome; else a picture of it. */
+  const liveDemo =
+    typeof matchMedia === 'function' && matchMedia('(min-width: 900px) and (prefers-reduced-motion: no-preference)').matches;
   /** This device was just wiped because another device of the account forgot it. */
   const forgotten = (() => {
     try {
@@ -248,15 +253,33 @@
 </script>
 
 <main class="welcome" class:landing>
-  <header class="hero">
-    <span class="logo big" aria-hidden="true"></span>
-    <h1>cha7</h1>
-    <p class="tagline">Private messages that only you and the people you invite can read.</p>
-    <ul class="chips" aria-label="In short">
-      <li><Icon name="lock" /> End-to-end encrypted</li>
-      <li><Icon name="add-user" /> Invite only</li>
-      <li><Icon name="incognito" /> No phone number</li>
-    </ul>
+  <header class="hero" class:split={landing}>
+    <div class="intro">
+      <span class="logo big" aria-hidden="true"></span>
+      <h1>cha7</h1>
+      <p class="tagline">Private messages that only you and the people you invite can read.</p>
+      <ul class="chips" aria-label="In short">
+        <li><Icon name="lock" /> End-to-end encrypted</li>
+        <li><Icon name="add-user" /> Invite only</li>
+        <li><Icon name="incognito" /> No phone number</li>
+      </ul>
+      {#if landing}
+        <div class="acts">
+          <a class="btn" href="/demo">Try the demo</a>
+          <a class="btn ghost" href="https://github.com/t0ma5/cha7/blob/main/DOCS.md" target="_blank" rel="noopener noreferrer">How it works</a>
+        </div>
+      {/if}
+    </div>
+    {#if landing && !installedApp}
+      <!-- The real app on the demo's made-up chats (/demo): live on wide screens, a still picture on phones and with reduced motion. -->
+      <a class="phone" href="/demo" aria-label="Try the demo: the real app on made-up chats">
+        {#if liveDemo}
+          <iframe src="/demo?hero" title="cha7 demo" tabindex="-1" aria-hidden="true"></iframe>
+        {:else}
+          <img src="/demo-still.webp" alt="" width="320" height="640" decoding="async" />
+        {/if}
+      </a>
+    {/if}
   </header>
 
   {#if install === 'ask'}
@@ -573,6 +596,92 @@
     text-align: center;
     gap: 10px;
     padding: 16px 0 8px;
+  }
+  .intro {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 10px 20px;
+    border-radius: var(--radius-ctl);
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .btn.ghost {
+    background: transparent;
+    color: var(--text);
+    border-color: var(--field-border);
+  }
+  /* The demo in a phone: under the words on phones, beside them on wide screens. */
+  .phone {
+    display: block;
+    flex-shrink: 0;
+    width: min(300px, 80vw);
+    aspect-ratio: 1 / 2;
+    margin-top: 18px;
+    border: 9px solid #1c2230;
+    border-radius: 34px;
+    overflow: hidden;
+    background: var(--bg);
+    box-shadow: 0 20px 60px rgb(0 0 0 / 0.5), 0 0 0 1px #2b3345;
+    animation: rise 0.7s ease-out both;
+  }
+  .phone iframe,
+  .phone img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    object-fit: cover;
+    object-position: top;
+    pointer-events: none;
+  }
+  .phone:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 4px;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(24px);
+    }
+  }
+  @media (min-width: 900px) {
+    .hero.split {
+      flex-direction: row;
+      justify-content: center;
+      gap: 72px;
+      padding-top: 32px;
+    }
+    .hero.split .intro {
+      align-items: flex-start;
+      text-align: left;
+      max-width: 420px;
+    }
+    .hero.split .chips,
+    .hero.split .acts {
+      justify-content: flex-start;
+    }
+    .hero.split .phone {
+      width: 320px;
+      margin-top: 0;
+    }
   }
   .hero h1 {
     font-size: 2.6rem;

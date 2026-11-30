@@ -27,6 +27,7 @@ signed envelopes along and deletes them once they're delivered.
 - [Delivery](#delivery)
 - [Media](#media)
 - [The app](#the-app)
+- [Demo (/demo)](#demo)
 - [Client storage and reliability](#client-storage-and-reliability)
 - [Command line (cha7 send)](#cli)
 - [Staying within the Cloudflare Free plan](#staying-within-the-cloudflare-free-plan)
@@ -1720,8 +1721,8 @@ signed envelopes along and deletes them once they're delivered.
   Cancel and when the screen goes away the camera tracks are stopped, the
   `<video>` is emptied and the canvas zeroed. The page's
   `Permissions-Policy` is `camera=(self)` for this: the app itself may ask
-  for the camera, nothing embedded could (there is nothing embedded: the
-  CSP has no `frame-src`).
+  for the camera, nothing embedded could (the only thing ever embedded is
+  cha7's own [demo](#demo) on the start page: `frame-src 'self'`).
 - <a id="backup"></a>**Backup** (format version 2): scrypt (N=2^17) + XChaCha20-Poly1305 with
   the file header as associated data; contains the account key, the chain of
   rotating keys as it was that day, contacts and blocks, group chats (an
@@ -2310,10 +2311,17 @@ signed envelopes along and deletes them once they're delivered.
 
 ## The app
 
-- **Landing page** (plain home URL): logo, short pitch, two small buttons
-  ("Have a link?", "Restore from backup") that open their form in an overlay
-  (Esc, ✕ or a tap outside closes it), what cha7 is, eight key features, how
-  to join, link to the source.
+- **Landing page** (plain home URL): logo, short pitch, **Try the demo**
+  and **How it works** (this document), and beside them on wide screens (under
+  them on phones) a phone frame with the [demo](#demo) in it: the real app
+  on made-up chats, live on screens 900 px and wider, a still picture
+  (`web/public/demo-still.webp`) on phones and with "reduce motion". The
+  frame is a link to `/demo`; the live one can't be used in place (its
+  frame takes no clicks or focus). Not in the installed app, whose start
+  screen is for pasting a link. Then two small buttons ("Have a link?",
+  "Restore from backup") that open their form in an overlay (Esc, ✕ or a
+  tap outside closes it), what cha7 is, the features, how to join, link to
+  the source.
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Group chats in the app:** **New group** sits next to Add contact (wide
@@ -2426,6 +2434,75 @@ signed envelopes along and deletes them once they're delivered.
   group chat each member's name has one of eight fixed text colours
   (`memberColour` in `web/src/lib/groups.ts`), to tell senders apart. Icons are Font Awesome Free, generated into
   `web/src/lib/fa.ts` by `scripts/icons-fa.py` (SVG paths, CSP-safe).
+
+## <a id="demo"></a>Demo (/demo)
+
+**cha7.pages.dev/demo** runs the real app on made-up data, with no server,
+no keys of anyone real and no account. A bar on top says "Demo: made-up
+chats, nothing leaves this page", with a link to cha7 and **Reset** (a
+reload: everything starts over).
+
+- **What is in it:** an account "Alex" (the admin, so Settings › Members and
+  the server settings are there too), four invented contacts and a group.
+  *Maya* (pinned, verified) shows most of the app: replies, reactions,
+  `*bold*` / `_italic_`, inline code, a `||spoiler||`, a checklist that is
+  the chat's pinned message, an album of three photos, a voice note and a
+  short video (when the demo was built with them, see below), an edited
+  message, a location, a contact card, an unread divider and a view-once
+  photo. *Jonas* has disappearing messages on (1 day), *Theo* is new with
+  two unread messages, *Ines* is archived, *Saturday hike* is a group with
+  @mentions, per-member ticks and a reaction; Saved Messages has a note.
+- **Sending works:** text, photos, files, places, contact cards, view once,
+  forwarding, editing, deleting. The made-up people answer: delivered, then
+  read ticks after a moment, a heart on a photo, then a scripted reply (a
+  few lines each, then general ones). In a group the first member answers.
+  A call or a P2P chat is declined after a few seconds (there is nobody on
+  the other side).
+- **The lock screen:** the lock icon at the top shows the real lock screen;
+  any PIN of 6 digits or more opens it. Turning the lock on or off, a panic
+  PIN and biometrics say "Not in the demo" (they keep half a key on a
+  server). So do invites, removing a member and deleting the account.
+- **Built from the app itself:** a second Vite build
+  (`web/vite.demo.config.ts`, entry `web/demo.html`, into `dist/` next to
+  the app, scripts under `/demo-assets/`) with the app's own components and
+  code. Four modules that talk to the server are swapped for stand-ins in
+  `web/demo/stubs/` by an import alias (the command line does the same with
+  its stubs): `inbox.ts` (online at once; what is sent goes to
+  `web/demo/hub.ts`, whose people answer through the app's own receive
+  path), `api.ts` (members and server settings in memory), `media.ts`
+  (nothing uploaded or downloaded) and `lock.svelte.ts` (as above).
+  Everything else is the real code: `db.ts` runs unchanged on an in-memory
+  IndexedDB (fake-indexeddb). The chats are written by `web/demo/fixtures.ts`
+  before the app starts, as the app would have stored them; the people's
+  keys are made fresh on each load. The app's own bundle is untouched.
+- **Never touches a visitor's real cha7.** The demo is on the same origin,
+  so `web/demo/lockdown.ts` runs before any app code and swaps or removes
+  every way out: IndexedDB (in memory), `localStorage` and `sessionStorage`
+  (in memory), `fetch` (only the demo's own files under `/demo-assets/`),
+  `WebSocket`, `EventSource`, `BroadcastChannel` (the app lock's
+  "reload the other tabs" channel), Web Locks, the service worker, push,
+  notifications, `navigator.storage` and the folder pickers. If any swap
+  doesn't take, the demo refuses to start. It registers no service worker
+  and links no manifest. `web/demo/check.mjs` (run by `npm run build`) fails
+  the build when `lockdown.ts` isn't the first import of the demo's entry,
+  stops swapping one of these, or when the built demo registers a service
+  worker, lacks the lockdown, or the app's page loads demo files.
+- **Media:** photos, a voice note and a clip are taken from `web/demo/media/`
+  at build time (own files only, no stock photos, no real people). Without
+  photos there, drawn landscapes stand in; without a voice note or a clip,
+  those two messages are left out.
+- **Headers:** `/demo` (and `/demo.html`) may be framed by cha7 itself only:
+  `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` instead of
+  `'none'` / `DENY` (the `! Header` lines in `_headers` drop the general
+  ones first). The app's CSP has `frame-src 'self'` for the start page's
+  phone frame. Same strict CSP otherwise.
+- **The start page's still picture** (`web/public/demo-still.webp`) is made
+  from the built demo by `web/demo/still.mjs` (headless Chrome or Brave
+  with a throwaway profile, `/demo?hero` at 320 × 640, 2x). Make it again
+  when the app's look changes; the steps are at the top of that file.
+- **Developing it:** `cd web && npm run demo` (port 5174, opens the demo;
+  its `/` redirects there, since that server's app page would run with the
+  stand-ins). Cost: static files only, no Worker request.
 
 ## Client storage and reliability
 
@@ -3819,6 +3896,7 @@ rows per request; measure before and after any server change.
 | `web/src/lib/autobackup.ts`, `autobackup-run.ts`, `web/src/components/AutoBackup.svelte` | Automatic backups to a folder: what is kept and when one is due (pure); the folder and the database; the card in Settings › Backup. Tests: in `scripts/backup-test.ts`. |
 | `web/src/lib/safety.ts`, `safetyqr.ts`, `qrscan.ts`, `web/src/components/SafetyScan.svelte` | The safety number, its QR text and what a scanned code means (pure), the camera scanner (BarcodeDetector or jsQR), the scan screen. Test: `scripts/safety-test.ts` (also: the app's QR code read back by jsQR). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
+| `web/demo/`, `web/demo.html`, `web/vite.demo.config.ts` | The [demo](#demo): lockdown, stand-ins (`stubs/`), the made-up people and chats, the build check (`check.mjs`), the start page's still picture (`still.mjs`). |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
 

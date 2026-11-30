@@ -13,6 +13,9 @@ entirely on Cloudflare's free plan.
 
 Live (beta): https://cha7.pages.dev
 
+**Try it without an account: [cha7.pages.dev/demo](https://cha7.pages.dev/demo)**: the real app on
+made-up chats; nothing leaves the page. See [Demo](DOCS.md#demo).
+
 ## Features
 
 Highlights only; the [full list](DOCS.md#features) is in the documentation.
@@ -94,41 +97,6 @@ In order:
 
 - **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
   Safari (the fixes themselves are done, see below).
-- **Demo at `/demo`: try the app without an account.** cha7.pages.dev/demo
-  runs the real app's screens on made-up data, with no server, no keys and
-  no account: a chat list with a few invented contacts and a group, one
-  conversation that shows the features (replies, reactions, `*bold*`,
-  `||spoilers||`, a checklist, an album, a voice note, a short video, a
-  location and a contact card, a pinned message, view once, a disappearing
-  timer, the verified tick), the media gallery, the safety-number screen,
-  Settings and the app lock screen (any PIN opens it). The visitor can type
-  and send; scripted replies come back after a moment. A "Demo: nothing
-  leaves this page" bar and a Reset button stay on screen.
-  - **Built from the real components,** so it never drifts from the app: a
-    separate Vite entry (`demo.html`) swaps the data and network modules
-    for in-memory ones by alias (as the CLI does with its stubs):
-    `lib/db.ts` becomes a memory store seeded from fixtures, `lib/inbox.ts`
-    a fake inbox that answers with scripted messages, push, keys, backup
-    and calls become harmless stand-ins. The main app's bundle is
-    untouched.
-  - **Must never touch a visitor's real cha7:** it is the same origin, so
-    the demo build has no IndexedDB, localStorage, service-worker, fetch or
-    WebSocket of its own (a build check fails on any), and it registers no
-    service worker.
-  - **Own media only:** pictures, a voice note and a clip made for the demo
-    and bundled (the CSP allows nothing else); no stock photos, no real
-    people's names.
-  - **Responsive like the app** (it is the app), linked from the start
-    page ("Try the demo") and the README.
-  - **The start page's hero shows the product, not a mood.** Next to the
-    tagline, a phone-sized frame with the demo's chat in it (live on wide
-    screens, a still picture on phones and with "reduce motion"), one
-    quiet entrance on load, and two actions: "Try the demo" and "How it
-    works" (DOCS). On phones the frame goes under the tagline. Built in the
-    same change as the demo, from the same components and fixtures, so the
-    hero always shows what the app really looks like.
-  - Cost: Pages static files only, no Worker requests. About 1.5–2.5 hours
-    of agent work, most of it the in-memory store and the fixtures.
 - **White paper.** A standalone document: threat model, what the server and
   Cloudflare can and cannot see, the crypto (keys, envelopes, rotating keys,
   groups, media, view once), honest limits, and how it compares to

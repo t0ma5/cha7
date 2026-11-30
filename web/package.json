@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && vite build -c vite.demo.config.ts && node demo/check.mjs",
+    "demo": "vite -c vite.demo.config.ts",
     "pages": "vite build && wrangler pages dev --port 8788",
     "types": "wrangler types",
     "check": "svelte-check --tsconfig ./tsconfig.json && tsc -p functions"
@@ -22,6 +23,7 @@
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "fake-indexeddb": "^6.2.8",
     "svelte": "^5.57.3",
     "svelte-check": "^4.7.8",
     "typescript": "^5.9.3",
