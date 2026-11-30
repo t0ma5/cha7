@@ -35,6 +35,7 @@ signed envelopes along and deletes them once they're delivered.
 - [Repository](#repository)
 - [Development](#development)
 - [Deploy](#deploy)
+- [White paper](WHITEPAPER.md) (security design and threat model, separate file)
 - [Roadmap](README.md#roadmap) (in the README)
 - [License](README.md#license) (in the README)
 
@@ -3141,6 +3142,19 @@ rows per request; measure before and after any server change.
 
 ## Known limits
 
+A summary of the security side, with a threat model and a comparison with
+Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
+
+- <a id="limits-code-delivery"></a>**The app's code comes from the server.** cha7 is a web app: each
+  start with a network loads its code from the instance (Cloudflare Pages;
+  the service worker only keeps a copy for offline use). Whoever controls
+  what the instance serves (the operator, someone who takes over its
+  Cloudflare or GitHub account, or Cloudflare) could serve a modified app
+  that sends keys or messages elsewhere, to everyone or to one person, and
+  nobody would notice. End-to-end encryption protects against a server that
+  stores and relays; not against one that also writes the client. There is
+  no app-store signing and no check that the served code is the code in
+  this repository. Run your own instance, or trust whoever runs it.
 - **Forward secrecy is the light version** (see [Rotating keys](#rotating-keys)). A stolen
   device, account key or backup file does not open messages sent more than
   about 40 days before (1 day rotation + 7 days of sender slack + up to 30
@@ -3884,6 +3898,7 @@ rows per request; measure before and after any server change.
 
 | Path | What |
 |---|---|
+| `WHITEPAPER.md` | Security design: threat model, what the server sees, the crypto, limits, comparison with Signal / WhatsApp / Telegram. |
 | `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, rotating-key rules (`rkey.ts`), invite and link helpers. |
 | `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts the one push with a payload (RFC 8291); `src/meter.ts` counts SQL rows, per sender too. |
 | `scripts/webpush-test.ts` | Unit test (`npm run test:webpush`): the RFC 8291 example byte for byte, round trips, the `push` frame with its keys, and the per-sender read budget's arithmetic. |

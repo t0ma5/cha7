@@ -4,6 +4,9 @@
 
 **📖 Documentation → [DOCS.md](DOCS.md)**
 
+**🔐 Security design → [WHITEPAPER.md](WHITEPAPER.md)**: threat model, what the server sees, the
+crypto, honest limits, and how cha7 compares to Signal, WhatsApp and Telegram.
+
 cha7 is a private, invite-only messenger for people who know each other:
 1:1 chats and small groups, end-to-end encrypted in the browser. No phone
 number, no email: an account is a key that lives on your device. The server
@@ -97,10 +100,6 @@ In order:
 
 - **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
   Safari (the fixes themselves are done, see below).
-- **White paper.** A standalone document: threat model, what the server and
-  Cloudflare can and cannot see, the crypto (keys, envelopes, rotating keys,
-  groups, media, view once), honest limits, and how it compares to
-  Signal/WhatsApp/Telegram on those points.
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Saved Messages. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
