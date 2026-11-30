@@ -465,9 +465,10 @@
     <section class="about" aria-labelledby="about-h">
       <h2 id="about-h">What is cha7?</h2>
       <p>
-        A small, private messenger for people who know each other. It runs in the browser and installs like an
-        app on phones and computers. Messages are locked on your device before they leave it: the server only
-        passes sealed envelopes along and forgets them once they're delivered.
+        A small, private, invite-only messenger. No phone number, no email: your account is a key that lives on
+        your device. It runs in the browser and installs like an app on phones and computers. Messages are
+        encrypted on your device before they leave it: the server only passes sealed envelopes along and deletes
+        them once they're delivered. Anyone can run their own copy on Cloudflare's free plan.
       </p>
 
       <ul class="features">
