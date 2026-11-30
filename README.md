@@ -99,7 +99,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 In order:
 
 - **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
-  Safari (the fixes themselves are done, see below).
+  Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Saved Messages. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
