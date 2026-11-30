@@ -257,7 +257,7 @@
     <div class="intro">
       <span class="logo big" aria-hidden="true"></span>
       <h1>cha7</h1>
-      <p class="tagline">Private messages that only you and the people you invite can read.</p>
+      <p class="tagline">A private messenger on a server you control.</p>
       <ul class="chips" aria-label="In short">
         <li><Icon name="lock" /> End-to-end encrypted</li>
         <li><Icon name="add-user" /> Invite only</li>
@@ -568,7 +568,10 @@
         <a class="gh" href="https://github.com/t0ma5/cha7" target="_blank" rel="noopener noreferrer">
           <Icon name="github" /> Source code on GitHub
         </a>
-        <span class="muted small">Open source (AGPL-3.0) · Runs on Cloudflare · Beta</span>
+        <a class="cf" href="https://cloudflare.com" target="_blank" rel="noopener noreferrer">
+          <img src="/built-with-cloudflare.svg" alt="Built with Cloudflare" width="184" height="39" />
+        </a>
+        <span class="muted small">Open source (AGPL-3.0)</span>
       </footer>
     </section>
   {/if}
@@ -894,8 +897,16 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 6px;
+    gap: 10px;
     padding-top: 8px;
+  }
+  /* Cloudflare's own "Built with Cloudflare" button, served from this site (the CSP loads images from here only). */
+  .cf {
+    display: block;
+    line-height: 0;
+  }
+  .cf img {
+    display: block;
   }
   .gh {
     display: inline-flex;

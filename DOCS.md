@@ -2350,7 +2350,10 @@ signed envelopes along and deletes them once they're delivered.
   screen is for pasting a link. Then two small buttons ("Have a link?",
   "Restore from backup") that open their form in an overlay (Esc, ✕ or a
   tap outside closes it), what cha7 is, the features, how to join, link to
-  the source.
+  the source, and Cloudflare's "Built with Cloudflare" button
+  (`web/public/built-with-cloudflare.svg`, the official file saved here: the
+  CSP loads images from the site only, and the start page asks no third
+  party for anything).
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
   one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
 - **Group chats in the app:** **New group** sits next to Add contact (wide
