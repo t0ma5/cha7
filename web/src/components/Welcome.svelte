@@ -496,7 +496,7 @@
         <li>
           <span class="fi"><Icon name="mic" /></span>
           <h3>Photos, videos, voice and files</h3>
-          <p>Albums, GIFs, short videos, voice notes and any file up to 10 MB. Crop a photo or hide parts of it before it goes; photos can stay blurred until tapped.</p>
+          <p>Albums, GIFs, short videos, voice notes and any file up to 25 MB. Crop a photo or hide parts of it before it goes; photos can stay blurred until tapped.</p>
         </li>
         <li>
           <span class="fi"><Icon name="device" /></span>

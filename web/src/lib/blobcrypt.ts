@@ -7,7 +7,7 @@ import { CHUNK_BYTES, MAX_MEDIA_BYTES, blobAD, chunkNonce, fromB64url, randomByt
 
 /** A fresh id, key and nonce prefix for a file of `size` bytes. */
 export function newBlobRef(size: number): BlobRef {
-  if (size <= 0 || size > MAX_MEDIA_BYTES) throw new Error('File is empty or over 10 MB.');
+  if (size <= 0 || size > MAX_MEDIA_BYTES) throw new Error(`File is empty or over ${MAX_MEDIA_BYTES / 1048576} MB.`);
   return {
     id: toB64url(randomBytes(16)),
     key: toB64url(randomBytes(32)),

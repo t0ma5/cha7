@@ -221,7 +221,11 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   check('a missing file -> exit 2', (await cha7(['send', '--to', 'me', '--file', path.join(home, 'none.bin')])).code === 2);
   const big = path.join(home, 'big.bin');
   fs.writeFileSync(big, new Uint8Array(10 * 1024 * 1024 + 1));
-  check('a file over 10 MB -> exit 2', (await cha7(['send', '--to', 'me', '--file', big])).code === 2);
+  const over = await cha7(['send', '--to', 'me', '--file', big]);
+  check("a file over the instance's limit (10 MB here) -> exit 2", over.code === 2 && /over 10 MB/.test(over.err), over.err);
+  fs.writeFileSync(big, new Uint8Array(25 * 1024 * 1024 + 1));
+  const huge = await cha7(['send', '--to', 'me', '--file', big]);
+  check('a file over the built-in 25 MB -> exit 2', huge.code === 2 && /over 25 MB/.test(huge.err), huge.err);
 }
 
 // ---------- read ----------

@@ -24,11 +24,17 @@ function signingKey(env: Env): Promise<CryptoKey> {
   return keyPromise;
 }
 
+/** The contact a push service sees (RFC 8292 `sub`): this instance's own app address, the first of ALLOWED_ORIGINS. */
+function vapidSubject(env: Env): string {
+  const first = (env.ALLOWED_ORIGINS ?? '').split(',')[0]?.trim() ?? '';
+  return /^https:\/\/[a-z0-9.-]+$/i.test(first) ? first : 'https://cha7.pages.dev';
+}
+
 /** VAPID JWT (RFC 8292), ES256, valid 12 h, for one push service origin. */
 export async function vapidJwt(env: Env, audience: string): Promise<string> {
   const enc = (o: unknown) => toB64url(utf8(JSON.stringify(o)));
   const head = enc({ typ: 'JWT', alg: 'ES256' });
-  const body = enc({ aud: audience, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: 'https://cha7.pages.dev' });
+  const body = enc({ aud: audience, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: vapidSubject(env) });
   const data = utf8(`${head}.${body}`);
   // WebCrypto ECDSA returns r||s (IEEE P1363), exactly what JWS ES256 wants.
   const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, await signingKey(env), data));

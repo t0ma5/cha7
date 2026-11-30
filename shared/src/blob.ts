@@ -23,14 +23,22 @@ export const CTX_BLOB_SHARE = 'cha7-blobshare-v1';
  * big as comfortably fits.
  */
 export const CHUNK_BYTES = 1536 * 1024;
-/** Max media file (after image shrinking). */
-export const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
-/** Chunks of the biggest allowed file: ceil(10 MB / 1.5 MB) = 7. */
+/**
+ * The largest file the apps and the protocol take (after image shrinking).
+ * The admin picks the instance's own limit up to this (`maxFileMB`, 10 by default).
+ */
+export const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+/** Chunks of the biggest allowed file: ceil(25 MB / 1.5 MB) = 17. */
 export const MAX_CHUNKS = Math.ceil(MAX_MEDIA_BYTES / CHUNK_BYTES);
 /** Ciphertext chunk = plaintext + 16-byte tag. */
 export const MAX_CHUNK_BODY = CHUNK_BYTES + 16;
 
-/** Per recipient inbox: stored blob bytes per sender and in total. */
+/**
+ * Per recipient inbox: stored blob bytes per sender and in total. Only files
+ * that still wait count (a file is deleted once every device has it), so two
+ * waiting files of the largest size per contact, eight per inbox. Not raised
+ * with the file size: the Free plan gives the whole account 5 GB of storage.
+ */
 export const MAX_BLOB_BYTES_PER_SENDER = 50 * 1024 * 1024;
 export const MAX_BLOB_BYTES_TOTAL = 200 * 1024 * 1024;
 /** Chunk uploads per sender per minute, per inbox. */
@@ -82,7 +90,7 @@ export function parseReaders(raw: string | null | undefined, owner: string): str
   return list;
 }
 
-/** Which chunks a reader was given, as bits (a file has at most MAX_CHUNKS = 7). */
+/** Which chunks a reader was given, as bits (a file has at most MAX_CHUNKS = 17; bit operations are safe up to 31). */
 export const chunkMaskAll = (total: number): number => 2 ** total - 1;
 export const chunkMaskAdd = (mask: number, idx: number): number => mask | (1 << idx);
 /** Every reader was given every chunk (no readers: nothing to wait for). */

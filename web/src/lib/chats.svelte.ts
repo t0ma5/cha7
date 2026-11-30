@@ -11,6 +11,8 @@ import {
   MAX_CAPTION_BYTES,
   FILE_MIME,
   MAX_MEDIA_BYTES,
+  DEFAULT_CONFIG,
+  MB,
   cleanFileName,
   type MediaKind,
   MAX_RECEIPT_IDS,
@@ -177,6 +179,8 @@ export interface StorageUse {
 const P2P_RELAY_ONLY_KEY = 'p2pRelayOnly';
 /** The admin's "Max group size", as the inbox last said it (kept for a start without a connection). */
 const MAX_GROUP_KEY = 'maxGroup';
+/** The instance's file-size limit as the last hello gave it, kept so it is right before the next connection. */
+const MAX_FILE_KEY = 'maxFile';
 /** Set once the server said this account was removed: no more connects or sends. */
 const REMOVED_KEY = 'accountRemoved';
 /** Shown while this device has the account but not its rotating keys yet (another device of mine hands them over). */
@@ -327,7 +331,10 @@ export class Chats {
       },
       onHello: (h) => {
         this.devices = h.devices;
-        if (typeof h.maxFile === 'number' && h.maxFile > 0) this.maxFile = Math.min(MAX_MEDIA_BYTES, h.maxFile);
+        if (typeof h.maxFile === 'number' && h.maxFile > 0) {
+          this.maxFile = Math.min(MAX_MEDIA_BYTES, h.maxFile);
+          void kvSet(MAX_FILE_KEY, this.maxFile).catch(() => {});
+        }
         if (typeof h.keep === 'number' && h.keep > 0) this.retention = Math.min(RETENTION_MS, h.keep);
         if (typeof h.maxGroup === 'number' && h.maxGroup >= MIN_GROUP_CREATE) {
           this.maxGroup = Math.min(MAX_GROUP_MEMBERS, Math.floor(h.maxGroup));
@@ -413,6 +420,8 @@ export class Chats {
     }
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
     this.readReceipts = (await kvGet<boolean>(READ_RECEIPTS_KEY)) !== false;
+    const mf = await kvGet<number>(MAX_FILE_KEY);
+    if (typeof mf === 'number' && mf > 0) this.maxFile = Math.min(MAX_MEDIA_BYTES, mf);
     const mg = await kvGet<number>(MAX_GROUP_KEY);
     if (typeof mg === 'number' && mg >= MIN_GROUP_CREATE && mg <= MAX_GROUP_MEMBERS) this.maxGroup = mg;
     this.blurPhotos = (await kvGet<boolean>(BLUR_PHOTOS_KEY)) === true;
@@ -504,8 +513,11 @@ export class Chats {
     this.calls.dispose();
     this.inbox.stop();
   }
-  /** Largest photo, audio or file the server accepts (admin setting, from the inbox's hello). */
-  maxFile = $state(MAX_MEDIA_BYTES);
+  /**
+   * Largest photo, video, audio or file the server accepts (admin setting, from
+   * the inbox's hello; remembered). Until the first hello: the default setting.
+   */
+  maxFile = $state(DEFAULT_CONFIG.maxFileMB * MB);
   /** How long the server keeps undelivered messages and files, in ms (admin setting, from the inbox's hello). */
   retention = $state(RETENTION_MS);
   /** Most members a group chat may have, owner included (admin setting "Max group size", from the inbox's hello). */

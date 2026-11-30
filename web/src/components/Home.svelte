@@ -265,7 +265,7 @@
     {
       title: 'Files',
       fields: [
-        { key: 'maxFileMB', label: 'File sharing limit (photo, video, audio, files)', unit: 'MB', hint: 'The largest one file can be, in chats. A video is shrunk to fit it, so a lower limit means shorter videos. P2P chat has its own limit.' },
+        { key: 'maxFileMB', label: 'File sharing limit (photo, video, audio, files)', unit: 'MB', hint: 'The largest one file can be, in chats. A video is shrunk to fit it, so a lower limit means shorter videos. One contact can have 50 MB of files waiting in an inbox: two files at 25 MB. P2P chat has its own limit.' },
         { key: 'strangerFileMB', label: 'File space for a stranger (message request)', unit: 'MB', hint: '0 = strangers can send no files.' },
       ],
     },

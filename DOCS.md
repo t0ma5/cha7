@@ -450,7 +450,7 @@ signed envelopes along and deletes them once they're delivered.
   - A preview shows the count, the dates and "Which one is you?" ("You" on
     WhatsApp; on Telegram the id that isn't the chat's). Photos (JPG, PNG,
     WebP, GIF) and audio (voice notes `.opus` / `.ogg` as voice messages; `.m4a`,
-    `.mp3`, `.aac`, `.wav` as audio) in a zip, up to 10 MB each, are kept like
+    `.mp3`, `.aac`, `.wav` as audio) in a zip, up to 25 MB each, are kept like
     received ones. Video, documents, stickers, HEIC photos and anything the
     export left out become a note ("Video not in the export"): video would
     fill a phone's browser storage fast. Ogg voice notes may not play in
@@ -525,14 +525,22 @@ signed envelopes along and deletes them once they're delivered.
   was. A short tap still opens the photo or plays the audio; a drag never
   does. Up / down drags scroll the chat.
 - **Double-click a message** (mouse only; touch screens keep swipe and
-  long-press): on someone else's message it starts a reply, like the swipe
-  right and Reply in the menu, in 1:1 and group chats. The word the
+  long-press): on a bubble's background it starts a reply, like Reply in
+  the menu, on my own messages and on other people's, in 1:1 and group
+  chats. The background is the padding, the empty rest of a line after the
+  text ends, the space around the time and the ticks, a file's row. **On
+  the text itself a double-click selects the word**, as in any page, so it
+  can be copied; no reply then. Which of the two it is, is asked of the
+  browser: the caret position under the pointer, then whether the pointer
+  is inside the box of the letter next to it (`textAtPoint` in
+  `web/src/lib/swipe.ts`; where a browser has neither
+  `caretPositionFromPoint` nor `caretRangeFromPoint`, the word the
+  double-click selected decides). When a reply starts, whatever the
   double-click selected is unselected and the cursor goes to the message
-  box. Anywhere on the bubble (text, caption, a file's row) except what has
-  a click of its own: links, the photo, buttons, audio controls
-  (`DBL_NO_REPLY`, `dblReply` in `web/src/lib/swipe.ts`). Not on my own
-  messages (double-click selects a word as before), deleted ones, system
-  lines, while selecting messages, or when I can't write in the chat. On a
+  box. Never on what has a click of its own: links, the photo, buttons,
+  spoilers, audio and video controls, fields (`DBL_NO_REPLY`, `dblReply`).
+  Not on deleted messages, system lines, while selecting messages, or when
+  I can't write in the chat. On a
   closed view-once bubble it replies too **without opening it**: for that,
   a single mouse click on such a bubble opens it after 0.3 s (touch and
   keyboard open it at once).
@@ -696,7 +704,9 @@ signed envelopes along and deletes them once they're delivered.
   first frame is drawn, on the lock screen too. Each choice is written at
   the size it gives (message text 14.4, 16 or 18.4 px), so the buttons
   show what you pick.
-- Photos, voice notes and audio files up to 10 MB; a per-chat gallery of
+- Photos, voice notes and audio files up to the instance's file limit: 25 MB
+  is the built-in maximum, and the admin chooses (Settings › Admin › Files;
+  10 MB by default). The start page says "up to 25 MB" for that reason. A per-chat gallery of
   photos, audio, files and links. Received files download by themselves, only up to
   1 MB, or on a tap (Settings › General › Photos, audio and files).
 - <a id="gif"></a>**Animated GIFs:** a GIF picked, pasted or dropped that really is
@@ -709,11 +719,11 @@ signed envelopes along and deletes them once they're delivered.
   re-encoded). See [Media](#media) for what is stripped from the file.
 - <a id="video"></a>**Short videos:** a video picked with the attach button, pasted or
   dropped is **re-encoded on the device** before it is sent, so that it
-  fits the file-size limit (10 MB unless the admin set less) and carries
+  fits the file-size limit (10 MB by default; the admin can set 1 to 25) and carries
   nothing but picture and sound: where and when it was filmed, the camera
   and every other track of the file are gone. At most 720p and 30 frames a
   second; the longer the clip, the smaller the picture (720p up to about
-  80 seconds at 10 MB, then 480p, then 360p). What can't fit even at 360p
+  80 seconds at 10 MB, about 3 minutes at 25 MB; then 480p, then 360p). What can't fit even at 360p
   is refused with how much would: "That video is too long: about 4 minutes
   fit." A bar shows the progress, with **Cancel**. The preview before
   sending plays the clip as it will arrive. In the chat a video shows its
@@ -772,7 +782,7 @@ signed envelopes along and deletes them once they're delivered.
   most**, largest first. A tap on one opens that chat on "Shared in this
   chat" with **Clean up** showing. It is read when asked for (and again
   with **Refresh**), never by itself.
-- <a id="file-sharing"></a>**File sharing:** any other file up to 10 MB (a PDF, a zip, a document, a
+- <a id="file-sharing"></a>**File sharing:** any other file up to the file limit (10 MB by default, 25 MB at most; a PDF, a zip, a document, a
   photo the browser can't read such as HEIC, a video the browser can't
   re-encode when you choose "Send as a file") through the attach button, drag
   and drop or paste. It goes end-to-end encrypted like a photo and shows as a
@@ -951,8 +961,9 @@ signed envelopes along and deletes them once they're delivered.
     limit for the registry, connects per minute per inbox;
   - *Messages:* messages per minute per sender, stranger messages before
     acceptance, days undelivered messages and files are kept (up to 30);
-  - *Files:* file sharing limit (photo, audio, files: the largest one file
-    can be, up to 10 MB), file space for strangers;
+  - *Files:* file sharing limit (photo, video, audio, files: the largest one
+    file can be, 1 to 25 MB, 10 by default), file space for strangers (0 to
+    25 MB, 2 by default);
   - *Groups:* max group size (members of one group chat, owner included: 3
     by default, 3 to 10). The apps check it when a group is created or
     members are added (the server can't see groups); groups that are
@@ -1491,7 +1502,7 @@ signed envelopes along and deletes them once they're delivered.
   fit: `mime` from a fixed list per kind (`image/webp | jpeg | png | gif`; the
   audio types the app plays; `video/mp4 | webm` for `video`; exactly `application/octet-stream` for `file`,
   whatever the file really is, so its real type is never sent or trusted);
-  `size` from 1 byte to 10 MB. A `video` must have `w` and `h` (whole
+  `size` from 1 byte to 25 MB (the built-in maximum; an instance's own limit is enforced where the file is uploaded). A `video` must have `w` and `h` (whole
   pixels, 2 to 1920), may have `dur` and a `thumb` (its first frame, a
   JPEG of at most 160 px, within the same 8,192 characters as a photo's
   preview; none when it is view once), and has no `fname` and no album id.
@@ -2056,7 +2067,9 @@ signed envelopes along and deletes them once they're delivered.
   Real messages that had to be stored wake devices that are closed, away, or
   didn't ack a live delivery (at most once every 15 s). That push has no
   payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
-  secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
+  secret `VAPID_PRIVATE_JWK`; the contact the push services see (`sub`) is
+  the instance's own address, the first of `ALLOWED_ORIGINS`. iPhone:
+  installed app only (iOS 16.4+).
   - *One push has a payload: a call ringing* (see
     [Ringing when the app is closed](#call-ring)). It is `{"t":"call"}` and
     nothing else, encrypted for the device as RFC 8291 says
@@ -2201,7 +2214,9 @@ signed envelopes along and deletes them once they're delivered.
   0.25 Mbps) fits is taken, never larger than the source, sides rounded
   to even numbers, aspect kept, 30 frames a second at most. Under
   0.25 Mbps at 360p the clip is refused with the seconds that fit (about
-  4.5 minutes at 10 MB); clips over 10 minutes are refused unread. If the
+  4.5 minutes at 10 MB; at 25 MB the 10 minutes come first); clips over
+  10 minutes are refused unread. A higher limit makes clips longer, not
+  sharper: the rates above are the top at any limit. If the
   encoder runs over the limit anyway, it is encoded once more, asking for
   less by as much as it was over; still over is a refusal. *What goes
   in:* the first video track and the first audio track only
@@ -2247,7 +2262,7 @@ signed envelopes along and deletes them once they're delivered.
   up to the device, as with any download: open files only from people you
   trust.
 - **Encryption and transfer:** each file gets a fresh random key and nonce
-  prefix, is encrypted in chunks of 1.5 MB (at most 7; AD = blob id | index |
+  prefix, is encrypted in chunks of 1.5 MB (at most 17, for 25 MB; AD = blob id | index |
   count) and uploaded to the recipient's inbox
   (`PUT /inbox/<to>/blob/<id>/<i>`, signed). Only the owner can download
   (signed `GET`); the key travels only inside the encrypted `media` message.
@@ -2279,7 +2294,17 @@ signed envelopes along and deletes them once they're delivered.
   allow-listed (no HTML or SVG); anything else is a file that is only saved.
   The server stores encrypted chunks and never learns which kind it holds.
   The size limit (admin setting *File sharing limit (photo, video, audio, files)*,
-  at most 10 MB) is the same for all four; a lower limit means shorter videos.
+  1 to 25 MB, 10 by default) is the same for all four; a lower limit means shorter videos.
+  25 MB is what the apps and the protocol are built for; the app learns the
+  instance's own limit from its inbox (`maxFile` in the hello), remembers it,
+  and assumes 10 MB until it has heard it once. The inbox answers 413 to a
+  chunk of a file over the limit.
+  **The quotas did not grow with the file size**, on purpose: 50 MB per
+  contact is two waiting files of 25 MB (five of 10 MB), 200 MB per inbox is
+  eight. Only files that still wait count (a file is deleted once every
+  device has it), and the Free plan gives the whole account 5 GB of Durable
+  Object storage: 25 full inboxes already. Higher quotas would let fewer
+  people fill it.
 - **Auto-download** (Settings › General › Photos, audio and files): *Always* (default),
   *Only up to 1 MB* (a shrunk photo and a few minutes
   of voice are well under that; long audio files and bigger files wait), or *Never*. A file
@@ -2487,14 +2512,21 @@ reload: everything starts over).
   so `web/demo/lockdown.ts` runs before any app code and swaps or removes
   every way out: IndexedDB (in memory), `localStorage` and `sessionStorage`
   (in memory), `fetch` (only the demo's own files under `/demo-assets/`),
-  `WebSocket`, `EventSource`, `BroadcastChannel` (the app lock's
-  "reload the other tabs" channel), Web Locks, the service worker, push,
-  notifications, `navigator.storage` and the folder pickers. If any swap
-  doesn't take, the demo refuses to start. It registers no service worker
+  `WebSocket`, `EventSource`, `XMLHttpRequest`, `BroadcastChannel` (the app
+  lock's "reload the other tabs" channel), Web Locks, the service worker
+  and its caches (Cache Storage), push, notifications, `navigator.storage`
+  and the folder pickers. If any swap doesn't take (every one is checked),
+  the demo refuses to start. Not removed: WebRTC. Starting a P2P chat or a
+  call in the demo asks the public STUN server for this browser's address,
+  as the app does (nothing of cha7 is in that request), before the made-up
+  person declines. It registers no service worker
   and links no manifest. `web/demo/check.mjs` (run by `npm run build`) fails
   the build when `lockdown.ts` isn't the first import of the demo's entry,
   stops swapping one of these, or when the built demo registers a service
-  worker, lacks the lockdown, or the app's page loads demo files.
+  worker, lacks the lockdown, or the app's page loads demo files. It also
+  checks the order in the built page: one script, the lockdown inside it
+  and before the app's code, and no other script imported statically (that
+  one would run first).
 - **Media:** photos, a voice note and a clip are taken from `web/demo/media/`
   at build time (own files only: no stock photos, no TV or film stills, no
   real people). Without photos there (as now), drawn landscapes stand in;
@@ -2796,7 +2828,7 @@ node cli/dist/cha7.mjs send --to me "Backup OK"
 - **`cha7 send --to <me | name | key | group> [--file path] [text | -]`.**
   Text from the arguments, from stdin with `-`, or from a pipe. Links are
   cleaned like in the app (`cleanLinks`). `--file`: any file within the
-  server's file limit (at most 10 MB), encrypted in chunks and uploaded like
+  server's file limit (10 MB by default, 25 MB at most), encrypted in chunks and uploaded like
   the app's; a PNG, JPEG, GIF or WebP (decided by the first bytes, and only
   if its pixel size can be read and no side is over 8192) goes as a picture
   the app shows, anything else as a `file` that is only saved; `--as-file`
@@ -3111,8 +3143,12 @@ Ceilings, roughly:
 | 5,000,000 rows read | ~1,000,000 |
 
 Fixed costs come on top: each app open or reconnect is 1 Workers + 1 DO
-request and a handful of rows; photos and audio cost a request and a few
-rows per 1.5 MB chunk each way.
+request and a handful of rows; photos, videos, audio and files cost a request and a few
+rows per 1.5 MB chunk each way (7 chunks for 10 MB, 17 for the largest
+file, 25 MB). Stored files also count toward the Free plan's 5 GB of
+Durable Object storage for the whole account, which is why the file quotas
+(200 MB per inbox, 50 MB per contact) stayed where they were when the file
+limit went up to 25 MB.
 
 **Group chats cost per member.** There is no fan-out on the server: the
 sender's app makes one request per other member, so a message to a group of
@@ -3546,10 +3582,13 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
   - **With the app lock on,** when a disappearing message goes (`exp`) is
     readable on a locked device; what it says is not.
 - <a id="limits-video"></a>**Videos:**
-  - **Short clips only.** Everything has to fit one file of at most 10 MB
-    (less if the admin says so): about 40 seconds at the best quality,
+  - **Short clips only.** Everything has to fit one file of the instance's
+    limit. At the default 10 MB: about 40 seconds at the best quality,
     about 80 seconds at 720p, about 4.5 minutes at the lowest (360p, mono
-    sound). Longer clips are refused, not cut.
+    sound). At 25 MB, the most an admin can allow: about 100 seconds at
+    the best quality, about 3 minutes at 720p, about 5.5 minutes at 480p,
+    10 minutes at 360p (no clip over 10 minutes is taken at any limit).
+    Longer clips are refused, not cut.
   - **Encoding takes time and battery,** roughly the clip's own length on
     a phone, less on a computer. cha7 has to stay open and in front while
     it runs (a phone may stop a page in the background); leaving the chat
@@ -3676,7 +3715,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     grid shows square crops; the full photo is one tap away.
   - **Picking several files keeps their encoded results in memory until
     they are sent** (photos: a few hundred KB each; an animated GIF goes as
-    it is, up to 10 MB). A pick whose prepared files pass 40 MB together
+    it is, up to the file limit). A pick whose prepared files pass 40 MB together
     leaves the rest out and says so. Photos are decoded one at a time.
   - **A file that can't be used in a multi-pick is skipped** (the app says
     how many); the rest still go.
@@ -3882,7 +3921,19 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
   history of a document) goes along, and so does the file name; only photos,
   videos and audio are cleaned (a video sent with "Send as a file" is a file: not cleaned). cha7 never opens a file, but the device does once
   it is saved and opened: the usual care with downloads applies. One file at
-  a time, 10 MB at most (the admin can set less); the P2P chat takes 25 MB.
+  a time, up to the file limit (10 MB by default; the admin can set up to 25); the P2P chat takes 25 MB.
+- **Big files and memory:** a file is encrypted and decrypted whole in
+  memory, not as a stream. Sending or receiving a 25 MB file takes about
+  twice its size for a moment (the file and its encrypted or decrypted
+  copy), on top of the app itself. A computer or a recent phone has that; an
+  old phone short of memory (iOS Safari is the strictest) may reload the
+  page instead. Nothing is lost: an outgoing file is retried from the
+  outbox, an incoming one stays on the server until it is loaded. An admin
+  whose members use old phones can leave the limit at 10 MB.
+- **Two big files per contact can wait.** At 25 MB a contact's 50 MB in my
+  inbox is full after two files I haven't loaded (auto-download off, or all
+  my devices offline); the third waits in the sender's outbox ("Their inbox
+  is full for now; will retry") until I load one.
 - **P2P files:** both sides hold every file of the open chat in memory (a
   25 MB file takes about twice that for a moment on arrival); a phone short
   of memory may close the page, which ends the chat. A file that is cut off
@@ -3984,6 +4035,14 @@ Secrets (`CERT_KEY`, `ADMIN_BOOTSTRAP`, `VAPID_PRIVATE_JWK`) are set once with
 the Cloudflare dashboard (Realtime › TURN Server), then set `TURN_KEY_ID` and
 `TURN_KEY_API_TOKEN` the same way (`cd worker`, `npx wrangler secret put
 TURN_KEY_ID`, then `TURN_KEY_API_TOKEN`). Without them P2P chat uses STUN only.
+
+Files up to 25 MB (`MAX_MEDIA_BYTES`; admin setting *File sharing limit*
+now 1 to 25, still 10 by default) need **Worker and app deployed
+together, the Worker first**. No migration, no new secret or binding, no
+change to `_headers`; nothing changes for members until the admin raises
+the limit in Settings › Admin › Files. Reload every open tab before raising
+it: an app from before drops a message whose file is over 10 MB as
+unreadable. Rebuild the command line with `npm run build:cli`.
 
 Videos, the photo editor, automatic backups and the QR check of a safety
 number are in the web app only: deploy Pages, the Worker is unchanged (it

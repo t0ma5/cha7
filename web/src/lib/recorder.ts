@@ -30,6 +30,9 @@ export class VoiceRecorder {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private done: ((b: Blob | null) => void) | null = null;
 
+  /** `maxBytes`: the largest file where the recording goes (the instance's limit in a chat). */
+  constructor(private maxBytes: number = MAX_MEDIA_BYTES) {}
+
   /** Called when the recording stops on its own (time or size limit). */
   onAutoStop: (() => void) | null = null;
 
@@ -63,7 +66,7 @@ export class VoiceRecorder {
       if (!e.data.size) return;
       this.parts.push(e.data);
       this.bytes += e.data.size;
-      if (this.bytes > MAX_MEDIA_BYTES * 0.95) this.autoStop();
+      if (this.bytes > this.maxBytes * 0.95) this.autoStop();
     };
     this.rec.onstop = () => {
       const type = this.rec?.mimeType || mime || 'audio/webm';

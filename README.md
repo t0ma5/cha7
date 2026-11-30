@@ -42,13 +42,13 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Reply privately](DOCS.md#reply-privately) to a member's message, in the 1:1 chat with them.
 
 **Media & files**
-- Photos, [animated GIFs](DOCS.md#gif), voice notes and audio files up to 10 MB, with a per-chat gallery.
+- Photos, [animated GIFs](DOCS.md#gif), voice notes and audio files up to 25 MB (the admin sets the limit; 10 MB by default), with a per-chat gallery.
 - [Short videos](DOCS.md#video): re-encoded on the device to fit the size limit (up to 720p), metadata dropped.
 - [Edit a photo before sending](DOCS.md#photo-editor): crop, rotate, and hide a face or a name under a black box.
 - [Several photos at once](DOCS.md#albums) (up to 10), shown as an album; [listen to a voice note](DOCS.md#voice-preview) before sending it.
 - [Clean up](DOCS.md#clean-up): free a chat's photos, videos, audio or files from this device; the messages stay.
 - [Auto clean-up](DOCS.md#auto-clean-up) of files older than 30 or 90 days, and a [storage](DOCS.md#storage) page with the chats that use the most.
-- [File sharing](DOCS.md#file-sharing): any other file up to 10 MB.
+- [File sharing](DOCS.md#file-sharing): any other file up to the same limit.
 - [View once](DOCS.md#view-once): a text, photo, video, voice note, audio or file that can be opened one time.
 - Each file is encrypted on the device with its own key; see [Media](DOCS.md#media).
 
@@ -134,19 +134,16 @@ PowerShell, Terminal and bash alike; run them one at a time.
    `worker/wrangler.jsonc` and your name into `web/wrangler.jsonc`. Nothing
    is sent anywhere. Add `--domain https://chat.example.org` if you will use
    your own domain.
-4. **Deploy the server** (the Worker; keep its name `cha7-inbox`: all data
-   is stored under it):
+4. **Deploy the server with its secrets** (the Worker; keep its name
+   `cha7-inbox`: all data is stored under it). The secrets go along with
+   the first deploy: a new Worker is refused without them.
    ```bash
    cd worker
    ```
    ```bash
-   npx wrangler deploy
+   npx wrangler deploy --secrets-file ../.instance-secrets.json
    ```
-5. **Give it the secrets:**
-   ```bash
-   npx wrangler secret bulk ../.instance-secrets.json
-   ```
-6. **Create and deploy the app** (Cloudflare Pages; use your name from step 3):
+5. **Create and deploy the app** (Cloudflare Pages; use your name from step 3):
    ```bash
    cd ../web
    ```
@@ -159,15 +156,15 @@ PowerShell, Terminal and bash alike; run them one at a time.
    ```bash
    npx wrangler pages deploy dist --project-name my-cha7 --branch main
    ```
-7. **Become the admin.** Step 3 printed a link like
+6. **Become the admin.** Step 3 printed a link like
    `https://my-cha7.pages.dev/#admin=…`. Open it once, on the phone or
    computer that should hold the admin account, and pick your name. The
    link works once; the admin account can't be moved or replaced later, so
    **save a backup right away** (Settings › Backup).
-8. **Delete `.instance-secrets.json`.** Cloudflare keeps the secrets; the
+7. **Delete `.instance-secrets.json`.** Cloudflare keeps the secrets; the
    admin link is used up. (A new membership key would lock every member
    out, so never set new secrets on a running instance.)
-9. **Invite people:** Settings › Invite makes single-use links.
+8. **Invite people:** Settings › Invite makes single-use links.
 
 **Optional**
 - *Your own domain:* add it to the Pages project in the Cloudflare dashboard

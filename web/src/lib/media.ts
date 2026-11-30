@@ -287,7 +287,7 @@ export async function isGifFile(file: Blob): Promise<boolean> {
 export async function prepareGif(file: Blob, maxBytes: number): Promise<PreparedImage | null> {
   if (!(await isGifFile(file))) return null;
   // Read only what could be sent anyway (a GIF many times the limit is not parsed to find out).
-  if (file.size > Math.max(maxBytes, MAX_MEDIA_BYTES) * 4) throw new Error(`That GIF is too big (at most ${Math.round(maxBytes / 1048576)} MB).`);
+  if (file.size > maxBytes * 2) throw new Error(`That GIF is too big (at most ${Math.round(maxBytes / 1048576)} MB).`);
   const info = readGif(new Uint8Array(await file.arrayBuffer()));
   if (!info || info.frames < 2 || !info.w || !info.h || info.w > MAX_GIF_SIDE || info.h > MAX_GIF_SIDE) return null;
   const data = new Blob(info.parts as Uint8Array<ArrayBuffer>[], { type: 'image/gif' });
@@ -359,10 +359,10 @@ export async function stripId3(file: Blob): Promise<Blob> {
   return start === 0 && end === b.length ? file : new Blob([b.subarray(Math.min(start, end), end)], { type: file.type });
 }
 
-export async function prepareAudio(file: Blob, fname?: string): Promise<PreparedAudio> {
+export async function prepareAudio(file: Blob, fname?: string, maxBytes: number = MAX_MEDIA_BYTES): Promise<PreparedAudio> {
   const mime = normalizeAudioMime(file.type);
   if (!mime) throw new Error('That audio format is not supported.');
-  if (file.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
+  if (file.size > maxBytes) throw new Error(`Audio is over ${Math.round(maxBytes / 1048576)} MB.`);
   return { data: file, mime, dur: await audioDuration(file), fname };
 }
 

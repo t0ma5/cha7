@@ -24,7 +24,7 @@ const firstImport = main.split('\n').find((l) => /^\s*import\b/.test(l)) ?? '';
 need(/from '\.\/lockdown\.ts'/.test(firstImport), "demo/main.ts: the first import must be './lockdown.ts'");
 
 const lock = readFileSync(join(web, 'demo', 'lockdown.ts'), 'utf8');
-for (const name of ["'indexedDB'", "'localStorage'", "'sessionStorage'", "'fetch'", "'WebSocket'", "'BroadcastChannel'", "'serviceWorker'", "'locks'"])
+for (const name of ["'indexedDB'", "'localStorage'", "'sessionStorage'", "'fetch'", "'WebSocket'", "'XMLHttpRequest'", "'BroadcastChannel'", "'serviceWorker'", "'locks'", "'caches'"])
   need(lock.includes(name), `demo/lockdown.ts no longer swaps ${name}`);
 
 need(existsSync(join(dist, 'demo.html')), 'dist/demo.html is missing');
@@ -39,6 +39,18 @@ const all = js.map((f) => readFileSync(join(dir, f), 'utf8')).join('\n');
 need(all.includes('cha7-demo-lockdown'), 'the built demo has no lockdown');
 need(!/serviceWorker\s*\.\s*register|\/sw\.js/.test(all), 'the built demo registers a service worker');
 need(!all.includes("new BroadcastChannel('cha7-lock')") || all.includes('cha7-demo-lockdown'), 'lock channel without lockdown');
+
+// Order in the built page: one entry script, the lockdown inside it, and no
+// other script that runs before it. A chunk the entry imports statically
+// would run first (imports are hoisted), before the lockdown.
+const entries = [...page.matchAll(/<script[^>]*\ssrc="\/demo-assets\/([^"]+\.js)"/g)].map((m) => m[1]);
+need(entries.length === 1 && (page.match(/<script\b/g) ?? []).length === 1, 'dist/demo.html must load exactly one script');
+const entry = entries[0] && existsSync(join(dir, entries[0])) ? readFileSync(join(dir, entries[0]), 'utf8') : '';
+need(entry.includes('cha7-demo-lockdown') && entry.includes('Demo: no network.'), "the demo's entry script does not hold the lockdown");
+need(!/(?:^|[;}\n])\s*import\s*(?:[\w$*{},\s]+from\s*)?["']/.test(entry), "the demo's entry script imports another script statically: it would run before the lockdown");
+// Inside the entry: the lockdown's code comes before the app's first use of the database.
+const at = (s) => (entry.indexOf(s) < 0 ? Infinity : entry.indexOf(s));
+need(at('Demo: no network.') < at('indexedDB.open('), 'in the built demo the lockdown comes after app code');
 
 const index = readFileSync(join(dist, 'index.html'), 'utf8');
 need(!index.includes('demo-assets'), 'dist/index.html loads demo files');

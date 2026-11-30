@@ -3,7 +3,6 @@
   import {
     EDIT_WINDOW_MS,
     MAX_ALBUM,
-    MAX_MEDIA_BYTES,
     REACTIONS,
     type CardInfo,
     type LocInfo,
@@ -36,7 +35,7 @@
   import { convertVideo, shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VideoError, looksLikeVideo } from '../lib/videoplan.ts';
   import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
-  import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
+  import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, textAtPoint, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
@@ -267,17 +266,28 @@
   function clickOnce(e: MouseEvent, m: Message) {
     clearTimeout(onceClick);
     // Keyboard (detail 0) and touch: open at once.
-    if (e.detail === 0 || lastPointer !== 'mouse' || !dblReply('mouse', selecting, swipeAllowed(m))) return void openOnce(m);
+    if (e.detail === 0 || lastPointer !== 'mouse' || !dblReply('mouse', selecting, dblAllowed(m))) return void openOnce(m);
     onceClick = setTimeout(() => void openOnce(m), DBL_MS);
   }
 
-  /** Desktop: double-click on someone else's message starts a reply (lib/swipe.ts). */
+  /** What Reply in the menu asks too: not a deleted message or a system line, and I can write here. */
+  const dblAllowed = (m: Message) => ({ deleted: !!m.deleted || !!m.sys, canReply: !!c && !frozen });
+
+  /**
+   * Desktop: double-click on a bubble's background, mine or theirs, starts a
+   * reply; on the text it selects the word as in any page (lib/swipe.ts).
+   */
   function dblClick(e: MouseEvent, m: Message) {
-    if (!dblReply(lastPointer, selecting, swipeAllowed(m))) return;
+    if (!dblReply(lastPointer, selecting, dblAllowed(m))) return;
     if ((e.target as Element).closest(DBL_NO_REPLY)) return;
+    const noSelect = (el: Element) => {
+      const s = getComputedStyle(el);
+      return (s.userSelect || s.webkitUserSelect) === 'none';
+    };
+    if (textAtPoint(document, e.clientX, e.clientY, e.currentTarget as Element, noSelect, window.getSelection())) return; // the word stays selected
     clearTimeout(onceClick); // a view-once bubble: reply, don't open
     e.preventDefault();
-    window.getSelection()?.removeAllRanges(); // the word the double-click selected
+    window.getSelection()?.removeAllRanges(); // what the double-click selected next to the point
     startReply(m);
   }
 
@@ -2125,18 +2135,18 @@
       // Re-encode to Opus first: smaller, and tags are gone (see lib/transcode.ts).
       const small = wantsShrink(f) && f.size <= MAX_AUDIO_INPUT ? await shrinkWithProgress(f) : null;
       if (small) {
-        if (small.data.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB even after compressing.');
+        if (small.data.size > chats.maxFile) throw new Error(`Audio is over ${Math.round(chats.maxFile / 1048576)} MB even after compressing.`);
         a = { kind: 'audio', data: small.data, mime: small.mime, dur: small.dur, fname };
       } else if (normalizeAudioMime(f.type)) {
-        if (f.size > MAX_MEDIA_BYTES) throw new Error('Audio is over 10 MB.');
-        const p = await prepareAudio(await stripId3(f), fname);
+        if (f.size > chats.maxFile) throw new Error(`Audio is over ${Math.round(chats.maxFile / 1048576)} MB.`);
+        const p = await prepareAudio(await stripId3(f), fname, chats.maxFile);
         a = { kind: 'audio', data: p.data, mime: p.mime, dur: p.dur, fname: p.fname };
       }
       // An audio type the app doesn't play: as a plain file below.
     }
     // Anything else goes as it is, as a file that is only ever saved (never shown or played).
     a ??= fileAttachment(f);
-    // The admin may set a lower limit than 10 MB.
+    // The instance's own limit (the admin's setting; 25 MB at most).
     if (a.data.size > chats.maxFile)
       throw new Error(`Files can be at most ${Math.round(chats.maxFile / 1048576)} MB here (this one is ${(a.data.size / 1048576).toFixed(1)} MB).`);
     return a;
@@ -2195,7 +2205,7 @@
     };
   }
 
-  /** What an album waiting to be sent may hold in memory at most (animated GIFs go as they are, up to 10 MB each). */
+  /** What an album waiting to be sent may hold in memory at most (animated GIFs and files go as they are). Under the 50 MB one contact may have waiting in an inbox. */
   const ALBUM_MAX_BYTES = 40 * 1024 * 1024;
 
   /**
@@ -2383,7 +2393,7 @@
   async function startRecording() {
     error = '';
     dropVoice();
-    rec = new VoiceRecorder();
+    rec = new VoiceRecorder(chats.maxFile);
     rec.onAutoStop = () => void stopRecording('send');
     try {
       await rec.start();

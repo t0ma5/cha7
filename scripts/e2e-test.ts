@@ -71,7 +71,7 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('HTML disguised as image refused', decodePayload(enc({ ...media, mime: 'text/html' })) === null);
   check('SVG image refused', decodePayload(enc({ ...media, mime: 'image/svg+xml' })) === null);
   check('audio with image mime refused', decodePayload(enc({ ...media, kind: 'audio' })) === null);
-  check('oversize blob refused', decodePayload(enc({ ...media, blob: { ...blob, size: 11 * 1024 * 1024 } })) === null);
+  check('oversize blob refused', decodePayload(enc({ ...media, blob: { ...blob, size: 25 * 1024 * 1024 + 1 } })) === null);
   // Any other file in a normal chat: only a clean name, a size and the "save only" type.
   const fileMsg = { t: 'media', kind: 'file', name: 'A', blob, mime: 'application/octet-stream', fname: 'report 2026.pdf' };
   const fp = decodePayload(enc({ ...fileMsg, caption: 'the report' }));
@@ -82,7 +82,7 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('file name that is not clean refused (folders, invisible characters, a leading dot, what Windows refuses)', ['../../etc/passwd', 'C:\\Users\\x\\a.txt', 'a\nb.txt', 'cod\u202Egpj.exe', '.htaccess', 'a<b>.txt', ' a.txt'].every((fname) => decodePayload(enc({ ...fileMsg, fname })) === null));
   check('file name over 120 characters refused, 120 accepted', decodePayload(enc({ ...fileMsg, fname: `${'a'.repeat(117)}.pdf` })) === null && decodePayload(enc({ ...fileMsg, fname: `${'a'.repeat(116)}.pdf` }))?.t === 'media' && decodePayload(enc({ ...fileMsg, fname: 'x'.repeat(5000) })) === null);
   check('file with picture size, length or preview refused', [{ w: 10 }, { h: 10 }, { dur: 3 }, { thumb: 'AAAA' }].every((x) => decodePayload(enc({ ...fileMsg, ...x })) === null));
-  check('oversize or empty file refused', decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 10 * 1024 * 1024 + 1, n: 7 } })) === null && decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 0 } })) === null && decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 10 * 1024 * 1024, n: 7 } }))?.t === 'media');
+  check('oversize (over 25 MB) or empty file refused', decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 25 * 1024 * 1024 + 1, n: 17 } })) === null && decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 0 } })) === null && decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 25 * 1024 * 1024, n: 17 } }))?.t === 'media');
   check('a media kind a newer app might add is refused', decodePayload(enc({ ...fileMsg, kind: 'sticker' })) === null);
   const syncFile = decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: 'G'.repeat(22), ts: 5, kind: 'file', text: 'cap', media: { kind: 'file', blob, mime: 'application/octet-stream', fname: 'a.zip' } } }));
   check('sync msg with a file accepted', syncFile?.t === 'sync' && syncFile.op === 'msg' && syncFile.msg.kind === 'file' && syncFile.msg.media?.kind === 'file' && syncFile.msg.media.fname === 'a.zip' && syncFile.msg.media.blob.id === blob.id);

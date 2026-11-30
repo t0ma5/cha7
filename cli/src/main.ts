@@ -8,6 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   CERT_RE,
+  MAX_MEDIA_BYTES,
   cleanName,
   fromB64url,
   inviteProof,
@@ -196,7 +197,8 @@ async function cmdSend(p: Parsed): Promise<number> {
     try {
       const st = fs.statSync(filePath);
       if (!st.isFile()) throw new Error('not a file');
-      if (st.size > 16 * 1024 * 1024) throw new CliError('The file is over 10 MB.', 2);
+      // Not read at all when it is over the built-in maximum; the instance's own limit is checked on sending.
+      if (st.size > MAX_MEDIA_BYTES) throw new CliError(`The file is over ${MAX_MEDIA_BYTES / 1048576} MB.`, 2);
       bytes = new Uint8Array(fs.readFileSync(filePath));
     } catch (e) {
       if (e instanceof CliError) throw e;

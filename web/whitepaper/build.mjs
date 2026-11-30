@@ -82,7 +82,7 @@ function blocks(lines) {
     }
     const img = /^\s*!\[([^\]]*)\]\(docs\/diagrams\/([a-z0-9-]+\.svg)\)\s*$/.exec(line);
     if (img) {
-      out.push(`<figure><img src="/diagrams/${img[2]}" alt="${esc(img[1])}" loading="lazy"></figure>`);
+      out.push(`<figure><img src="/diagrams/${img[2]}" alt="${esc(img[1])}"></figure>`);
       i++;
       continue;
     }

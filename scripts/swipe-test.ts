@@ -3,6 +3,9 @@
 import {
   DBL_NO_REPLY,
   dblReply,
+  inRects,
+  textAtPoint,
+  type CaretDoc,
   SWIPE_DELETE_TRIGGER,
   SWIPE_NO_START,
   SWIPE_SLOP,
@@ -103,12 +106,45 @@ check('small travel is untouched', swipeClamp(12, 'reply') === 12);
 // ---------- desktop: double-click replies ----------
 check('double-click with the mouse on their message replies', dblReply('mouse', false, theirs()));
 check('not with touch or a pen (swipe and long-press there)', !dblReply('touch', false, theirs()) && !dblReply('pen', false, theirs()) && !dblReply('', false, theirs()));
-check('not on my own message', !dblReply('mouse', false, mine()) && !dblReply('mouse', false, mine({ canReply: true })));
+check('on my own message too', dblReply('mouse', false, { deleted: false, canReply: true }));
+check('not on the text: the word is selected instead', !dblReply('mouse', false, theirs(), true) && dblReply('mouse', false, theirs(), false));
 check('not on a deleted message', !dblReply('mouse', false, theirs({ deleted: true })));
 check('not while selecting messages', !dblReply('mouse', true, theirs()));
 check('not when replying is off (blocked, left the group)', !dblReply('mouse', false, theirs({ canReply: false })));
 check('not on links, buttons, the photo, audio or fields', ['a', 'button:not(.once)', 'img', 'audio', 'input', 'textarea', '.menu'].every((x) => DBL_NO_REPLY.split(', ').includes(x)));
 check('a view-once bubble counts as the bubble', !DBL_NO_REPLY.split(', ').includes('button'));
+check('spoilers (role=button) and media controls never reply', ['[role="button"]', 'video', 'select'].every((x) => DBL_NO_REPLY.split(', ').includes(x)));
+
+// ---------- double-click: on the text, or on the bubble's background? ----------
+{
+  const box = (left: number, top: number, w = 10, h = 20) => ({ left, top, right: left + w, bottom: top + h });
+  check('a point in a box, on its edge, outside it', inRects(5, 5, [box(0, 0)]) && inRects(10, 20, [box(0, 0)]) && !inRects(11, 5, [box(0, 0)]) && !inRects(5, 21, [box(0, 0)]));
+  check('an empty box (a line break) holds nothing; any of several boxes counts', !inRects(0, 5, [box(0, 0, 0)]) && inRects(25, 5, [box(0, 0), box(20, 0)]) && !inRects(5, 5, []));
+
+  // A fake page: "hello" on one line, each letter 10 px wide and 20 high, starting at x = 100. The bubble is wider.
+  const el = (inButton = false) => ({ closest: (_: string) => (inButton ? {} : null) });
+  const text = { nodeType: 3, data: 'hello', parentElement: el() };
+  const inBtn = { nodeType: 3, data: 'hello', parentElement: el(true) };
+  const bubble = { contains: (n: unknown) => n === text || n === inBtn };
+  const caretAt = (x: number) => Math.max(0, Math.min(5, Math.round((x - 100) / 10)));
+  const range = () => {
+    let a = 0;
+    let b = 0;
+    return { setStart: (_: never, o: number) => void (a = o), setEnd: (_: never, o: number) => void (b = o), getClientRects: () => [{ left: 100 + a * 10, right: 100 + b * 10, top: 0, bottom: 20 }] };
+  };
+  const firefox = (node: unknown = text): CaretDoc => ({ caretPositionFromPoint: (x) => ({ offsetNode: node, offset: caretAt(x) }), createRange: range });
+  const safari = (node: unknown = text): CaretDoc => ({ caretRangeFromPoint: (x) => ({ startContainer: node, startOffset: caretAt(x) }), createRange: range });
+  for (const [name, doc] of [['caretPositionFromPoint', firefox()], ['caretRangeFromPoint', safari()]] as const) {
+    check(`${name}: on a letter (its left half, its right half, the first, the last)`, [112, 118, 101, 149].every((x) => textAtPoint(doc, x, 10, bubble)));
+    check(`${name}: the empty rest of the line, the padding before it, above and below are background`, !textAtPoint(doc, 180, 10, bubble) && !textAtPoint(doc, 90, 10, bubble) && !textAtPoint(doc, 120, 30, bubble) && !textAtPoint(doc, 120, -4, bubble));
+  }
+  check('the caret in an element, not in text (a photo, the gap between rows): background', !textAtPoint(firefox({ nodeType: 1, parentElement: null }), 120, 10, bubble) && !textAtPoint({ caretPositionFromPoint: () => null, createRange: range }, 120, 10, bubble));
+  check("text of another bubble: not this one's", !textAtPoint(firefox(), 120, 10, { contains: () => false }));
+  check("text that can't be selected and a button's label: background", !textAtPoint(firefox(), 120, 10, bubble, () => true) && !textAtPoint(safari(inBtn), 120, 10, bubble));
+  const old: CaretDoc = { createRange: range };
+  const selected = { isCollapsed: false, rangeCount: 1, getRangeAt: () => ({ getClientRects: () => [box(100, 0, 50)] }) };
+  check('neither API: the word the double-click selected, if the point is in it', textAtPoint(old, 120, 10, bubble, undefined, selected) && !textAtPoint(old, 180, 10, bubble, undefined, selected) && !textAtPoint(old, 120, 10, bubble, undefined, { ...selected, isCollapsed: true }) && !textAtPoint(old, 120, 10, bubble));
+}
 
 console.log(failures === 0 ? '\nAll swipe checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

@@ -17,6 +17,13 @@ function ownBuild(): string {
   return [js ? path(js.src) : '', ...css.map((l) => path(l.href)).sort()].join('|');
 }
 
+/**
+ * Read once, when the app starts: later the page may gain tags that are not
+ * in index.html (the stylesheet of a part that is loaded when first used),
+ * and they must not look like another version.
+ */
+let own: string | null = null;
+
 const CHECK_EVERY_MS = 5 * 60 * 1000;
 
 export const update = $state({ ready: false });
@@ -27,13 +34,14 @@ async function check(): Promise<void> {
     const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
     if (!res.ok) return;
     const v = (await res.json()) as { build?: unknown };
-    if (typeof v.build === 'string' && v.build !== ownBuild()) update.ready = true;
+    if (typeof v.build === 'string' && v.build !== (own ??= ownBuild())) update.ready = true;
   } catch {
     // offline: try again later
   }
 }
 
 export function watchForUpdates(): void {
+  own ??= ownBuild();
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void check();
   });

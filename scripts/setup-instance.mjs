@@ -12,7 +12,7 @@
 //   1. makes the secrets: CERT_KEY and ADMIN_BOOTSTRAP (32 random bytes each),
 //      and a Web Push (VAPID) key pair, P-256;
 //   2. writes them to .instance-secrets.json (git-ignored), ready for
-//      `npx wrangler secret bulk`;
+//      `npx wrangler deploy --secrets-file`;
 //   3. puts your app's address in worker/wrangler.jsonc (ALLOWED_ORIGINS) and
 //      your push public key (VAPID_PUBLIC), and your project name in
 //      web/wrangler.jsonc.
@@ -84,8 +84,7 @@ console.log(`Done.
   Config changed:    worker/wrangler.jsonc (ALLOWED_ORIGINS, VAPID_PUBLIC), web/wrangler.jsonc (name)
 
 Next (README, "Run your own cha7"):
-  cd worker; npx wrangler deploy
-  npx wrangler secret bulk ../.instance-secrets.json
+  cd worker; npx wrangler deploy --secrets-file ../.instance-secrets.json
   cd ../web; npx wrangler pages project create ${name} --production-branch main
   npm run build; npx wrangler pages deploy dist --project-name ${name} --branch main
 

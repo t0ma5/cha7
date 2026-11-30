@@ -5,8 +5,9 @@
 //   localStorage,
 //   sessionStorage   -> in-memory Storage
 //   fetch            -> only this demo's own files (/demo-assets/), GET
-//   WebSocket, EventSource, BroadcastChannel, navigator.locks,
-//   service worker, push, notifications, folder picker, sendBeacon -> gone
+//   WebSocket, EventSource, XMLHttpRequest, BroadcastChannel,
+//   navigator.locks, service worker, its caches (Cache Storage), push,
+//   notifications, folder picker, sendBeacon -> gone
 // demo/check.mjs fails the build if this file isn't the first thing the demo runs.
 
 import { indexedDB as memIDB, IDBKeyRange as MemKeyRange } from 'fake-indexeddb';
@@ -66,17 +67,22 @@ put(g, 'localStorage', new MemStorage());
 put(g, 'sessionStorage', new MemStorage());
 
 const realFetch = fetch.bind(globalThis);
-put(g, 'fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+const demoFetch = (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input), location.href);
   const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
   // The demo's own files: /demo-assets/ when built, /demo/media/ on the dev server.
   const own = url.pathname.startsWith('/demo-assets/') || (import.meta.env.DEV && url.pathname.startsWith('/demo/media/'));
   if (url.origin === location.origin && own && method === 'GET') return realFetch(url.href);
   return Promise.reject(new TypeError('Demo: no network.'));
-});
-for (const name of ['WebSocket', 'EventSource', 'BroadcastChannel', 'Notification', 'PushManager', 'showDirectoryPicker', 'showSaveFilePicker'])
-  put(g, name, undefined);
-for (const name of ['serviceWorker', 'locks', 'sendBeacon', 'storage']) put(navigator, name, undefined);
+};
+put(g, 'fetch', demoFetch);
+const GONE = ['WebSocket', 'EventSource', 'XMLHttpRequest', 'BroadcastChannel', 'Notification', 'PushManager', 'showDirectoryPicker', 'showSaveFilePicker'];
+const NAV_GONE = ['serviceWorker', 'locks', 'sendBeacon', 'storage'];
+for (const name of GONE) put(g, name, undefined);
+for (const name of NAV_GONE) put(navigator, name, undefined);
+// The real app's offline files (Cache Storage): the app's "remove from this device" empties it.
+// Kept as a name with no value: the app asks `caches?.keys?.()`, which must not throw.
+Object.defineProperty(g, 'caches', { value: undefined, configurable: true, writable: true });
 
 /** True when every swap took: the demo refuses to start otherwise. */
 export function lockedDown(): boolean {
@@ -85,10 +91,10 @@ export function lockedDown(): boolean {
       g.indexedDB === memIDB &&
       localStorage instanceof MemStorage &&
       sessionStorage instanceof MemStorage &&
-      !('serviceWorker' in navigator) &&
-      !('locks' in navigator) &&
-      typeof g.WebSocket === 'undefined' &&
-      typeof g.BroadcastChannel === 'undefined'
+      g.fetch === demoFetch &&
+      g.caches === undefined &&
+      GONE.every((name) => typeof g[name] === 'undefined') &&
+      NAV_GONE.every((name) => (navigator as unknown as Record<string, unknown>)[name] === undefined)
     );
   } catch {
     return false;

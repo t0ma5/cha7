@@ -3,7 +3,7 @@
 // (shared/src/payload.ts), in a P2P chat's file header (lib/p2pwire.ts), and
 // in previews, view once and exports. Run: npm run test:video
 
-import { MAX_MEDIA_BYTES, MAX_VIDEO_SIDE, VIDEO_MIMES, decodePayload, onceFits, type Payload } from '../shared/src/index.ts';
+import { MAX_CHUNKS, MAX_MEDIA_BYTES, MAX_VIDEO_SIDE, VIDEO_MIMES, decodePayload, onceFits, type Payload } from '../shared/src/index.ts';
 import {
   VIDEO_AUDIO_BITRATE, VIDEO_AUDIO_LOW, VIDEO_MAX_SECONDS, VIDEO_THUMB_BYTES, VIDEO_TIERS, VideoError,
   fitSize, looksLikeVideo, planVideo, secondsText, videoSecondsThatFit,
@@ -30,7 +30,9 @@ check('size: a square clip is held by the short side', same(fitSize(2000, 2000, 
 check('size: an ultra-wide clip is held by the long side', (() => { const s = fitSize(3840, 1080, VIDEO_TIERS[0]); return s.w === 1280 && s.h === 360; })());
 
 // ---------- The plan ----------
-const plan = (o: Partial<Parameters<typeof planVideo>[0]>) => planVideo({ dur: 20, w: 1920, h: 1080, hasAudio: true, maxBytes: MAX_MEDIA_BYTES, ...o });
+// The default setting (10 MB) first; the built-in maximum (25 MB) below.
+const TEN = 10 * MB;
+const plan = (o: Partial<Parameters<typeof planVideo>[0]>) => planVideo({ dur: 20, w: 1920, h: 1080, hasAudio: true, maxBytes: TEN, ...o });
 const bytesOf = (r: ReturnType<typeof planVideo>, dur: number) => (r.ok ? ((r.plan.video + r.plan.audio) * dur) / 8 : Infinity);
 {
   const r = plan({});
@@ -39,26 +41,35 @@ const bytesOf = (r: ReturnType<typeof planVideo>, dur: number) => (r.ok ? ((r.pl
 {
   const r = plan({ dur: 60 });
   check('a minute: still 720p, the rate follows from the length', r.ok && r.plan.w === 1280 && r.plan.video < VIDEO_TIERS[0].target && r.plan.video >= VIDEO_TIERS[0].min);
-  check('and it fits the limit with room to spare', bytesOf(r, 60) <= MAX_MEDIA_BYTES * 0.93);
+  check('and it fits the limit with room to spare', bytesOf(r, 60) <= TEN * 0.93);
 }
 {
   const r = plan({ dur: 120 });
-  check('two minutes: 480p', r.ok && Math.max(r.plan.w, r.plan.h) === 854 && bytesOf(r, 120) <= MAX_MEDIA_BYTES * 0.93, JSON.stringify(r));
+  check('two minutes: 480p', r.ok && Math.max(r.plan.w, r.plan.h) === 854 && bytesOf(r, 120) <= TEN * 0.93, JSON.stringify(r));
 }
 {
   const r = plan({ dur: 200 });
-  check('over three minutes: 360p', r.ok && Math.max(r.plan.w, r.plan.h) === 640 && bytesOf(r, 200) <= MAX_MEDIA_BYTES * 0.93, JSON.stringify(r));
+  check('over three minutes: 360p', r.ok && Math.max(r.plan.w, r.plan.h) === 640 && bytesOf(r, 200) <= TEN * 0.93, JSON.stringify(r));
 }
 {
-  const fits = videoSecondsThatFit(MAX_MEDIA_BYTES, true);
+  const fits = videoSecondsThatFit(TEN, true);
   const edge = plan({ dur: fits - 1 });
   check('just under what fits: the smallest picture, mono sound', edge.ok && edge.plan.mono && edge.plan.audio === VIDEO_AUDIO_LOW && edge.plan.video >= VIDEO_TIERS[2].min, JSON.stringify(edge));
   const r = plan({ dur: fits + 30 });
   check('too long: refused, with the seconds that would fit', !r.ok && r.why === 'too-long' && r.fits === fits && fits > 200 && fits < 300, JSON.stringify(r));
-  check('without sound a little more fits', videoSecondsThatFit(MAX_MEDIA_BYTES, false) > fits);
+  check('without sound a little more fits', videoSecondsThatFit(TEN, false) > fits);
 }
 check('a lower server limit means shorter clips', (() => { const r = plan({ dur: 60, maxBytes: 1 * MB }); return !r.ok && r.why === 'too-long' && r.fits < 60 && r.fits > 15; })());
-check('every plan under the limit, whatever the length', [1, 5, 15, 45, 90, 150, 220, 260].every((d) => { const r = plan({ dur: d }); return !r.ok || bytesOf(r, d) <= MAX_MEDIA_BYTES; }));
+check('every plan under the limit, whatever the length', [1, 5, 15, 45, 90, 150, 220, 260].every((d) => { const r = plan({ dur: d }); return !r.ok || bytesOf(r, d) <= TEN; }));
+{
+  // 25 MB, the most an admin can allow: the same steps, each reached later.
+  const big = (dur: number) => plan({ dur, maxBytes: MAX_MEDIA_BYTES });
+  const side = (r: ReturnType<typeof planVideo>) => (r.ok ? Math.max(r.plan.w, r.plan.h) : 0);
+  check('25 MB: a short clip is no bigger than at 10 MB (the good rate is the top)', (() => { const r = big(20); return r.ok && r.plan.video === VIDEO_TIERS[0].target; })());
+  check('25 MB: three minutes still 720p, five 480p, eight 360p', side(big(180)) === 1280 && side(big(300)) === 854 && side(big(480)) === 640);
+  check('25 MB: every plan under the limit', [1, 30, 100, 200, 340, 500, 600].every((d) => { const r = big(d); return r.ok && bytesOf(r, d) <= MAX_MEDIA_BYTES * 0.93; }));
+  check('25 MB: ten minutes fit; longer is refused whatever the limit', big(VIDEO_MAX_SECONDS).ok && videoSecondsThatFit(MAX_MEDIA_BYTES, true) > VIDEO_MAX_SECONDS && (() => { const r = big(VIDEO_MAX_SECONDS + 1); return !r.ok && r.why === 'too-long' && r.fits === VIDEO_MAX_SECONDS; })());
+}
 check('never a higher rate than the clip came with', (() => { const r = plan({ dur: 60, srcBytes: 3 * MB }); return r.ok && r.plan.video + r.plan.audio <= (3 * MB * 8) / 60 + 1 && r.plan.w === 1280; })());
 check('but never under a floor', (() => { const r = plan({ dur: 60, srcBytes: 100_000 }); return r.ok && r.plan.video === 150_000; })());
 check('no sound track: nothing planned for sound', (() => { const r = plan({ hasAudio: false }); return r.ok && r.plan.audio === 0 && !r.plan.mono; })());
@@ -88,7 +99,7 @@ const video = { t: 'media', kind: 'video', name: 'Me', blob, mime: 'video/mp4', 
   check('view once: taken without a preview, refused with one', raw({ ...video, thumb: undefined, once: true })?.t === 'media' && raw({ ...video, once: true }) === null);
   check('a caption, a quote of a video, a disappearing video', (() => { const p = raw({ ...video, caption: 'look', ttl: 3600, reply: { id: 'm'.padEnd(22, 'x'), author: 'A'.repeat(43), kind: 'video', snippet: 'Video' } }); return p?.t === 'media' && p.caption === 'look' && p.ttl === 3600 && p.reply?.kind === 'video'; })());
   check('in a group', raw({ ...video, g: 'g'.padEnd(22, 'G') })?.t === 'media');
-  check('too big a file is refused', raw({ ...video, blob: { ...blob, size: MAX_MEDIA_BYTES + 1, n: 7 } }) === null);
+  check('too big a file is refused', raw({ ...video, blob: { ...blob, size: MAX_MEDIA_BYTES + 1, n: MAX_CHUNKS } }) === null);
   const sync: Payload | null = raw({ t: 'sync', op: 'msg', peer: 'A'.repeat(43), msg: { id: 'm'.padEnd(22, 'x'), ts: 5, kind: 'video', text: 'cap', media: { blob, mime: 'video/mp4', w: 640, h: 360, dur: 3 } } });
   check('my other devices get the copy', sync?.t === 'sync' && sync.op === 'msg' && sync.msg.kind === 'video' && sync.msg.media?.mime === 'video/mp4' && sync.msg.media.w === 640);
   check('view once copy: the kind and nothing else', (() => { const p = raw({ t: 'sync', op: 'msg', peer: 'A'.repeat(43), msg: { id: 'm'.padEnd(22, 'x'), ts: 5, kind: 'video', text: '', once: 'video' } }); return p?.t === 'sync' && p.op === 'msg' && p.msg.once === 'video'; })());

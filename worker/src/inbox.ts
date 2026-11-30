@@ -505,7 +505,7 @@ export class InboxDO extends DurableObject<Env> {
     if (!PUBKEY_RE.test(from) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig) || !/^\d{1,2}$/.test(totalRaw)) return text(400);
     const ts = Number(tsRaw);
     const total = Number(totalRaw);
-    // The admin's file-size limit (at most the protocol's 10 MB = MAX_CHUNKS chunks).
+    // The admin's file-size limit (at most the protocol's 25 MB = MAX_CHUNKS chunks).
     const maxChunks = Math.min(MAX_CHUNKS, Math.ceil((this.cfg().maxFileMB * MB) / CHUNK_BYTES));
     if (total < 1 || total > maxChunks || idx >= total) return text(total > maxChunks ? 413 : 400);
     const now = Date.now();

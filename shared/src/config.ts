@@ -24,7 +24,7 @@ export interface ServerConfig {
   /** Days an undelivered message or file waits on the server. */
   retentionDays: number;
   // Files
-  /** Largest photo or audio file, in MB. */
+  /** Largest photo, video, audio or other file, in MB. */
   maxFileMB: number;
   /** File space a stranger (not accepted yet) may use in an inbox, in MB. */
   strangerFileMB: number;
@@ -69,8 +69,9 @@ export const DEFAULT_CONFIG: ServerConfig = {
 type NumKey = { [K in keyof ServerConfig]: ServerConfig[K] extends number ? K : never }[keyof ServerConfig];
 type BoolKey = { [K in keyof ServerConfig]: ServerConfig[K] extends boolean ? K : never }[keyof ServerConfig];
 
-/** Allowed range per number setting (inclusive). Retention and file size can
- *  only go down: the apps and the protocol are built for 30 days and 10 MB. */
+/** Allowed range per number setting (inclusive). Retention can only go down
+ *  (the apps and the protocol are built for 30 days); the file size goes up to
+ *  what they are built for, MAX_MEDIA_BYTES (25 MB). */
 export const CONFIG_RANGES: Record<NumKey, [number, number]> = {
   inboxDailyReads: [10_000, 4_000_000],
   registryDailyReads: [50_000, 4_000_000],
@@ -79,8 +80,8 @@ export const CONFIG_RANGES: Record<NumKey, [number, number]> = {
   sendsPerMinute: [5, 600],
   strangerMessages: [0, 100],
   retentionDays: [1, 30],
-  maxFileMB: [1, 10],
-  strangerFileMB: [0, 10],
+  maxFileMB: [1, 25],
+  strangerFileMB: [0, 25],
   maxGroupSize: [3, 10],
   inviteDays: [1, 30],
   memberOpenInvites: [1, 20],
