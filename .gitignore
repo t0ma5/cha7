@@ -11,3 +11,5 @@ dist/
 
 # Demo media kept out of the build and the repo (not ours to publish)
 web/demo/media/not-used/
+# Secrets made by scripts/setup-instance.mjs (delete after deploying)
+.instance-secrets.json

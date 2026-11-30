@@ -139,76 +139,95 @@ Maybe:
   them, and Durable Object bindings with default names. A big change to how
   cha7 is hosted.
 
-Done from this list:
+What is built is described in [DOCS.md](DOCS.md#features).
 
-- **Voice calls, phase 2: ringing when the app is closed**: built; see
-  [Voice calls](DOCS.md#voice-calls), [how it works](DOCS.md#call-ring)
-  and its [limits](DOCS.md#limits-voice-calls). As planned: the push
-  payload (RFC 8291) says only `{"t":"call"}`. The caller's app marks the
-  send as a call (the server can't read envelopes) and the inbox takes
-  that only from an accepted contact, 4 times a minute. A call now rings
-  until it is 60 s old, wherever it arrives, and the caller waits 75 s; a
-  call that arrives later shows as missed instead of being dropped.
-- **PIN tries: a per-unlock token**: built; see
-  [the unlock token](DOCS.md#lock-token) and
-  [Known limits › App lock](DOCS.md#limits-app-lock). Every right PIN
-  replaces the token, and a request with an older one is counted without
-  the PIN being looked at. The token turns only once the device confirmed
-  it saved the new one, so a crash in between locks nobody out. What stays:
-  a copy made since the last PIN unlock still has the tries that are left.
-- **Read cap: a budget per sender**: built; see
-  [the Free plan](DOCS.md#sender-budget) and
-  [Known limits](DOCS.md#limits-read-cap). Each sender gets 10% of an
-  inbox's daily reads (an admin setting), then 429 until midnight UTC;
-  blocked senders cost no row. The count is sampled, so it costs a few
-  writes a day and survives the inbox sleeping; ten members together can
-  still pause an inbox.
+## <a id="self-hosting"></a>Run your own cha7
 
-- **`cha7 send`** (command-line sender, and replies as orders): built; see
-  [Command line](DOCS.md#cli) and [`cli/README.md`](cli/README.md). As
-  planned, plus: the bot joins groups its owner puts it in, `cha7 read`
-  prints the owner's messages for a script that only wants to look, and the
-  owner can send `/status` and `/stop` to a running `cha7 listen`.
-- **Memory pass**: built; see [Memory on phones](DOCS.md#memory). Photo
-  canvases are freed right after encoding, Safari skips the WebP attempt,
-  and a few other leaks are closed. Measuring is still open (above).
-- **App lock + panic PIN**: built; see [App lock](DOCS.md#app-lock),
-  [how it works](DOCS.md#app-lock-protocol) and its
-  [limits](DOCS.md#limits-app-lock). Different from the plan in two ways:
-  Face ID / fingerprint (a passkey) unlocks next to the server-checked PIN,
-  and the panic PIN is a second proof the inbox checks, not a stored token.
-- **Rotating keys (forward secrecy, light version)**: built; see
-  [Rotating keys](DOCS.md#rotating-keys) and [Known limits](DOCS.md#known-limits). Different from the plan in
-  three ways: keys rotate daily and come from a one-way chain shared by the
-  account's devices (nothing to sync, rotation also while offline), contacts
-  learn each other's key from the messages themselves (the server is asked
-  only for a first message), and old envelopes are not read during the
-  change-over (every device reloads once).
-- **P2P chat** (nothing saved): built; see [Features](DOCS.md#p2p-chat). Photos, voice notes and
-  files in it: built.
-- **Voice calls, phase 1** (both apps open): built; see
-  [Features](DOCS.md#voice-calls).
-- **TURN relay for P2P chat**: built. STUN tries a direct path first; when
-  none exists, Cloudflare Realtime TURN relays the encrypted traffic, with
-  short-lived credentials the Worker hands to members (`/api/turn`). Needs
-  the Worker secrets `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` (see [Deploy](DOCS.md#deploy)).
-- **P2P chat "relay only"**: built; see
-  [Known limits › P2P chat](DOCS.md#limits-p2p-chat).
+One instance serves one community, on your own Cloudflare account. The Free
+plan is enough (see [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan)).
+About 15 minutes. You need a [Cloudflare account](https://dash.cloudflare.com/sign-up),
+[Node.js](https://nodejs.org) 22 or newer, and git. The commands work in
+PowerShell, Terminal and bash alike; run them one at a time.
 
-## Self-hosting
+1. **Get the code** (fork the repository first if you want to keep your
+   changes on GitHub):
+   ```bash
+   git clone https://github.com/t0ma5/cha7.git
+   ```
+   ```bash
+   cd cha7
+   ```
+   ```bash
+   npm install
+   ```
+2. **Log in to Cloudflare** (a browser window opens):
+   ```bash
+   npx wrangler login
+   ```
+3. **Make your instance's secrets and settings.** Pick a name for the app:
+   it becomes `https://<name>.pages.dev` and must be free on pages.dev.
+   ```bash
+   node scripts/setup-instance.mjs --name my-cha7
+   ```
+   This makes the three secrets (the membership key, the one-time admin
+   secret, the Web Push key pair), saves them in `.instance-secrets.json`
+   (git-ignored), and writes your app's address and push key into
+   `worker/wrangler.jsonc` and your name into `web/wrangler.jsonc`. Nothing
+   is sent anywhere. Add `--domain https://chat.example.org` if you will use
+   your own domain.
+4. **Deploy the server** (the Worker; keep its name `cha7-inbox`: all data
+   is stored under it):
+   ```bash
+   cd worker
+   ```
+   ```bash
+   npx wrangler deploy
+   ```
+5. **Give it the secrets:**
+   ```bash
+   npx wrangler secret bulk ../.instance-secrets.json
+   ```
+6. **Create and deploy the app** (Cloudflare Pages; use your name from step 3):
+   ```bash
+   cd ../web
+   ```
+   ```bash
+   npx wrangler pages project create my-cha7 --production-branch main
+   ```
+   ```bash
+   npm run build
+   ```
+   ```bash
+   npx wrangler pages deploy dist --project-name my-cha7 --branch main
+   ```
+7. **Become the admin.** Step 3 printed a link like
+   `https://my-cha7.pages.dev/#admin=…`. Open it once, on the phone or
+   computer that should hold the admin account, and pick your name. The
+   link works once; the admin account can't be moved or replaced later, so
+   **save a backup right away** (Settings › Backup).
+8. **Delete `.instance-secrets.json`.** Cloudflare keeps the secrets; the
+   admin link is used up. (A new membership key would lock every member
+   out, so never set new secrets on a running instance.)
+9. **Invite people:** Settings › Invite makes single-use links.
 
-You need a Cloudflare account (the Free plan is enough), Node.js and
-`wrangler`. In short:
+**Optional**
+- *Your own domain:* add it to the Pages project in the Cloudflare dashboard
+  (Workers & Pages › your project › Custom domains). If you didn't pass
+  `--domain` in step 3, add it to `ALLOWED_ORIGINS` in
+  `worker/wrangler.jsonc` (comma-separated) and deploy the Worker again.
+- *P2P chat relay* (helps P2P chat and calls through strict networks):
+  create a TURN key in the dashboard (Realtime › TURN Server), then in
+  `worker/` run `npx wrangler secret put TURN_KEY_ID` and
+  `npx wrangler secret put TURN_KEY_API_TOKEN`.
+- *Rate limiting:* a free instance can be stopped for the day by a flood of
+  junk requests; a custom domain with a Cloudflare rate-limiting rule
+  closes that (see [Known limits](DOCS.md#limits-flood)).
 
-1. Set the Worker secrets once with `wrangler secret put`: `CERT_KEY`,
-   `ADMIN_BOOTSTRAP`, `VAPID_PRIVATE_JWK` (optional, for the P2P relay:
-   `TURN_KEY_ID` and `TURN_KEY_API_TOKEN`).
-2. Deploy the Worker: `cd worker && npx wrangler deploy`. It must stay named
-   `cha7-inbox`.
-3. Build and deploy the app to Pages:
-   `cd web && npm run build && npx wrangler pages deploy dist --project-name cha7 --branch main`.
-
-Details: [Deploy](DOCS.md#deploy).
+**Updating:** `git pull`, then deploy the Worker first (`cd worker`,
+`npx wrangler deploy`) and the app after it (`cd web`, `npm run build`,
+`npx wrangler pages deploy dist --project-name my-cha7 --branch main`).
+Open apps offer the update by themselves. Release notes that need care
+(order, one-time steps) are in [Deploy](DOCS.md#deploy).
 
 ## Development
 

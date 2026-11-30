@@ -3909,6 +3909,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (one file: `dist/cha7.mjs`), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
 | `scripts/cli-smoke.ts` | End-to-end test of the command line against local dev servers (`npm run smoke:cli`). |
 | `web/src/lib/blobcrypt.ts` | A file's key and its encrypted chunks: the pure half of `media.ts`, shared with the command line. |
+| `scripts/setup-instance.mjs` | A new instance: makes the secrets (`.instance-secrets.json`, git-ignored) and writes the app's address, push key and project name into the two `wrangler.jsonc` files. See [Run your own cha7](README.md#self-hosting). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
 | `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
 | `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
@@ -3953,6 +3954,10 @@ npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the comman
   `test:cli` (the command line: builds it, then unit tests and a run against a stand-in server on 127.0.0.1).
 
 ## Deploy
+
+Setting up a new instance, step by step: [Run your own cha7](README.md#self-hosting)
+(`scripts/setup-instance.mjs` makes the secrets and the settings). What
+follows is for updating one, and the notes of changes that needed care.
 
 Worker first, then Pages:
 
