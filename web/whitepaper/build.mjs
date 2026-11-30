@@ -7,7 +7,7 @@
 // the page has no script and uses the site's strict CSP (whitepaper.css
 // from public/). Links into DOCS.md / README.md go to GitHub.
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -77,6 +77,12 @@ function blocks(lines) {
       const level = h[1].length;
       const text = inline(h[2]);
       out.push(`<h${level} id="${slug(h[2])}">${text}</h${level}>`);
+      i++;
+      continue;
+    }
+    const img = /^\s*!\[([^\]]*)\]\(docs\/diagrams\/([a-z0-9-]+\.svg)\)\s*$/.exec(line);
+    if (img) {
+      out.push(`<figure><img src="/diagrams/${img[2]}" alt="${esc(img[1])}" loading="lazy"></figure>`);
       i++;
       continue;
     }
@@ -155,5 +161,9 @@ ${body}
 `;
 const dist = join(here, '..', 'dist');
 if (!existsSync(dist)) throw new Error('Build the app first (dist/ is missing).');
+// The diagrams (docs/diagrams/*.svg, also shown by GitHub in the Markdown files) are served at /diagrams/.
+const diagrams = join(root, 'docs', 'diagrams');
+mkdirSync(join(dist, 'diagrams'), { recursive: true });
+for (const f of readdirSync(diagrams).filter((f) => f.endsWith('.svg'))) copyFileSync(join(diagrams, f), join(dist, 'diagrams', f));
 writeFileSync(join(dist, 'whitepaper.html'), html);
 console.log(`White paper: dist/whitepaper.html (${Math.round(html.length / 1024)} KB)${pdf ? ', with PDF' : ', no PDF yet (web/whitepaper/pdf.mjs)'}.`);

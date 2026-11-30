@@ -142,6 +142,15 @@ tr:last-child td {
 strong {
   color: #fff;
 }
+figure {
+  margin: 20px 0;
+}
+figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+}
 
 /* The PDF (web/whitepaper/pdf.mjs prints this page): light paper, no bar. */
 @media print {
@@ -174,6 +183,7 @@ strong {
   }
   pre,
   .table,
+  figure,
   li {
     break-inside: avoid;
   }

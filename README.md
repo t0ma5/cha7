@@ -94,6 +94,12 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - **Built for the free plan.** Live chats write nothing to the database, and malformed requests never wake a Durable Object. See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
 - **Honest about limits.** The server still sees who talks to whom and when. See [Known limits](DOCS.md#known-limits).
 
+![A message's path: sealed on your device, an envelope on the server, opened on theirs](docs/diagrams/message-path.svg)
+
+![Who can see what](docs/diagrams/who-sees-what.svg)
+
+More, with the keys and groups: the [white paper](WHITEPAPER.md).
+
 ## <a id="self-hosting"></a>Run your own cha7
 
 One instance serves one community, on your own Cloudflare account. The Free

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 330" width="800" height="330" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">Who can see what</title>
+  <desc id="d">The two people's devices see the content. The cha7 server and Cloudflare see who writes to whom, when, sizes and IP addresses, never content. Push services see only that a device got a push. The call relay sees encrypted packets and IP addresses.</desc>
+  <rect width="800" height="330" rx="14" fill="#12151c"/>
+  <text x="24" y="38" fill="#e9ebf1" font-size="20" font-weight="700">Who can see what</text>
+
+  <g font-size="12.5">
+    <!-- Your devices -->
+    <rect x="20" y="58" width="144" height="250" rx="10" fill="#191d26" stroke="#22b26a" stroke-width="2"/>
+    <text x="32" y="84" fill="#22b26a" font-size="14" font-weight="700">Your devices</text>
+    <text x="32" y="110" fill="#e9ebf1">everything: it is</text>
+    <text x="32" y="127" fill="#e9ebf1">your account,</text>
+    <text x="32" y="144" fill="#e9ebf1">your keys, your chats</text>
+    <text x="32" y="176" fill="#8b92a4">the app lock seals</text>
+    <text x="32" y="193" fill="#8b92a4">it all on the disk</text>
+
+    <!-- Server -->
+    <rect x="176" y="58" width="144" height="250" rx="10" fill="#191d26" stroke="#5c6479" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="188" y="84" fill="#e9ebf1" font-size="14" font-weight="700">cha7 server</text>
+    <text x="188" y="101" fill="#e9ebf1" font-size="14" font-weight="700">and Cloudflare</text>
+    <text x="188" y="126" fill="#fcd116">sees:</text>
+    <text x="188" y="143" fill="#e9ebf1">who writes to whom</text>
+    <text x="188" y="160" fill="#e9ebf1">when, how big</text>
+    <text x="188" y="177" fill="#e9ebf1">IP addresses</text>
+    <text x="188" y="194" fill="#e9ebf1">your devices</text>
+    <text x="188" y="222" fill="#8b92a4">never: content,</text>
+    <text x="188" y="239" fill="#8b92a4">names, groups,</text>
+    <text x="188" y="256" fill="#8b92a4">files, keys</text>
+
+    <!-- Push -->
+    <rect x="332" y="58" width="144" height="250" rx="10" fill="#191d26" stroke="#5c6479" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="344" y="84" fill="#e9ebf1" font-size="14" font-weight="700">Push services</text>
+    <text x="344" y="101" fill="#8b92a4">Apple, Google, …</text>
+    <text x="344" y="126" fill="#fcd116">sees:</text>
+    <text x="344" y="143" fill="#e9ebf1">that a device got</text>
+    <text x="344" y="160" fill="#e9ebf1">a push, and when</text>
+    <text x="344" y="188" fill="#8b92a4">never: who sent it,</text>
+    <text x="344" y="205" fill="#8b92a4">any content</text>
+    <text x="344" y="222" fill="#8b92a4">(message pushes</text>
+    <text x="344" y="239" fill="#8b92a4">are empty)</text>
+
+    <!-- Relay -->
+    <rect x="488" y="58" width="144" height="250" rx="10" fill="#191d26" stroke="#5c6479" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="500" y="84" fill="#e9ebf1" font-size="14" font-weight="700">Call relay</text>
+    <text x="500" y="101" fill="#8b92a4">if no direct path</text>
+    <text x="500" y="126" fill="#fcd116">sees:</text>
+    <text x="500" y="143" fill="#e9ebf1">encrypted packets</text>
+    <text x="500" y="160" fill="#e9ebf1">IP addresses</text>
+    <text x="500" y="188" fill="#8b92a4">never: the audio,</text>
+    <text x="500" y="205" fill="#8b92a4">the P2P messages</text>
+
+    <!-- Their devices -->
+    <rect x="644" y="58" width="136" height="250" rx="10" fill="#191d26" stroke="#22b26a" stroke-width="2"/>
+    <text x="656" y="84" fill="#22b26a" font-size="14" font-weight="700">Their devices</text>
+    <text x="656" y="110" fill="#e9ebf1">what you send</text>
+    <text x="656" y="127" fill="#e9ebf1">them, nothing else</text>
+    <text x="656" y="159" fill="#8b92a4">a direct call or</text>
+    <text x="656" y="176" fill="#8b92a4">P2P chat shows</text>
+    <text x="656" y="193" fill="#8b92a4">them your IP</text>
+  </g>
+</svg>

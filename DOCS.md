@@ -2524,7 +2524,8 @@ reload: everything starts over).
 `/whitepaper` is [WHITEPAPER.md](WHITEPAPER.md) as a page, made by
 `web/whitepaper/build.mjs` at every `npm run build` (a small Markdown
 reader, no dependency, no script on the page, the site's CSP; links into
-DOCS and the README go to GitHub). Its **Download PDF** is
+DOCS and the README go to GitHub; the diagrams in `docs/diagrams/*.svg`
+are copied to `/diagrams/`). Its **Download PDF** is
 `web/public/whitepaper.pdf`, printed from that page by
 `web/whitepaper/pdf.mjs` (headless Chrome or Brave, A4, light print
 style); make it again when the white paper changes (steps at the top of

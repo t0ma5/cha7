@@ -165,6 +165,8 @@ another.
 
 ### 5.3 Messages: key, envelope, signature
 
+![A message's path: sealed on your device, an envelope on the server, opened on theirs](docs/diagrams/message-path.svg)
+
 For each envelope ([details](DOCS.md#encryption-and-protocol)) the sender
 makes a **one-time X25519 key** and derives:
 
@@ -219,6 +221,8 @@ the account key.
   | Clock margin | 2 days |
   | **Window** | **40 days** (17 with 7-day retention) |
 
+  ![Daily keys: what a stolen device opens](docs/diagrams/daily-keys.svg)
+
 - **What a thief gets** with a device, or with a backup and its
   passphrase: everything sealed to the account during the last ~40 days
   before the theft (or before the backup), and **everything after it**,
@@ -229,6 +233,8 @@ the account key.
   it. After a theft: make a new account.
 
 ### 5.5 Groups
+
+![A group message: one sealed copy per member](docs/diagrams/group-fanout.svg)
 
 ([Details](DOCS.md#group-chats-protocol).)
 
@@ -342,6 +348,8 @@ copy of the device's data; a long PIN or biometrics avoid that.
 
 ## 7. What the server and Cloudflare can and cannot see
 
+![Who can see what](docs/diagrams/who-sees-what.svg)
+
 ([Details](DOCS.md#limits-metadata).) "The server" means whoever runs the
 instance (with access to its Cloudflare account) and Cloudflare itself.
 
@@ -423,26 +431,27 @@ The complete list, feature by feature: [Known limits](DOCS.md#known-limits).
 
 ## 9. Comparison
 
+Where cha7 is ahead comes first, where it is behind after.
 Signal, WhatsApp and Telegram as their makers publicly describe them,
 checked at the end of November 2026 (sources below the table); check
 their current documentation for changes.
 
 | | **cha7** | **Signal** | **WhatsApp** | **Telegram** |
 |---|---|---|---|---|
+| Account needs | An invite | A phone number (usernames can hide it) | A phone number | A phone number |
+| Self-hosting | Yes, free on Cloudflare | No: server code is open, but there is no federation and the official apps only talk to Signal's servers | No | No |
+| Who can contact you | Members of your instance; strangers only as limited requests | Anyone with your number or username | Anyone with your number | Anyone (privacy settings limit it) |
+| Message storage on server | Until delivered (≤ 30 days) | Until delivered | Until delivered; optional cloud backups | Cloud chats kept until deleted |
+| Server knows group membership | No group object; can infer from traffic | No (private group credentials) | Yes | Yes |
 | End-to-end encrypted by default | Yes, everything | Yes, everything | Yes (chats and calls) | **No.** Only "secret chats" (1:1, opt-in, one device); groups and cloud chats are readable by Telegram |
+| Open source | Client and server (AGPL-3.0) | Client and server | No | Clients only |
 | Protocol | Own: X25519 + daily key chain, Ed25519-signed envelopes | Signal Protocol: PQXDH + Double Ratchet + SPQR ("Triple Ratchet") | Signal Protocol (classical: X3DH-style setup, Double Ratchet) | MTProto 2.0 (secret chats) |
 | Forward secrecy | Per day, ~40-day window | Per message | Per message | Secret chats only |
 | Recovery after key theft | No | Yes (ratchet) | Yes (ratchet) | Secret chats only |
 | Post-quantum key exchange | No | Yes (PQXDH since 2023; SPQR ratchet since Oct 2025, with fallback for older peers) | No (whitepaper v10, Oct 2026: classical only; Meta's post-quantum work so far covers its own TLS, not chats) | No |
-| Account needs | An invite | A phone number (usernames can hide it) | A phone number | A phone number |
-| Who can contact you | Members of your instance; strangers only as limited requests | Anyone with your number or username | Anyone with your number | Anyone (privacy settings limit it) |
 | Server sees who talks to whom | Yes | Mostly not (sealed sender), still sees IPs and timing | Yes, and Meta's policy allows using metadata | Yes, and the content of non-secret chats |
-| Server knows group membership | No group object; can infer from traffic | No (private group credentials) | Yes | Yes |
 | Deniability | No (signed envelopes) | Yes | Yes | Secret chats: no signatures, shared-key authentication, so deniable in principle (not claimed or analysed by Telegram). Cloud chats: moot, Telegram stores the text |
-| Message storage on server | Until delivered (≤ 30 days) | Until delivered | Until delivered; optional cloud backups | Cloud chats kept until deleted |
 | Client delivery | Web app from the instance (section 8.1) | Signed native apps; desktop app | Signed native apps; web client with an optional code-verify extension | Signed native apps; open-source clients |
-| Open source | Client and server (AGPL-3.0) | Client and server | No | Clients only |
-| Self-hosting | Yes, free on Cloudflare | No: server code is open, but there is no federation and the official apps only talk to Signal's servers | No | No |
 
 **Where cha7 is stronger:** no phone number or email anywhere; invite-only
 with no way for strangers in; no server-side group object; nothing kept

@@ -465,11 +465,11 @@
     <section class="about" aria-labelledby="about-h">
       <h2 id="about-h">What is cha7?</h2>
       <p>
-        A small, private, invite-only messenger. No phone number, no email: your account is a key that lives on
-        your device. It runs in the browser and installs like an app on phones and computers. Messages are
+        A small, end-to-end encrypted, invite-only messenger. No phone number, no email: your account is a key that
+        lives on your device. It runs in the browser and installs like an app on phones and computers. Messages are
         encrypted on your device before they leave it: the server only passes sealed envelopes along and deletes
-        them once they're delivered. Voice calls and P2P chats connect the two devices directly (or through a relay
-        that can't read them), end-to-end encrypted, and a P2P chat is saved nowhere. Anyone can run their own copy on Cloudflare's free plan.
+        them once they're delivered. P2P calls and chats connect two devices directly (or through a relay). Anyone
+        can run their own instance on Cloudflare's free plan.
       </p>
 
       <ul class="features">

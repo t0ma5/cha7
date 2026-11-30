@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 290" width="800" height="290" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">Daily keys: what a stolen device opens</title>
+  <desc id="d">A timeline. Messages older than about 40 days before a theft stay unreadable, because their keys are deleted. The last 40 days and everything after the theft, until a new account is made, can be read.</desc>
+  <rect width="800" height="290" rx="14" fill="#12151c"/>
+  <text x="24" y="38" fill="#e9ebf1" font-size="20" font-weight="700">Daily keys: what a stolen device opens</text>
+
+  <!-- Bands -->
+  <rect x="40" y="96" width="200" height="56" fill="#242936"/>
+  <rect x="240" y="96" width="340" height="56" fill="#fcd116" fill-opacity="0.85"/>
+  <rect x="580" y="96" width="180" height="56" fill="#f0503c" fill-opacity="0.85"/>
+  <text x="140" y="120" fill="#e9ebf1" font-size="14" font-weight="700" text-anchor="middle">Older</text>
+  <text x="140" y="140" fill="#8b92a4" font-size="12.5" text-anchor="middle">keys deleted: unreadable</text>
+  <text x="410" y="120" fill="#1a1400" font-size="14" font-weight="700" text-anchor="middle">About the last 40 days</text>
+  <text x="410" y="140" fill="#1a1400" font-size="12.5" text-anchor="middle">keys still kept: readable</text>
+  <text x="670" y="120" fill="#fff" font-size="14" font-weight="700" text-anchor="middle">After the theft</text>
+  <text x="670" y="140" fill="#fff" font-size="12.5" text-anchor="middle">readable until a new account</text>
+
+  <!-- Day ticks -->
+  <g stroke="#5c6479" stroke-width="1">
+    <line x1="40" y1="160" x2="760" y2="160"/>
+    <line x1="60" y1="156" x2="60" y2="164"/><line x1="100" y1="156" x2="100" y2="164"/><line x1="140" y1="156" x2="140" y2="164"/><line x1="180" y1="156" x2="180" y2="164"/><line x1="220" y1="156" x2="220" y2="164"/>
+    <line x1="260" y1="156" x2="260" y2="164"/><line x1="300" y1="156" x2="300" y2="164"/><line x1="340" y1="156" x2="340" y2="164"/><line x1="380" y1="156" x2="380" y2="164"/><line x1="420" y1="156" x2="420" y2="164"/>
+    <line x1="460" y1="156" x2="460" y2="164"/><line x1="500" y1="156" x2="500" y2="164"/><line x1="540" y1="156" x2="540" y2="164"/>
+    <line x1="620" y1="156" x2="620" y2="164"/><line x1="660" y1="156" x2="660" y2="164"/><line x1="700" y1="156" x2="700" y2="164"/><line x1="740" y1="156" x2="740" y2="164"/>
+  </g>
+  <text x="764" y="178" fill="#8b92a4" font-size="12" text-anchor="end">time →</text>
+
+  <!-- Theft marker -->
+  <line x1="580" y1="74" x2="580" y2="172" stroke="#e9ebf1" stroke-width="2.5"/>
+  <text x="580" y="68" fill="#e9ebf1" font-size="13" font-weight="700" text-anchor="middle">device stolen</text>
+
+  <!-- Breakdown -->
+  <text x="240" y="204" fill="#e9ebf1" font-size="13">The window, with the default settings:</text>
+  <text x="240" y="226" fill="#8b92a4" font-size="13">1 day (a key's day) + 7 days (a sender may keep using a key)</text>
+  <text x="240" y="246" fill="#8b92a4" font-size="13">+ 30 days (server keeps undelivered messages) + 2 days margin</text>
+  <text x="240" y="266" fill="#8b92a4" font-size="13">= 40 days. A shorter server retention shortens it (7 days: 17).</text>
+  <text x="40" y="204" fill="#e9ebf1" font-size="13">A backup file:</text>
+  <text x="40" y="226" fill="#8b92a4" font-size="13">the same, from the</text>
+  <text x="40" y="246" fill="#8b92a4" font-size="13">day it was made.</text>
+</svg>
