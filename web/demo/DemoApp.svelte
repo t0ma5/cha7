@@ -43,17 +43,40 @@
     }, 100);
   }
 
+  /** Share of the empty band on top that is spread between the messages (the rest stays as air above the first one). */
+  const SPREAD = 0.7;
+
   /**
    * The phone frame starts with a whole message, not half of one: rows cut by
    * the top of the chat (and the ones above them) are hidden, as is the
-   * floating day label over them.
+   * floating day label. Most of the space they leave is spread as a few
+   * extra pixels between the messages still shown.
    */
   function cleanTop() {
     const log = document.querySelector<HTMLElement>('ol.log');
     if (!log) return;
-    const top = log.getBoundingClientRect().top;
-    for (const li of log.querySelectorAll<HTMLElement>(':scope > li')) {
-      if (li.classList.contains('floatday') || li.getBoundingClientRect().top < top + 1) li.style.visibility = 'hidden';
+    const rows = [...log.querySelectorAll<HTMLElement>(':scope > li')].filter((li) => !li.classList.contains('floatday'));
+    for (const li of rows) li.style.marginTop = '';
+    log.querySelector<HTMLElement>(':scope > li.floatday')?.style.setProperty('visibility', 'hidden');
+    log.scrollTop = log.scrollHeight;
+    const top = log.getBoundingClientRect().top + parseFloat(getComputedStyle(log).paddingTop);
+    const shown = rows.filter((li) => {
+      const cut = li.getBoundingClientRect().top < top - 0.5;
+      li.style.visibility = cut ? 'hidden' : '';
+      return !cut;
+    });
+    if (shown.length < 2) return;
+    const want = (shown[0].getBoundingClientRect().top - top) * (1 - SPREAD);
+    // Measured again after each change: the chat's own layout moves a little with the margins.
+    let each = 0;
+    for (let i = 0; i < 4; i++) {
+      const off = shown[0].getBoundingClientRect().top - top - want;
+      if (Math.abs(off) < 0.5) break;
+      each = Math.max(0, each + off / (shown.length - 1));
+      if (each > 32) each = 0;
+      for (const li of shown.slice(1)) li.style.marginTop = each ? `${each}px` : '';
+      log.scrollTop = log.scrollHeight;
+      if (!each) break;
     }
   }
 </script>

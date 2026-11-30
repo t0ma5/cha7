@@ -5,7 +5,8 @@ Files in not-used/ are skipped by the build and by git.
 - photos: .jpg / .jpeg / .png / .webp, the first four by name
   (three make Taika's album, the fourth her view-once photo);
   without them, drawn landscapes stand in
-- a voice note: .m4a / .mp3 / .ogg / .opus / .wav / .aac (the first one)
+- voice notes: .m4a / .mp3 / .ogg / .opus / .wav / .aac, by name: the first
+  is Taika's, the second mine (the last message of her chat)
 - a short clip: .mp4 (H.264 + AAC) or .webm (the first one), a few seconds
 
 No voice note or clip here: those two messages are left out.

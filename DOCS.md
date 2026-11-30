@@ -2501,8 +2501,10 @@ reload: everything starts over).
   `web/demo/media/not-used/` is skipped by the build and by git.
 - **On the start page** (`/demo?hero`) the demo has no bar and opens
   Taika's chat by itself, without its pinned message (the bar would cover
-  the chat in the small frame), and starts with a whole message: rows cut
-  by the top of the chat are hidden.
+  the chat in the small frame) and without the clip, and starts with a
+  whole message: rows cut by the top of the chat are hidden, and most of the
+  space they leave is spread between the messages shown (`cleanTop` in
+  `DemoApp.svelte`). The last message of Taika's chat is a voice note of mine.
 - **Headers:** `/demo` (and `/demo.html`) may be framed by cha7 itself only:
   `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` instead of
   `'none'` / `DENY` (the `! Header` lines in `_headers` drop the general

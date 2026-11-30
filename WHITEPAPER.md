@@ -31,6 +31,9 @@ community.
 - **What it does less well than Signal:** forward secrecy is a light
   version (days, not messages), there is no recovery after a key theft, no
   deniability, no hidden sender, and no post-quantum key exchange.
+- **What Signal doesn't do:** let a group run its own server. Signal is one
+  network run by one organisation; cha7 is built to be self-hosted, for
+  free.
 
 The rest of this paper says exactly what is protected, against whom, and
 where the edges are.
@@ -394,7 +397,10 @@ repository.
   server and later gets the recipient's keys) can prove authorship.
 - **No post-quantum key exchange:** X25519 only. Traffic recorded today
   could be opened by a future quantum computer ("harvest now, decrypt
-  later"). Signal has added post-quantum key agreement; cha7 hasn't.
+  later"). Signal has post-quantum key agreement (PQXDH, 2023) and a
+  post-quantum ratchet (SPQR, 2025); WhatsApp's security whitepaper
+  (version 10, October 2026) still describes a classical key exchange;
+  cha7 has neither.
 - **No sealed sender:** the server sees the sender of each envelope (it
   needs it for rate limits, blocks and member checks, and timing would
   reveal it anyway on a small server).
@@ -417,26 +423,26 @@ The complete list, feature by feature: [Known limits](DOCS.md#known-limits).
 
 ## 9. Comparison
 
-Signal, WhatsApp and Telegram as their makers publicly describe them in
-late 2026; check their current documentation for changes. "1:1" and
-"group" mean the default chats.
+Signal, WhatsApp and Telegram as their makers publicly describe them,
+checked at the end of November 2026 (sources below the table); check
+their current documentation for changes.
 
 | | **cha7** | **Signal** | **WhatsApp** | **Telegram** |
 |---|---|---|---|---|
 | End-to-end encrypted by default | Yes, everything | Yes, everything | Yes (chats and calls) | **No.** Only "secret chats" (1:1, opt-in, one device); groups and cloud chats are readable by Telegram |
-| Protocol | Own: X25519 + daily key chain, Ed25519-signed envelopes | Signal Protocol (Double Ratchet, PQXDH) | Signal Protocol | MTProto 2.0 (secret chats) |
+| Protocol | Own: X25519 + daily key chain, Ed25519-signed envelopes | Signal Protocol: PQXDH + Double Ratchet + SPQR ("Triple Ratchet") | Signal Protocol (classical: X3DH-style setup, Double Ratchet) | MTProto 2.0 (secret chats) |
 | Forward secrecy | Per day, ~40-day window | Per message | Per message | Secret chats only |
 | Recovery after key theft | No | Yes (ratchet) | Yes (ratchet) | Secret chats only |
-| Post-quantum key exchange | No | Yes | Not documented | No |
+| Post-quantum key exchange | No | Yes (PQXDH since 2023; SPQR ratchet since Oct 2025, with fallback for older peers) | No (whitepaper v10, Oct 2026: classical only; Meta's post-quantum work so far covers its own TLS, not chats) | No |
 | Account needs | An invite | A phone number (usernames can hide it) | A phone number | A phone number |
 | Who can contact you | Members of your instance; strangers only as limited requests | Anyone with your number or username | Anyone with your number | Anyone (privacy settings limit it) |
 | Server sees who talks to whom | Yes | Mostly not (sealed sender), still sees IPs and timing | Yes, and Meta's policy allows using metadata | Yes, and the content of non-secret chats |
 | Server knows group membership | No group object; can infer from traffic | No (private group credentials) | Yes | Yes |
-| Deniability | No (signed envelopes) | Yes | Yes | Not documented |
+| Deniability | No (signed envelopes) | Yes | Yes | Secret chats: no signatures, shared-key authentication, so deniable in principle (not claimed or analysed by Telegram). Cloud chats: moot, Telegram stores the text |
 | Message storage on server | Until delivered (≤ 30 days) | Until delivered | Until delivered; optional cloud backups | Cloud chats kept until deleted |
 | Client delivery | Web app from the instance (section 8.1) | Signed native apps; desktop app | Signed native apps; web client with an optional code-verify extension | Signed native apps; open-source clients |
 | Open source | Client and server (AGPL-3.0) | Client and server | No | Clients only |
-| Self-hosting | Yes, free on Cloudflare | Not in practice (one network) | No | No |
+| Self-hosting | Yes, free on Cloudflare | No: server code is open, but there is no federation and the official apps only talk to Signal's servers | No | No |
 
 **Where cha7 is stronger:** no phone number or email anywhere; invite-only
 with no way for strangers in; no server-side group object; nothing kept
@@ -450,9 +456,27 @@ native apps, and Signal has had years of public review. cha7's design
 has had no independent review yet, only its own tests and internal
 audits: treat it as a carefully documented design, not a proven one.
 
+**But Signal can't be self-hosted.** Its server code is open source, yet
+the official apps talk only to Signal's own servers and there is no
+federation: a group that wants its own server would have to build and
+ship its own modified apps, cut off from the Signal network. So with
+Signal, as with WhatsApp and Telegram, everyone's metadata sits with one
+organisation. With cha7 the operator is whoever the group chooses,
+often one of its own members, and every community's traffic is on its
+own instance.
+
 **Against Telegram:** cha7 encrypts everything end to end, groups
 included; Telegram's default and group chats are not end-to-end
 encrypted at all.
+
+Sources for the comparison (checked November 2026):
+[Signal: PQXDH](https://signal.org/docs/specifications/pqxdh/),
+[Signal: SPQR](https://signal.org/blog/spqr/) (Oct 2025),
+[Signal: on federation](https://signal.org/blog/the-ecosystem-is-moving/),
+[WhatsApp Encryption Overview, v10](https://www.whatsapp.com/security/WhatsApp-Security-Whitepaper.pdf) (Oct 2026),
+[Meta: post-quantum TLS](https://engineering.fb.com/2024/05/22/security/post-quantum-readiness-tls-pqr-meta/),
+[Telegram: end-to-end encryption](https://core.telegram.org/api/end-to-end),
+[Albrecht et al., Four Attacks and a Proof for Telegram](https://mtpsym.github.io/) (IEEE S&P 2022).
 
 ## 10. Where to check the claims
 

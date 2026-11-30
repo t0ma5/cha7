@@ -122,8 +122,9 @@ async function photos(): Promise<Stored[]> {
   return out;
 }
 
-async function voice(): Promise<Stored | null> {
-  const url = byExt(/\.(m4a|mp3|ogg|opus|wav|aac)$/i)[0];
+/** The `n`th voice note in demo/media/ by name (0: Taika's, 1: mine). */
+async function voice(n: number): Promise<Stored | null> {
+  const url = byExt(/\.(m4a|mp3|ogg|opus|wav|aac)$/i)[n];
   const b = url ? await load(url) : null;
   if (!b) return null;
   const typed = b.type ? b : new Blob([b], { type: 'audio/mp4' });
@@ -159,7 +160,7 @@ const quote = (m: Message, author: string, snippet: string): Quote => ({ id: m.i
 export async function seed(me: Identity, hero = false): Promise<void> {
   const now = Date.now();
   const [p1, p2, p3, p4] = await photos();
-  const [vn, vid] = await Promise.all([voice(), clip()]);
+  const [vn, myVn, vid] = await Promise.all([voice(0), voice(1), clip()]);
 
   const rows: Message[] = [];
   const mine = (peer: string, ts: number, text: string, more: Partial<Message> = {}): Message => {
@@ -189,14 +190,18 @@ export async function seed(me: Identity, hero = false): Promise<void> {
   t = now - 3 * HOUR;
   if (vn) theirs(M, t, '', { kind: 'audio', media: await media(vn) });
   mine(M, (t += 4 * MIN), "Listening later, I'm on the train 🚆", { edited: t + MIN });
-  if (vid) theirs(M, (t += 50 * MIN), 'Look what I found 😄', { kind: 'video', media: await media(vid) });
+  // Not in the start page's phone: a tall clip cut by the top would leave a big empty band there.
+  if (vid && !hero) theirs(M, (t += 50 * MIN), 'Look what I found 😄', { kind: 'video', media: await media(vid) });
   // Shibuya Scramble Crossing, Tokyo.
   const loc: LocInfo = { lat: 35.65948, lon: 139.70057, acc: 12 };
   mine(M, (t = now - 70 * MIN), '', { loc, kind: 'text' });
   mine(M, (t += MIN), 'Meet here at 8? 👆', { reactThem: '👍' });
   theirs(M, (t = now - 40 * MIN), '', { card: { pub: TOM.pub, name: TOM.name } });
-  theirs(M, (t += MIN), 'Tom is coming too, add him 🙂', { status: 'received' });
-  theirs(M, (t += 2 * MIN), '', { kind: 'image', media: await media(p4), once: { st: 'closed', k: 'image' }, status: 'received' });
+  // With my voice note after them these were read; without it they are still unread.
+  const st = myVn ? 'seen' : 'received';
+  theirs(M, (t += MIN), 'Tom is coming too, add him 🙂', { status: st });
+  theirs(M, (t += 2 * MIN), '', { kind: 'image', media: await media(p4), once: { st: 'closed', k: 'image' }, status: st });
+  if (myVn) mine(M, (t += 3 * MIN), '', { kind: 'audio', media: await media(myVn) });
 
   // ---- Ilke: disappearing messages (1 day) ----
   const J = ILKE.pub;
