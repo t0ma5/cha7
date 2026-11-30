@@ -436,22 +436,22 @@ Signal, WhatsApp and Telegram as their makers publicly describe them,
 checked at the end of November 2026 (sources below the table); check
 their current documentation for changes.
 
-| | **cha7** | **Signal** | **WhatsApp** | **Telegram** |
+| | **cha7** | **WhatsApp** | **Telegram** | **Signal** |
 |---|---|---|---|---|
-| Account needs | An invite | A phone number (usernames can hide it) | A phone number | A phone number |
-| Self-hosting | Yes, free on Cloudflare | No: server code is open, but there is no federation and the official apps only talk to Signal's servers | No | No |
-| Who can contact you | Members of your instance; strangers only as limited requests | Anyone with your number or username | Anyone with your number | Anyone (privacy settings limit it) |
-| Message storage on server | Until delivered (≤ 30 days) | Until delivered | Until delivered; optional cloud backups | Cloud chats kept until deleted |
-| Server knows group membership | No group object; can infer from traffic | No (private group credentials) | Yes | Yes |
-| End-to-end encrypted by default | Yes, everything | Yes, everything | Yes (chats and calls) | **No.** Only "secret chats" (1:1, opt-in, one device); groups and cloud chats are readable by Telegram |
-| Open source | Client and server (AGPL-3.0) | Client and server | No | Clients only |
-| Protocol | Own: X25519 + daily key chain, Ed25519-signed envelopes | Signal Protocol: PQXDH + Double Ratchet + SPQR ("Triple Ratchet") | Signal Protocol (classical: X3DH-style setup, Double Ratchet) | MTProto 2.0 (secret chats) |
-| Forward secrecy | Per day, ~40-day window | Per message | Per message | Secret chats only |
-| Recovery after key theft | No | Yes (ratchet) | Yes (ratchet) | Secret chats only |
-| Post-quantum key exchange | No | Yes (PQXDH since 2023; SPQR ratchet since Oct 2025, with fallback for older peers) | No (whitepaper v10, Oct 2026: classical only; Meta's post-quantum work so far covers its own TLS, not chats) | No |
-| Server sees who talks to whom | Yes | Mostly not (sealed sender), still sees IPs and timing | Yes, and Meta's policy allows using metadata | Yes, and the content of non-secret chats |
-| Deniability | No (signed envelopes) | Yes | Yes | Secret chats: no signatures, shared-key authentication, so deniable in principle (not claimed or analysed by Telegram). Cloud chats: moot, Telegram stores the text |
-| Client delivery | Web app from the instance (section 8.1) | Signed native apps; desktop app | Signed native apps; web client with an optional code-verify extension | Signed native apps; open-source clients |
+| Account needs | An invite | A phone number | A phone number | A phone number (usernames can hide it) |
+| Self-hosting | Yes, free on Cloudflare | No | No | No: server code is open, but there is no federation and the official apps only talk to Signal's servers |
+| Who can contact you | Members of your instance; strangers only as limited requests | Anyone with your number | Anyone (privacy settings limit it) | Anyone with your number or username |
+| Message storage on server | Until delivered (≤ 30 days) | Until delivered; optional cloud backups | Cloud chats kept until deleted | Until delivered |
+| Server knows group membership | No group object; can infer from traffic | Yes | Yes | No (private group credentials) |
+| End-to-end encrypted by default | Yes, everything | Yes (chats and calls) | **No.** Only "secret chats" (1:1, opt-in, one device); groups and cloud chats are readable by Telegram | Yes, everything |
+| Open source | Client and server (AGPL-3.0) | No | Clients only | Client and server |
+| Protocol | Own: X25519 + daily key chain, Ed25519-signed envelopes | Signal Protocol (classical: X3DH-style setup, Double Ratchet) | MTProto 2.0 (secret chats) | Signal Protocol: PQXDH + Double Ratchet + SPQR ("Triple Ratchet") |
+| Forward secrecy | Per day, ~40-day window | Per message | Secret chats only | Per message |
+| Recovery after key theft | No | Yes (ratchet) | Secret chats only | Yes (ratchet) |
+| Post-quantum key exchange | No | No (whitepaper v10, Oct 2026: classical only; Meta's post-quantum work so far covers its own TLS, not chats) | No | Yes (PQXDH since 2023; SPQR ratchet since Oct 2025, with fallback for older peers) |
+| Server sees who talks to whom | Yes | Yes, and Meta's policy allows using metadata | Yes, and the content of non-secret chats | Mostly not (sealed sender), still sees IPs and timing |
+| Deniability | No (signed envelopes) | Yes | Secret chats: no signatures, shared-key authentication, so deniable in principle (not claimed or analysed by Telegram). Cloud chats: moot, Telegram stores the text | Yes |
+| Client delivery | Web app from the instance (section 8.1) | Signed native apps; web client with an optional code-verify extension | Signed native apps; open-source clients | Signed native apps; desktop app |
 
 **Where cha7 is stronger:** no phone number or email anywhere; invite-only
 with no way for strangers in; no server-side group object; nothing kept
