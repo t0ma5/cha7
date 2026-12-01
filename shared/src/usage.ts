@@ -169,6 +169,18 @@ export function usagePercent(used: number, limit: number): number {
   return Math.floor((used / limit) * 100);
 }
 
+/**
+ * The percent as shown: one decimal below 10% (rounded down, so a little use
+ * never reads "0%": 315 of 100,000 is "0.3"), whole percent from 10% on.
+ */
+export function usagePercentText(used: number, limit: number): string {
+  if (!(limit > 0) || !(used > 0)) return '0';
+  const p = (used / limit) * 100;
+  if (p >= 10) return String(Math.floor(p));
+  const tenth = Math.floor(p * 10) / 10;
+  return tenth > 0 ? tenth.toFixed(1) : '<0.1';
+}
+
 /** 'attn' from 80% of the limit, 'full' from 100%. */
 export function usageLevel(used: number, limit: number): 'ok' | 'attn' | 'full' {
   const p = usagePercent(used, limit);

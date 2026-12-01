@@ -11,6 +11,7 @@ import {
   usageGroups,
   usageLevel,
   usagePercent,
+  usagePercentText,
   usageQueries,
   type UsageAnswers,
   type UsageKey,
@@ -123,6 +124,11 @@ check('percent: half', usagePercent(50_000, 100_000) === 50);
 check('percent: 79.999% -> 79', usagePercent(79_999, 100_000) === 79);
 check('percent: 99.999% is not 100', usagePercent(99_999, 100_000) === 99);
 check('percent: over the limit', usagePercent(150_000, 100_000) === 150);
+check('shown percent: 315 of 100,000 -> 0.3', usagePercentText(315, 100_000) === '0.3');
+check('shown percent: 68,252 of 5,000,000 -> 1.3', usagePercentText(68_252, 5_000_000) === '1.3');
+check('shown percent: tiny -> <0.1', usagePercentText(5, 100_000) === '<0.1');
+check('shown percent: none -> 0', usagePercentText(0, 100_000) === '0');
+check('shown percent: 84,000 -> 84 (whole from 10%)', usagePercentText(84_000, 100_000) === '84');
 check('percent: junk -> 0', usagePercent(-5, 100) === 0 && usagePercent(5, 0) === 0 && usagePercent(NaN, 100) === 0);
 check('level: below 80% ok', usageLevel(79_999, 100_000) === 'ok');
 check('level: 80% attn', usageLevel(80_000, 100_000) === 'attn');

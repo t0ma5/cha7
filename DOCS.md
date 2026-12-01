@@ -1030,9 +1030,10 @@ signed envelopes along and deletes them once they're delivered.
     (requests), `durableObjectsInvocationsAdaptiveGroups` (DO requests),
     `durableObjectsPeriodicGroups` (`rowsRead`, `rowsWritten`),
     `durableObjectsStorageGroups` (`storedBytes`). The row fields aren't in
-    Cloudflare's documentation (it says to use introspection) and are
-    unverified: if Cloudflare answers otherwise, that line shows no number
-    and `wrangler tail` logs why. DO requests in analytics count every
+    Cloudflare's documentation (it says to use introspection), but they
+    answer on a live account (checked 1 December 2026); if Cloudflare ever
+    changes them, that line shows no number and `wrangler tail` logs why.
+    Below 10% the card shows one decimal (0.3%), so a little use doesn't read 0%. DO requests in analytics count every
     incoming WebSocket message, while the Free plan counts 20 as one, so
     that line can read higher than what counts. Code: `shared/src/usage.ts`
     (the queries and parsing, tested in `scripts/usage-test.ts`),

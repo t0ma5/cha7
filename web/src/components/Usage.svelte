@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings › Admin › Usage today: Cloudflare's own numbers against the Free
   // plan's limits (shared/src/usage.ts; the registry asks Cloudflare).
-  import { usageBytes, usageCount, usageLevel, usagePercent, type UsageKey, type UsageResponse } from '@cha7/shared';
+  import { usageBytes, usageCount, usageLevel, usagePercentText, type UsageKey, type UsageResponse } from '@cha7/shared';
   import { usageToday } from '../lib/api.ts';
   import type { Identity } from '../lib/identity.ts';
 
@@ -63,7 +63,7 @@
                 {#if l.used === null}
                   no number / {show(l.key, l.limit)}
                 {:else}
-                  {show(l.key, l.used)} / {show(l.key, l.limit)} ({usagePercent(l.used, l.limit)}%)
+                  {show(l.key, l.used)} / {show(l.key, l.limit)} ({usagePercentText(l.used, l.limit)}%)
                 {/if}
               </span>
             </div>
@@ -91,8 +91,7 @@
       {usageCount(usage.own.registryReadLimit)} rows today; each inbox may read {usageCount(usage.own.inboxReadLimit)}.
     </p>
     <p class="muted small">
-      Fetched {new Date(usage.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.{#if usage.setup}
-        Cloudflare's numbers can be a few minutes behind.{/if}
+      Fetched {new Date(usage.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}.{#if usage.setup}{' '}Cloudflare's numbers can be a few minutes behind.{/if}
     </p>
   {:else if !error}
     <p class="muted small">Loading…</p>
