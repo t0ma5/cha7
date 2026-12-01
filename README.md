@@ -1,7 +1,3 @@
-<p align="center"><img src="web/public/icon.svg" width="96" height="96" alt="cha7 logo"></p>
-
-<h1 align="center">cha7</h1>
-
 <p align="center"><b>A private messenger on a server you control.</b><br>
 End-to-end encrypted · invite only · no phone number · free on Cloudflare</p>
 
