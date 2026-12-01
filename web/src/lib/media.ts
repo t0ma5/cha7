@@ -6,6 +6,7 @@
 
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import {
+  blobKey,
   AUDIO_MIMES,
   FILE_MIME,
   H_FROM,
@@ -379,19 +380,20 @@ export { encryptChunks, newBlobRef } from './blobcrypt.ts';
 export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunks: Uint8Array[], readers?: string[]): Promise<void> {
   const share = readers?.length ? readers : null;
   if (share && (to !== me.pub || share.length > MAX_BLOB_READERS)) throw new SendError('Too many people for one file.', false);
+  const id = blobKey(ref);
   for (let i = 0; i < chunks.length; i++) {
     const body = chunks[i];
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body as Uint8Array<ArrayBuffer>)));
     const ts = Date.now();
     let res: Response;
     try {
-      res = await fetch(`/inbox/${to}/blob/${ref.id}/${i}?n=${ref.n}`, {
+      res = await fetch(`/inbox/${to}/blob/${id}/${i}?n=${ref.n}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/octet-stream',
           [H_FROM]: me.pub,
           [H_TS]: String(ts),
-          [H_SIG]: me.sign(share ? blobSharePutSigningBytes(to, ref.id, i, ref.n, ts, hash, share) : blobPutSigningBytes(to, ref.id, i, ref.n, ts, hash)),
+          [H_SIG]: me.sign(share ? blobSharePutSigningBytes(to, id, i, ref.n, ts, hash, share) : blobPutSigningBytes(to, id, i, ref.n, ts, hash)),
           [MEMBER_HEADER]: me.cert,
           ...(share ? { [H_READERS]: share.join(',') } : {}),
         },
@@ -422,20 +424,21 @@ export async function downloadFile(me: Identity, ref: BlobRef, at: string = me.p
   const prefix = fromB64url(ref.nb);
   if (!key || key.length !== 32 || !prefix || prefix.length !== 16) throw new Error('Bad media key.');
   const out = new Uint8Array(ref.size);
+  const id = blobKey(ref);
   let off = 0;
   for (let i = 0; i < ref.n; i++) {
     const ts = Date.now();
     const nonce = toB64url(randomBytes(16));
-    const res = await fetch(`/inbox/${at}/blob/${ref.id}/${i}`, {
+    const res = await fetch(`/inbox/${at}/blob/${id}/${i}`, {
       headers: {
-        [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: me.sign(blobGetSigningBytes(at, ref.id, i, ts, nonce)),
+        [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: me.sign(blobGetSigningBytes(at, id, i, ts, nonce)),
         ...(at !== me.pub ? { [H_FROM]: me.pub, [MEMBER_HEADER]: me.cert } : {}),
       },
     });
     if (res.status === 404) throw new GoneError('This file is no longer on the server.');
     if (!res.ok) throw new Error(`Download failed (${res.status}).`);
     const ct = new Uint8Array(await res.arrayBuffer());
-    const part = xchacha20poly1305(key, chunkNonce(prefix, i), blobAD(ref.id, i, ref.n)).decrypt(ct);
+    const part = xchacha20poly1305(key, chunkNonce(prefix, i), blobAD(id, i, ref.n)).decrypt(ct);
     if (off + part.length > out.length) throw new Error('File is larger than announced.');
     out.set(part, off);
     off += part.length;

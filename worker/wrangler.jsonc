@@ -23,6 +23,8 @@
   },
   // Secrets (wrangler secret put): CERT_KEY (32+ random bytes, base64url),
   // ADMIN_BOOTSTRAP (one-shot secret for the first admin, base64url).
+  // Optional, not required: TURN_KEY_ID and TURN_KEY_API_TOKEN (P2P chat relay),
+  // CF_ANALYTICS_TOKEN and CF_ACCOUNT_ID ("Usage today" in Settings > Admin).
   "secrets": { "required": ["CERT_KEY", "ADMIN_BOOTSTRAP", "VAPID_PRIVATE_JWK"] },
   "durable_objects": {
     "bindings": [

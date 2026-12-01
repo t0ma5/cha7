@@ -3,7 +3,7 @@
 // the very same code as the app. Upload and download are in media.ts.
 
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { CHUNK_BYTES, MAX_MEDIA_BYTES, blobAD, chunkNonce, fromB64url, randomBytes, toB64url, type BlobRef } from '@cha7/shared';
+import { CHUNK_BYTES, MAX_MEDIA_BYTES, blobAD, blobKey, chunkNonce, fromB64url, randomBytes, toB64url, type BlobRef } from '@cha7/shared';
 
 /** A fresh id, key and nonce prefix for a file of `size` bytes. */
 export function newBlobRef(size: number): BlobRef {
@@ -29,7 +29,7 @@ export function encryptChunks(ref: BlobRef, bytes: Uint8Array): Uint8Array[] {
   const chunks: Uint8Array[] = [];
   for (let i = 0; i < ref.n; i++) {
     const part = bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
-    chunks.push(xchacha20poly1305(key, chunkNonce(prefix, i), blobAD(ref.id, i, ref.n)).encrypt(part));
+    chunks.push(xchacha20poly1305(key, chunkNonce(prefix, i), blobAD(blobKey(ref), i, ref.n)).encrypt(part));
   }
   return chunks;
 }

@@ -1,0 +1,167 @@
+<script lang="ts">
+  // Settings › Admin › Usage today: Cloudflare's own numbers against the Free
+  // plan's limits (shared/src/usage.ts; the registry asks Cloudflare).
+  import { usageBytes, usageCount, usageLevel, usagePercent, type UsageKey, type UsageResponse } from '@cha7/shared';
+  import { usageToday } from '../lib/api.ts';
+  import type { Identity } from '../lib/identity.ts';
+
+  let { me }: { me: Identity } = $props();
+
+  let usage = $state<UsageResponse | null>(null);
+  let busy = $state(false);
+  let error = $state('');
+
+  const LABELS: Record<UsageKey, string> = {
+    requests: 'Requests (Workers and Pages Functions)',
+    doRequests: 'Durable Object requests',
+    rowsRead: 'Database rows read',
+    rowsWritten: 'Database rows written',
+    storedBytes: 'Stored data',
+  };
+  const show = (key: UsageKey, n: number) => (key === 'storedBytes' ? usageBytes(n) : usageCount(n));
+
+  async function load(fresh = false) {
+    busy = true;
+    error = '';
+    try {
+      usage = await usageToday(me, fresh);
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Could not load the usage.';
+    } finally {
+      busy = false;
+    }
+  }
+  void load();
+
+  const noNumbers = $derived(!!usage?.setup && usage.lines.every((l) => l.used === null));
+</script>
+
+<section class="panel">
+  <h2>Usage today</h2>
+  {#if usage}
+    {#if !usage.setup}
+      <p class="small">
+        Not set up. To see Cloudflare's numbers here, make an API token with the permission Account Analytics: Read and
+        set two secrets on the Worker: <code>CF_ANALYTICS_TOKEN</code> (the token) and <code>CF_ACCOUNT_ID</code> (your
+        account id).
+      </p>
+    {:else}
+      <p class="muted small">
+        Cloudflare's numbers for the whole account since 00:00 UTC, against the Free plan's limits. Other projects on
+        the account count too. The day starts again at 00:00 UTC.
+      </p>
+      {#if noNumbers}
+        <p class="error small">Cloudflare gave no numbers. Check the token's permission and the account id.</p>
+      {/if}
+      <ul class="lines">
+        {#each usage.lines as l (l.key)}
+          {@const level = l.used === null ? 'ok' : usageLevel(l.used, l.limit)}
+          <li class={level}>
+            <div class="head">
+              <span>{LABELS[l.key]}</span>
+              <span class="nums">
+                {#if l.used === null}
+                  no number / {show(l.key, l.limit)}
+                {:else}
+                  {show(l.key, l.used)} / {show(l.key, l.limit)} ({usagePercent(l.used, l.limit)}%)
+                {/if}
+              </span>
+            </div>
+            {#if l.used !== null}
+              <progress max={l.limit} value={Math.min(l.used, l.limit)} aria-label={LABELS[l.key]}></progress>
+            {/if}
+            {#if l.key === 'requests' && (usage.parts.worker !== null || usage.parts.pages !== null)}
+              <p class="muted small note">
+                {#if usage.parts.pages !== null}Pages Functions, all projects: {usageCount(usage.parts.pages)}.{/if}
+                {#if usage.parts.worker !== null}The Worker cha7-inbox: {usageCount(usage.parts.worker)}.{/if}
+              </p>
+            {:else if l.key === 'doRequests' && l.used !== null}
+              <p class="muted small note">
+                This counts every incoming WebSocket message. The limit counts 20 of them as one, so the real figure can
+                be lower.
+              </p>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <p class="muted small">
+      This server: {usageCount(usage.own.members)}
+      {usage.own.members === 1 ? 'member' : 'members'}. The registry read {usageCount(usage.own.registryReads)} of its
+      {usageCount(usage.own.registryReadLimit)} rows today; each inbox may read {usageCount(usage.own.inboxReadLimit)}.
+    </p>
+    <p class="muted small">
+      Fetched {new Date(usage.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.{#if usage.setup}
+        Cloudflare's numbers can be a few minutes behind.{/if}
+    </p>
+  {:else if !error}
+    <p class="muted small">Loading…</p>
+  {/if}
+  <button type="button" class="ghost" onclick={() => load(true)} disabled={busy}>{busy ? 'Loading…' : 'Refresh'}</button>
+  {#if error}<p class="error small">{error}</p>{/if}
+</section>
+
+<style>
+  .lines {
+    list-style: none;
+    margin: 0.5rem 0;
+    padding: 0;
+    display: grid;
+    gap: 0.75rem;
+  }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.1rem 0.75rem;
+    font-size: 0.9rem;
+  }
+  .nums {
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+  .attn .nums {
+    color: var(--attn);
+  }
+  .full .nums {
+    color: var(--danger);
+  }
+  .note {
+    margin: 0.25rem 0 0;
+  }
+  /* The bar: a plain <progress>, coloured by the line's level. */
+  progress {
+    appearance: none;
+    -webkit-appearance: none;
+    display: block;
+    width: 100%;
+    height: 0.4rem;
+    margin-top: 0.3rem;
+    border: 0;
+    border-radius: 0.2rem;
+    overflow: hidden;
+    background: var(--panel-2);
+    color: var(--accent);
+  }
+  progress::-webkit-progress-bar {
+    background: var(--panel-2);
+  }
+  progress::-webkit-progress-value {
+    background: var(--accent);
+  }
+  progress::-moz-progress-bar {
+    background: var(--accent);
+  }
+  .attn progress::-webkit-progress-value {
+    background: var(--attn);
+  }
+  .attn progress::-moz-progress-bar {
+    background: var(--attn);
+  }
+  .full progress::-webkit-progress-value {
+    background: var(--danger);
+  }
+  .full progress::-moz-progress-bar {
+    background: var(--danger);
+  }
+</style>

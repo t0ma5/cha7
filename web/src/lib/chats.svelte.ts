@@ -33,6 +33,8 @@ import {
   MAX_ALBUM,
   parseCard,
   parseLoc,
+  blobKey,
+  type BlobRef,
   type CardInfo,
   type LocInfo,
   type ContactState,
@@ -102,7 +104,8 @@ import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from
 import {
   acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberCopy, memberName, otherMembers, ownName, sysPreview, sysRow,
 } from './groups.ts';
-import { readOn, receiptOut } from './receipts.ts';
+import { GROUP_RECEIPT_DELAY_MS, readOn, receiptDue, receiptOut, receiptPerson, receiptsDue, restoredDue } from './receipts.ts';
+import { planUploads, type ForwardUpload } from './forward.ts';
 import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
@@ -113,8 +116,10 @@ import { P2p, p2pSupported } from './p2p.svelte.ts';
 import { Calls, callSupported } from './call.svelte.ts';
 
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
-const RECEIPT_DELAY_MS = 3000;
 const PENDING_RECEIPTS_KEY = 'pendingReceipts';
+/** Shared uploads of forwarded files this device finished (ids on the server), newest last. */
+const SHARED_UPLOADS_KEY = 'sharedUploads';
+const SHARED_UPLOADS_KEPT = 100;
 /** Name of the chat with myself. */
 export const NOTES_NAME = 'Saved Messages';
 /** A message from a newer cha7 waits this long for an app update, then is dropped. */
@@ -269,9 +274,15 @@ export class Chats {
   readonly p2p: P2p;
   /** Voice calls: set up over the same signaling as P2P chats, same rules (see lib/call.svelte.ts). */
   readonly calls: Calls;
-  /** Receipts waiting to be sent, batched per peer. */
-  private pending = new Map<string, { delivered: Set<string>; read: Set<string>; opened: Set<string> }>();
+  /**
+   * Receipts waiting to be sent, batched per peer ("<peer>", or "<peer> <group>"
+   * for a group message). `due`: when the batch leaves by itself (3 s; a
+   * minute for "delivered" and "read" in a group, see receipts.ts).
+   */
+  private pending = new Map<string, { delivered: Set<string>; read: Set<string>; opened: Set<string>; due: number }>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When `flushTimer` fires. */
+  private flushAt = 0;
   /** Saves of `pending`, one after another (the latest state wins). */
   private pendingSave: Promise<void> = Promise.resolve();
   /** Outbox retry while something is still queued (5 s, doubling to 1 min). */
@@ -280,6 +291,10 @@ export class Chats {
   private flushing = false;
   private flushAgain = false;
   private downloading = new Set<string>();
+  /** Files stored under another id than their row's (`media.src`): the row that loads each one, and its id once the file is on this device (null: it failed). */
+  private srcLoads = new Map<string, Promise<string | null>>();
+  /** Shared uploads of forwarded files that are done (see `sharedUploaded`); null: not read from the database yet. */
+  private sharedUp: string[] | null = null;
 
   constructor(private me: Identity) {
     // A call's offer is marked as one: the other side's closed apps then show "Incoming call" (a push that says only that).
@@ -621,11 +636,10 @@ export class Chats {
     this.inbox.setAway(!visible && !this.keepAliveHidden);
     // Back in front: a phone may have slept through the timer.
     if (visible) void this.sweepExpired().catch(() => {});
-    // Going to the background (or closing): send waiting receipts now, not in 3 s.
-    if (!visible && this.pending.size) {
-      if (this.flushTimer) clearTimeout(this.flushTimer);
-      void this.flushReceipts().catch(() => {});
-    }
+    // Going to the background (or closing): send every waiting receipt now.
+    // A hidden page's timers are slowed down or frozen, so the minute a group
+    // receipt may wait could become hours of "sent" on the author's screen.
+    if (!visible && this.pending.size) void this.flushReceipts(true).catch(() => {});
   }
 
   poke(): void {
@@ -1015,44 +1029,73 @@ export class Chats {
     kind = receiptOut(kind, { read: this.readReceipts, groupRead: this.groupReadReceipts }, !!g);
     const key = g ? `${peer} ${g}` : peer;
     let p = this.pending.get(key);
-    if (!p) this.pending.set(key, (p = { delivered: new Set(), read: new Set(), opened: new Set() }));
+    if (!p) this.pending.set(key, (p = { delivered: new Set(), read: new Set(), opened: new Set(), due: Infinity }));
     p[kind].add(id);
     if (kind === 'read') p.delivered.delete(id);
+    p.due = receiptDue(p.due, kind, !!g, Date.now());
   }
 
   private receiptsNoted(): void {
     this.savePending();
-    this.flushTimer ??= setTimeout(() => void this.flushReceipts().catch(() => {}), RECEIPT_DELAY_MS);
+    this.armReceipts();
+  }
+
+  /** Sets the timer for the batch that is due first (a timer already set for that time or sooner stays). */
+  private armReceipts(): void {
+    const { people, wait } = receiptsDue([...this.pending].map(([key, p]) => [key, p.due] as const), Date.now());
+    const delay = people.length ? 0 : wait;
+    if (delay === null) return;
+    const at = Date.now() + delay;
+    if (this.flushTimer) {
+      if (this.flushAt <= at) return;
+      clearTimeout(this.flushTimer);
+    }
+    this.flushAt = at;
+    this.flushTimer = setTimeout(() => void this.flushReceipts().catch(() => {}), Math.min(delay, GROUP_RECEIPT_DELAY_MS));
   }
 
   /**
-   * Waiting receipts are saved at once: the messages are already marked seen
-   * here, so a receipt lost with the app (killed within the 3 s wait) would
-   * never be sent. The next start puts them back in the queue.
+   * Waiting receipts are saved at once, with the time they are due: the
+   * messages are already marked seen here, so a receipt lost with the app
+   * (killed while it waits) would never be sent. The next start puts them
+   * back in the queue; what was due meanwhile leaves at once.
    */
   private savePending(): void {
-    const rows = [...this.pending].map(([peer, p]) => [peer, [...p.delivered], [...p.read], [...p.opened]] as const);
+    const rows = [...this.pending].map(([peer, p]) => [peer, [...p.delivered], [...p.read], [...p.opened], p.due] as const);
     this.pendingSave = this.pendingSave
       .then(() => (rows.length ? kvSet(PENDING_RECEIPTS_KEY, rows) : kvDel(PENDING_RECEIPTS_KEY)))
       .catch(() => {});
   }
 
   private async restorePending(): Promise<void> {
-    const rows = await kvGet<[string, string[], string[], string[]][]>(PENDING_RECEIPTS_KEY);
+    const rows = await kvGet<[string, string[], string[], string[], number?][]>(PENDING_RECEIPTS_KEY);
     if (!Array.isArray(rows)) return;
+    const now = Date.now();
     for (const r of rows) {
       if (!Array.isArray(r) || typeof r[0] !== 'string' || !Array.isArray(r[1]) || !Array.isArray(r[2]) || !Array.isArray(r[3])) continue;
       const [peer, g] = r[0].split(' ');
-      for (const id of r[1]) if (typeof id === 'string') this.queueReceipt(peer, 'delivered', id, g);
-      for (const id of r[2]) if (typeof id === 'string') this.queueReceipt(peer, 'read', id, g);
-      for (const id of r[3]) if (typeof id === 'string') this.queueReceipt(peer, 'opened', id, g);
+      for (const id of r[1]) if (typeof id === 'string') this.noteReceipt(peer, 'delivered', id, g);
+      for (const id of r[2]) if (typeof id === 'string') this.noteReceipt(peer, 'read', id, g);
+      for (const id of r[3]) if (typeof id === 'string') this.noteReceipt(peer, 'opened', id, g);
+      // The wait goes on from where it was, not from the start.
+      const p = this.pending.get(r[0]);
+      if (p) p.due = Math.min(p.due, restoredDue(r[4], now));
     }
+    if (this.pending.size) this.receiptsNoted();
   }
 
-  private async flushReceipts(): Promise<void> {
+  /** The timer, or the page going to the background (`all`): the batches that are due (or all of them) go to the outbox and out. */
+  private async flushReceipts(all = false): Promise<void> {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     if (!this.pending.size) return;
-    await this.queueReceipts();
+    if (all) await this.queueReceipts();
+    else {
+      // Everything for a person whose batch is due: it is one request to their inbox either way.
+      const { people } = receiptsDue([...this.pending].map(([key, p]) => [key, p.due] as const), Date.now());
+      for (const person of people) await this.queueReceipts(person);
+    }
+    this.armReceipts();
     await this.flushOutbox();
   }
 
@@ -1065,7 +1108,7 @@ export class Chats {
    */
   private async queueReceipts(only?: string): Promise<void> {
     // Keys are "<peer>" or "<peer> <group>": both go to that person's inbox.
-    const batch = [...this.pending].filter(([key]) => !only || key.split(' ')[0] === only);
+    const batch = [...this.pending].filter(([key]) => !only || receiptPerson(key) === only);
     if (!batch.length) return;
     for (const [key] of batch) this.pending.delete(key);
     for (const [key, p] of batch) {
@@ -1123,21 +1166,30 @@ export class Chats {
     const ref = msg.media;
     if (!ref || ref.have || this.downloading.has(ref.id)) return;
     this.downloading.add(ref.id);
+    // (Before anything is awaited: two rows of one upload never both start a download.)
+    const prior = ref.src ? this.srcLoads.get(ref.src) : undefined;
+    let loaded: (id: string | null) => void = () => {};
+    let ok = false;
+    if (ref.src && !prior) this.srcLoads.set(ref.src, new Promise((r) => (loaded = r)));
     try {
       // Group media lives in its sender's inbox (`at`); everything else in mine.
       let own = !ref.at || ref.at === this.me.pub;
-      let bytes: Uint8Array;
-      try {
-        bytes = await downloadFile(this.me, ref, own ? this.me.pub : ref.at);
-      } catch (e) {
-        // Gone from the sender's inbox, and I asked my other devices for it: one of them put its copy in my own inbox.
-        if (own || !(e instanceof GoneError) || !ref.asked) throw e;
-        bytes = await downloadFile(this.me, ref);
-        own = true;
+      // A file I forwarded to several chats from another device: one upload, a row per chat here.
+      // The first row downloads it; the others copy it on the device.
+      let bytes = prior ? await this.localCopy(await prior, ref) : undefined;
+      if (!bytes) {
+        try {
+          bytes = await downloadFile(this.me, ref, own ? this.me.pub : ref.at);
+        } catch (e) {
+          // Gone from the sender's inbox, and I asked my other devices for it: one of them put its copy in my own inbox.
+          if (own || !(e instanceof GoneError) || !ref.asked) throw e;
+          bytes = await downloadFile(this.me, ref);
+          own = true;
+        }
       }
       // Only my own inbox counts my devices (a file in someone else's is let go by its reader list).
       const done = () => {
-        if (own) this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+        if (own) this.inbox.sendFrame({ t: 'blobdone', id: blobKey(ref) });
       };
       // A file is stored without a type the browser could act on: it is only ever saved.
       await putMedia(ref.id, new Blob([bytes as Uint8Array<ArrayBuffer>], { type: ref.kind === 'file' ? FILE_MIME : ref.mime }));
@@ -1150,6 +1202,8 @@ export class Chats {
       }
       await this.store({ ...now, media: { ...now.media, have: true, error: undefined, asked: undefined, removed: undefined } });
       done();
+      ok = true;
+      loaded(ref.id);
     } catch (err) {
       const now = await getMessage(msg.peer, msg.id);
       if (now?.media && !now.deleted) {
@@ -1157,7 +1211,18 @@ export class Chats {
       }
     } finally {
       this.downloading.delete(ref.id);
+      // Not loaded (failed, or the row went meanwhile): the next row downloads it itself.
+      if (ref.src && !prior && !ok) {
+        this.srcLoads.delete(ref.src);
+        loaded(null);
+      }
     }
+  }
+
+  /** The bytes of a file this device already holds under another row's id (`from`), if they are the same file. */
+  private async localCopy(from: string | null, ref: MediaMeta): Promise<Uint8Array | undefined> {
+    const data = from ? await getMedia(from) : undefined;
+    return data && data.size === ref.size ? new Uint8Array(await data.arrayBuffer()) : undefined;
   }
 
   /**
@@ -1188,7 +1253,7 @@ export class Chats {
       return; // server full or busy: the asking device can ask again
     }
     // This device has it: only the devices without it hold the server copy.
-    this.inbox.sendFrame({ t: 'blobdone', id: m.media.id });
+    this.inbox.sendFrame({ t: 'blobdone', id: blobKey(m.media) });
     await this.syncOut({ t: 'sync', op: 'ready', peer, id });
   }
 
@@ -2456,6 +2521,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // Plain copy: payload parts may come from Svelte state (proxies cannot be cloned into IndexedDB).
     await kvSet(`ctrl:${id}`, { payload: JSON.parse(JSON.stringify(payload)) as Payload, ts: Date.now() });
     const drop = new Set(stale.map((x) => x.key));
+    // Receipts waiting for this person ride along (a reaction, an edit, a group change: one request for both).
+    if (peer !== this.me.pub) await this.queueReceipts(peer);
     await this.mutateOutbox((k) => {
       const keys = drop.size ? k.filter((x) => !drop.has(x)) : [...k];
       const at = after ? keys.indexOf(after) : -1;
@@ -2566,7 +2633,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
             ...(md
               ? {
                   media: {
-                    kind: md.kind, mime: md.mime, blob: { id: md.id, key: md.key, nb: md.nb, n: md.n, size: md.size, ...(md.at ? { at: md.at } : {}) },
+                    kind: md.kind, mime: md.mime, blob: { id: md.id, key: md.key, nb: md.nb, n: md.n, size: md.size, ...(md.at ? { at: md.at } : {}), ...(md.src ? { src: md.src } : {}) },
                     ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}),
                     ...(md.thumb ? { thumb: md.thumb } : {}), ...(md.fname ? { fname: md.fname } : {}),
                   },
@@ -2628,7 +2695,10 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * `al`: the photo is part of an album (the id its photos share; photos only, never view once).
    * `flush` false: only queued; the caller flushes once everything is (see `sendAlbum`).
    */
-  async sendMedia(pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false, mentions?: string[], once = false, al?: string, flush = true): Promise<void> {
+  async sendMedia(
+    pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false, mentions?: string[], once = false, al?: string, flush = true,
+    share?: { ref: BlobRef; readers: string[] },
+  ): Promise<void> {
     caption = cleanLinks(caption);
     if (al && (a.kind !== 'image' || once)) al = undefined;
     if (once) {
@@ -2642,14 +2712,17 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // Any other file: only a cleaned name and the bytes, typed so that no browser shows or runs it.
     if (a.kind === 'file') a = { kind: 'file', data: new Blob([a.data], { type: FILE_MIME }), mime: FILE_MIME, fname: cleanFileName(a.fname ?? '') };
     const c = await this.ready(pub);
-    const ref = newBlobRef(a.data.size);
+    // `share` (a forward to several chats): this chat's message points at an upload it shares with the
+    // others. The row keeps an id of its own for the copy on this device; `src` is the upload's.
+    const ref: BlobRef = share && !once ? { ...share.ref, id: toB64url(randomBytes(16)), src: share.ref.id } : newBlobRef(a.data.size);
     await putMedia(ref.id, a.data);
     // In a group the file is uploaded once, to my own inbox, and every member reads it there.
-    const shared = !!c.group && otherMembers(c.group, this.me.pub).length > 0;
+    const shared = !!ref.src || (!!c.group && otherMembers(c.group, this.me.pub).length > 0);
     const named = c.group ? validMentions(mentions, c.group.members) : [];
     const media: MediaMeta = {
       ...ref, kind: a.kind, mime: a.mime, have: true, uploaded: false,
       ...(shared ? { at: this.me.pub } : {}),
+      ...(ref.src && share ? { rd: share.readers } : {}),
       ...(a.w ? { w: a.w } : {}), ...(a.h ? { h: a.h } : {}), ...(a.dur ? { dur: a.dur } : {}),
       ...(a.thumb ? { thumb: a.thumb } : {}), ...(a.fname ? { fname: a.fname } : {}),
     };
@@ -2827,7 +2900,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * same photo / audio / file from this device (`data`, already read here),
    * marked "Forwarded". Who wrote it is not sent along.
    */
-  private async forwardWith(m: Message, pub: string, data: Blob | null, al?: string): Promise<void> {
+  private async forwardWith(m: Message, pub: string, data: Blob | null, al?: string, share?: { ref: BlobRef; readers: string[] }): Promise<void> {
     const md = m.media;
     if (m.card) return this.sendCard(pub, m.card, undefined, true);
     if (!md) return this.send(pub, m.text, undefined, true);
@@ -2844,6 +2917,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       undefined,
       false,
       al,
+      true,
+      share,
     );
   }
 
@@ -2854,6 +2929,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * group, shared places (someone's location is not passed on), and photos /
    * audio / files not loaded on this device. A shared contact is forwarded as
    * the same card. Photos of one album that are forwarded together stay an album.
+   *
+   * A file that goes to several chats is uploaded once, to my own inbox, for
+   * the people of all of them (see forward.ts), not once per chat.
    */
   async forwardMany(ms: Message[], pubs: string[]): Promise<{ sent: number; skipped: number }> {
     if (ms.length > MAX_FORWARD_MESSAGES) throw new Error(`Forward at most ${MAX_FORWARD_MESSAGES} messages at once.`);
@@ -2869,21 +2947,63 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // An album id is only worth sending when at least two of its photos go.
     const albums = new Map<string, number>();
     for (const { m } of ok) if (m.al && m.media?.kind === 'image') albums.set(m.al, (albums.get(m.al) ?? 0) + 1);
+    // Which chats share one upload of each file (only worth planning when a file goes to more than one chat).
+    const shareOf = new Map<string, ForwardUpload>();
+    if (pubs.length > 1 && ok.some((x) => x.data)) {
+      for (const up of planUploads(await Promise.all(pubs.map(async (pub) => ({ pub, readers: await this.fileReaders(pub) }))))) {
+        if (up.chats.length > 1) for (const pub of up.chats) shareOf.set(pub, up);
+      }
+    }
+    // One file key per message and upload.
+    const refs = new Map<ForwardUpload, Map<Message, BlobRef>>();
     for (const pub of pubs) {
       // A new id per chat: the forwarded album is not the original one.
       const ids = new Map<string, string>();
+      const up = shareOf.get(pub);
       for (const { m, data } of ok) {
         let al: string | undefined;
         if (m.al && (albums.get(m.al) ?? 0) > 1) {
           al = ids.get(m.al) ?? toB64url(randomBytes(16));
           ids.set(m.al, al);
         }
-        await this.forwardWith(m, pub, data, al);
+        let share: { ref: BlobRef; readers: string[] } | undefined;
+        if (up && data) {
+          let mine = refs.get(up);
+          if (!mine) refs.set(up, (mine = new Map()));
+          let ref = mine.get(m);
+          if (!ref) mine.set(m, (ref = newBlobRef(data.size)));
+          share = { ref, readers: up.readers };
+        }
+        await this.forwardWith(m, pub, data, al, share);
         // Messages are ordered by time: never two forwards in the same millisecond.
         await new Promise((r) => setTimeout(r, 2));
       }
     }
     return { sent: ok.length, skipped: ms.length - ok.length };
+  }
+
+  /** Who reads a file sent to this chat: the contact, or the group's other members; nobody in my notes or a group I am out of. */
+  private async fileReaders(pub: string): Promise<string[]> {
+    if (this.isNotes(pub)) return [];
+    if (!isGroupId(pub)) return [pub];
+    const g = (await getContact(pub))?.group;
+    return g && !g.out ? otherMembers(g, this.me.pub) : [];
+  }
+
+  /** Was this shared upload (of a forwarded file, by its id on the server) finished on this device? */
+  private async sharedUploaded(src: string): Promise<boolean> {
+    if (!this.sharedUp) {
+      const kept = await kvGet<string[]>(SHARED_UPLOADS_KEY);
+      this.sharedUp ??= Array.isArray(kept) ? kept.filter((x) => typeof x === 'string') : [];
+    }
+    return this.sharedUp.includes(src);
+  }
+
+  /** Notes a finished shared upload (the last SHARED_UPLOADS_KEPT are remembered), so the messages for the other chats don't upload it again, also after a restart. */
+  private async noteSharedUpload(src: string): Promise<void> {
+    if (await this.sharedUploaded(src)) return;
+    this.sharedUp = [...(this.sharedUp ?? []), src].slice(-SHARED_UPLOADS_KEPT);
+    await kvSet(SHARED_UPLOADS_KEY, this.sharedUp);
   }
 
   async retry(msg: Message): Promise<void> {
@@ -2921,22 +3041,29 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (msg.loc) return { t: 'loc', lat: msg.loc.lat, lon: msg.loc.lon, acc: msg.loc.acc, name: this.me.name, ...reply, ...g, ...ttl };
     if (!msg.media) return { t: 'text', text: msg.text, name: this.me.name, ...reply, ...fwd, ...grp, ...once };
     const m = msg.media;
-    const ref = { id: m.id, key: m.key, nb: m.nb, n: m.n, size: m.size, ...(m.at ? { at: m.at } : {}) };
+    // What everyone else gets: the id the file is stored under (the id of my row is for this device only).
+    const ref: BlobRef = { id: blobKey(m), key: m.key, nb: m.nb, n: m.n, size: m.size, ...(m.at ? { at: m.at } : {}) };
     if (!m.uploaded) {
       if (this.inbox.ended) throw new SendError('Account removed, sorry.', false, 403);
-      const data = await getMedia(m.id);
-      if (!data) throw new SendError('The file is no longer on this device.', false);
-      const chunks = encryptChunks(ref, new Uint8Array(await data.arrayBuffer()));
-      if (m.at === this.me.pub) {
-        // Group media: once, to my own inbox, readable by everyone the message goes to.
-        await uploadChunks(this.me, this.me.pub, ref, chunks, Object.keys(msg.mem ?? {}));
-        // This device has the file: only my other devices and the readers hold the server copy.
-        this.inbox.sendFrame({ t: 'blobdone', id: m.id });
-      } else await uploadChunks(this.me, msg.peer, ref, chunks);
+      // A file forwarded to several chats: the first of its messages uploads it, for all of them.
+      if (!m.src || !(await this.sharedUploaded(m.src))) {
+        const data = await getMedia(m.id);
+        if (!data) throw new SendError('The file is no longer on this device.', false);
+        const chunks = encryptChunks(ref, new Uint8Array(await data.arrayBuffer()));
+        if (m.at === this.me.pub) {
+          // Group media, or a forward to several chats: once, to my own inbox, readable by everyone the message(s) go to.
+          await uploadChunks(this.me, this.me.pub, ref, chunks, m.rd ?? (msg.mem ? Object.keys(msg.mem) : [msg.peer]));
+          // This device has the file: only my other devices and the readers hold the server copy.
+          this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+          if (m.src) await this.noteSharedUpload(m.src);
+        } else await uploadChunks(this.me, msg.peer, ref, chunks);
+      }
       // In one transaction: a receipt or reaction that arrives meanwhile is not written over.
       const now = await updateMessage(msg.peer, msg.id, (cur) => {
         const row = cur ?? msg;
-        return row.media ? { ...row, media: { ...row.media, uploaded: true } } : undefined;
+        if (!row.media) return undefined;
+        const { rd: _rd, ...media } = row.media;
+        return { ...row, media: { ...media, uploaded: true } };
       });
       if (now) this.mirror(now);
     }

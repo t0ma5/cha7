@@ -1,0 +1,187 @@
+// "Usage today" for the admin: how much of Cloudflare's Free plan is used.
+//
+// The numbers come from Cloudflare's GraphQL Analytics API, asked by the
+// registry (worker/src/registry.ts, action "usage") with two optional Worker
+// secrets. Here: the queries, reading the answers, and the thresholds. No
+// network, so all of it is unit-tested (scripts/usage-test.ts).
+//
+// Every limit is for the whole Cloudflare account and one UTC day, and so is
+// every number: other projects on the same account are in them.
+
+/** The Free plan's limits: per UTC day, storage in total. */
+export const FREE_LIMITS = {
+  /** Workers requests; Pages Functions count. */
+  requests: 100_000,
+  /** Durable Object requests. */
+  doRequests: 100_000,
+  /** SQL rows read by Durable Objects. */
+  rowsRead: 5_000_000,
+  /** SQL rows written by Durable Objects. */
+  rowsWritten: 100_000,
+  /** SQL data stored by Durable Objects: 5 GB. */
+  storedBytes: 5_000_000_000,
+} as const;
+
+export type UsageKey = keyof typeof FREE_LIMITS;
+export const USAGE_KEYS = Object.keys(FREE_LIMITS) as UsageKey[];
+
+/** The Worker's name; a Pages project's Functions run as "pages-worker--<id>-production". */
+export const WORKER_SCRIPT = 'cha7-inbox';
+const PAGES_SCRIPT_PREFIX = 'pages-worker--';
+
+/** One limit. `used` null: Cloudflare gave no number for it. */
+export interface UsageLine {
+  key: UsageKey;
+  used: number | null;
+  limit: number;
+}
+
+/** What the registry knows by itself (no token needed, no call to any inbox). */
+export interface UsageOwn {
+  members: number;
+  /** SQL rows the registry read today, and its daily limit (a server setting). */
+  registryReads: number;
+  registryReadLimit: number;
+  /** SQL rows each inbox may read a day (a server setting). */
+  inboxReadLimit: number;
+}
+
+export interface UsageResponse {
+  /** False: the secrets CF_ANALYTICS_TOKEN and CF_ACCOUNT_ID are not set (no `lines`). */
+  setup: boolean;
+  /** When these numbers were fetched (answers are reused for a few minutes). */
+  at: number;
+  /** Whole account, the UTC day of `at`. */
+  lines: UsageLine[];
+  /** Of `requests`: the part of this Worker and of all Pages Functions on the account (null: unknown). */
+  parts: { worker: number | null; pages: number | null };
+  own: UsageOwn;
+}
+
+/** A Cloudflare account id: 32 hex characters. */
+export const ACCOUNT_ID_RE = /^[0-9a-f]{32}$/;
+
+export type UsageQuery = 'workers' | 'pages' | 'doRequests' | 'rows' | 'sqlStorage' | 'kvStorage';
+
+/**
+ * One GraphQL query per dataset, not one for all: a field Cloudflare doesn't
+ * know fails the whole query it is in, and then only that line is missing.
+ * `accountTag` must match ACCOUNT_ID_RE (it goes into the query text).
+ * Storage is asked from yesterday on: early in the day today has no sample yet.
+ */
+export function usageQueries(accountTag: string, now: number): Record<UsageQuery, string> {
+  if (!ACCOUNT_ID_RE.test(accountTag)) throw new Error('bad account id');
+  const day = new Date(now).toISOString().slice(0, 10);
+  const yesterday = new Date(now - 86_400_000).toISOString().slice(0, 10);
+  const since = `datetime_geq: "${day}T00:00:00Z", datetime_leq: "${new Date(now).toISOString()}"`;
+  const q = (dataset: string, filter: string, fields: string) =>
+    `{ viewer { accounts(filter: {accountTag: "${accountTag}"}) { ${dataset}(limit: 1000, filter: {${filter}}) { ${fields} } } } }`;
+  return {
+    workers: q('workersInvocationsAdaptive', since, 'sum { requests } dimensions { scriptName }'),
+    pages: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests }'),
+    doRequests: q('durableObjectsInvocationsAdaptiveGroups', `date_geq: "${day}"`, 'sum { requests }'),
+    rows: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsRead rowsWritten }'),
+    sqlStorage: q('durableObjectsSqlStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
+    kvStorage: q('durableObjectsStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
+  };
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x);
+const count = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? Math.round(x) : null);
+
+/**
+ * The groups of one dataset in a GraphQL answer, or null when the answer has
+ * errors or another shape. An empty list is an answer too: nothing happened.
+ */
+export function usageGroups(answer: unknown, dataset: string): Obj[] | null {
+  if (!isObj(answer) || (Array.isArray(answer.errors) && answer.errors.length)) return null;
+  const viewer = isObj(answer.data) ? answer.data.viewer : null;
+  const accounts = isObj(viewer) ? viewer.accounts : null;
+  if (!Array.isArray(accounts) || !isObj(accounts[0])) return null;
+  const groups = accounts[0][dataset];
+  return Array.isArray(groups) && groups.every(isObj) ? groups : null;
+}
+
+/** Adds up `group.sum[field]` over the groups; null if a group has no such number. */
+function total(groups: Obj[], field: string): number | null {
+  let n = 0;
+  for (const g of groups) {
+    const v = isObj(g.sum) ? count(g.sum[field]) : null;
+    if (v === null) return null;
+    n += v;
+  }
+  return n;
+}
+
+/** The largest `group.max[field]`; null if a group has no such number. */
+function largest(groups: Obj[], field: string): number | null {
+  let n = 0;
+  for (const g of groups) {
+    const v = isObj(g.max) ? count(g.max[field]) : null;
+    if (v === null) return null;
+    n = Math.max(n, v);
+  }
+  return n;
+}
+
+/** The GraphQL answers by query; a query that failed is null or missing. */
+export type UsageAnswers = Partial<Record<UsageQuery, unknown>>;
+
+/** Turns Cloudflare's answers into one line per limit. */
+export function parseUsage(a: UsageAnswers): { lines: UsageLine[]; parts: UsageResponse['parts'] } {
+  const workers = usageGroups(a.workers, 'workersInvocationsAdaptive');
+  const pagesGroups = usageGroups(a.pages, 'pagesFunctionsInvocationsAdaptiveGroups');
+  const pages = pagesGroups && total(pagesGroups, 'requests');
+  const script = (g: Obj) => (isObj(g.dimensions) && typeof g.dimensions.scriptName === 'string' ? g.dimensions.scriptName : '');
+  // Should the Workers numbers also hold the Pages Functions (as scripts named
+  // "pages-worker--…"), they are left out there once the Pages dataset has
+  // answered, so nothing is counted twice.
+  const plain = workers && total(pages === null ? workers : workers.filter((g) => !script(g).startsWith(PAGES_SCRIPT_PREFIX)), 'requests');
+  const worker = workers && total(workers.filter((g) => script(g) === WORKER_SCRIPT), 'requests');
+
+  const doGroups = usageGroups(a.doRequests, 'durableObjectsInvocationsAdaptiveGroups');
+  const rows = usageGroups(a.rows, 'durableObjectsPeriodicGroups');
+  const sql = usageGroups(a.sqlStorage, 'durableObjectsSqlStorageGroups');
+  const kv = usageGroups(a.kvStorage, 'durableObjectsStorageGroups');
+  const stored = (sql && largest(sql, 'storedBytes')) ?? (kv && largest(kv, 'storedBytes'));
+
+  const used: Record<UsageKey, number | null> = {
+    // Without the Workers numbers there is no total; without the Pages ones it would be too low.
+    requests: plain === null || pages === null ? null : plain + pages,
+    doRequests: doGroups && total(doGroups, 'requests'),
+    rowsRead: rows && total(rows, 'rowsRead'),
+    rowsWritten: rows && total(rows, 'rowsWritten'),
+    storedBytes: stored,
+  };
+  return {
+    lines: USAGE_KEYS.map((key) => ({ key, used: used[key], limit: FREE_LIMITS[key] })),
+    parts: { worker, pages },
+  };
+}
+
+/** From this share of a limit on, a line is marked. */
+export const USAGE_ATTN_PERCENT = 80;
+
+/** Whole percent of the limit used, rounded down (99.9% is not "100%"), never below 0. */
+export function usagePercent(used: number, limit: number): number {
+  if (!(limit > 0) || !(used > 0)) return 0;
+  return Math.floor((used / limit) * 100);
+}
+
+/** 'attn' from 80% of the limit, 'full' from 100%. */
+export function usageLevel(used: number, limit: number): 'ok' | 'attn' | 'full' {
+  const p = usagePercent(used, limit);
+  return p >= 100 ? 'full' : p >= USAGE_ATTN_PERCENT ? 'attn' : 'ok';
+}
+
+/** 1234567 -> "1,234,567". */
+export function usageCount(n: number): string {
+  return String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ',');
+}
+
+/** Bytes as MB below 1 GB, else GB (decimal, like Cloudflare's 5 GB). */
+export function usageBytes(n: number): string {
+  if (n < 1_000_000_000) return `${n < 10_000_000 ? (n / 1_000_000).toFixed(1) : Math.round(n / 1_000_000)} MB`;
+  return `${(n / 1_000_000_000).toFixed(n % 1_000_000_000 === 0 ? 0 : 2)} GB`;
+}

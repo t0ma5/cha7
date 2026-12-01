@@ -11,6 +11,7 @@
 // reactions, calls, sync) is dropped. Nothing received is ever run from here.
 
 import {
+  blobKey,
   groupSigningBytes,
   isTtl,
   judgeGroupState,
@@ -76,7 +77,7 @@ export function applyIncoming(d: BotState, me: string, m: Item, now: number, fx:
 
   if (p.t === 'text' || p.t === 'media' || p.t === 'contact' || p.t === 'loc') {
     // A file sent to my own inbox is never fetched: let the server delete it.
-    if (p.t === 'media' && (!p.blob.at || p.blob.at === me)) fx.blobdone.push(p.blob.id);
+    if (p.t === 'media' && (!p.blob.at || p.blob.at === me)) fx.blobdone.push(blobKey(p.blob));
     if (p.g !== undefined) {
       // Group messages are not read. A message from someone still "invited" counts as their yes, as in the app.
       const row = d.groups[p.g];

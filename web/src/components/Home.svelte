@@ -20,6 +20,7 @@
   import Icon from './Icon.svelte';
   import Devices from './Devices.svelte';
   import LockSettings from './LockSettings.svelte';
+  import Usage from './Usage.svelte';
   import { lock, lockNow, setLockBusy } from '../lib/lock.svelte.ts';
   import { watchCover } from '../lib/cover.ts';
   import { TTL_CHOICES } from '../lib/expire.ts';
@@ -1107,6 +1108,7 @@
           {#if inviteError}<p class="error">{inviteError}</p>{/if}
         </section>
       {:else if mePanel === 'admin' && me.admin}
+        <Usage {me} />
         <section class="panel">
           <h2>Server settings</h2>
           {#if cfg}

@@ -17,6 +17,7 @@ import {
   type MembersResponse,
   type ServerConfig,
   type SignedAction,
+  type UsageResponse,
 } from '@cha7/shared';
 import { pubFromSeed, signWith, type Identity } from './identity.ts';
 import { kvUpdate } from './db.ts';
@@ -140,6 +141,15 @@ export async function listMembers(me: Identity): Promise<MembersResponse['member
 export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig }> {
   const json = set ? JSON.stringify(set) : '';
   return post<{ config: ServerConfig; defaults: ServerConfig }>('/api/config', { ...signed(me, 'config', [json]), set: json });
+}
+
+/**
+ * Admin: how much of Cloudflare's Free plan is used today (whole account).
+ * The server reuses an answer for 5 minutes; `fresh` (the Refresh button) for 30 seconds.
+ */
+export async function usageToday(me: Identity, fresh = false): Promise<UsageResponse> {
+  const f = fresh ? '1' : '';
+  return post<UsageResponse>('/api/usage', { ...signed(me, 'usage', [f]), fresh: f });
 }
 
 /** Admin: open invites (not used, not expired), newest first. */

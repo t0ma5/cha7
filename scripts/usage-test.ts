@@ -1,0 +1,142 @@
+// Unit test for shared/src/usage.ts: the GraphQL queries, reading Cloudflare's
+// answers into one line per Free plan limit, and the thresholds. The answers
+// are made up from the documented shape of the GraphQL Analytics API (no
+// account is asked). Run: node scripts/usage-test.ts
+
+import {
+  FREE_LIMITS,
+  parseUsage,
+  usageBytes,
+  usageCount,
+  usageGroups,
+  usageLevel,
+  usagePercent,
+  usageQueries,
+  type UsageAnswers,
+  type UsageKey,
+} from '../shared/src/index.ts';
+
+let failures = 0;
+const check = (name: string, ok: boolean, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  (${detail})`}`);
+  if (!ok) failures++;
+};
+
+// ---------- queries ----------
+const account = '0123456789abcdef0123456789abcdef';
+const now = Date.UTC(2026, 11, 1, 15, 30, 12);
+const q = usageQueries(account, now);
+check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,doRequests,rows,sqlStorage,kvStorage');
+check('queries: every one names the account', Object.values(q).every((s) => s.includes(`accounts(filter: {accountTag: "${account}"})`)));
+check(
+  'workers: today from 00:00 UTC to now, by script',
+  q.workers.includes('workersInvocationsAdaptive(limit: 1000, filter: {datetime_geq: "2026-12-01T00:00:00Z", datetime_leq: "2026-12-01T15:30:12.000Z"})') &&
+    q.workers.includes('sum { requests } dimensions { scriptName }'),
+  q.workers,
+);
+check('pages: its own dataset', q.pages.includes('pagesFunctionsInvocationsAdaptiveGroups(') && q.pages.includes('datetime_geq: "2026-12-01T00:00:00Z"'));
+check('doRequests: today by date', q.doRequests.includes('durableObjectsInvocationsAdaptiveGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { requests } }'));
+check('rows: read and written', q.rows.includes('durableObjectsPeriodicGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { rowsRead rowsWritten } }'));
+check('storage: from yesterday on', q.sqlStorage.includes('durableObjectsSqlStorageGroups(limit: 1000, filter: {date_geq: "2026-11-30"}) { max { storedBytes } }'));
+check('storage: the documented dataset too', q.kvStorage.includes('durableObjectsStorageGroups(limit: 1000, filter: {date_geq: "2026-11-30"}) { max { storedBytes } }'));
+check('queries: the day is UTC just before midnight', usageQueries(account, Date.UTC(2026, 11, 1, 23, 59, 59)).rows.includes('"2026-12-01"'));
+check('queries: and just after', usageQueries(account, Date.UTC(2026, 11, 2, 0, 0, 1)).rows.includes('"2026-12-02"'));
+for (const bad of ['', 'abc', account.toUpperCase(), `${account}"}) { x }`, account.slice(1) + '"']) {
+  let threw = false;
+  try {
+    usageQueries(bad, now);
+  } catch {
+    threw = true;
+  }
+  check(`queries: account id ${JSON.stringify(bad.slice(0, 12))}… refused`, threw);
+}
+
+// ---------- answers ----------
+const answer = (dataset: string, groups: unknown[]) => ({ data: { viewer: { accounts: [{ [dataset]: groups }] } }, errors: null });
+const failed = { data: null, errors: [{ message: 'unknown field "rowsRead"', path: null, extensions: { code: 'validation' } }] };
+
+check('groups: found', usageGroups(answer('x', [{ sum: { requests: 1 } }]), 'x')?.length === 1);
+check('groups: empty list is an answer', usageGroups(answer('x', []), 'x')?.length === 0);
+check('groups: errors -> null', usageGroups(failed, 'x') === null);
+check('groups: errors beside data -> null', usageGroups({ ...answer('x', []), errors: [{ message: 'no' }] }, 'x') === null);
+check('groups: other dataset -> null', usageGroups(answer('y', []), 'x') === null);
+check('groups: no account -> null', usageGroups({ data: { viewer: { accounts: [] } } }, 'x') === null);
+for (const junk of [null, undefined, 'x', 7, [], { data: null }, { data: { viewer: null } }, { data: { viewer: { accounts: [{ x: 'no' }] } } }, { data: { viewer: { accounts: [{ x: [1] }] } } }])
+  check(`groups: junk ${JSON.stringify(junk)} -> null`, usageGroups(junk, 'x') === null);
+
+const full: UsageAnswers = {
+  workers: answer('workersInvocationsAdaptive', [
+    { sum: { requests: 120 }, dimensions: { scriptName: 'cha7-inbox' } },
+    { sum: { requests: 30 }, dimensions: { scriptName: 'cha7-inbox' } }, // a second group of the same script
+    { sum: { requests: 4000 }, dimensions: { scriptName: 'another-project' } },
+  ]),
+  pages: answer('pagesFunctionsInvocationsAdaptiveGroups', [{ sum: { requests: 61_000 } }]),
+  doRequests: answer('durableObjectsInvocationsAdaptiveGroups', [{ sum: { requests: 82_345 } }]),
+  rows: answer('durableObjectsPeriodicGroups', [{ sum: { rowsRead: 1_250_000, rowsWritten: 99_999 } }]),
+  sqlStorage: answer('durableObjectsSqlStorageGroups', [{ max: { storedBytes: 700_000_000 } }, { max: { storedBytes: 812_000_000 } }]),
+  kvStorage: answer('durableObjectsStorageGroups', [{ max: { storedBytes: 5 } }]),
+};
+const used = (a: UsageAnswers) => Object.fromEntries(parseUsage(a).lines.map((l) => [l.key, l.used])) as Record<UsageKey, number | null>;
+const u = used(full);
+check('parse: one line per limit, in order', parseUsage(full).lines.map((l) => l.key).join() === 'requests,doRequests,rowsRead,rowsWritten,storedBytes');
+check('parse: every line has its Free plan limit', parseUsage(full).lines.every((l) => l.limit === FREE_LIMITS[l.key]));
+check('parse: requests = all Workers + Pages Functions', u.requests === 120 + 30 + 4000 + 61_000, String(u.requests));
+check('parse: the Worker and the Pages part', parseUsage(full).parts.worker === 150 && parseUsage(full).parts.pages === 61_000);
+check('parse: Durable Object requests', u.doRequests === 82_345);
+check('parse: rows read and written', u.rowsRead === 1_250_000 && u.rowsWritten === 99_999);
+check('parse: stored = largest sample of the SQL dataset', u.storedBytes === 812_000_000, String(u.storedBytes));
+
+check('parse: no SQL storage dataset -> the documented one', used({ ...full, sqlStorage: failed }).storedBytes === 5);
+check('parse: no storage at all -> no number', used({ ...full, sqlStorage: failed, kvStorage: undefined }).storedBytes === null);
+const noRows = used({ ...full, rows: failed });
+check('parse: rows query refused -> only those two lines are empty', noRows.rowsRead === null && noRows.rowsWritten === null && noRows.requests === 65_150 && noRows.doRequests === 82_345);
+check('parse: a rows answer without the fields -> no number', used({ ...full, rows: answer('durableObjectsPeriodicGroups', [{ sum: { cpuTime: 3 } }]) }).rowsRead === null);
+check('parse: no Pages answer -> no request total (it would be too low)', used({ ...full, pages: failed }).requests === null);
+check('parse: ...but the Worker part is still known', parseUsage({ ...full, pages: failed }).parts.worker === 150);
+check('parse: no Workers answer -> no request total', used({ ...full, workers: undefined }).requests === null);
+const zeros = used({
+  workers: answer('workersInvocationsAdaptive', []),
+  pages: answer('pagesFunctionsInvocationsAdaptiveGroups', []),
+  doRequests: answer('durableObjectsInvocationsAdaptiveGroups', []),
+  rows: answer('durableObjectsPeriodicGroups', []),
+  sqlStorage: answer('durableObjectsSqlStorageGroups', []),
+});
+check('parse: nothing happened today -> zeros', Object.values(zeros).every((v) => v === 0), JSON.stringify(zeros));
+check('parse: nothing answered (wrong token) -> no numbers', Object.values(used({ workers: failed, pages: failed, doRequests: failed, rows: failed, sqlStorage: failed, kvStorage: failed })).every((v) => v === null));
+check('parse: no answers at all -> no numbers', Object.values(used({})).every((v) => v === null));
+// Should Pages Functions also show up among the Workers scripts, they are counted once.
+const twice: UsageAnswers = {
+  ...full,
+  workers: answer('workersInvocationsAdaptive', [
+    { sum: { requests: 150 }, dimensions: { scriptName: 'cha7-inbox' } },
+    { sum: { requests: 61_000 }, dimensions: { scriptName: 'pages-worker--1234567-production' } },
+  ]),
+};
+check('parse: Pages Functions listed in both datasets are counted once', used(twice).requests === 61_150, String(used(twice).requests));
+check('parse: ...and no total when the Pages dataset gave nothing', used({ ...twice, pages: failed }).requests === null);
+const doReq = (v: unknown) => used({ ...full, doRequests: answer('durableObjectsInvocationsAdaptiveGroups', [{ sum: { requests: v } }]) }).doRequests;
+check('parse: negative or non-number sums -> no number', doReq(-1) === null && doReq('9') === null && doReq(null) === null);
+
+// ---------- thresholds ----------
+check('percent: 0', usagePercent(0, 100_000) === 0);
+check('percent: half', usagePercent(50_000, 100_000) === 50);
+check('percent: 79.999% -> 79', usagePercent(79_999, 100_000) === 79);
+check('percent: 99.999% is not 100', usagePercent(99_999, 100_000) === 99);
+check('percent: over the limit', usagePercent(150_000, 100_000) === 150);
+check('percent: junk -> 0', usagePercent(-5, 100) === 0 && usagePercent(5, 0) === 0 && usagePercent(NaN, 100) === 0);
+check('level: below 80% ok', usageLevel(79_999, 100_000) === 'ok');
+check('level: 80% attn', usageLevel(80_000, 100_000) === 'attn');
+check('level: 99.9% attn', usageLevel(99_999, 100_000) === 'attn');
+check('level: 100% full', usageLevel(100_000, 100_000) === 'full' && usageLevel(5_000_001, 5_000_000) === 'full');
+check('level: rows read at 4,000,000 of 5,000,000 attn', usageLevel(4_000_000, FREE_LIMITS.rowsRead) === 'attn');
+
+// ---------- text ----------
+check('count: thousands', usageCount(0) === '0' && usageCount(999) === '999' && usageCount(1000) === '1,000' && usageCount(5_000_000) === '5,000,000' && usageCount(82_345) === '82,345');
+const bytes = [0, 1_500_000, 812_000_000, 1_250_000_000, FREE_LIMITS.storedBytes].map(usageBytes).join(' | ');
+check('bytes: MB and GB', bytes === '0.0 MB | 1.5 MB | 812 MB | 1.25 GB | 5 GB', bytes);
+
+if (failures) {
+  console.error(`\n${failures} check(s) failed`);
+  process.exit(1);
+}
+console.log('\nAll usage checks passed');

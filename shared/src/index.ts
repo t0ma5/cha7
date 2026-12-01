@@ -10,3 +10,4 @@ export * from './devices.ts';
 export * from './lock.ts';
 export * from './prefilter.ts';
 export * from './config.ts';
+export * from './usage.ts';

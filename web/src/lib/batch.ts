@@ -31,6 +31,7 @@ import {
   EDIT_WINDOW_MS,
   P2P_SIGNAL_TTL_MS,
   RETENTION_MS,
+  blobKey,
   cleanName,
   judgeGroupState,
   validMentions,
@@ -521,7 +522,7 @@ class Planner {
    * never fetch it).
    */
   private late(p: MsgPayload): void {
-    if (p.t === 'media' && (!p.blob.at || p.blob.at === this.ctx.me)) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.blob.id } });
+    if (p.t === 'media' && (!p.blob.at || p.blob.at === this.ctx.me)) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(p.blob) } });
   }
 
   /** The `once` part of a received message's row (only a text, photo, audio or file can be view once). */
@@ -1100,14 +1101,14 @@ class Planner {
       const existing = this.row(peer, p.msg.id);
       if (existing) {
         // My own copy: tell my inbox this device has the file.
-        if (existing.media?.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: existing.media.id } });
+        if (existing.media?.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(existing.media) } });
         return;
       }
       // A disappearing message of mine that is past its time already: not kept here either.
       const exp = expiryOf(p.msg.ts, p.msg.ttl, now);
       if (exp !== undefined && exp <= now) {
         if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob } });
-        else if (p.msg.media) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.media.blob.id } });
+        else if (p.msg.media) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(p.msg.media.blob) } });
         return;
       }
       const c = this.s.contacts.get(peer) ?? blankContact(peer, '', 'accepted', now);

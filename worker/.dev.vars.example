@@ -11,3 +11,7 @@ VAPID_PUBLIC="<base64url raw public key>"
 # Optional: P2P chat relay (Cloudflare Realtime TURN). Without them P2P chat uses STUN only.
 # TURN_KEY_ID="<turn key id>"
 # TURN_KEY_API_TOKEN="<turn key api token>"
+# Optional: "Usage today" in Settings > Admin (Cloudflare's own numbers for the Free plan limits).
+# An API token with the permission Account > Account Analytics > Read, and the account's id (32 hex characters).
+# CF_ANALYTICS_TOKEN="<api token>"
+# CF_ACCOUNT_ID="<account id>"

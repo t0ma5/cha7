@@ -77,9 +77,20 @@ export interface BlobRef {
   /**
    * Whose inbox holds the chunks, when it isn't the recipient's: group media
    * is uploaded once to the sender's own inbox and every member reads it there.
+   * So is a file forwarded to several chats at once.
    */
   at?: string;
+  /**
+   * The id the chunks are stored under, when it isn't `id`: a file forwarded
+   * to several chats is uploaded once, and each of my own rows (one per chat)
+   * keeps an id of its own for the copy on the device. Only between my own
+   * devices (the sync copy); everyone else gets the stored id as `id`.
+   */
+  src?: string;
 }
+
+/** The id a file's chunks are stored under on the server (and bound to by their encryption). */
+export const blobKey = (b: Pick<BlobRef, 'id' | 'src'>): string => b.src ?? b.id;
 
 export interface MediaPayload {
   t: 'media';
@@ -449,7 +460,12 @@ function parseBlob(x: unknown): BlobRef | null {
   if (!Number.isInteger(b.n) || (b.n as number) < 1 || (b.n as number) > MAX_CHUNKS) return null;
   if (!Number.isInteger(b.size) || (b.size as number) < 1 || (b.size as number) > MAX_MEDIA_BYTES) return null;
   if (b.at !== undefined && (typeof b.at !== 'string' || !PUBKEY_RE.test(b.at))) return null;
-  return { id: b.id, key: b.key, nb: b.nb, n: b.n as number, size: b.size as number, ...(b.at !== undefined ? { at: b.at as string } : {}) };
+  // Stored under another id: only a shared upload (which says whose inbox), and really another id.
+  if (b.src !== undefined && (typeof b.src !== 'string' || !BLOB_ID_RE.test(b.src) || b.src === b.id || b.at === undefined)) return null;
+  return {
+    id: b.id, key: b.key, nb: b.nb, n: b.n as number, size: b.size as number,
+    ...(b.at !== undefined ? { at: b.at as string } : {}), ...(b.src !== undefined ? { src: b.src as string } : {}),
+  };
 }
 
 /** The optional group id of a payload: {} without one, null if malformed. */

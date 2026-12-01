@@ -36,6 +36,12 @@ import {
   type InvitesResponse,
   type MembersResponse,
   type SignedAction,
+  ACCOUNT_ID_RE,
+  parseUsage,
+  usageQueries,
+  type UsageAnswers,
+  type UsageQuery,
+  type UsageResponse,
 } from '@cha7/shared';
 import { meteredSql } from './meter.ts';
 import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
@@ -55,6 +61,20 @@ const RESEND_EVERY_MS = 3600_000;
 const TURN_TTL_S = 4 * 3600;
 /** Credentials a member may fetch per day (one per P2P chat they start or join). */
 const TURN_PER_MEMBER_PER_DAY = 30;
+/** "Usage today": Cloudflare is asked again at most this often... */
+const USAGE_REUSE_MS = 5 * 60_000;
+/** ...or, when the admin presses Refresh, this often. */
+const USAGE_FRESH_MS = 30_000;
+const GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
+
+/** Optional Worker secrets (not in wrangler's `secrets.required`, so not in the generated Env). */
+type OptionalEnv = Env & {
+  TURN_KEY_ID?: string;
+  TURN_KEY_API_TOKEN?: string;
+  /** "Usage today": an API token with Account Analytics: Read, and the account's id. */
+  CF_ANALYTICS_TOKEN?: string;
+  CF_ACCOUNT_ID?: string;
+};
 
 /**
  * Only well-formed ICE servers from Cloudflare's answer. URLs on port 53 are
@@ -154,9 +174,10 @@ export class RegistryDO extends DurableObject<Env> {
 
   async fetch(req: Request): Promise<Response> {
     const action = new URL(req.url).pathname.split('/')[2] ?? '?';
-    // Daily read cap. "config" stays open so the admin can always raise it;
-    // inboxes' membership checks (RPC) are not counted against it.
-    if (action !== 'config' && this.readsToday().n >= this.config().registryDailyReads)
+    // Daily read cap. "config" stays open so the admin can always raise it, and
+    // "usage" so they can see why; inboxes' membership checks (RPC) are not
+    // counted against it.
+    if (action !== 'config' && action !== 'usage' && this.readsToday().n >= this.config().registryDailyReads)
       return text(503, 'The server reached its daily limit. It works again after 00:00 UTC.');
     try {
       return await this.route(req);
@@ -206,6 +227,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (action === 'turn') return this.turnServers(body);
     if (action === 'invites') return this.listInvites(body);
     if (action === 'uninvite') return this.deleteInvite(body);
+    if (action === 'usage') return this.usage(body);
     return this.join(action as 'bootstrap' | 'join', body);
   }
 
@@ -384,7 +406,7 @@ export class RegistryDO extends DurableObject<Env> {
   private async turnServers(b: Record<string, unknown>): Promise<Response> {
     const by = await this.checkSigned(b, 'turn', [], this.memberGate);
     if (by instanceof Response) return by;
-    const env = this.env as Env & { TURN_KEY_ID?: string; TURN_KEY_API_TOKEN?: string };
+    const env = this.env as OptionalEnv;
     if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return json(200, { iceServers: [], exp: 0 });
     const day = Math.floor(Date.now() / DAY_MS);
     const key = `turn:${by}`;
@@ -412,6 +434,78 @@ export class RegistryDO extends DurableObject<Env> {
     }
     const data = (await res.json().catch(() => null)) as { iceServers?: unknown } | null;
     return json(200, { iceServers: cleanIceServers(data?.iceServers), exp: Date.now() + TURN_TTL_S * 1000 });
+  }
+
+  // ---------- Admin: usage today ----------
+
+  private usageCache: UsageResponse | undefined;
+
+  /**
+   * How much of the Free plan is used today (admin, signed). The numbers are
+   * Cloudflare's own, from its GraphQL Analytics API, for the whole account;
+   * they need the secrets CF_ANALYTICS_TOKEN and CF_ACCOUNT_ID. Without them
+   * the answer says so and holds only what the registry knows by itself. No
+   * inbox is called. An answer is reused for 5 minutes (30 s with `fresh`).
+   */
+  private async usage(b: Record<string, unknown>): Promise<Response> {
+    const fresh = b.fresh === '1' ? '1' : '';
+    const by = await this.checkSigned(b, 'usage', [fresh], this.adminGate);
+    if (by instanceof Response) return by;
+    const env = this.env as OptionalEnv;
+    const account = (env.CF_ACCOUNT_ID ?? '').trim().toLowerCase();
+    const token = (env.CF_ANALYTICS_TOKEN ?? '').trim();
+    const setup = ACCOUNT_ID_RE.test(account) && token.length > 0;
+    const now = Date.now();
+    const cached = (this.usageCache ??= this.ctx.storage.kv.get<UsageResponse>('usage'));
+    // Never yesterday's numbers after 00:00 UTC, nor an answer from before the secrets were set.
+    if (
+      cached &&
+      cached.setup === setup &&
+      now - cached.at < (fresh ? USAGE_FRESH_MS : USAGE_REUSE_MS) &&
+      Math.floor(cached.at / DAY_MS) === Math.floor(now / DAY_MS)
+    )
+      return json(200, { ...cached, own: { ...cached.own, registryReads: this.readsToday().n } } satisfies UsageResponse);
+
+    const cfg = this.config();
+    const res: UsageResponse = {
+      setup,
+      at: now,
+      ...(setup ? parseUsage(await this.askCloudflare(account, token, now)) : { lines: [], parts: { worker: null, pages: null } }),
+      own: {
+        members: this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM members').one().n,
+        registryReads: this.readsToday().n,
+        registryReadLimit: cfg.registryDailyReads,
+        inboxReadLimit: cfg.inboxDailyReads,
+      },
+    };
+    this.usageCache = res;
+    this.ctx.storage.kv.put('usage', res);
+    return json(200, res);
+  }
+
+  /** One GraphQL query per dataset, all at once (6 subrequests); a failed one is left out. */
+  private async askCloudflare(account: string, token: string, now: number): Promise<UsageAnswers> {
+    const answers: UsageAnswers = {};
+    await Promise.all(
+      (Object.entries(usageQueries(account, now)) as [UsageQuery, string][]).map(async ([name, query]) => {
+        try {
+          const r = await fetch(GRAPHQL_URL, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ query }),
+            signal: AbortSignal.timeout(8000),
+          });
+          const data = (await r.json().catch(() => null)) as { errors?: { message?: unknown }[] | null } | null;
+          // A wrong token, account id or field name shows here (wrangler tail).
+          const why = data?.errors?.[0]?.message;
+          if (!r.ok || why) console.warn(`usage: ${name}: Cloudflare answered ${r.status}${typeof why === 'string' ? ` (${why.slice(0, 200)})` : ''}`);
+          answers[name] = data;
+        } catch {
+          console.warn(`usage: ${name}: no answer from Cloudflare`);
+        }
+      }),
+    );
+    return answers;
   }
 
   private async tombstone(pub: string): Promise<void> {

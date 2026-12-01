@@ -409,6 +409,24 @@ signed envelopes along and deletes them once they're delivered.
     3 chats** (then the other boxes are off and it says "Up to 3 chats"),
     then **Forward**. A view-once message can't be forwarded (in a selection
     it counts as skipped).
+  - <a id="forward-once"></a>*A file to several chats is uploaded once.* A photo, video, audio or
+    file forwarded to more than one chat goes to my **own** inbox one time,
+    with everyone in the chosen chats as its readers (the way group media
+    works), and each chat gets a normal message pointing at that one copy
+    (`blob.at` = me). A 25 MB video to 3 chats: 17 upload requests instead
+    of 51 (and my other devices download it once, not three times). The plan
+    is a pure function (`planUploads` in `web/src/lib/forward.ts`, tested in
+    `scripts/forward-test.ts`): at most `MAX_BLOB_READERS` readers per
+    upload, a chat never split, and nobody gets the same upload in two
+    chats (the server lets a file go once each reader has it, so their
+    second copy could be gone); chats that don't fit share another upload.
+    A forward to a single 1:1 chat goes the usual way (to their inbox).
+    Finished shared uploads are remembered (kv `sharedUploads`, the last
+    100), so a restart doesn't upload again. The file counts against **my**
+    inbox's file space (200 MB) until every reader has it, or the retention.
+    Each of my own rows keeps its own id for the copy on this device; the
+    `sync` copy to my other devices names the stored id as `blob.src`
+    (only ever with `at`, and only between my own devices).
   - *Several messages:* with messages selected, the top bar has **Forward**
     left of Copy and Delete. It opens the same picker and sends every
     selected message, in the order they stand in the chat, to each ticked
@@ -988,6 +1006,37 @@ signed envelopes along and deletes them once they're delivered.
   every member's inbox (one request each, see [Telling every inbox](#telling-every-inbox) below);
   inboxes also get them with their daily membership checks. Apps learn the file limit and the max group size from the inbox's
   hello.
+- <a id="usage-today"></a>**Usage today** (Settings › Admin): how much of the Cloudflare Free plan
+  is used since 00:00 UTC, each against its limit with a bar: requests
+  (Workers and Pages Functions), Durable Object requests, database rows
+  read, rows written, stored data. 80% and more shows in yellow, 100% in
+  red; **Refresh** asks again. The numbers come from Cloudflare's own
+  analytics (its GraphQL API), so they cover the **whole account**, other
+  projects included (the card says so; the Worker `cha7-inbox` alone is
+  shown under the first line). Under them, what this server knows by itself
+  without any setup: members, and the registry's rows read today against
+  its cap.
+  - *Setup (optional):* in the Cloudflare dashboard make an API token with
+    **Account › Account Analytics › Read**, then in `worker/`:
+    `npx wrangler secret put CF_ANALYTICS_TOKEN` and
+    `npx wrangler secret put CF_ACCOUNT_ID` (the 32-character account id
+    from the dashboard). Without them the card says "Not set up" and how.
+  - *How:* registry action `usage`, signed by the admin key, answered by
+    the registry with one query per number to
+    `api.cloudflare.com/client/v4/graphql` (subrequests, not billed
+    requests), kept 5 minutes (30 s after **Refresh**, never across
+    00:00 UTC). The token never leaves the server. Datasets:
+    `workersInvocationsAdaptive` and `pagesFunctionsInvocationsAdaptiveGroups`
+    (requests), `durableObjectsInvocationsAdaptiveGroups` (DO requests),
+    `durableObjectsPeriodicGroups` (`rowsRead`, `rowsWritten`),
+    `durableObjectsStorageGroups` (`storedBytes`). The row fields aren't in
+    Cloudflare's documentation (it says to use introspection) and are
+    unverified: if Cloudflare answers otherwise, that line shows no number
+    and `wrangler tail` logs why. DO requests in analytics count every
+    incoming WebSocket message, while the Free plan counts 20 as one, so
+    that line can read higher than what counts. Code: `shared/src/usage.ts`
+    (the queries and parsing, tested in `scripts/usage-test.ts`),
+    `RegistryDO.usage`, `web/src/components/Usage.svelte`.
 
 ## How it works
 
@@ -2763,8 +2812,18 @@ that file). The start page's **How it works** opens it.
   device's connection did. Only for messages received on this device (not
   carried in backups or device links); the two phones' clocks can differ a
   little.
-- Receipts wait up to 3 s to be batched, but go out at once when the app is
-  hidden or closed. Waiting receipts are also saved on the device right away,
+- Receipts wait up to 3 s to be batched; **receipts of group messages**
+  ("delivered", and "read" if read receipts in groups are on) wait up to
+  **60 s** (`GROUP_RECEIPT_DELAY_MS`), and every batch also leaves at once
+  with anything else going to that person (a message, a reaction, an edit,
+  a group change). So a burst of group messages gets one receipt per member,
+  not one per message, and "Delivered N/M" may update up to a minute later.
+  View-once "opened" receipts keep 3 s. All go out at once when the app is
+  hidden or closed (background timers freeze). The due times are pure
+  functions (`receiptDelay`, `receiptsDue` in `web/src/lib/receipts.ts`,
+  tested in `scripts/groups-test.ts`) and are saved with the waiting
+  receipts, so after a restart the wait goes on and overdue ones leave at
+  once. Waiting receipts are also saved on the device right away,
   so an app killed within those 3 s sends them on its next start. Contact changes, "file done" and "forget device" made
   while offline are sent on the next connect.
 - Signed requests are only accepted within 2 minutes of the server's clock;
@@ -3071,7 +3130,9 @@ What keeps usage low:
   total and per-sender counts live in KV (one read per wake).
 - **Few requests per message:** sync copies go as WebSocket frames (20 frames
   = 1 request), several envelopes to one inbox go in one POST (up to 16), and
-  receipts wait 3 s so a burst gets one receipt and a quick reply carries it.
+  receipts wait 3 s (group receipts up to 60 s) so a burst gets one receipt
+  and a quick reply carries it; a file forwarded to several chats is
+  [uploaded once](#forward-once).
 - **Rotating keys cost almost nothing:** an account's keys are published 35
   days ahead in one WebSocket frame, about once a week (one KV write; a new
   account signs 36 keys once, the inbox checks them once). A sender gets a
@@ -3173,9 +3234,10 @@ sender's app makes one request per other member, so a message to a group of
 1.2 × (M − 1) DO requests, rows as in the table per receiving inbox), not
 yet measured with `scripts/load.ts`. Receipts come on top as in 1:1: each
 of the M − 1 readers sends "delivered" and later "read" to the sender
-(batched for 3 s, riding with replies), so a busy group of 10 can cost
-around 9 sends + up to 18 receipts per message (9 with read receipts in
-groups off, the default: "delivered" only): about 25 times a 1:1
+(batched for up to 60 s in groups, riding with replies), so a busy group of
+10 can cost around 9 sends + up to 18 receipts per message (9 with read
+receipts in groups off, the default: "delivered" only; fewer when several
+messages share one batch): about 25 times a 1:1
 message. That is why *Max group size* starts at 3 and stops at 10; at 3 a
 group message costs about 2 sends + up to 4 receipts. Every request goes to
 a different inbox, so no inbox's daily read cap is strained more than by
@@ -4049,6 +4111,11 @@ Worker first, then Pages:
 cd worker && npx wrangler deploy
 cd ../web && npm run build && npx wrangler pages deploy dist --project-name cha7 --branch main
 ```
+
+Optional, for [Usage today](#usage-today): `CF_ANALYTICS_TOKEN` and
+`CF_ACCOUNT_ID` (same way, in `worker/`). Forwarding a file once and the
+longer wait for group receipts changed only the app (and the `src` field of
+a file in the sync copy between my own devices; every device updates).
 
 Secrets (`CERT_KEY`, `ADMIN_BOOTSTRAP`, `VAPID_PRIVATE_JWK`) are set once with
 `wrangler secret put`. Optional, for the P2P chat relay: create a TURN key in

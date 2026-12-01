@@ -24,7 +24,7 @@ import {
   memberCopy, mentionsIn, otherMembers, sysId, sysLines, sysText, unreached, waitingFor, MEMBER_COLOURS,
 } from '../web/src/lib/groups.ts';
 import { cleanGroups, cleanMessages, unsentFailed } from '../web/src/lib/backup.ts';
-import { readOn, receiptOut } from '../web/src/lib/receipts.ts';
+import { GROUP_RECEIPT_DELAY_MS, RECEIPT_DELAY_MS, readOn, receiptDelay, receiptDue, receiptOut, receiptPerson, receiptsDue, restoredDue } from '../web/src/lib/receipts.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -813,6 +813,39 @@ const mine = () => {
   check('"opened" (view once) always goes, in groups too', [on, std, off].every((s) => receiptOut('opened', s, true) === 'opened' && receiptOut('opened', s, false) === 'opened'));
   check('two-way: their "read" is shown exactly where mine is sent', [on, std, off].every((s) => [false, true].every((g) => readOn(s, g) === (receiptOut('read', s, g) === 'read'))));
   check('...so by default a group message of mine stops at delivered, a 1:1 one does not', !readOn(std, true) && readOn(std, false) && readOn(on, true) && !readOn(off, false));
+}
+
+// ---------- Receipts: how long they wait (group receipts ride along) ----------
+{
+  const T = 1_000_000;
+  const P = A.pub;
+  const Q = C.pub;
+  check('a group receipt waits a minute, a 1:1 one 3 s', GROUP_RECEIPT_DELAY_MS === 60_000 && RECEIPT_DELAY_MS === 3000);
+  check('"delivered" and "read" of a group message wait long', receiptDelay('delivered', true) === GROUP_RECEIPT_DELAY_MS && receiptDelay('read', true) === GROUP_RECEIPT_DELAY_MS);
+  check('1:1 receipts wait 3 s', receiptDelay('delivered', false) === RECEIPT_DELAY_MS && receiptDelay('read', false) === RECEIPT_DELAY_MS);
+  check('"opened" (view once) waits 3 s in any chat', receiptDelay('opened', true) === RECEIPT_DELAY_MS && receiptDelay('opened', false) === RECEIPT_DELAY_MS);
+  const first = receiptDue(undefined, 'delivered', true, T);
+  check('a new group batch is due a minute after its first receipt', first === T + GROUP_RECEIPT_DELAY_MS);
+  check('more messages from the same author do not push it back: one receipt for the burst', receiptDue(first, 'delivered', true, T + 40_000) === first);
+  check('"opened" in the same batch pulls it up to 3 s', receiptDue(first, 'opened', true, T + 1000) === T + 1000 + RECEIPT_DELAY_MS);
+  check('a 1:1 batch is due after 3 s', receiptDue(undefined, 'read', false, T) === T + RECEIPT_DELAY_MS);
+  check('a batch is kept per person, or per person and group', receiptPerson(P) === P && receiptPerson(`${P} ${GID}`) === P);
+
+  const waiting: [string, number][] = [[`${P} ${GID}`, T + 60_000], [P, T + 3000], [`${Q} ${GID}`, T + 50_000]];
+  const early = receiptsDue(waiting, T + 1000);
+  check('nothing is due yet: the timer is set for the first one', early.people.length === 0 && early.wait === 2000);
+  const at3 = receiptsDue(waiting, T + 3000);
+  check('a due 1:1 batch takes the group batch for the same person along (one request)', at3.people.length === 1 && at3.people[0] === P);
+  check('...and the other person waits on', at3.wait === 47_000);
+  const at60 = receiptsDue(waiting, T + 60_000);
+  check('everything due goes, nothing left to wait for', at60.people.length === 2 && at60.wait === null);
+  check('nothing waiting: no timer', receiptsDue([], T).people.length === 0 && receiptsDue([], T).wait === null);
+  check('a time too far away (the clock was set back) counts as due', receiptsDue([[P, T + GROUP_RECEIPT_DELAY_MS + 1]], T).people[0] === P && receiptsDue([[P, T + GROUP_RECEIPT_DELAY_MS]], T).people.length === 0);
+
+  check('after a restart the wait goes on from where it was', restoredDue(T + 20_000, T + 5000) === T + 20_000);
+  check('...and what was due while the app was closed leaves at once', receiptsDue([[P, restoredDue(T + 20_000, T + 90_000)]], T + 90_000).people[0] === P);
+  check('a saved time is never later than a new receipt would be', restoredDue(T + 10 * GROUP_RECEIPT_DELAY_MS, T) === T + GROUP_RECEIPT_DELAY_MS);
+  check('saved without a time: due now', restoredDue(undefined, T) === T && restoredDue('x', T) === T && restoredDue(NaN, T) === T);
 }
 
 console.log(failures === 0 ? '\nAll group chat checks passed.' : `\n${failures} failed.`);

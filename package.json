@@ -28,6 +28,7 @@
     "test:export": "node scripts/export-test.ts",
     "test:invite": "node scripts/invite-test.ts",
     "test:outbox": "node scripts/outbox-test.ts",
+    "test:forward": "node scripts/forward-test.ts",
     "test:batch": "node scripts/batch-test.ts",
     "test:inbox": "node --experimental-transform-types --no-warnings scripts/inbox-test.ts",
     "test:prefilter": "node scripts/prefilter-test.ts",
@@ -39,7 +40,8 @@
     "test:safety": "node scripts/safety-test.ts",
     "test:photoedit": "node scripts/photoedit-test.ts",
     "test:video": "node --experimental-transform-types --no-warnings scripts/video-test.ts",
-    "test:webpush": "node scripts/webpush-test.ts"
+    "test:webpush": "node scripts/webpush-test.ts",
+    "test:usage": "node scripts/usage-test.ts"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",

@@ -179,6 +179,8 @@ export interface MediaMeta extends BlobRef {
   have: boolean;
   /** Mine: all chunks uploaded to the recipient. */
   uploaded?: boolean;
+  /** Mine, until it is uploaded: the readers of a shared upload that is for several chats (a forward), not only of this message. */
+  rd?: string[];
   /** Theirs: download failed with this reason. */
   error?: string;
   /** Not here and gone from the server: when I asked my other devices to send it again. */

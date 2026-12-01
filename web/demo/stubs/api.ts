@@ -1,7 +1,7 @@
 // Demo stand-in for lib/api.ts: the registry's answers made up in memory.
 // Nothing that would make a real invite or change a real account works here.
 
-import { DEFAULT_CONFIG, type MembersResponse, type InvitesResponse, type JoinResponse, type ServerConfig } from '@cha7/shared';
+import { DEFAULT_CONFIG, FREE_LIMITS, USAGE_KEYS, type MembersResponse, type InvitesResponse, type JoinResponse, type ServerConfig, type UsageResponse } from '@cha7/shared';
 import type { Identity } from '../../src/lib/identity.ts';
 import { demoMembers } from '../people.ts';
 
@@ -25,6 +25,17 @@ export async function listMembers(me: Identity): Promise<MembersResponse['member
 export async function serverConfig(_me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig }> {
   if (set) config = { ...config, ...set };
   return { config, defaults: DEFAULT_CONFIG };
+}
+/** Made-up numbers, one of them close to its limit. */
+export async function usageToday(me: Identity, _fresh = false): Promise<UsageResponse> {
+  const share = { requests: 0.31, doRequests: 0.38, rowsRead: 0.12, rowsWritten: 0.84, storedBytes: 0.06 };
+  return {
+    setup: true,
+    at: Date.now(),
+    lines: USAGE_KEYS.map((key) => ({ key, used: Math.round(FREE_LIMITS[key] * share[key]), limit: FREE_LIMITS[key] })),
+    parts: { worker: 0, pages: Math.round(FREE_LIMITS.requests * share.requests) },
+    own: { members: demoMembers(me.pub).length, registryReads: 412, registryReadLimit: config.registryDailyReads, inboxReadLimit: config.inboxDailyReads },
+  };
 }
 export async function listInvites(_me: Identity): Promise<InvitesResponse['invites']> {
   return [];

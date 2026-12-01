@@ -183,6 +183,10 @@ PowerShell, Terminal and bash alike; run them one at a time.
   create a TURN key in the dashboard (Realtime › TURN Server), then in
   `worker/` run `npx wrangler secret put TURN_KEY_ID` and
   `npx wrangler secret put TURN_KEY_API_TOKEN`.
+- *Usage today* (Settings › Admin shows how much of the free plan is used):
+  make a Cloudflare API token with Account › Account Analytics › Read, then in
+  `worker/` run `npx wrangler secret put CF_ANALYTICS_TOKEN` and
+  `npx wrangler secret put CF_ACCOUNT_ID` (your 32-character account id).
 - *Rate limiting:* a free instance can be stopped for the day by a flood of
   junk requests; a custom domain with a Cloudflare rate-limiting rule
   closes that (see [Known limits](DOCS.md#limits-flood)).
