@@ -925,6 +925,19 @@
             either. Kept on this device.
           </p>
           <label class="check">
+            <input
+              type="checkbox"
+              checked={chats.readReceipts && chats.groupReadReceipts}
+              disabled={!chats.readReceipts}
+              onchange={(e) => void chats.setGroupReadReceipts(e.currentTarget.checked)}
+            />
+            Read receipts in groups
+          </label>
+          <p class="muted small">
+            Off: group members see your messages as delivered, not as read, and you don't see when they read yours.
+            Saves requests on the server. Kept on this device.
+          </p>
+          <label class="check">
             <input type="checkbox" checked={chats.p2p.relayOnly} onchange={(e) => void chats.setP2pRelayOnly(e.currentTarget.checked)} />
             P2P chat and calls: relay only
           </label>

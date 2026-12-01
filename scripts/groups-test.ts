@@ -24,6 +24,7 @@ import {
   memberCopy, mentionsIn, otherMembers, sysId, sysLines, sysText, unreached, waitingFor, MEMBER_COLOURS,
 } from '../web/src/lib/groups.ts';
 import { cleanGroups, cleanMessages, unsentFailed } from '../web/src/lib/backup.ts';
+import { readOn, receiptOut } from '../web/src/lib/receipts.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -798,6 +799,20 @@ const mine = () => {
   d.run([env(B.pub, { t: 'gjoin', g: GID, ver: 2 })]);
   const g = d.contacts.get(GID)!.group!;
   check('after my own Join they are in the group for me: my messages go to them', !g.out && !g.pending && otherMembers(g, B.pub).includes(D.pub));
+}
+
+// ---------- Read receipts: the two settings ----------
+{
+  const on = { read: true, groupRead: true };
+  const std = { read: true, groupRead: false }; // a new install
+  const off = { read: false, groupRead: true };
+  check('a new install: read receipts go in 1:1 chats, not in groups', receiptOut('read', std, false) === 'read' && receiptOut('read', std, true) === 'delivered');
+  check('"Read receipts in groups" on: they go in groups too', receiptOut('read', on, true) === 'read' && receiptOut('read', on, false) === 'read');
+  check('read receipts off: none anywhere, whatever the group switch says', receiptOut('read', off, false) === 'delivered' && receiptOut('read', off, true) === 'delivered' && receiptOut('read', { read: false, groupRead: false }, true) === 'delivered');
+  check('"delivered" goes as it is', [on, std, off].every((s) => receiptOut('delivered', s, true) === 'delivered' && receiptOut('delivered', s, false) === 'delivered'));
+  check('"opened" (view once) always goes, in groups too', [on, std, off].every((s) => receiptOut('opened', s, true) === 'opened' && receiptOut('opened', s, false) === 'opened'));
+  check('two-way: their "read" is shown exactly where mine is sent', [on, std, off].every((s) => [false, true].every((g) => readOn(s, g) === (receiptOut('read', s, g) === 'read'))));
+  check('...so by default a group message of mine stops at delivered, a 1:1 one does not', !readOn(std, true) && readOn(std, false) && readOn(on, true) && !readOn(off, false));
 }
 
 console.log(failures === 0 ? '\nAll group chat checks passed.' : `\n${failures} failed.`);

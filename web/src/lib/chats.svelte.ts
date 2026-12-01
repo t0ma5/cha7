@@ -102,6 +102,7 @@ import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from
 import {
   acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberCopy, memberName, otherMembers, ownName, sysPreview, sysRow,
 } from './groups.ts';
+import { readOn, receiptOut } from './receipts.ts';
 import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
@@ -149,6 +150,7 @@ export interface Attachment {
 export type AutoDownload = 'always' | 'small' | 'never';
 const AUTO_DOWNLOAD_KEY = 'autoDownload';
 const READ_RECEIPTS_KEY = 'readReceipts';
+const GROUP_READ_RECEIPTS_KEY = 'groupReadReceipts';
 export type PushTestAnswer = Extract<ServerFrame, { t: 'pushtest' }>;
 /** Show received photos blurred until opened (Settings › Privacy). Off by default. */
 const BLUR_PHOTOS_KEY = 'blurPhotos';
@@ -420,6 +422,7 @@ export class Chats {
     }
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
     this.readReceipts = (await kvGet<boolean>(READ_RECEIPTS_KEY)) !== false;
+    this.groupReadReceipts = (await kvGet<boolean>(GROUP_READ_RECEIPTS_KEY)) === true;
     const mf = await kvGet<number>(MAX_FILE_KEY);
     if (typeof mf === 'number' && mf > 0) this.maxFile = Math.min(MAX_MEDIA_BYTES, mf);
     const mg = await kvGet<number>(MAX_GROUP_KEY);
@@ -533,6 +536,14 @@ export class Chats {
    * Kept on this device.
    */
   readReceipts = $state(true);
+  /**
+   * Read receipts in group chats too. Off unless turned on, and only counts
+   * while `readReceipts` is on (see receipts.ts): in a group every member
+   * answers every message, so "read" is one more request per member. Off:
+   * members get "delivered" only, and I don't see their "read" either. Kept
+   * on this device.
+   */
+  groupReadReceipts = $state(false);
   /** Photos in chats and the gallery shown blurred until tapped (privacy over the shoulder). */
   blurPhotos = $state(false);
   /** The disappearing-messages timer a new chat starts with, in seconds (0: none). Kept on this device. */
@@ -978,6 +989,16 @@ export class Chats {
     await kvSet(READ_RECEIPTS_KEY, on);
   }
 
+  async setGroupReadReceipts(on: boolean): Promise<void> {
+    this.groupReadReceipts = on;
+    await kvSet(GROUP_READ_RECEIPTS_KEY, on);
+  }
+
+  /** Are read receipts sent and shown in this kind of chat (a group, or 1:1)? */
+  readOn(group: boolean): boolean {
+    return readOn({ read: this.readReceipts, groupRead: this.groupReadReceipts }, group);
+  }
+
   private queueReceipt(peer: string, kind: ReceiptKind, id: string, g?: string): void {
     this.noteReceipt(peer, kind, id, g);
     this.receiptsNoted();
@@ -989,10 +1010,9 @@ export class Chats {
    * batched apart from the 1:1 ones for the same person ("<peer> <group>").
    */
   private noteReceipt(peer: string, kind: ReceiptKind, id: string, g?: string): void {
-    // Read receipts off: a message seen as it arrives still says "delivered".
-    // ("Opened", for a view-once message, is sent whatever that setting says:
-    // it is what tells the sender the one view was used.)
-    if (kind === 'read' && !this.readReceipts) kind = 'delivered';
+    // Read receipts off (for groups: unless they are on there too): a message
+    // seen as it arrives still says "delivered"; "opened" always goes.
+    kind = receiptOut(kind, { read: this.readReceipts, groupRead: this.groupReadReceipts }, !!g);
     const key = g ? `${peer} ${g}` : peer;
     let p = this.pending.get(key);
     if (!p) this.pending.set(key, (p = { delivered: new Set(), read: new Set(), opened: new Set() }));
@@ -1076,8 +1096,8 @@ export class Chats {
     if (!rows.length) return;
     const set = new Set(rows.map((r) => r.id));
     this.messages = this.messages.map((m) => (set.has(m.id) ? { ...m, status: 'seen' as const } : m));
-    // Read receipts off: they already got "delivered" when it arrived.
-    if (!this.readReceipts) return;
+    // Read receipts off (for this kind of chat): they already got "delivered" when it arrived.
+    if (!this.readOn(!!c.group)) return;
     if (c.group) {
       // In a group each receipt goes to whoever wrote the message. Out of the group: nobody is told.
       if (!c.group.out) for (const r of rows) if (r.from) this.queueReceipt(r.from, 'read', r.id, pub);

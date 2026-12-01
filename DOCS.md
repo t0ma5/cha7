@@ -490,6 +490,18 @@ signed envelopes along and deletes them once they're delivered.
   is told either way: see View once.) It saves little Cloudflare usage (a
   "delivered" receipt still goes out, and receipts are batched and ride along
   with replies); it's a privacy setting.
+- <a id="group-read-receipts"></a>**Read receipts in groups** (right below): **off by default**, and only
+  counts while Read receipts is on. Off, group members see your messages as
+  delivered, not read, and you don't see when they read yours ("Delivered
+  N/M" is the last tick). In a group every member answers every message, and
+  a message read later than it arrives costs each member a second request
+  ("read" after "delivered"), so this one does save Cloudflare usage (see
+  [the Free plan](#staying-within-the-cloudflare-free-plan)). Kept on this
+  device. The rule is one pure function (`web/src/lib/receipts.ts`, tested
+  in `scripts/groups-test.ts`): a "read" for a group message goes out as
+  "delivered" unless both switches are on, and ticks show "read" in a group
+  only then. Reads that came in while it was off are kept, as in 1:1: turning
+  it on shows them.
 - Arrow Up in an empty message box opens your last message for editing (while
   it can still be edited); Escape cancels. On computers, opening a chat puts
   the cursor in the message box (not on touch screens: the keyboard would
@@ -3162,7 +3174,8 @@ sender's app makes one request per other member, so a message to a group of
 yet measured with `scripts/load.ts`. Receipts come on top as in 1:1: each
 of the M − 1 readers sends "delivered" and later "read" to the sender
 (batched for 3 s, riding with replies), so a busy group of 10 can cost
-around 9 sends + up to 18 receipts per message: about 25 times a 1:1
+around 9 sends + up to 18 receipts per message (9 with read receipts in
+groups off, the default: "delivered" only): about 25 times a 1:1
 message. That is why *Max group size* starts at 3 and stops at 10; at 3 a
 group message costs about 2 sends + up to 4 receipts. Every request goes to
 a different inbox, so no inbox's daily read cap is strained more than by
@@ -3518,8 +3531,9 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     know a member under another name than the sender wrote, the mention
     still counts (badge, notification) but isn't highlighted.
   - **Receipts are per message and member**, never shown to other members:
-    only the sender sees who read what. With your own read receipts off you
-    see "delivered" only, as in 1:1.
+    only the sender sees who read what. With your own read receipts off, or
+    [read receipts in groups](#group-read-receipts) off (the default), you
+    see "delivered" only.
   - **Group media waits for every reader.** A member who never loads a file
     (auto-download off, an account that was removed, a member removed from
     the group right after) keeps it in the sender's inbox until the

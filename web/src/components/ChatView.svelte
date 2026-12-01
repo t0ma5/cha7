@@ -115,6 +115,8 @@
    * "Delivered N/M" as the group is now: not whoever left or was removed
    * since, not someone I blocked (see countedMem).
    */
+  /** Are "read" ticks shown in this chat? Where I don't send read receipts (Settings › Privacy), theirs aren't shown either. */
+  const showRead = $derived(chats.readOn(!!c?.group));
   const counts = (m: Message) => countedMem(m.mem, c?.group, isBlocked);
   /**
    * A message's status as shown. A group message's is worked out here from
@@ -129,7 +131,7 @@
     // A view-once message they opened (told whatever the read-receipts settings are).
     if (s.o) return `opened ${clock(s.o)}`;
     // My read receipts off: theirs aren't shown either.
-    if (s.r && chats.readReceipts) return `read ${clock(s.r)}`;
+    if (s.r && showRead) return `read ${clock(s.r)}`;
     if (s.d || s.r) return `delivered ${clock((s.d ?? s.r)!)}`;
     return 'sent';
   }
@@ -3009,7 +3011,7 @@
                   <!-- N/M: of the members in the group now (not me, not who left or was removed, not someone I blocked). -->
                   {@const counted = counts(m)}
                   {#if Object.keys(counted).length}
-                    <span class="muted small hint stamps" role="note">{groupTally(counted, chats.readReceipts)}</span>
+                    <span class="muted small hint stamps" role="note">{groupTally(counted, showRead)}</span>
                   {/if}
                   {#each Object.entries(m.mem) as [p, s] (p)}
                     <span class="muted small hint stamps" role="note">{chats.memberName(p, c.pub)}: {memberLine(s)}{counted[p] ? '' : isBlocked(p) ? ' · blocked, not counted' : ' · no longer in the group'}</span>
@@ -3161,7 +3163,7 @@
                 {:else if shown === 'sending'}
                   <span class="tick" title={label(shown)}><Icon name="clock" label={label(shown)} /></span>
                 {:else}
-                  {@const st = shown === 'read' && !chats.readReceipts ? 'delivered' : shown}
+                  {@const st = shown === 'read' && !showRead ? 'delivered' : shown}
                   <span class="tick" class:read={st === 'read'} title={label(st)}>
                     <Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} />
                   </span>
@@ -3343,7 +3345,7 @@
                   <span class="tick" title={label(shown)}><Icon name="clock" label={label(shown)} /></span>
                 {:else}
                   <!-- My read receipts off: theirs aren't shown either (read shows as delivered). -->
-                  {@const st = shown === 'read' && !chats.readReceipts ? 'delivered' : shown}
+                  {@const st = shown === 'read' && !showRead ? 'delivered' : shown}
                   <span class="tick" class:read={st === 'read'} title={label(st)}>
                     <Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} />
                   </span>
