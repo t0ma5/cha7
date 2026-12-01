@@ -3197,9 +3197,39 @@ What keeps usage low:
   change instead of two), the push endpoint written only when it changes, a schema check with one KV
   read per wake, contact lists written only on change, inboxes created only
   on activation (random keys leave nothing behind).
+- <a id="cold-wake"></a>**A woken inbox reads little** (inbox schema v15). Inboxes sleep after
+  about 10 s, so most messages in a real chat wake one. Before v15 a woken
+  inbox counted the messages it held by reading them all (up to 99 rows per
+  send and per ack), and a device that connected read the whole held
+  backlog again to see what it still needed. Measured on the live instance:
+  about 90 rows read per request. Now:
+  - *The count is a bound from two rows.* Every stored row gets an ordinal
+    (`msgs.ord`, the newest one's + 1); on wake the newest and the oldest
+    row give an upper bound on how many are held. Below 1,000 (the smallest
+    cap) nothing needs counting; from 1,000 the exact count lives in KV as
+    before. Holes only make the bound larger (an exact count, never a wrong
+    refusal), and it is part of the row, so a crash can't leave it wrong.
+    The rule is pure (`shared/src/stored.ts`, tested in
+    `scripts/inbox-test.ts`).
+  - *A read position per device* (`devices.cur`): a device that connects
+    starts after what it already acknowledged; the position moves (one row
+    written) only when a connect would otherwise read more than 50 rows it
+    had already, and never past a message the device hasn't acknowledged.
+  - *The duplicate check runs only on a resend.* The app (and the command
+    line) marks a send it already tried with the header `Cha7-Retry: 1` (on
+    a `self` frame: `retry: true`); only then does the inbox look whether it
+    holds that envelope. A copy that slips through is harmless: apps drop
+    message ids they have seen.
+  - *One KV value for what every wake reads* (`hot`: schema version, owner,
+    settings, gate, today's reads, the count) instead of five, and a
+    contact's state read once per request.
+  - *The daily clean-up* only sweeps after it dropped a stale device, and
+    the next one is at least a day away (unless a shared file's grace ends
+    sooner); so a message or file past the retention can stay up to a day
+    longer before it is deleted.
 
 Measured with `scripts/load.ts`, which sends the way the app does, against a
-warm Durable Object:
+warm Durable Object (the inbox already awake):
 
 | per chat message (a conversation) | receiver online | receiver has a device offline |
 |---|---|---|
@@ -3208,18 +3238,31 @@ warm Durable Object:
 | SQL rows written | 0 | ~4.0 |
 | SQL rows read | ~2.1 | ~4.6 |
 
-In real chats with pauses the Durable Object goes to sleep between messages;
-a wake costs a few reads but no extra request, since membership answers are
-kept for a day (one registry request per sender, inbox and day). Expect
-roughly **1 Workers + 1.2 DO requests per message**.
+In real chats with pauses the Durable Object goes to sleep between messages,
+so most messages find it asleep. Measured cold (a pause of 11 s before each
+message, so every send wakes the inbox; per message: wake + send + the online
+device's ack; `PAUSE_MS`, `BACKLOG`, `RECONNECT` in `scripts/load.ts`), before
+and after [schema v15](#cold-wake):
+
+| Cold inbox | Rows read before | after | Rows written before | after |
+|---|---|---|---|---|
+| All devices online, nothing held | 12 | 6 | 0.1 | 0.1 |
+| A device offline, 75 held | 145 | 11 | 2.0 | 2.0 |
+| A device offline, 1,200 held | 50 | 14 | 3.5 | 5.0 |
+| A reconnect, 75 held (per connect) | 159 | 40 (first one ~160, then ~9) | 1.0 | 1.2 |
+
+(The 1,200 case "before" had 3 of 10 sends refused at the per-sender cap,
+so its writes aren't comparable.) A wake costs no extra request, since
+membership answers are kept for a day (one registry request per sender,
+inbox and day). Expect roughly **1 Workers + 1.2 DO requests per message**.
 Ceilings, roughly:
 
 | Free plan daily limit | ≈ chat messages per day |
 |---|---|
 | 100,000 Workers requests | ~50,000–98,000 |
 | 100,000 Durable Object requests | ~80,000 |
-| 100,000 rows written | no limit while receivers are online; ~25,000 if every receiver keeps a device offline |
-| 5,000,000 rows read | ~1,000,000 |
+| 100,000 rows written | no limit while receivers are online; ~25,000–50,000 if every receiver keeps a device offline |
+| 5,000,000 rows read | ~400,000 (cold, 11–14 rows per message) |
 
 Fixed costs come on top: each app open or reconnect is 1 Workers + 1 DO
 request and a handful of rows; photos, videos, audio and files cost a request and a few
@@ -3269,8 +3312,19 @@ Group messages have not been measured under load yet.
 BASE=http://127.0.0.1:8790 WORKER_LOG=<path to wrangler dev log> node scripts/load.ts 25 online   # or: offline
 ```
 
-The dev meter (`[meter]` lines in the worker log, `DEV_MODE=1` only) sums SQL
-rows per request; measure before and after any server change.
+The dev meter (`[meter]` lines in the worker log, `DEV_MODE=1` only) sums
+rows per request, SQL and the Durable Object's key-value store alike (billed
+the same: a `get` is one row read, a `put` or `delete` one row written, a
+`list` one row read per entry); measure before and after any server change.
+The daily read caps and the per-sender budget count the same rows, so they
+now see key-value reads too (a few per wake). Each start of an inbox logs
+`[meter] inbox:wake … id=<start of the object's id>`, socket frames are
+labelled by type (`inbox:frame:ack`), and `…+settle` lines are an event's own
+bookkeeping after it was counted.
+
+Cold starts, a held backlog and reconnects are measured with `PAUSE_MS`,
+`BACKLOG` and `RECONNECT` (the exact commands, for bash and PowerShell, are
+at the top of `scripts/load.ts`).
 
 ## Known limits
 
@@ -4049,7 +4103,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `SECURITY.md`, `.github/ISSUE_TEMPLATE/config.yml` | How to report a security problem privately (GitHub's private vulnerability reporting is on), what counts, the known limits that aren't bugs; the links a new issue offers (security, Discussions Q&A, Ideas). |
 | `WHITEPAPER.md` | Security design: threat model, what the server sees, the crypto, limits, comparison with Signal / WhatsApp / Telegram. |
 | `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, rotating-key rules (`rkey.ts`), invite and link helpers. |
-| `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts the one push with a payload (RFC 8291); `src/meter.ts` counts SQL rows, per sender too. |
+| `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts the one push with a payload (RFC 8291); `src/meter.ts` counts rows read and written (SQL and key-value), per sender too. |
 | `scripts/webpush-test.ts` | Unit test (`npm run test:webpush`): the RFC 8291 example byte for byte, round trips, the `push` frame with its keys, and the per-sender read budget's arithmetic. |
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (app lock and unlock token, per-sender read budget and the call push included). |
@@ -4112,6 +4166,15 @@ Worker first, then Pages:
 cd worker && npx wrangler deploy
 cd ../web && npm run build && npx wrangler pages deploy dist --project-name cha7 --branch main
 ```
+
+Inbox schema v15 ([a woken inbox reads little](#cold-wake)): deploy the
+Worker first, then the app. Each inbox migrates on its next wake (two new
+columns, `msgs.ord` and `devices.cur`; the KV keys `schema`, `cfg`, `gate`,
+`reads`, `n` folded into one value `hot`); the first wake after it counts
+what it holds once. No data is moved or lost. Apps send `Cha7-Retry: 1` on
+a resend; an app from before simply doesn't, and its resends may be
+stored twice (receiving apps drop the copy). Reload open apps after the
+deploy.
 
 Optional, for [Usage today](#usage-today): `CF_ANALYTICS_TOKEN` and
 `CF_ACCOUNT_ID` (same way, in `worker/`). Forwarding a file once and the

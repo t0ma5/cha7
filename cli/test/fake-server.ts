@@ -15,6 +15,7 @@ import {
   H_TS,
   MEMBER_HEADER,
   PUSH_HEADER,
+  RETRY_HEADER,
   authSigningBytes,
   blobPutSigningBytes,
   blobSharePutSigningBytes,
@@ -45,6 +46,8 @@ interface Inbox {
   frames: ClientFrame[];
   /** Was the last send marked to wake the recipient? */
   pushes: number;
+  /** Sends marked as a retry (RETRY_HEADER). */
+  retries: number;
 }
 
 export const CERT = 'c'.repeat(43);
@@ -101,7 +104,7 @@ export class FakeServer {
 
   /** A member with an inbox (the registry's "activate"). */
   addMember(pub: string, rkeys: Rkey[] = []): Inbox {
-    const inbox: Inbox = { rkeys, queue: [], sockets: new Set(), blobs: new Map(), frames: [], pushes: 0 };
+    const inbox: Inbox = { rkeys, queue: [], sockets: new Set(), blobs: new Map(), frames: [], pushes: 0, retries: 0 };
     this.inboxes.set(pub, inbox);
     return inbox;
   }
@@ -198,6 +201,7 @@ export class FakeServer {
       if (!envKeyOk(env, Date.now())) return end(410);
       if (this.stale.delete(route.inbox)) return end(410);
       if (inbox && h(PUSH_HEADER) === '1') inbox.pushes++;
+      if (inbox && h(RETRY_HEADER) === '1') inbox.retries++;
       this.accept(env);
       return end(202);
     }

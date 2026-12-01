@@ -32,6 +32,7 @@ import {
   PUBKEY_RE,
   PUSH_HEADER,
   RETENTION_MS,
+  RETRY_HEADER,
   authSigningBytes,
   blobPutSigningBytes,
   blobSharePutSigningBytes,
@@ -106,6 +107,8 @@ export class Bot {
   private early: string[] = [];
   private readyDone: ((e: Error | null) => void) | null = null;
   private pongAt = 0;
+  /** When this run began: a queued payload from before may have been sent by an earlier run. */
+  private readonly startedAt = Date.now();
   /** A new message from the owner was stored. */
   onInbox: (() => void) | null = null;
   /** The connection ended (after it had been ready). 4001: the account was removed. */
@@ -421,8 +424,11 @@ export class Bot {
     throw new SendFailed(res.status === 200 ? 404 : res.status);
   }
 
-  /** Seals, signs and posts one envelope. Returns the server's status (202: taken). Never throws for a refusal. */
-  private async sendOne(to: string, id: string, ts: number, payload: Payload, push: boolean): Promise<number> {
+  /**
+   * Seals, signs and posts one envelope. Returns the server's status (202: taken). Never throws for a refusal.
+   * `retry`: this id may have reached their inbox before (RETRY_HEADER: the inbox then looks for the copy it may hold).
+   */
+  private async sendOne(to: string, id: string, ts: number, payload: Payload, push: boolean, retry = false): Promise<number> {
     if (!PUBKEY_RE.test(to) || to === this.pub) return 400;
     for (let attempt = 0; ; attempt++) {
       const now = Date.now();
@@ -440,7 +446,12 @@ export class Bot {
       const env: Envelope = { ...unsigned, sig: this.sign(envelopeSigningBytes(unsigned)) };
       const res = await this.http(`/inbox/${to}/send`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.d.cert, [PUSH_HEADER]: push ? '1' : '0' },
+        headers: {
+          'Content-Type': 'application/json',
+          [MEMBER_HEADER]: this.d.cert,
+          [PUSH_HEADER]: push ? '1' : '0',
+          ...(retry ? { [RETRY_HEADER]: '1' } : {}),
+        },
         body: JSON.stringify(env),
       });
       await res.arrayBuffer().catch(() => {});
@@ -613,7 +624,8 @@ export class Bot {
       this.tried.add(item.id);
       let status = 0;
       try {
-        status = await this.sendOne(item.to, item.id, item.ts, item.payload, item.push);
+        // Tried before, in this run or (queued before it began) maybe in an earlier one that never got to note it.
+        status = await this.sendOne(item.to, item.id, item.ts, item.payload, item.push, item.tries > 0 || item.ts < this.startedAt);
       } catch {
         status = 0;
       }

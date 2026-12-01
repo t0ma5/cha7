@@ -3,7 +3,10 @@
 // (needs --experimental-transform-types: inbox.ts uses parameter properties)
 
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { HANDOFF_EPOCH, PROTOCOL_VERSION, envelopeSigningBytes, epochOf, randomBytes, toB64url, type Envelope, type Payload } from '../shared/src/index.ts';
+import {
+  COUNT_FREE_BELOW, CURSOR_MIN_WASTE, HANDOFF_EPOCH, PROTOCOL_VERSION, RETRY_HEADER, boundIsEnough, cursorAdvance, envelopeSigningBytes, epochOf,
+  parseClientFrame, randomBytes, storedBound, toB64url, type Envelope, type Payload,
+} from '../shared/src/index.ts';
 import { newChain, open, rotatingPub, rotatingSecret, seal, signRkey, type Chain } from '../web/src/lib/e2e.ts';
 import { KeyRing, saveChain, type KeyStore } from '../web/src/lib/keys.ts';
 
@@ -14,7 +17,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 };
 
 // ---------- browser stand-ins ----------
-type Sent = { t: string; env?: Envelope; keys?: { from: string; id: string; k?: number }[]; mode?: string };
+type Sent = { t: string; env?: Envelope; keys?: { from: string; id: string; k?: number }[]; mode?: string; retry?: boolean };
 class FakeWS {
   static CONNECTING = 0;
   static OPEN = 1;
@@ -54,15 +57,16 @@ class FakeWS {
     this.onopen?.();
   }
 }
-const posts: { url: string; body: unknown }[] = [];
+/** `retry`: the request was marked as a retry (RETRY_HEADER). */
+const posts: { url: string; body: unknown; retry?: boolean }[] = [];
 let postStatus = 202;
 const g = globalThis as Record<string, unknown>;
 g.WebSocket = FakeWS;
 g.location = { origin: 'http://test', host: 'test', protocol: 'http:' };
 g.document = { hidden: false };
 Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true });
-g.fetch = async (url: string, init: { body: string }) => {
-  posts.push({ url, body: JSON.parse(init.body) });
+g.fetch = async (url: string, init: { body: string; headers?: Record<string, string> }) => {
+  posts.push({ url, body: JSON.parse(init.body), retry: init.headers?.[RETRY_HEADER] === '1' });
   return new Response(null, { status: postStatus });
 };
 
@@ -127,6 +131,7 @@ FakeWS.last!.open();
 const r1 = await inbox.sendMany(pub, [item('a'.repeat(22)), item('b'.repeat(22))]);
 check('self frames answered 202 are sent (audit H4)', r1.every((r) => r === null), JSON.stringify(r1.map((r) => r?.message)));
 check('self copies went over the socket, not HTTP', FakeWS.last!.sent.filter((f) => f.t === 'self').length === 2 && posts.length === 0);
+check('a first try is not marked as a retry', FakeWS.last!.sent.filter((f) => f.t === 'self').every((f) => f.retry === undefined));
 
 // ---------- received frames: one batch, one ack ----------
 {
@@ -173,11 +178,32 @@ FakeWS.selfStatus = null; // no answer: falls back to HTTP after the wait
 const t0 = Date.now();
 const r3 = await inbox.sendMany(pub, [item('d'.repeat(22))]);
 check('no answer to a self frame falls back to HTTP', r3[0] === null && posts.length === 1 && Date.now() - t0 >= 4000);
+check('and that request says it is a retry (the frame may have arrived)', posts[0].retry === true);
+{
+  // The same id over the socket again: the frame says so too.
+  FakeWS.selfStatus = 202;
+  FakeWS.last!.sent.length = 0;
+  await inbox.sendMany(pub, [item('d'.repeat(22))]);
+  const f = FakeWS.last!.sent.find((x) => x.t === 'self');
+  check('a self frame for an id tried before is marked as a retry', f?.retry === true);
+  const parsed = parseClientFrame(JSON.stringify(f));
+  const other = parseClientFrame(JSON.stringify({ ...f, retry: 1 }));
+  check('the mark survives parsing, and only `true` is one', parsed?.t === 'self' && parsed.retry === true && other?.t === 'self' && other.retry === undefined);
+}
 
 // ---------- batches to someone else ----------
 posts.length = 0;
 const r4 = await inbox.sendMany(peer, [item('e'.repeat(22))]);
 check('single envelope is posted as an object', r4[0] === null && posts.length === 1 && !Array.isArray(posts[0].body));
+check('a first POST is not marked as a retry', posts[0].retry === false);
+await inbox.sendMany(peer, [item('e'.repeat(22))]);
+check('the same id again is (the inbox then looks for the copy it may hold)', posts.length === 2 && posts[1].retry === true);
+await inbox.sendMany(peer, [{ ...item('E'.repeat(22)), ts: NOW - 60_000 }]);
+check('so is one written before this session began (an earlier session may have sent it)', posts.length === 3 && posts[2].retry === true);
+await inbox.sendMany(peer, [item('1'.repeat(22)), item('e'.repeat(22))]);
+check('one retry in a batch marks the request', posts.length === 4 && Array.isArray(posts[3].body) && posts[3].retry === true);
+await inbox.sendMany(peer, [item('2'.repeat(22)), item('3'.repeat(22))]);
+check('a batch of first tries is not marked', posts.length === 5 && posts[4].retry === false);
 posts.length = 0;
 g.fetch = async (url: string, init: { body: string }) => {
   const body = JSON.parse(init.body);
@@ -480,6 +506,72 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   check('4003 with a statement about another device of mine: not believed', wrongDev.last === 'unproven');
   const removed = await turnedAway(4001, [{ t: 'unlinked', ...good }]);
   check('4001 (account removed) is as before, whatever came first', removed.last === 'removed' && removed.ended && !removed.again);
+}
+
+// ---------- the server inbox's pure rules (shared/src/stored.ts) ----------
+{
+  // How many are stored, from the newest and the oldest row's insert ordinal.
+  check('no rows: none stored', storedBound(null, null) === 0);
+  check('one row', storedBound(1, 1) === 1 && storedBound(4711, 4711) === 1);
+  check('a run of rows: newest - oldest + 1', storedBound(75, 1) === 75 && storedBound(1200, 201) === 1000);
+  check('newest row from before ords: cannot be said', storedBound(0, 0) === null && storedBound(0, null) === null);
+  check('oldest row from before ords counts as the first', storedBound(80, 0) === 80);
+  check('never below one row when there are rows', storedBound(5, 9) === 1);
+  check('a bound below the per-sender limit is enough', boundIsEnough(0) && boundIsEnough(COUNT_FREE_BELOW - 1));
+  check('at the limit, or unknown: the rows are counted', !boundIsEnough(COUNT_FREE_BELOW) && !boundIsEnough(null) && COUNT_FREE_BELOW === 1000);
+
+  // A model of the table: inserts take the newest row's ord + 1 (rows from before ords are counted once,
+  // then the newest gets that count), rows go in any order. The bound must never be below the real count.
+  let seed = 12345;
+  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  let low = 0;
+  let counted = 0;
+  let slack = 0;
+  for (let round = 0; round < 200; round++) {
+    // Oldest first. Some rounds start with rows from before ords (ord 0).
+    const rows: number[] = Array.from({ length: round % 3 === 0 ? rnd(40) : 0 }, () => 0);
+    // The newest row's ord as the inbox knows it (kept in memory after deletes within a wake).
+    let last = 0;
+    for (let step = 0; step < 300; step++) {
+      // A new wake reads the newest row again.
+      if (rnd(10) === 0) last = rows.length ? rows[rows.length - 1] : 0;
+      if (rnd(3) > 0) {
+        if (rows.length && rows[rows.length - 1] === 0 && last === 0) {
+          // Rows from before ords on top: counted once, the newest gets the count.
+          counted++;
+          last = rows[rows.length - 1] = rows.length;
+        }
+        rows.push(++last);
+      } else if (rows.length) {
+        // Expiry of the oldest, the newest going, or an ack anywhere.
+        const kind = rnd(4);
+        rows.splice(kind === 0 ? 0 : kind === 1 ? rows.length - 1 : rnd(rows.length), 1);
+      }
+      const b = storedBound(rows.length ? rows[rows.length - 1] : null, rows.length ? rows[0] : null);
+      if (b !== null && b < rows.length) low++;
+      if (b !== null) slack = Math.max(slack, b - rows.length);
+    }
+  }
+  check('the bound is never below the real count (inserts, acks, expiry, wakes, rows from before ords)', low === 0 && counted > 0 && slack > 0, `${low} too low`);
+
+  // The connect cursor.
+  const run = (have: boolean[]) => have.map((h, i) => ({ seq: 1000 + i, have: h }));
+  const all = (n: number) => Array.from({ length: n }, () => true);
+  check('nothing read: the cursor stays', cursorAdvance([]) === null);
+  check('few rows read for nothing: not worth a write', cursorAdvance(run(all(CURSOR_MIN_WASTE))) === null);
+  check('more than that: the cursor moves to the last of them', cursorAdvance(run(all(CURSOR_MIN_WASTE + 1))) === 1000 + CURSOR_MIN_WASTE);
+  check('it stops before the first row the device has not acked', cursorAdvance(run([...all(60), false, ...all(100)])) === 1059);
+  check('a row not acked at the start: nothing can be skipped', cursorAdvance(run([false, ...all(500)])) === null);
+  check('a short run before one is not worth it either', cursorAdvance(run([...all(10), false, ...all(500)])) === null);
+  check('the threshold can be set', cursorAdvance(run(all(3)), 2) === 1002 && cursorAdvance(run(all(2)), 2) === null);
+  // No row the device still needs is ever at or behind the new cursor.
+  let stranded = 0;
+  for (let i = 0; i < 500; i++) {
+    const rows = run(Array.from({ length: rnd(200) }, () => rnd(40) > 0));
+    const to = cursorAdvance(rows, rnd(60));
+    if (to !== null && rows.some((r) => !r.have && r.seq <= to)) stranded++;
+  }
+  check('no un-acked row is ever passed', stranded === 0);
 }
 
 if (failures) {

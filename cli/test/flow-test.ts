@@ -164,6 +164,7 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
 // ---------- send ----------
 
 {
+  const retriesBefore = server.inboxes.get(owner.pub)!.retries;
   const r = await cha7(['send', '--to', 'me', 'Backup', 'OK', 'https://example.com/a?utm_source=x&id=7']);
   const got = take(owner);
   const p = got[0]?.payload;
@@ -171,6 +172,7 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   check('the owner opens it with the real crypto', got.length === 1 && p?.t === 'text' && p.name === 'build-bot');
   check('links are cleaned like in the app', p?.t === 'text' && p.text === 'Backup OK https://example.com/a?id=7', p?.t === 'text' ? p.text : '');
   check('a message asks for a push', server.inboxes.get(owner.pub)!.pushes >= 1);
+  check('a first send is not marked as a retry', server.inboxes.get(owner.pub)!.retries === retriesBefore);
 
   const multi = 'line one\n"quoted" $HOME `x`\nline three';
   const s = await cha7(['send', '--to', 'me', '-', '--json'], { stdin: multi + '\n' });

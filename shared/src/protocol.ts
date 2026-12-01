@@ -231,8 +231,9 @@ export type ClientFrame =
   | { t: 'contacts'; accepted: string[]; blocked: string[]; group?: string[] }
   | { t: 'contact'; pub: string; state: ContactState | null }
   /** An envelope from me to me (sync for my other devices), over the socket
-   *  that is already open instead of a separate HTTP request. */
-  | { t: 'self'; env: Envelope }
+   *  that is already open instead of a separate HTTP request. `retry`: tried
+   *  before (see RETRY_HEADER). */
+  | { t: 'self'; env: Envelope; retry?: true }
   /**
    * Publishes signed rotating keys. `first`: only if this inbox holds none
    * (the first device of an account starts its chain; a second one that tries
@@ -310,7 +311,7 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   if (o.t === 'away' || o.t === 'here' || o.t === 'pushtest') return { t: o.t };
   if (o.t === 'self') {
     const env = parseEnvelope(o.env);
-    return env && env.from === env.to ? { t: 'self', env } : null;
+    return env && env.from === env.to ? { t: 'self', env, ...(o.retry === true ? { retry: true as const } : {}) } : null;
   }
   if (o.t === 'rkeys') {
     if (o.mode !== 'first' && o.mode !== 'add' && o.mode !== 'reset') return null;

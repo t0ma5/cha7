@@ -32,6 +32,7 @@ import {
   PUSH_RING,
   PUBKEY_RE,
   RETENTION_MS,
+  RETRY_HEADER,
   authSigningBytes,
   envelopeSigningBytes,
   parseEnvelope,
@@ -186,6 +187,10 @@ export class Inbox {
   private queue: Promise<void> = Promise.resolve();
   /** `self` frames waiting for the server's `sent`, by envelope id. */
   private selfWait = new Map<string, (status: number) => void>();
+  /** When this session began: what was written before may have been sent in an earlier one. */
+  private readonly since = Date.now();
+  /** Envelopes handed to the network in this session, by "<inbox> <id>". */
+  private tried = new Set<string>();
   /** Gave up reconnecting while hidden/offline; poke() resumes. */
   private parked = false;
   /**
@@ -683,9 +688,10 @@ export class Inbox {
 
   /** An envelope from me to me that isn't one of the app's messages (key handoff): socket first, else HTTP. */
   private async sendOwn(env: Envelope): Promise<boolean> {
-    const s = await this.sendSelf(env);
+    const s = await this.sendSelf(env, this.retried(this.me.pub, env));
     if (s) return s === 202;
-    return (await this.post(this.me.pub, [env], false))[0] === null; // no answer on the socket: HTTP
+    // No answer on the socket: HTTP (a retry, if the frame went out).
+    return (await this.post(this.me.pub, [env], false, false, this.retried(this.me.pub, env)))[0] === null;
   }
 
   /** Asks my other devices for the chain. Sealed to the account's published key, which they can open. */
@@ -840,7 +846,7 @@ export class Inbox {
     });
     let rest = envs;
     if (to === this.me.pub && this.ws?.readyState === WebSocket.OPEN) {
-      const res = await Promise.all(envs.map((e) => this.sendSelf(e.env)));
+      const res = await Promise.all(envs.map((e) => this.sendSelf(e.env, this.retried(to, e.env))));
       rest = envs.filter((_, k) => res[k] === 0); // no answer: try HTTP
       envs.forEach((e, k) => {
         if (res[k]) out[e.i] = outcome(res[k]); // 202 = held for my other devices
@@ -855,7 +861,9 @@ export class Inbox {
       chunk = [];
       bytes = 2;
       // A ring goes alone (the server takes the mark only for a single envelope).
-      const res = await this.post(to, part.map((p) => p.env), part.some((p) => p.push), part.length === 1 && part[0].ring);
+      // Every one is counted as tried (no short cut), and one retry marks the request.
+      const retry = part.map((p) => this.retried(to, p.env)).some(Boolean);
+      const res = await this.post(to, part.map((p) => p.env), part.some((p) => p.push), part.length === 1 && part[0].ring, retry);
       part.forEach((p, k) => (out[p.i] = res[k]));
     };
     for (const e of rest) {
@@ -870,8 +878,24 @@ export class Inbox {
     return out;
   }
 
+  /**
+   * Is this a retry: an envelope with this id may have reached that inbox
+   * before (handed to the network in this session, or written before it began,
+   * so maybe sent by an earlier one)? The inbox is told (RETRY_HEADER, `retry`
+   * on a `self` frame): only then does it look for a copy it already holds.
+   * Counts this try. Guessing "yes" too often only costs the inbox a lookup;
+   * a missed "yes" at worst a second copy, which the receiving app drops.
+   */
+  private retried(to: string, env: Envelope): boolean {
+    const key = `${to} ${env.id}`;
+    const again = env.ts < this.since || this.tried.has(key);
+    if (this.tried.size > 5000) this.tried.clear();
+    this.tried.add(key);
+    return again;
+  }
+
   /** `self` frame; resolves with the server's status, or 0 if no answer (use HTTP). */
-  private sendSelf(env: Envelope): Promise<number> {
+  private sendSelf(env: Envelope, retry: boolean): Promise<number> {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(0);
     return new Promise((resolve) => {
@@ -884,7 +908,7 @@ export class Inbox {
         resolve(s);
       });
       try {
-        ws.send(JSON.stringify({ t: 'self', env } satisfies ClientFrame));
+        ws.send(JSON.stringify({ t: 'self', env, ...(retry ? { retry: true as const } : {}) } satisfies ClientFrame));
       } catch {
         this.selfWait.delete(env.id);
         clearTimeout(timer);
@@ -894,14 +918,19 @@ export class Inbox {
   }
 
   /** One POST: a single envelope as before, several as a JSON array. */
-  private async post(to: string, envs: Envelope[], push: boolean, ring = false): Promise<(SendError | null)[]> {
+  private async post(to: string, envs: Envelope[], push: boolean, ring = false, retry = false): Promise<(SendError | null)[]> {
     const all = (e: SendError | null) => envs.map(() => e);
     if (this.ended) return all(new SendError('Account removed, sorry.', false, 403));
     let res: Response;
     try {
       res = await fetch(`/inbox/${to}/send`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: this.me.cert, [PUSH_HEADER]: ring ? PUSH_RING : push ? '1' : '0' },
+        headers: {
+          'Content-Type': 'application/json',
+          [MEMBER_HEADER]: this.me.cert,
+          [PUSH_HEADER]: ring ? PUSH_RING : push ? '1' : '0',
+          ...(retry ? { [RETRY_HEADER]: '1' } : {}),
+        },
         body: JSON.stringify(envs.length === 1 ? envs[0] : envs),
       });
     } catch {

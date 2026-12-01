@@ -113,18 +113,21 @@ const MAX_LINK_DROPS_PER_MEMBER = 2;
 
 export class RegistryDO extends DurableObject<Env> {
   private sql: SqlStorage;
-  private meter: (label: string) => unknown;
+  /** The DO's key-value store, counted by the meter like SQL (see meter.ts). */
+  private kv: SyncKvStorage;
+  private meter: (label: string, note?: string) => unknown;
   /** Server settings (admin-editable), cached until changed. */
   private cfg: ServerConfig | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    const m = meteredSql(ctx.storage.sql, env);
+    const m = meteredSql(ctx.storage.sql, ctx.storage.kv, env);
     this.sql = m.sql;
+    this.kv = m.kv;
     this.meter = m.flush;
-    queueMicrotask(() => this.meter('registry:wake'));
+    queueMicrotask(() => this.meter('registry:wake', ''));
     // One KV read per wake instead of re-checking every table (rows read are billed).
-    if ((ctx.storage.kv.get<number>('schema') ?? 0) < REGISTRY_SCHEMA) this.migrate();
+    if ((this.kv.get<number>('schema') ?? 0) < REGISTRY_SCHEMA) this.migrate();
   }
 
   private migrate(): void {
@@ -169,7 +172,7 @@ export class RegistryDO extends DurableObject<Env> {
     // v5: when a removal was last sent to every inbox again (see resendForget).
     const deletedCols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('deleted')").toArray();
     if (!deletedCols.some((c) => c.name === 'told')) this.sql.exec('ALTER TABLE deleted ADD COLUMN told INTEGER NOT NULL DEFAULT 0');
-    this.ctx.storage.kv.put('schema', REGISTRY_SCHEMA);
+    this.kv.put('schema', REGISTRY_SCHEMA);
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -192,7 +195,7 @@ export class RegistryDO extends DurableObject<Env> {
   private readsToday(): { day: number; n: number; saved: number } {
     const day = Math.floor(Date.now() / DAY_MS);
     if (!this.reads || this.reads.day !== day) {
-      const saved = this.ctx.storage.kv.get<{ day: number; n: number }>('reads');
+      const saved = this.kv.get<{ day: number; n: number }>('reads');
       const n = saved && saved.day === day ? saved.n : 0;
       this.reads = { day, n, saved: n };
     }
@@ -205,7 +208,7 @@ export class RegistryDO extends DurableObject<Env> {
     r.n += n;
     if (r.n - r.saved >= 10_000) {
       r.saved = r.n;
-      this.ctx.storage.kv.put('reads', { day: r.day, n: r.n });
+      this.kv.put('reads', { day: r.day, n: r.n });
     }
   }
 
@@ -410,10 +413,10 @@ export class RegistryDO extends DurableObject<Env> {
     if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return json(200, { iceServers: [], exp: 0 });
     const day = Math.floor(Date.now() / DAY_MS);
     const key = `turn:${by}`;
-    const used = this.ctx.storage.kv.get<{ day: number; n: number }>(key);
+    const used = this.kv.get<{ day: number; n: number }>(key);
     const n = used && used.day === day ? used.n : 0;
     if (n >= TURN_PER_MEMBER_PER_DAY) return text(429, 'Too many P2P chats today. Try again tomorrow.');
-    this.ctx.storage.kv.put(key, { day, n: n + 1 });
+    this.kv.put(key, { day, n: n + 1 });
     let res: Response;
     try {
       res = await fetch(
@@ -456,7 +459,7 @@ export class RegistryDO extends DurableObject<Env> {
     const token = (env.CF_ANALYTICS_TOKEN ?? '').trim();
     const setup = ACCOUNT_ID_RE.test(account) && token.length > 0;
     const now = Date.now();
-    const cached = (this.usageCache ??= this.ctx.storage.kv.get<UsageResponse>('usage'));
+    const cached = (this.usageCache ??= this.kv.get<UsageResponse>('usage'));
     // Never yesterday's numbers after 00:00 UTC, nor an answer from before the secrets were set.
     if (
       cached &&
@@ -479,7 +482,7 @@ export class RegistryDO extends DurableObject<Env> {
       },
     };
     this.usageCache = res;
-    this.ctx.storage.kv.put('usage', res);
+    this.kv.put('usage', res);
     return json(200, res);
   }
 
@@ -513,7 +516,7 @@ export class RegistryDO extends DurableObject<Env> {
     await this.env.INBOX.get(this.env.INBOX.idFromName(pub)).wipe();
     this.sql.exec('DELETE FROM members WHERE pub = ?', pub);
     this.sql.exec('INSERT OR REPLACE INTO deleted (pub, at) VALUES (?, ?)', pub, Date.now());
-    this.ctx.storage.kv.delete(`turn:${pub}`); // their TURN fetch counter
+    this.kv.delete(`turn:${pub}`); // their TURN fetch counter
     // Their open invites die with them: a removed member can't come back through one.
     this.sql.exec('DELETE FROM invites WHERE created_by = ? AND used_by IS NULL', pub);
     // Inboxes remember "is a member" for a day: tell each one now.

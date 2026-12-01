@@ -18,6 +18,13 @@ export const DEVICE_RE = /^[A-Za-z0-9_-]{22}$/;
  */
 export const PUSH_HEADER = 'Cha7-Push';
 /**
+ * Request header on /send: "1" when the request carries an envelope the
+ * sender's app has tried to send before (its answer got lost, or the app was
+ * closed meanwhile). Only then does the inbox look whether it already holds a
+ * copy. Without it a second copy can be stored: the receiving app drops it.
+ */
+export const RETRY_HEADER = 'Cha7-Retry';
+/**
  * A voice call's offer: the callee's devices that aren't open get a push with
  * a payload (RING_PAYLOAD, encrypted for the device, RFC 8291) and show
  * "Incoming call". Only for a single envelope from an accepted contact, and

@@ -43,10 +43,15 @@ import {
   PUSH_HEADER,
   PUSH_MIN_GAP_MS,
   PUSH_RING,
+  RETRY_HEADER,
   RINGS_PER_MINUTE,
   budgetCharge,
   budgetStep,
   senderBudget,
+  COUNT_FREE_BELOW,
+  boundIsEnough,
+  cursorAdvance,
+  storedBound,
   H_FROM,
   H_NONCE,
   H_READERS,
@@ -127,22 +132,46 @@ interface Attachment {
   away?: boolean;
 }
 
-/** Bump when ensureSchema changes; checked with one KV read on every wake. */
-const SCHEMA_VERSION = 14;
+/** Bump when ensureSchema changes; checked with one KV read on every wake (it is part of `Hot`). */
+const SCHEMA_VERSION = 15;
+
+/**
+ * KV "hot": everything an inbox needs on every wake, in one value (one row
+ * read). Written whole whenever a part changes, which is as often as the
+ * parts were written when each had a key of its own.
+ */
+interface Hot {
+  /** Schema version of the tables (0: none yet). */
+  v: number;
+  /** The member this inbox belongs to (also in `meta`); null: never activated. */
+  owner: string | null;
+  /** Server settings from the registry, as last told. */
+  cfg?: unknown;
+  /** Who is turned away before a row is read. */
+  gate?: Gate;
+  /** Rows read on UTC day `day`, saved every 10,000. */
+  reads?: { day: number; n: number };
+  /** Exact number of stored messages, kept only while a limit could apply (see storedCount). */
+  n?: number;
+}
 /** Small tables that are rewritten without a rowid (v8). Same columns as in ensureSchema. */
 const SMALL_TABLES: [string, string][] = [
   ['meta', 'k TEXT PRIMARY KEY, v TEXT NOT NULL'],
   ['contacts', 'pub TEXT PRIMARY KEY, state TEXT NOT NULL'],
   ['strangers', 'sender TEXT PRIMARY KEY, n INTEGER NOT NULL'],
+  // As it was at v8 (rows are copied with SELECT *): `cur` came with v15, added by ensureSchema.
   ['devices', 'id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL'],
   ['push', 'device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL'],
   ['blob_done', 'id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (id, device)'],
 ];
 /**
- * Below this many stored messages the count is taken with a capped COUNT (at
- * most HEAVY rows read, once per wake) and kept in memory. At or above it the
- * exact total (and per-sender counts, when needed) live in KV, so a wake costs
- * one read instead of a COUNT over every row, at one extra write per change.
+ * How many messages are stored is normally not counted at all: the insert
+ * ordinals of the newest and the oldest row bound it (storedBound), and below
+ * COUNT_FREE_BELOW no limit can apply. Only when the bound reaches that are the
+ * rows counted. From HEAVY rows on, the exact total (and per-sender counts,
+ * when needed) is then kept in KV, at one extra write per change, until it
+ * falls below HEAVY again (or the bound says no limit can apply); a smaller
+ * count (a few rows far apart) is kept in memory for the wake.
  */
 const HEAVY = 100;
 /** File bytes a stranger (not accepted yet) may have waiting in this inbox: one photo. */
@@ -229,10 +258,16 @@ function staleSelfId(message: string): string | null {
 
 export class InboxDO extends DurableObject<Env> {
   private sql: SqlStorage;
+  /** The DO's key-value store, counted by the meter like SQL (see meter.ts). */
+  private kv: SyncKvStorage;
   private meter: Metered['flush'];
+  /** Dev log only: rows counted after an event's flush (see meter.ts). */
+  private meterTail: Metered['tail'];
   /** Runs a synchronous piece of work with its rows counted for a sender (null: for nobody). */
   private as: Metered['as'];
-  /** KV "gate", loaded once per wake. */
+  /** KV "hot", read once per wake. */
+  private hot: Hot;
+  /** The gate of `hot`, as sets. */
   private gateCache: { blk: Set<string>; day: number; over: Set<string> } | undefined;
   /** Server settings from the registry (admin-editable); defaults until known. */
   private cfgCache: ServerConfig | undefined;
@@ -243,12 +278,16 @@ export class InboxDO extends DurableObject<Env> {
 
   // In-memory caches (rebuilt lazily after a wake; they save SQL rows read,
   // which the Free plan limits to 5 million per day).
-  private ownerCache: string | null | undefined;
   private devIds: Set<string> | undefined;
+  /** Each device's connect cursor (loaded with `devIds`), and the highest of them. */
+  private devCur = new Map<string, number>();
+  private maxCur = 0;
   /** The owner's published rotating keys (KV "rk"), oldest first. */
   private rkCache: Rkey[] | undefined;
-  /** Exact stored count once known this wake (persisted in KV when >= HEAVY). */
+  /** Exact stored count, when it had to be counted this wake or is kept in `hot.n`. Otherwise the ords bound it. */
   private total: number | undefined;
+  /** The newest stored row (its seq and ord) and the oldest row's ord, read once per wake and kept up on inserts. */
+  private edge: { any: boolean; seq: number; last: number; first: number } | undefined;
   /** Last seq handed out (seqs are time-based, so they keep rising across wakes). */
   private lastSeq = 0;
   /** seq of messages stored during this wake, by "<sender> <id>" (late acks, duplicates). */
@@ -266,16 +305,23 @@ export class InboxDO extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    const m = meteredSql(ctx.storage.sql, env);
+    const m = meteredSql(ctx.storage.sql, ctx.storage.kv, env);
     this.sql = m.sql;
+    this.kv = m.kv;
     this.meter = m.flush;
+    this.meterTail = m.tail;
     this.as = m.as;
-    queueMicrotask(() => this.meter('inbox:wake'));
-    const v = ctx.storage.kv.get<number>('schema') ?? 0;
-    if (v >= SCHEMA_VERSION) {
+    // Dev log: one line per start of an instance (cold start or back from
+    // hibernation), with the start of the DO's id (not the member's key) to
+    // tell inboxes apart.
+    queueMicrotask(() => this.meter('inbox:wake', `id=${ctx.id.toString().slice(0, 6)}`));
+    this.hot = this.kv.get<Hot>('hot') ?? { v: 0, owner: null };
+    if (this.hot.v >= SCHEMA_VERSION) {
       this.hasSchema = true;
     } else {
       // First wake after an upgrade (or never activated): look once.
+      // Before v15 the version had a key of its own.
+      const v = this.hot.v || (this.kv.get<number>('schema') ?? 0);
       this.hasSchema =
         this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
       if (this.hasSchema) this.ensureSchema(v);
@@ -290,8 +336,8 @@ export class InboxDO extends DurableObject<Env> {
     // weren't subtracted) and now mean "not received by any device": forget
     // them, they are rebuilt on demand.
     if (from < 10) {
-      this.ctx.storage.kv.delete('n');
-      for (const [k] of this.ctx.storage.kv.list({ prefix: 'c:' })) this.ctx.storage.kv.delete(k);
+      this.kv.delete('n');
+      for (const [k] of this.kv.list({ prefix: 'c:' })) this.kv.delete(k);
     }
     // v8: the small tables without a hidden rowid (one write per change, not two). Data copied.
     for (const [name, cols] of SMALL_TABLES) {
@@ -322,7 +368,9 @@ export class InboxDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
       -- seq = arrival time in microseconds (+1 on ties): insert order, and expiry by range.
       CREATE TABLE IF NOT EXISTS msgs (
-        seq INTEGER PRIMARY KEY, sender TEXT NOT NULL, id TEXT NOT NULL, env TEXT NOT NULL
+        seq INTEGER PRIMARY KEY, sender TEXT NOT NULL, id TEXT NOT NULL, env TEXT NOT NULL,
+        -- v15: insert ordinal, the newest row's + 1 (0: a row from before). Bounds the count: see storedBound.
+        ord INTEGER NOT NULL DEFAULT 0
       ) WITHOUT ROWID;
       -- The owner's accept/block list, mirrored from the client.
       CREATE TABLE IF NOT EXISTS contacts (pub TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
@@ -336,7 +384,10 @@ export class InboxDO extends DurableObject<Env> {
       );
       CREATE INDEX IF NOT EXISTS blobs_created ON blobs (created);
       -- Devices of the owner (same key). Messages stay until every device acked.
-      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL) WITHOUT ROWID;
+      -- v15: cur: the device has acked every stored message up to this seq (its connect starts after it).
+      CREATE TABLE IF NOT EXISTS devices (
+        id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL, cur INTEGER NOT NULL DEFAULT 0
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS acks (seq INTEGER NOT NULL, device TEXT NOT NULL, PRIMARY KEY (seq, device)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS blob_done (id TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (id, device)) WITHOUT ROWID;
       -- v11: readers of a file the owner uploaded here for a group (shared upload), and
@@ -367,8 +418,8 @@ export class InboxDO extends DurableObject<Env> {
       ) WITHOUT ROWID;
     `);
     // v14: the token columns of `locks`, the key columns of `push`, and the block list outside the tables.
+    const cols = (table: string) => this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((c) => c.name);
     if (from < 14) {
-      const cols = (table: string) => this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((c) => c.name);
       if (!cols('locks').includes('tok')) {
         this.sql.exec('ALTER TABLE locks ADD COLUMN tok TEXT');
         this.sql.exec('ALTER TABLE locks ADD COLUMN next TEXT');
@@ -378,22 +429,52 @@ export class InboxDO extends DurableObject<Env> {
         this.sql.exec('ALTER TABLE push ADD COLUMN auth TEXT');
       }
       const blk = this.sql.exec<{ pub: string }>("SELECT pub FROM contacts WHERE state = 'blocked'").toArray().map((r) => r.pub);
-      if (blk.length) this.ctx.storage.kv.put('gate', { blk, day: 0, over: [] } satisfies Gate);
+      if (blk.length) this.kv.put('gate', { blk, day: 0, over: [] } satisfies Gate);
     }
     // v13: the proof columns of `gone`. Rows from before have none (those devices are turned away, not wiped).
     if (from < 13 && !this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('gone')").toArray().some((c) => c.name === 'sig')) {
       this.sql.exec('ALTER TABLE gone ADD COLUMN ts INTEGER');
       this.sql.exec('ALTER TABLE gone ADD COLUMN sig TEXT');
     }
-    this.ctx.storage.kv.put('schema', SCHEMA_VERSION);
+    // v15: the ordinal of `msgs` and the cursor of `devices` (rows from before: 0), and what
+    // every wake reads (version, owner, settings, gate, read count, stored count) in one KV value.
+    if (from < 15) {
+      if (!cols('msgs').includes('ord')) this.sql.exec('ALTER TABLE msgs ADD COLUMN ord INTEGER NOT NULL DEFAULT 0');
+      if (!cols('devices').includes('cur')) this.sql.exec('ALTER TABLE devices ADD COLUMN cur INTEGER NOT NULL DEFAULT 0');
+      /** A value from its old key, which goes. */
+      const old = <T>(k: string): T | undefined => {
+        const val = this.kv.get<T>(k);
+        if (val !== undefined) this.kv.delete(k);
+        return val;
+      };
+      this.hot.owner = this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'owner'").toArray()[0]?.v ?? null;
+      const cfg = old<unknown>('cfg');
+      if (cfg !== undefined) this.hot.cfg = cfg;
+      const gate = old<Gate>('gate');
+      if (gate !== undefined) this.hot.gate = gate;
+      const reads = old<{ day: number; n: number }>('reads');
+      if (reads !== undefined) this.hot.reads = reads;
+      // The count kept so far is exact (it was kept from HEAVY rows on).
+      const n = old<number>('n');
+      if (n !== undefined) this.hot.n = n;
+      old<number>('schema');
+      this.cfgCache = this.gateCache = this.reads = undefined;
+    }
+    this.hot.v = SCHEMA_VERSION;
+    this.saveHot();
+  }
+
+  private saveHot(): void {
+    this.kv.put('hot', this.hot);
   }
 
   /** Forget cached counts after bulk deletes. */
   private invalidate(): void {
     this.devIds = undefined;
     this.total = undefined;
-    // Bulk deletes: drop the heavy-regime counts too; they are rebuilt on demand.
-    if (this.ctx.storage.kv.get<number>('n') !== undefined) this.dropHeavy();
+    this.edge = undefined;
+    // Bulk deletes: drop the kept counts too; they are rebuilt on demand.
+    if (this.hot.n !== undefined) this.dropHeavy();
     this.blobBytes = undefined;
   }
 
@@ -409,9 +490,11 @@ export class InboxDO extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll(); // drops the tables (and the schema key): the inbox is inert again
     this.hasSchema = false;
-    this.ownerCache = undefined;
+    this.hot = { v: 0, owner: null };
     this.rkCache = undefined;
     this.gateCache = undefined;
+    this.cfgCache = undefined;
+    this.reads = undefined;
     this.alarmSet = false;
     this.invalidate();
   }
@@ -426,7 +509,7 @@ export class InboxDO extends DurableObject<Env> {
     const hit = this.members.get(pub);
     if (hit && hit.exp > now) return hit.ok;
     if (this.members.size > 1000) this.members.clear();
-    const saved = this.hasSchema ? this.ctx.storage.kv.get<{ ok: boolean; exp: number }>(`mem:${pub}`) : undefined;
+    const saved = this.hasSchema ? this.kv.get<{ ok: boolean; exp: number }>(`mem:${pub}`) : undefined;
     if (saved && saved.exp > now && saved.exp <= now + MEMBER_CACHE_MS) {
       this.members.set(pub, saved);
       return saved.ok;
@@ -436,14 +519,14 @@ export class InboxDO extends DurableObject<Env> {
     this.setCfg(cfg);
     const entry = { ok, exp: now + MEMBER_CACHE_MS };
     this.members.set(pub, entry);
-    if (this.hasSchema) this.ctx.storage.kv.put(`mem:${pub}`, entry);
+    if (this.hasSchema) this.kv.put(`mem:${pub}`, entry);
     return ok;
   }
 
   /** RPC from the registry: `pub` was removed (or deleted their account). */
   async forgetMember(pub: string): Promise<void> {
     this.members.set(pub, { ok: false, exp: Date.now() + MEMBER_CACHE_MS });
-    if (this.hasSchema) this.ctx.storage.kv.delete(`mem:${pub}`);
+    if (this.hasSchema) this.kv.delete(`mem:${pub}`);
   }
 
   /** RPC from the registry: the admin changed the server settings. */
@@ -460,7 +543,7 @@ export class InboxDO extends DurableObject<Env> {
     const win = Math.floor(Date.now() / 60_000);
     let r = this.rates.get(key);
     if (!r || r.win !== win) {
-      const saved = this.ctx.storage.kv.get<{ win: number; n: number }>(`rate:${key}`);
+      const saved = this.kv.get<{ win: number; n: number }>(`rate:${key}`);
       r = saved && saved.win === win ? { win, n: saved.n } : { win, n: 0 };
       if (this.rates.size > 1000) this.rates.clear();
       this.rates.set(key, r);
@@ -468,7 +551,7 @@ export class InboxDO extends DurableObject<Env> {
     if (r.n >= limit) return false;
     r.n++;
     if (r.n === Math.ceil(limit / 2) || r.n === Math.ceil((limit * 3) / 4) || r.n === limit) {
-      this.ctx.storage.kv.put(`rate:${key}`, { win, n: r.n });
+      this.kv.put(`rate:${key}`, { win, n: r.n });
     }
     return true;
   }
@@ -642,7 +725,7 @@ export class InboxDO extends DurableObject<Env> {
 
   /** Shared files that everyone has, by id: when to delete them (KV "bdrop"). */
   private drops(): Record<string, number> {
-    return this.ctx.storage.kv.get<Record<string, number>>('bdrop') ?? {};
+    return this.kv.get<Record<string, number>>('bdrop') ?? {};
   }
 
   /**
@@ -661,7 +744,7 @@ export class InboxDO extends DurableObject<Env> {
     if (drops[id]) return;
     const at = Date.now() + SHARE_GRACE_MS;
     drops[id] = at;
-    this.ctx.storage.kv.put('bdrop', drops);
+    this.kv.put('bdrop', drops);
     await this.alarmBy(at);
   }
 
@@ -670,17 +753,16 @@ export class InboxDO extends DurableObject<Env> {
     if (!PUBKEY_RE.test(pub)) throw new Error('bad pub');
     const current = this.owner();
     if (current && current !== pub) throw new Error('inbox owned by another key');
-    this.ensureSchema();
+    if (!this.hasSchema) this.ensureSchema();
+    if (current === pub) return;
     this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('owner', ?)", pub);
-    this.ownerCache = pub;
+    this.hot.owner = pub;
+    this.saveHot();
   }
 
   /** The member this inbox belongs to, or null if never activated. */
   private owner(): string | null {
-    if (!this.hasSchema) return null;
-    if (this.ownerCache === undefined)
-      this.ownerCache = this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'owner'").toArray()[0]?.v ?? null;
-    return this.ownerCache;
+    return this.hasSchema ? this.hot.owner : null;
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -698,13 +780,15 @@ export class InboxDO extends DurableObject<Env> {
     const m = this.meter(label);
     this.countReads(m.read);
     for (const [who, rows] of m.by) this.charge(who, rows);
+    // The cap's and the budgets' own KV work above, in the dev log.
+    this.meterTail(`${label}+settle`);
   }
 
   // ---------- Turned away before a row is read: blocked senders, senders past their budget ----------
 
   private gate(): { blk: Set<string>; day: number; over: Set<string> } {
     if (!this.gateCache) {
-      const g = this.ctx.storage.kv.get<Gate>('gate');
+      const g = this.hot.gate;
       this.gateCache = { blk: new Set(g?.blk), day: g?.day ?? 0, over: new Set(g?.over) };
     }
     return this.gateCache;
@@ -712,13 +796,14 @@ export class InboxDO extends DurableObject<Env> {
 
   private saveGate(): void {
     const g = this.gate();
-    this.ctx.storage.kv.put('gate', { blk: [...g.blk], day: g.day, over: [...g.over] } satisfies Gate);
+    this.hot.gate = { blk: [...g.blk], day: g.day, over: [...g.over] };
+    this.saveHot();
   }
 
   /**
    * Asked before anything is read for `from`'s request. `blocked`: on the
-   * owner's block list. `over`: past today's read budget. Costs one KV read
-   * per wake and no SQL row. The owner's own requests are never limited.
+   * owner's block list. `over`: past today's read budget. Costs no row (the
+   * gate is part of what every wake reads). The owner's own requests are never limited.
    */
   private gateFor(from: string, inbox: string): 'blocked' | 'over' | null {
     if (from === inbox || !this.hasSchema) return null;
@@ -735,14 +820,14 @@ export class InboxDO extends DurableObject<Env> {
    * loses no count. Past the budget the sender goes on today's `over` list.
    */
   private charge(who: string, rows: number): void {
-    if (!this.hasSchema || who === this.ownerCache) return;
+    if (!this.hasSchema || who === this.hot.owner) return;
     const budget = senderBudget(this.cfg());
     const add = budgetCharge(rows, budgetStep(budget), rand01());
     if (!add) return;
     const day = utcDay();
-    const saved = this.ctx.storage.kv.get<{ day: number; n: number }>(`sr:${who}`);
+    const saved = this.kv.get<{ day: number; n: number }>(`sr:${who}`);
     const n = (saved && saved.day === day ? saved.n : 0) + add;
-    this.ctx.storage.kv.put(`sr:${who}`, { day, n });
+    this.kv.put(`sr:${who}`, { day, n });
     if (n < budget) return;
     const g = this.gate();
     if (g.day !== day) {
@@ -762,7 +847,7 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   private cfg(): ServerConfig {
-    this.cfgCache ??= parseConfig(this.ctx.storage.kv.get('cfg') ?? {});
+    this.cfgCache ??= parseConfig(this.hot.cfg ?? {});
     return this.cfgCache;
   }
 
@@ -771,13 +856,14 @@ export class InboxDO extends DurableObject<Env> {
     const next = parseConfig(cfg);
     if (JSON.stringify(next) === JSON.stringify(this.cfg())) return;
     this.cfgCache = next;
-    this.ctx.storage.kv.put('cfg', next);
+    this.hot.cfg = next;
+    this.saveHot();
   }
 
   private today(): { day: number; n: number; saved: number } {
     const day = Math.floor(Date.now() / 86_400_000);
     if (!this.reads || this.reads.day !== day) {
-      const saved = this.ctx.storage.kv.get<{ day: number; n: number }>('reads');
+      const saved = this.hot.reads;
       const n = saved && saved.day === day ? saved.n : 0;
       this.reads = { day, n, saved: n };
     }
@@ -794,7 +880,8 @@ export class InboxDO extends DurableObject<Env> {
     r.n += n;
     if (r.n - r.saved >= 10_000 || r.n >= this.cfg().inboxDailyReads) {
       r.saved = r.n;
-      this.ctx.storage.kv.put('reads', { day: r.day, n: r.n });
+      this.hot.reads = { day: r.day, n: r.n };
+      this.saveHot();
     }
   }
 
@@ -890,7 +977,7 @@ export class InboxDO extends DurableObject<Env> {
   // ---------- Rotating keys (published by the owner, read by senders) ----------
 
   private rkeys(): Rkey[] {
-    this.rkCache ??= this.ctx.storage.kv.get<Rkey[]>('rk') ?? [];
+    this.rkCache ??= this.kv.get<Rkey[]>('rk') ?? [];
     return this.rkCache;
   }
 
@@ -930,7 +1017,7 @@ export class InboxDO extends DurableObject<Env> {
     const next = all.filter((r, i) => r.e >= oldest || i === all.length - 1).slice(-MAX_RKEYS);
     if (JSON.stringify(next) !== JSON.stringify(this.rkeys())) {
       this.rkCache = next;
-      this.ctx.storage.kv.put('rk', next);
+      this.kv.put('rk', next);
     }
     return 200;
   }
@@ -1123,7 +1210,12 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   private deviceIds(): Set<string> {
-    this.devIds ??= new Set(this.sql.exec<{ id: string }>('SELECT id FROM devices').toArray().map((r) => r.id));
+    if (!this.devIds) {
+      const rows = this.sql.exec<{ id: string; cur: number }>('SELECT id, cur FROM devices').toArray();
+      this.devIds = new Set(rows.map((r) => r.id));
+      this.devCur = new Map(rows.map((r) => [r.id, r.cur]));
+      this.maxCur = rows.reduce((m, r) => Math.max(m, r.cur), 0);
+    }
     return this.devIds;
   }
 
@@ -1138,13 +1230,13 @@ export class InboxDO extends DurableObject<Env> {
   private ackOne(device: string, seq: number, sender: string, id: string): boolean {
     // An ack from a device this inbox no longer knows (forgotten) counts for nothing.
     if (!this.deviceIds().has(device)) return false;
-    this.storedCount(); // load the count before a row goes, so it's subtracted from the right number
     const devs = this.deviceCount();
     if (devs <= 1) {
       // The common case: no per-device bookkeeping at all.
       const del = this.sql.exec('DELETE FROM msgs WHERE seq = ? AND sender = ? AND id = ?', seq, sender, id).rowsWritten;
-      // A row kept with acks from a time with more devices was already reached.
-      if (del) this.removed(sender, !this.hadAcks(seq));
+      // A row kept with acks from a time with more devices was already reached
+      // (only looked up while per-sender counts are kept at all).
+      if (del) this.removed(sender, this.hot.n !== undefined && !this.hadAcks(seq));
       if (del) this.sql.exec('DELETE FROM acks WHERE seq = ?', seq);
       return del > 0;
     }
@@ -1168,17 +1260,62 @@ export class InboxDO extends DurableObject<Env> {
     return this.sql.exec('SELECT 1 FROM acks WHERE seq = ? LIMIT 1', seq).toArray().length > 0;
   }
 
-  // ---------- Counts: cheap when small, persisted when large ----------
+  // ---------- Counts: bounded by two rows when small, persisted when large ----------
 
-  /** Stored messages, exact. Light: one capped COUNT per wake. Heavy: one KV read. */
+  /** The newest and the oldest stored row: two rows read, once per wake. */
+  private edges(): { any: boolean; seq: number; last: number; first: number } {
+    if (this.edge) return this.edge;
+    const newest = this.sql.exec<{ seq: number; ord: number }>('SELECT seq, ord FROM msgs ORDER BY seq DESC LIMIT 1').toArray()[0];
+    if (!newest) return (this.edge = { any: false, seq: 0, last: 0, first: 0 });
+    // seqs keep rising across wakes.
+    this.lastSeq = Math.max(this.lastSeq, newest.seq);
+    const first = this.sql.exec<{ ord: number }>('SELECT ord FROM msgs ORDER BY seq LIMIT 1').toArray()[0]?.ord ?? 0;
+    return (this.edge = { any: true, seq: newest.seq, last: newest.ord, first });
+  }
+
+  /**
+   * The newest row is from before ords (v15) and `n` rows are stored: it gets
+   * ord `n`, so the rows are bounded from now on without counting them again
+   * (one write, once per inbox that held messages at the upgrade).
+   */
+  private stamp(e: { seq: number; last: number }, n: number): void {
+    this.sql.exec('UPDATE msgs SET ord = ? WHERE seq = ? AND ord = 0', n, e.seq);
+    e.last = n;
+  }
+
+  /**
+   * Stored messages: exact from COUNT_FREE_BELOW on, else an upper bound (the
+   * limits only ask whether it is that many). Normally two rows read per wake
+   * and nothing written. The rows are only counted when the bound can't say:
+   * it reached COUNT_FREE_BELOW (really that many, or a few rows far apart), or
+   * the newest row is from before ords.
+   */
   private storedCount(): number {
     if (this.total !== undefined) return this.total;
-    const kvN = this.ctx.storage.kv.get<number>('n');
-    if (kvN !== undefined) return (this.total = kvN);
-    const few = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM (SELECT 1 FROM msgs LIMIT ?)', HEAVY).one().n;
-    if (few < HEAVY) return (this.total = few);
-    const n = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM msgs').one().n; // once, then KV
-    this.ctx.storage.kv.put('n', n);
+    const e = this.edges();
+    const kept = this.hot.n;
+    if (kept !== undefined) {
+      // Rows from before ords on top: the next ord follows their exact count.
+      const old = e.any && e.last === 0;
+      if (old) e.last = kept;
+      const bound = storedBound(e.any ? e.last : null, e.first);
+      if (!boundIsEnough(bound)) return (this.total = kept);
+      // No limit can apply any more: back to the bound, and no write per message.
+      if (old) this.stamp(e, kept);
+      this.dropHeavy();
+      return bound;
+    }
+    const bound = storedBound(e.any ? e.last : null, e.first);
+    if (boundIsEnough(bound)) return bound;
+    const n = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM msgs').one().n;
+    if (e.any && e.last === 0) {
+      this.stamp(e, n);
+      if (n < COUNT_FREE_BELOW) return n; // bounded by the ords from here
+    }
+    if (n >= HEAVY) {
+      this.hot.n = n;
+      this.saveHot();
+    }
     return (this.total = n);
   }
 
@@ -1190,22 +1327,23 @@ export class InboxDO extends DurableObject<Env> {
    */
   private senderCount(sender: string): number {
     const k = `c:${sender}`;
-    let c = this.ctx.storage.kv.get<number>(k);
+    let c = this.kv.get<number>(k);
     if (c === undefined) {
       c = this.sql
         .exec<{ n: number }>('SELECT COUNT(*) AS n FROM msgs m WHERE m.sender = ? AND NOT EXISTS (SELECT 1 FROM acks a WHERE a.seq = m.seq)', sender)
         .one().n;
-      this.ctx.storage.kv.put(k, c);
+      this.kv.put(k, c);
     }
     return c;
   }
 
   /** A row was stored. `waiting`: no device has it yet (counts toward the sender's cap). */
   private added(sender: string, waiting: boolean): void {
-    this.storedCount(); // know the regime (after a wake the count isn't loaded yet)
-    this.total = (this.total ?? 0) + 1;
-    if (this.total < HEAVY) return; // light: memory only
-    this.ctx.storage.kv.put('n', this.total);
+    if (this.total === undefined) return; // not counted: the row's ord bounds it
+    this.total++;
+    if (this.hot.n === undefined && this.total < HEAVY) return; // counted for this wake: memory only
+    this.hot.n = this.total;
+    this.saveHot();
     if (waiting) this.bumpSender(sender, 1);
   }
 
@@ -1215,39 +1353,44 @@ export class InboxDO extends DurableObject<Env> {
    * left the persisted counts too high, until a sender was refused for good.
    */
   private removed(sender: string, waiting: boolean): void {
-    this.storedCount();
-    this.total = Math.max(0, (this.total ?? 1) - 1);
-    if (this.total < HEAVY) {
-      if (this.total === HEAVY - 1) this.dropHeavy(); // just left the heavy regime
+    if (this.hot.n === undefined) {
+      // Not kept: nothing is read or written (a count made this wake follows in memory).
+      if (this.total !== undefined) this.total = Math.max(0, this.total - 1);
       return;
     }
-    this.ctx.storage.kv.put('n', this.total);
+    this.storedCount();
+    if (this.total === undefined) return; // the bound took over just now
+    this.total = Math.max(0, this.total - 1);
+    if (this.total < HEAVY) return this.dropHeavy(); // few again: memory only
+    this.hot.n = this.total;
+    this.saveHot();
     if (waiting) this.bumpSender(sender, -1);
   }
 
   /** The first device got a stored row: it no longer counts toward the sender's cap. */
   private reached(sender: string): void {
-    this.storedCount();
-    if ((this.total ?? 0) >= HEAVY) this.bumpSender(sender, -1);
+    if (this.hot.n !== undefined) this.bumpSender(sender, -1);
   }
 
   private bumpSender(sender: string, d: number): void {
-    const c = this.ctx.storage.kv.get<number>(`c:${sender}`);
-    if (c !== undefined) this.ctx.storage.kv.put(`c:${sender}`, Math.max(0, c + d));
+    const c = this.kv.get<number>(`c:${sender}`);
+    if (c !== undefined) this.kv.put(`c:${sender}`, Math.max(0, c + d));
   }
 
-  /** Leaves the heavy regime: forget the persisted counts. */
+  /** The counts are no longer kept: forget the persisted ones. */
   private dropHeavy(): void {
-    this.ctx.storage.kv.delete('n');
-    for (const [k] of this.ctx.storage.kv.list({ prefix: 'c:' })) this.ctx.storage.kv.delete(k);
+    if (this.hot.n !== undefined) {
+      delete this.hot.n;
+      this.saveHot();
+    }
+    for (const [k] of this.kv.list({ prefix: 'c:' })) this.kv.delete(k);
   }
 
   /** Next seq: microseconds of arrival, strictly rising (also across wakes). */
   private nextSeq(now: number): number {
-    if (!this.lastSeq) {
-      this.lastSeq = this.sql.exec<{ seq: number }>('SELECT seq FROM msgs ORDER BY seq DESC LIMIT 1').toArray()[0]?.seq ?? 0;
-    }
-    this.lastSeq = Math.max(now * 1000, this.lastSeq + 1);
+    this.edges(); // the newest stored seq
+    this.deviceIds(); // and the devices' cursors: a new row is never at or behind one
+    this.lastSeq = Math.max(now * 1000, this.lastSeq + 1, this.maxCur + 1);
     return this.lastSeq;
   }
 
@@ -1272,7 +1415,12 @@ export class InboxDO extends DurableObject<Env> {
     }
   }
 
-  /** Deletes messages and files every current device has. */
+  /**
+   * Deletes messages and files every current device has. Only needed after a
+   * device went: otherwise the ack that completes a row deletes it (ackOne,
+   * blobDoneOne). Counts are rebuilt after it (rows the gone device alone had
+   * are "waiting" again).
+   */
   private sweep(): void {
     if (this.deviceCount() === 0) return;
     this.sql.exec(`
@@ -1305,8 +1453,8 @@ export class InboxDO extends DurableObject<Env> {
       changed = true;
     }
     if (changed) {
-      if (Object.keys(drops).length) this.ctx.storage.kv.put('bdrop', drops);
-      else this.ctx.storage.kv.delete('bdrop');
+      if (Object.keys(drops).length) this.kv.put('bdrop', drops);
+      else this.kv.delete('bdrop');
       this.blobBytes = undefined;
     }
     this.sql.exec('DELETE FROM blob_share WHERE NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.id = blob_share.id)');
@@ -1412,32 +1560,66 @@ export class InboxDO extends DurableObject<Env> {
    * Sends the next batch of stored messages to one socket, after its cursor:
    * reads only what it sends (seq is the key), never the whole backlog, and an
    * un-acked message can't hold the ones behind it.
+   *
+   * A new socket starts after its device's cursor (`devices.cur`). With several
+   * devices a connect may read rows this device already has (they wait for
+   * another device): when that was more than CURSOR_MIN_WASTE rows before the
+   * first one it still needs, the cursor moves over them (one write), and the
+   * next connect doesn't read them again. The cursor never passes a row the
+   * device hasn't acked, and new rows always get a higher seq (nextSeq).
    */
   private deliverPending(ws: WebSocket, device = this.deviceOf(ws)): void {
     const att = ws.deserializeAttachment() as Attachment | null;
-    const cur = att?.cur ?? 0;
-    const rows = (
-      this.deviceCount() <= 1
-        ? this.sql.exec<{ seq: number; env: string }>('SELECT seq, env FROM msgs WHERE seq > ? ORDER BY seq LIMIT ?', cur, MAX_DELIVERY_BATCH)
-        : this.sql.exec<{ seq: number; env: string }>(
-            `SELECT seq, env FROM msgs m WHERE seq > ? AND NOT EXISTS
-               (SELECT 1 FROM acks a WHERE a.seq = m.seq AND a.device = ?)
-             ORDER BY seq LIMIT ?`,
-            cur, device, MAX_DELIVERY_BATCH,
-          )
-    ).toArray();
+    const multi = this.deviceCount() > 1;
+    const fresh = att?.cur === undefined;
+    let cur = att?.cur ?? this.devCur.get(device) ?? 0;
     const envs: Envelope[] = [];
     const ks: number[] = [];
     let bytes = 0;
-    for (const r of rows) {
-      if (envs.length && bytes + r.env.length > MAX_DELIVERY_BYTES) break;
-      envs.push(JSON.parse(r.env) as Envelope);
-      ks.push(r.seq);
-      bytes += r.env.length;
+    let more = false;
+    /** A connect's scan so far, while this device has had every row of it. */
+    const lead: { seq: number; have: boolean }[] = [];
+    let leading = fresh && multi;
+    for (;;) {
+      // env NULL: this device has acked that row (it waits for another device).
+      const rows = (
+        multi
+          ? this.sql.exec<{ seq: number; env: string | null }>(
+              `SELECT m.seq, CASE WHEN a.seq IS NULL THEN m.env END AS env
+                 FROM msgs m LEFT JOIN acks a ON a.seq = m.seq AND a.device = ?
+                WHERE m.seq > ? ORDER BY m.seq LIMIT ?`,
+              device, cur, MAX_DELIVERY_BATCH,
+            )
+          : this.sql.exec<{ seq: number; env: string | null }>('SELECT seq, env FROM msgs WHERE seq > ? ORDER BY seq LIMIT ?', cur, MAX_DELIVERY_BATCH)
+      ).toArray();
+      let cut = false;
+      for (const r of rows) {
+        if (r.env === null) {
+          if (leading) lead.push({ seq: r.seq, have: true });
+          cur = r.seq;
+          continue;
+        }
+        leading = false;
+        if (envs.length && bytes + r.env.length > MAX_DELIVERY_BYTES) {
+          cut = true;
+          break;
+        }
+        envs.push(JSON.parse(r.env) as Envelope);
+        ks.push(r.seq);
+        bytes += r.env.length;
+        cur = r.seq;
+      }
+      more = cut || rows.length === MAX_DELIVERY_BATCH;
+      // A full batch with nothing for this device (it has them all): read on.
+      if (cut || envs.length || rows.length < MAX_DELIVERY_BATCH) break;
     }
-    const more = rows.length === MAX_DELIVERY_BATCH || envs.length < rows.length;
-    const next = ks.length ? ks[ks.length - 1] : cur;
-    if (att && (!!att.more !== more || next !== cur)) ws.serializeAttachment({ ...att, more, cur: next });
+    const to = cursorAdvance(lead);
+    if (to !== null && to > (this.devCur.get(device) ?? 0)) {
+      this.sql.exec('UPDATE devices SET cur = ? WHERE id = ?', to, device);
+      this.devCur.set(device, to);
+      this.maxCur = Math.max(this.maxCur, to);
+    }
+    if (att && (!!att.more !== more || cur !== att.cur)) ws.serializeAttachment({ ...att, more, cur });
     if (envs.length === 0) return;
     ws.send(JSON.stringify({ t: 'msgs', envs, ks } satisfies ServerFrame));
   }
@@ -1454,7 +1636,9 @@ export class InboxDO extends DurableObject<Env> {
     try {
       await this.onFrame(ws, message);
     } finally {
-      this.settle('inbox:frame');
+      // The frame's type in the label (dev log): "inbox:frame:ack", ":self", ":contacts", ...
+      const t = typeof message === 'string' ? /^\{"t":"([a-z]{1,16})"/.exec(message)?.[1] : undefined;
+      this.settle(t ? `inbox:frame:${t}` : 'inbox:frame');
     }
   }
 
@@ -1544,7 +1728,7 @@ export class InboxDO extends DurableObject<Env> {
         (await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))
       ) {
         // 410: sealed to a key too old to be used (the owner's devices may have deleted it).
-        st = !envKeyOk(env, now) ? 410 : this.rateOk(env.from) ? await this.acceptEnv(env, now, device) : 429;
+        st = !envKeyOk(env, now) ? 410 : this.rateOk(env.from) ? await this.acceptEnv(env, now, device, undefined, frame.retry === true) : 429;
       }
       try {
         ws.send(JSON.stringify({ t: 'sent', id: env.id, s: st } satisfies ServerFrame));
@@ -1613,19 +1797,23 @@ export class InboxDO extends DurableObject<Env> {
     // Blocking also discards anything from them still waiting here.
     if (state !== null) this.sql.exec('DELETE FROM strangers WHERE sender = ?', pub);
     if (state === 'blocked') {
-      this.sql.exec('DELETE FROM msgs WHERE sender = ?', pub); // rare: a scan is fine
-      this.sql.exec('DELETE FROM blobs WHERE sender = ?', pub);
+      // Rare: scans are fine. What belonged to the deleted rows goes with them.
+      if (this.sql.exec('DELETE FROM msgs WHERE sender = ?', pub).rowsWritten)
+        this.sql.exec('DELETE FROM acks WHERE NOT EXISTS (SELECT 1 FROM msgs m WHERE m.seq = acks.seq)');
+      if (this.sql.exec('DELETE FROM blobs WHERE sender = ?', pub).rowsWritten)
+        this.sql.exec('DELETE FROM blob_done WHERE NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.id = blob_done.id)');
       this.invalidate();
     }
   }
 
-  /** Decides whether to keep a message from `from`. Counts stranger messages. */
-  private admit(from: string): boolean {
-    if (from === this.owner()) return true;
-    const row = this.sql.exec<{ state: string }>('SELECT state FROM contacts WHERE pub = ?', from).toArray()[0];
+  /**
+   * Decides whether to keep a message from `from`, whose row on the owner's
+   * list says `state` (undefined: none, a stranger). Counts stranger messages.
+   */
+  private admit(from: string, state: string | undefined): boolean {
     // `group`: a member of a group the owner is in, treated like a contact.
-    if (row?.state === 'accepted' || row?.state === 'group') return true;
-    if (row?.state === 'blocked') return false;
+    if (state === 'accepted' || state === 'group') return true;
+    if (state === 'blocked') return false;
     const n = this.sql.exec<{ n: number }>('SELECT n FROM strangers WHERE sender = ?', from).toArray()[0]?.n;
     if (n === undefined) {
       const count = this.sql.exec<{ c: number }>('SELECT COUNT(*) AS c FROM strangers').one().c;
@@ -1680,6 +1868,11 @@ export class InboxDO extends DurableObject<Env> {
     if (!(await this.memberOk(from))) return dropped();
     const mark = req.headers.get(PUSH_HEADER);
     const push = (mark === '1' || mark === PUSH_RING) && from !== inbox;
+    // Only an envelope the sender's app tried before can already be here: only then is a copy looked for.
+    const retry = req.headers.get(RETRY_HEADER) === '1';
+    // The sender's row on the owner's list: read once for the whole request.
+    let st: string | undefined | null = null;
+    const state = () => (st === null ? (st = this.contactState(from)) : st);
     const now = Date.now();
     const checks = await Promise.all(
       envs.map(async (env) => {
@@ -1695,18 +1888,19 @@ export class InboxDO extends DurableObject<Env> {
     let stored = false;
     const missed = new Set<string>();
     // Started in one synchronous piece (each runs up to its first await), so the rows are counted for the sender.
-    const out = await Promise.all(
-      this.as(who, () =>
-        envs.map((env, i) => {
-          if (checks[i] || !env) return checks[i] || 400;
-          const onStored = (m?: Set<string>) => {
-            stored = true;
-            for (const d of m ?? []) missed.add(d);
-          };
-          return this.rateOk(from) ? this.acceptEnv(env, now, undefined, onStored) : 429;
-        }),
-      ),
+    const started = this.as(who, () =>
+      envs.map((env, i) => {
+        if (checks[i] || !env) return checks[i] || 400;
+        const onStored = (m?: Set<string>) => {
+          stored = true;
+          for (const d of m ?? []) missed.add(d);
+        };
+        return this.rateOk(from) ? this.acceptEnv(env, now, undefined, onStored, retry, state) : 429;
+      }),
     );
+    // Dev log only: what the send read before it waits (a live delivery's ack is the next event to flush).
+    if (this.inflight.size) this.meterTail('inbox:send+held');
+    const out = await Promise.all(started);
     // A call's offer (the sender's app says so; the envelope can't be read
     // here): the devices that aren't open show "Incoming call" instead of
     // "New message". Only for one envelope alone, from an accepted contact,
@@ -1728,7 +1922,16 @@ export class InboxDO extends DurableObject<Env> {
    * 202 also for duplicates, blocked senders and strangers over the limit:
    * the sender learns nothing. 429 = full, try later.
    */
-  private async acceptEnv(env: Envelope, now: number, except?: string, onStored?: (missed?: Set<string>) => void): Promise<number> {
+  private async acceptEnv(
+    env: Envelope,
+    now: number,
+    except?: string,
+    onStored?: (missed?: Set<string>) => void,
+    /** The sender's app tried to send this envelope before (RETRY_HEADER, or `retry` on a `self` frame). */
+    retry = false,
+    /** The sender's row on the owner's list, if the caller reads it once for several envelopes. */
+    state?: () => string | undefined,
+  ): Promise<number> {
     // Full inbox: refuse before anything is kept, so the sender can retry later.
     const stored = this.storedCount();
     if (stored >= MAX_STORED_TOTAL) return INBOX_FULL;
@@ -1742,13 +1945,16 @@ export class InboxDO extends DurableObject<Env> {
     // fail and the sender retries, instead of a 202 for a copy that is gone.
     const running = this.accepting.get(key);
     if (running) return running;
+    // The sender's row on the owner's list, read once (my own devices: none needed).
+    const st = env.from === this.owner() ? 'accepted' : state ? state() : this.contactState(env.from);
     // A retry of a message written before this wake (its answer got lost and
-    // the inbox slept since): look for the stored copy. Only those messages,
-    // and only from accepted contacts or my own devices, pay for the lookup,
-    // and it reads at most DUP_SCAN_ROWS rows. A missed duplicate is harmless
-    // (the app drops it); a lookup anyone could make costly is not.
-    if (env.ts < this.wokeAt + MAX_FUTURE_MS && this.trusted(env.from) && this.storedCopy(env)) return 202;
-    if (!this.admit(env.from)) return 202;
+    // the inbox slept since): look for the stored copy. Only envelopes the
+    // sender's app says it tried before, and only from accepted contacts, group
+    // members or my own devices, pay for the lookup, and it reads at most
+    // DUP_SCAN_ROWS rows. A missed duplicate is harmless (the app drops it); a
+    // lookup anyone could make costly is not.
+    if (retry && env.ts < this.wokeAt + MAX_FUTURE_MS && (st === 'accepted' || st === 'group') && this.storedCopy(env)) return 202;
+    if (!this.admit(env.from, st)) return 202;
     if (except && this.deviceIds().size <= 1) return 202; // no other device to sync to
     const frame = JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame);
     const live = this.allDevicesOnline(except);
@@ -1778,7 +1984,7 @@ export class InboxDO extends DurableObject<Env> {
 
   /** Is this envelope already stored (from an earlier wake)? */
   private storedCopy(env: Envelope): boolean {
-    if (this.storedCount() === 0) return false;
+    if (!this.edges().any) return false;
     // The first copy was stored soon after the sender wrote it (their clock
     // may be up to MAX_FUTURE_MS ahead): the first rows from there hold it.
     const from = (env.ts - MAX_FUTURE_MS) * 1000;
@@ -1790,13 +1996,6 @@ export class InboxDO extends DurableObject<Env> {
         )
         .toArray().length > 0
     );
-  }
-
-  /** My own devices, an accepted contact or a member of one of my groups (no writes, unlike `admit`). */
-  private trusted(from: string): boolean {
-    if (from === this.owner()) return true;
-    const state = this.sql.exec<{ state: string }>('SELECT state FROM contacts WHERE pub = ?', from).toArray()[0]?.state;
-    return state === 'accepted' || state === 'group';
   }
 
   /** Every device that needs it is connected: deliver first, store only if acks don't come. */
@@ -1811,7 +2010,7 @@ export class InboxDO extends DurableObject<Env> {
   ): Promise<number> {
     const got = await this.deliverLive(key, live, frame, except);
     // After the wait, again one synchronous piece counted for the sender.
-    const kept = this.as(env.from === this.ownerCache ? null : env.from, () => {
+    const kept = this.as(env.from === this.hot.owner ? null : env.from, () => {
       // A device that registered during the hold got neither the live frame nor
       // (its connect came first) the stored copy: it still needs this one.
       const late = [...this.deviceIds()].filter((d) => d !== except && !live.has(d));
@@ -1846,9 +2045,16 @@ export class InboxDO extends DurableObject<Env> {
 
   /** Stores an envelope; `acked`: devices that already have it (only matters with several). Returns its seq. */
   private storeMsg(env: Envelope, now: number, acked?: Set<string>): number {
-    this.storedCount(); // know the regime before counting this one
+    this.storedCount(); // know the regime before counting this one (and the newest row's ord)
+    const e = this.edges();
     const seq = this.nextSeq(now);
-    this.sql.exec('INSERT INTO msgs (seq, sender, id, env) VALUES (?, ?, ?, ?)', seq, env.from, env.id, JSON.stringify(env));
+    // The ordinal: one more than the newest row's (rows deleted in between only leave gaps).
+    const ord = e.last + 1;
+    this.sql.exec('INSERT INTO msgs (seq, sender, id, env, ord) VALUES (?, ?, ?, ?, ?)', seq, env.from, env.id, JSON.stringify(env), ord);
+    if (!e.any) e.first = ord;
+    e.any = true;
+    e.seq = seq;
+    e.last = ord;
     // Kept with acks (some device already has it): not "waiting" for the sender's cap.
     const someHave = !!acked && acked.size > 0 && this.deviceCount() > 1;
     this.added(env.from, !someHave);
@@ -1920,19 +2126,27 @@ export class InboxDO extends DurableObject<Env> {
     // "seen" is only written on connect: a socket open for weeks is not stale.
     const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
     const stale = now - this.cfg().deviceForgetDays * DAY_MS;
-    for (const d of this.sql.exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', stale).toArray())
-      if (!online.has(d.id)) this.dropDevice(d.id);
-    this.sweep();
+    let dropped = false;
+    for (const d of this.sql.exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', stale).toArray()) {
+      if (online.has(d.id)) continue;
+      this.dropDevice(d.id);
+      dropped = true;
+    }
+    // Only a device that went can leave rows every remaining device has (see sweep).
+    if (dropped) this.sweep();
     // seq is the arrival time in microseconds: expiry is a range on the key.
     const keep = this.retention();
-    this.sql.exec('DELETE FROM msgs WHERE seq < ?', (now - keep) * 1000);
-    this.sql.exec('DELETE FROM blobs WHERE created < ?', now - keep);
+    const oldMsgs = this.sql.exec('DELETE FROM msgs WHERE seq < ?', (now - keep) * 1000).rowsWritten;
+    if (oldMsgs) this.sql.exec('DELETE FROM acks WHERE seq < ?', (now - keep) * 1000);
+    const oldBlobs = this.sql.exec('DELETE FROM blobs WHERE created < ?', now - keep).rowsWritten;
+    if (oldBlobs) this.sql.exec('DELETE FROM blob_done WHERE NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.id = blob_done.id)');
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
     this.sql.exec('DELETE FROM gone WHERE at < ?', now - GONE_KEEP_DAYS * DAY_MS);
     // Senders' read counts of earlier days (they count for nothing any more).
-    for (const [k, v] of this.ctx.storage.kv.list<{ day: number }>({ prefix: 'sr:' })) if (v.day !== utcDay(now)) this.ctx.storage.kv.delete(k);
+    for (const [k, v] of this.kv.list<{ day: number }>({ prefix: 'sr:' })) if (v.day !== utcDay(now)) this.kv.delete(k);
     const shareNext = await this.sweepShared(now);
-    this.invalidate();
+    // Counts are only rebuilt when rows went (the sweep does it itself).
+    if (oldMsgs || oldBlobs) this.invalidate();
     const stored = this.sql
       .exec<{ t: number | null }>(
         `SELECT MIN(t) AS t FROM (
@@ -1943,8 +2157,13 @@ export class InboxDO extends DurableObject<Env> {
         keep,
       )
       .one().t;
-    const next = stored === null ? shareNext : shareNext === null ? stored : Math.min(stored, shareNext);
+    // Expiry runs at most once a day per inbox (what is due sooner waits for that run);
+    // only a shared file's grace time brings the alarm earlier.
+    const expiry = stored === null ? null : Math.max(stored, now + DAY_MS);
+    const next = expiry === null ? shareNext : shareNext === null ? expiry : Math.min(expiry, shareNext);
     this.alarmSet = next !== null;
     if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, now + 60_000));
+    // Dev log only: the alarm's rows stay counted for the next event's flush, as before.
+    this.meterTail('inbox:alarm');
   }
 }
