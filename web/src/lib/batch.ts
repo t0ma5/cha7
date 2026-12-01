@@ -50,7 +50,7 @@ import {
 } from '@cha7/shared';
 import type { Contact, GroupInfo, GroupInvite, MediaMeta, Message, SysLine } from './db.ts';
 import type { Incoming } from './inbox.ts';
-import { plainText } from './text.ts';
+import { plainText } from './markdown.ts';
 import {
   acceptInvite, applyState, countedMem, earlyJoin, groupStatus, isGroupId, joinTag, listedMembers, memberJoined, memberName, memberReceipt, otherMembers,
   sysPreview, sysRow,

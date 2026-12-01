@@ -23,6 +23,7 @@
   import type { Message } from '../lib/db.ts';
   import { firstMessageFrom, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { cleanLinks } from '../lib/text.ts';
+  import { htmlToMarkdown } from '../lib/paste.ts';
   import { logRows, runEnd, runStart } from '../lib/group.ts';
   import {
     activeMembers, countedMem, groupStatus, groupTally, insertMention, listedMembers, memberColour, mentionMatches, mentionQuery, mentionsIn, sysText, unreached, waitingFor,
@@ -2364,15 +2365,29 @@
 
   /**
    * A pasted link loses its trackers right away, so the box shows what will be
-   * sent (sending cleans it again anyway). Only when something changes;
-   * otherwise the browser pastes as usual (and keeps its undo).
+   * sent (sending cleans it again anyway). And formatted text copied from a
+   * web page (bold, lists, code, a table…) is pasted as Markdown: its plain
+   * text has no markers, so the formatting would be lost (lib/paste.ts; the
+   * page's HTML is only read, never inserted). In a caption, one line only.
+   * Only when something changes; otherwise the browser pastes as usual.
    */
   function pasteClean(e: ClipboardEvent) {
     const el = e.currentTarget as HTMLInputElement | HTMLTextAreaElement;
     const raw = e.clipboardData?.getData('text/plain') ?? '';
-    const clean = raw ? cleanLinks(raw) : raw;
+    const html = e.clipboardData?.getData('text/html') ?? '';
+    const md = html ? htmlToMarkdown(html) : null;
+    const text = md && (el instanceof HTMLTextAreaElement || !md.includes('\n')) ? md : raw;
+    const clean = text ? cleanLinks(text) : text;
     if (clean === raw) return;
     e.preventDefault();
+    // Typed in, as far as the browser goes: Ctrl+Z takes it back.
+    let done = false;
+    try {
+      done = document.execCommand('insertText', false, clean);
+    } catch {
+      /* not there: set below */
+    }
+    if (done) return;
     el.setRangeText(clean, el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length, 'end');
     el.dispatchEvent(new Event('input', { bubbles: true })); // bound value follows
   }

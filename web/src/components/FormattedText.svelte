@@ -1,10 +1,15 @@
 <script lang="ts">
-  // Message text as it is drawn: links, *bold* / _italic_ / ~strike~, `code`,
-  // ```code blocks``` and ||spoilers|| (lib/text.ts). Everything is a text
-  // node: nothing of a message is ever set as HTML.
+  // Message text as it is drawn: Markdown (lib/markdown.ts). Links, bold /
+  // italic / strike, `code`, headings, lists and tasks, quotes, code blocks,
+  // tables, and ||spoilers||. Everything is a text node: nothing of a message
+  // is ever set as HTML, and an image in the text is never loaded (it is a link).
   // A spoiler shows as a grey block until it is tapped; what it hides is not
   // in the page before that (so "find in page" or a screen reader can't read it).
-  import { formatText, type Span } from '../lib/text.ts';
+  //
+  // The markup below: plain lines (most messages) are drawn right in the
+  // bubble's pre-wrap text, as typed, so there is no white space between the
+  // tags up to the end of `inl`. Blocks (`blk`) sit in .md, where it is not drawn.
+  import { formatText, type Block, type Span } from '../lib/markdown.ts';
   import { mentionParts } from '../lib/groups.ts';
   import Icon from './Icon.svelte';
 
@@ -20,7 +25,7 @@
     mentionsMe?: boolean;
   } = $props();
 
-  const spans = $derived(formatText(text));
+  const blocks = $derived(formatText(text));
   /** The spoilers tapped open, for the text they were tapped in (an edit hides them again). */
   let opened = $state<{ text: string; ids: number[] }>({ text: '', ids: [] });
   const isOpen = (n: number) => opened.text === text && opened.ids.includes(n);
@@ -31,16 +36,66 @@
   }
   /** What stands in for hidden text: blocks, about as long as what they hide (never longer than a short line). */
   const mask = (p: Span) => '▒'.repeat(Math.max(3, Math.min(24, [...p.text].length)));
+  /** Room for the numbers of an ordered list: by the digits of its longest number. */
+  const digits = (b: Extract<Block, { kind: 'list' }>) => Math.min(4, Math.max(...b.items.map((it) => String(it.num ?? 0).length)));
 </script>
 
-{#each spans as p}{#if p.box}<span class="box" class:done={p.box === 'done'}><Icon name={p.box === 'done' ? 'box-done' : 'box-open'} label={p.box === 'done' ? 'Done' : 'To do'} /></span>{' '}{:else if p.pre}<pre class="fpre"><code>{p.text}</code></pre>{:else if p.sp !== undefined && !isOpen(p.sp)}<span
-      class="spoiler"
-      role="button"
-      tabindex="0"
-      aria-label="Spoiler. Tap to show"
-      title="Spoiler: tap to show"
-      onclick={(e) => reveal(e, p.sp!)}
-      onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && reveal(e, p.sp!)}>{mask(p)}</span>{:else if p.href}<a class:shown={p.sp !== undefined} href={p.href} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.code}<code class="fc" class:shown={p.sp !== undefined}>{p.text}</code>{:else if p.b || p.i || p.s || p.sp !== undefined}<span class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</span>{:else if mentions.length}{#each mentionParts(p.text, mentions) as q}{#if q.mention}<span class="mention" class:me={mentionsMe}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}
+{#if blocks.length === 1 && blocks[0].kind === 'p'}{@render inl(blocks[0].spans)}{:else if blocks.length}<div class="md">{@render blk(blocks)}</div>{/if}{#snippet inl(spans: Span[])}{#each spans as p}{#if p.sp !== undefined && !isOpen(p.sp)}<span
+        class="spoiler"
+        role="button"
+        tabindex="0"
+        aria-label="Spoiler. Tap to show"
+        title="Spoiler: tap to show"
+        onclick={(e) => reveal(e, p.sp!)}
+        onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && reveal(e, p.sp!)}>{mask(p)}</span>{:else if p.href}<a class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined} href={p.href} target="_blank" rel="noopener noreferrer">{p.text}{#if p.host}<span class="host">{' '}({p.host})</span>{/if}</a>{:else if p.code}<code class="fc" class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</code>{:else if p.b || p.i || p.s || p.sp !== undefined}<span class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</span>{:else if mentions.length}{#each mentionParts(p.text, mentions) as q}{#if q.mention}<span class="mention" class:me={mentionsMe}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}{/snippet}{#snippet blk(list: Block[])}
+  {#each list as b}
+    {#if b.kind === 'p'}
+      <div class="fp">{@render inl(b.spans)}</div>
+    {:else if b.kind === 'h'}
+      <div class="fh" class:h1={b.level === 1} class:h2={b.level === 2} role="heading" aria-level={b.level}>{@render inl(b.spans)}</div>
+    {:else if b.kind === 'pre'}
+      <div class="fcode">
+        {#if b.lang}<div class="lang">{b.lang}</div>{/if}
+        <pre class="fpre"><code>{b.text}</code></pre>
+      </div>
+    {:else if b.kind === 'hr'}
+      <div class="fhr" role="separator"></div>
+    {:else if b.kind === 'quote'}
+      <blockquote class="fq">{@render blk(b.blocks)}</blockquote>
+    {:else if b.kind === 'list'}
+      {#snippet items()}
+        {#each b.items as it}
+          <li class:task={!!it.box} value={b.ordered ? it.num : undefined}>
+            {#if it.box}<span class="box" class:done={it.box === 'done'}><Icon name={it.box === 'done' ? 'box-done' : 'box-open'} label={it.box === 'done' ? 'Done' : 'To do'} /></span>{/if}
+            {@render blk(it.blocks)}
+          </li>
+        {/each}
+      {/snippet}
+      {#if b.ordered}
+        <ol class="fl" class:n2={digits(b) === 2} class:n3={digits(b) === 3} class:n4={digits(b) === 4}>{@render items()}</ol>
+      {:else}
+        <ul class="fl">{@render items()}</ul>
+      {/if}
+    {:else if b.kind === 'table'}
+      <div class="ftw">
+        <table class="ft">
+          <thead>
+            <tr>
+              {#each b.head as cell, k}<th class:ac={b.align[k] === 'c'} class:ar={b.align[k] === 'r'}>{@render inl(cell)}</th>{/each}
+            </tr>
+          </thead>
+          <tbody>
+            {#each b.rows as row}
+              <tr>
+                {#each row as cell, k}<td class:ac={b.align[k] === 'c'} class:ar={b.align[k] === 'r'}>{@render inl(cell)}</td>{/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  {/each}
+{/snippet}
 
 <style>
   /* Links in messages: the app green, no underline. */
@@ -49,7 +104,14 @@
     text-decoration: none;
     overflow-wrap: anywhere;
   }
-  /* *bold*, _italic_, ~strike~, `code` in message text. */
+  /* [text](address): the host the address really has, small, after the text. */
+  .host {
+    color: var(--muted);
+    font-size: 0.8em;
+    font-weight: 400;
+    font-style: normal;
+  }
+  /* **bold**, *italic*, ~~strike~~, `code` in message text. */
   .fb {
     font-weight: 700;
   }
@@ -60,7 +122,7 @@
     text-decoration: line-through;
   }
   .fc,
-  .fpre {
+  .fcode {
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-size: 0.88em;
     background: rgba(255, 255, 255, 0.08);
@@ -69,20 +131,119 @@
   .fc {
     padding: 1px 4px;
   }
-  /* A checklist box ([ ] / [x] at a line's start): drawn, not typed. */
+
+  /* Blocks (a heading, a list, a quote, a code block, a table…): the lines between them are not drawn as text. */
+  .md {
+    white-space: normal;
+  }
+  .fp,
+  .fh,
+  th,
+  td {
+    white-space: pre-wrap;
+  }
+  .fp,
+  .fl,
+  .fq,
+  .fcode,
+  .ftw {
+    margin: 5px 0;
+  }
+  /* A heading: a bold line, sized for a bubble, not for a document. */
+  .fh {
+    font-weight: 700;
+    line-height: 1.25;
+    margin: 8px 0 3px;
+  }
+  .fh.h1 {
+    font-size: 1.25em;
+  }
+  .fh.h2 {
+    font-size: 1.12em;
+  }
+  .md > :first-child,
+  .fq > :first-child,
+  li > :first-child,
+  li > .box + * {
+    margin-top: 0;
+  }
+  .md > :last-child,
+  .fq > :last-child,
+  li > :last-child {
+    margin-bottom: 0;
+  }
+  /* Lists: the marker hangs left of the text, so a long item wraps under its own text. */
+  .fl {
+    padding: 0 0 0 1.4em;
+  }
+  ul.fl {
+    list-style: disc;
+  }
+  ul.fl ul.fl {
+    list-style: circle;
+  }
+  ol.fl {
+    list-style: decimal;
+    font-variant-numeric: tabular-nums;
+  }
+  ol.fl.n2 {
+    padding-left: 2em;
+  }
+  ol.fl.n3 {
+    padding-left: 2.6em;
+  }
+  ol.fl.n4 {
+    padding-left: 3.2em;
+  }
+  li {
+    margin: 1px 0;
+  }
+  li::marker {
+    color: var(--muted);
+  }
+  /* A task (- [ ] / - [x], or a line that starts with the box): the box stands where the bullet would. Drawn, not typed. */
+  li.task {
+    list-style: none;
+    position: relative;
+  }
   .box {
+    position: absolute;
+    left: -1.35em;
     color: var(--muted);
   }
   .box.done {
     color: var(--green);
   }
+  /* A quote: a bar on the left. */
+  .fq {
+    padding: 0 0 0 9px;
+    border-left: 3px solid color-mix(in srgb, currentColor 35%, transparent);
+  }
+  /* --- : a thin line. */
+  .fhr {
+    height: 1px;
+    margin: 9px 0;
+    background: color-mix(in srgb, currentColor 25%, transparent);
+  }
   /* A code block: as typed (spaces and line breaks kept, no wrapping); a long line scrolls sideways inside the bubble. */
+  .fcode {
+    max-width: 100%;
+  }
+  .lang {
+    padding: 4px 8px 0;
+    font-family: inherit;
+    font-size: 0.82em;
+    color: var(--muted);
+    user-select: none;
+    -webkit-user-select: none;
+  }
   .fpre {
     display: block;
-    margin: 4px 0;
+    margin: 0;
     padding: 6px 8px;
     max-width: 100%;
     overflow-x: auto;
+    font: inherit;
     white-space: pre;
     overflow-wrap: normal;
     tab-size: 2;
@@ -93,6 +254,37 @@
     font: inherit;
     background: none;
     padding: 0;
+  }
+  /* A table: compact; a wide one scrolls sideways inside the bubble. */
+  .ftw {
+    max-width: 100%;
+    overflow-x: auto;
+    touch-action: pan-x pan-y;
+  }
+  .ft {
+    border-collapse: collapse;
+    font-size: 0.9em;
+  }
+  th,
+  td {
+    padding: 3px 8px;
+    border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+    text-align: left;
+    vertical-align: top;
+    /* A cell wraps at words only, so a wide table scrolls instead of squeezing its columns. */
+    overflow-wrap: normal;
+    word-break: normal;
+    min-width: 2.5em;
+    max-width: 16em;
+  }
+  th {
+    font-weight: 700;
+  }
+  .ac {
+    text-align: center;
+  }
+  .ar {
+    text-align: right;
   }
   /* A spoiler: a grey block until tapped. */
   .spoiler {

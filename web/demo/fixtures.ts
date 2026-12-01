@@ -178,7 +178,7 @@ export async function seed(me: Identity, hero = false): Promise<void> {
   const M = TAIKA.pub;
   let t = now - DAY - 5 * HOUR;
   theirs(M, t, 'Morning! Still on for Saturday? 🏔️');
-  mine(M, (t += 3 * MIN), 'Yes! *Hike first*, food after. I bring the `thermos` and _too many_ snacks.');
+  mine(M, (t += 3 * MIN), 'Yes! **Hike first**, food after. I bring the `thermos` and _too many_ snacks.');
   theirs(M, (t += 2 * MIN), 'Then the big question: ||the lake trail|| or the ridge?');
   const list = mine(M, (t += 6 * MIN), 'Packing list\n[x] Water\n[x] Snacks\n[ ] Rain jacket\n[ ] Spare socks\n[ ] Map, just in case');
   const al = id();

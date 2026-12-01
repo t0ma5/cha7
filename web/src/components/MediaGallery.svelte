@@ -9,7 +9,7 @@
   // server, not my other devices, not the other side.
   import type { Chats } from '../lib/chats.svelte.ts';
   import { listMedia, listWithLinks, type CleanKind, type Message } from '../lib/db.ts';
-  import { linksOf } from '../lib/text.ts';
+  import { linksOf } from '../lib/markdown.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
   import { trapFocus } from '../lib/focus.ts';

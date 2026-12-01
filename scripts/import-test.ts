@@ -92,7 +92,7 @@ const tg = {
 const g = parseTelegram(tg);
 check('Telegram: messages read, service skipped', g.msgs.length === 5, String(g.msgs.length));
 check('Telegram: I am the id that is not the chat', g.me === 'user222');
-check('Telegram: formatting kept as cha7 markers', g.msgs[1].text === 'so *big*');
+check('Telegram: formatting kept as Markdown', g.msgs[1].text === 'so **big**');
 check('Telegram: reply and edit kept', g.msgs[1].replyTo === 0 && g.msgs[1].edited === true);
 check('Telegram: photo path and size', g.msgs[2].media?.file === 'photos/photo_1.jpg' && g.msgs[2].media?.w === 800);
 check('Telegram: only the six reactions, heart without its variation mark', g.msgs[2].reactions?.length === 1 && g.msgs[2].reactions[0].e === '❤️' && g.msgs[2].reactions[0].sender === 'user222');

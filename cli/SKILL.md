@@ -69,6 +69,9 @@ cha7 send --to me "Backup finished: 14 GB, 0 errors."
 
 - Short: what happened, the result, the next step (or what you need from
   the user). One or two sentences.
+- The app draws Markdown (`**bold**`, `` `code` ``, lists, code blocks,
+  tables; every new line is a line break). Use it sparingly: a file path
+  or a command in backticks, a short list when there are several results.
 - At most a few messages per job: one at the end, perhaps one when
   something needs the user. No progress chatter.
 - **Never** put secrets in a message: passwords, tokens, API keys, private

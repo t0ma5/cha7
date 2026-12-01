@@ -71,7 +71,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 **Messaging**
 - 1:1 chats with delivered / read ticks, quote replies, edit (1 hour) and delete.
-- [Reactions](DOCS.md#reactions), [formatting](DOCS.md#formatting): `*bold*` / `_italic_` / `~strike~`, inline code, code blocks, `||spoilers||` and `[ ]` / `[x]` [checklists](DOCS.md#checklists); clickable links.
+- [Reactions](DOCS.md#reactions), [Markdown formatting](DOCS.md#formatting) (headings, lists, tables, code blocks, links; a pasted AI reply keeps its look), `||spoilers||` and `- [ ]` / `- [x]` [checklists](DOCS.md#checklists); clickable links.
 - [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
 - Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).
 - [Forward](DOCS.md#forward), search across the whole history, Saved Messages (a chat with yourself).

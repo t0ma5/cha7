@@ -7,7 +7,7 @@
 // the lock off nothing is sealed and the rows are exactly as before.
 
 import type { BlobRef, CardInfo, GroupState, LocInfo, MediaKind, OnceKind, Quote } from '@cha7/shared';
-import { linksOf } from './text.ts';
+import { linksOf, plainText } from './markdown.ts';
 import { diag, diagClear } from './diag.ts';
 import { AUTO_BACKUP_DIR_KEY } from './autobackup.ts';
 import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
@@ -656,6 +656,9 @@ export function searchHit(m: Message, q: string): boolean {
   // A view-once message is never found: not its text, not its file's name.
   if (m.deleted || m.sys || m.once) return false;
   if (m.text && m.text.toLowerCase().includes(q)) return true;
+  // Words with formatting between them ("**big** deal"): found in the text as it is read.
+  // (What a spoiler hides is found only by the text as typed, above.)
+  if (m.text && /[*_~`[\\|#>]/.test(m.text) && plainText(m.text).toLowerCase().includes(q)) return true;
   if (m.card?.name && m.card.name.toLowerCase().includes(q)) return true;
   return m.media?.kind === 'file' && !!m.media.fname && m.media.fname.toLowerCase().includes(q);
 }

@@ -340,7 +340,7 @@ export function parseWhatsApp(txt: string | null, md: string | null): ParsedChat
 
 type TgEntity = { type?: string; text?: string };
 
-/** Telegram's text pieces as cha7 formatting (*bold*, _italic_, ~strike~, `code`). */
+/** Telegram's text pieces as Markdown (**bold**, _italic_, ~~strike~~, `code`, code blocks). */
 function tgText(m: { text?: unknown; text_entities?: unknown }): string {
   const ents = Array.isArray(m.text_entities) ? (m.text_entities as TgEntity[]) : null;
   const parts: TgEntity[] = ents ?? (Array.isArray(m.text) ? (m.text as (string | TgEntity)[]).map((p) => (typeof p === 'string' ? { type: 'plain', text: p } : p)) : [{ type: 'plain', text: String(m.text ?? '') }]);
@@ -350,14 +350,14 @@ function tgText(m: { text?: unknown; text_entities?: unknown }): string {
       if (!t.trim()) return t;
       switch (p.type) {
         case 'bold':
-          return `*${t}*`;
+          return `**${t}**`;
         case 'italic':
           return `_${t}_`;
         case 'strikethrough':
-          return `~${t}~`;
+          return `~~${t}~~`;
         case 'code':
         case 'pre':
-          return t.includes('\n') ? t : `\`${t}\``;
+          return t.includes('\n') ? `\n\`\`\`\n${t.replace(/^\n+|\n+$/g, '')}\n\`\`\`\n` : `\`${t}\``;
         default:
           return t; // plain, link, mention, hashtag…
       }

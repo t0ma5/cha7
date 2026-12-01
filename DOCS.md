@@ -192,25 +192,52 @@ signed envelopes along and deletes them once they're delivered.
     stop a screenshot, a screen recording or another camera, and it only
     binds apps that play by the rules (see Known limits). The app says so
     the first time the button is used.
-- <a id="formatting"></a>**Formatting:** `*bold*`, `_italic_`, `~strike~` and `` `code` `` like
-  WhatsApp / Telegram. Only the app draws it (`formatText` in
-  `web/src/lib/text.ts`); the text sent is what was typed. Markers must touch
-  the words (`* no *` stays plain), `snake_case` and `2*3*4` stay plain, and
-  links are never formatted inside. A marker next to the same marker never
-  opens or closes, so `__init__`, `**kwargs` and `~~x~~` stay as typed.
-  Formatting can't span a link (`*see https://… now*` stays plain), and a
-  line longer than 2,048 characters is shown as typed. Where a message is
-  shown as one plain line (chat list, reply quote, notification) the markers
-  are taken out with the same parser (`plainText`).
-  - *Inline code* (`` `like this` ``, one line): monospace, shown exactly
-    as typed. Nothing inside it is formatted and nothing inside it becomes
-    a link.
-  - *Code blocks:* three backticks before and after (` ```like this``` `,
-    over as many lines as needed). Monospace, spaces and line breaks kept,
-    no wrapping: a long line scrolls sideways inside the bubble. No
-    formatting, no links and no spoilers inside. The line break right after
-    the opening fence and right before the closing one is not drawn. A
-    fence without its closing twin is plain text.
+- <a id="formatting"></a>**Formatting: Markdown,** so an AI reply pasted into cha7 keeps its
+  look. Only the app draws it (`formatText` in `web/src/lib/markdown.ts`,
+  hand-written, no library, no HTML: text nodes only); the text sent is what
+  was typed, so the command line and exports get the Markdown itself. Unlike
+  Markdown in documents, **every new line is a line break** (lines are never
+  joined into paragraphs), and four spaces at the start of a line are just
+  spaces (no indented code). Old messages are drawn with these rules too, so
+  a WhatsApp-style `*word*` is now italic and `~word~` plain.
+
+  | Typed | Shown |
+  |---|---|
+  | `**bold**`, `__bold__` | bold |
+  | `*italic*`, `_italic_` | italic; `_` inside a word stays (`snake_case`), and so does a `*` between letters or digits (`2*3*4`) |
+  | `***both***` | bold italic |
+  | `~~strike~~` | struck through (a single `~` stays) |
+  | `` `code` `` | inline code: nothing inside is formatted or linked |
+  | `\*` | a backslash shows the next mark as typed (only ``* _ ~ ` [ ] \| # > < ! ( ) + -``, so `C:\path` keeps its backslashes) |
+  | `# Title` … `###### Title` | a bold line, the first two a bit larger; `#hashtag` (no space) stays text |
+  | `- `, `* `, `+ `, `1. `, `1) ` | list items, nested by indenting; the number typed is the number shown. `-1`, `1.5 kg` or a marker alone stay text |
+  | `- [ ]`, `- [x]` | a task item with a box (see [checklists](#checklists)) |
+  | `> ` | a quote with a bar on the left, nestable; `>:(` stays text |
+  | ```` ``` ```` or `~~~` (plus a language) | a code block, the language small at the top, no wrapping (a long line scrolls sideways), no highlighting. A fence that is never closed runs to the end of the message |
+  | `---`, `***`, `___` alone on a line | a thin line |
+  | a header row, then `\|---\|:-:\|--:\|` | a table with its alignment, scrolling sideways in the bubble; up to 16 columns |
+  | a bare address, `<https://…>` | a link, as before (never formatted inside) |
+  | `[text](https://…)` | the text as a link, followed by the real site in small grey: `docs (example.com)`. Only http, https and mailto; anything else (`javascript:`) stays as typed. Link text that looks like another address shows the real address instead, so a link can't pose as another site |
+  | `![alt](https://…)` | never loaded: drawn as a link like the one above ("image" without alt text) |
+  | `<b>`, any HTML | text, as typed |
+
+  Limits: a line longer than 2,048 characters keeps `*`, `_` and `~` as
+  typed, and a message longer than 32,768 characters gets links only.
+  Where a message is one plain line (chat list, reply quote, notification,
+  pinned bar, editing bar) the same parser takes the marks out
+  (`plainText`): headings and list items become their text, task boxes
+  `☐` / `✓`, links their text, table cells are joined with ` | `. Search
+  finds words across marks (`big deal` finds `**big** deal`).
+  - <a id="paste-formatting"></a>*Pasting formatted text:* text selected
+    with the mouse on a web page (claude.ai, chatgpt.com, a document) comes
+    with its look but no marks in the plain text. When the copied HTML has
+    formatting (bold, italic, strike, code, code blocks, headings, lists,
+    quotes, links, tables, lines, checkboxes), cha7 writes it into the
+    message box as Markdown (`web/src/lib/paste.ts`; the HTML is read with
+    `DOMParser`, never put on the page), then cleans the links as usual. A
+    code block's "Copy" button is left out. Formatting made only with
+    `style` (Google Docs bold) is not taken. Ctrl+Z undoes a paste. A
+    one-line caption field takes it only when the result is one line.
   - *Spoilers:* `||hidden||` shows as a grey block until it is tapped (or
     Enter / Space with the keyboard); each spoiler of a message opens by
     itself and stays open until the chat is left or the message is edited.
@@ -222,11 +249,11 @@ signed envelopes along and deletes them once they're delivered.
     instead, and the chat's Links list leaves out a link that is inside a
     spoiler. Before it is tapped the hidden text is not in the page at all
     (so the browser's "find in page" or a screen reader doesn't read it).
-  - <a id="checklists"></a>*Checklists:* a line that starts with `[ ]`
-    (to do) or `[x]` (done) and a space shows a box instead: an empty
-    square, or a green ticked one. It may be indented; anywhere else in a
-    line, or inside code, `[ ]` stays as typed. Bold, links and the rest work
-    on the same line. The box is drawn, not tappable: to tick an item, edit
+  - <a id="checklists"></a>*Checklists:* a list item `- [ ]` / `- [x]`,
+    or a line that starts with `[ ]` (to do) or `[x]` (done) and a space,
+    shows a box instead: an empty square, or a green ticked one. It may be
+    indented; anywhere else in a line, or inside code, `[ ]` stays as typed.
+    Bold, links and the rest work on the same line. The box is drawn, not tappable: to tick an item, edit
     the message (within an hour), or keep the list in Saved Messages and
     send it again. One-line places show `☐` / `✓` (not ☑: the app's font, Inter, draws it as a speaker-like shape).
   - The same formatting is drawn in the P2P chat and in the view-once
@@ -464,7 +491,7 @@ signed envelopes along and deletes them once they're delivered.
     the lines after it.
   - *Telegram*: `result.json` of a 1:1 chat (groups are refused), or the
     export folder zipped so the photos come along. Exact times, replies,
-    edits, formatting (bold, italic, strike, code) and the reactions that are
+    edits, formatting (bold, italic, strike, code, as Markdown) and the reactions that are
     among cha7's six.
   - Files up to 500 MB (read whole into memory: on phones, big zips can be
     too much for the browser tab). A compressed file inside a zip may unpack
@@ -2574,7 +2601,7 @@ reload: everything starts over).
 - **What is in it:** an account "Alex" (the admin, so Settings › Members and
   the server settings are there too), four invented contacts and a group.
   *Taika* (pinned, verified) shows most of the app: replies, reactions,
-  `*bold*` / `_italic_`, inline code, a `||spoiler||`, a checklist that is
+  `**bold**` / `_italic_`, inline code, a `||spoiler||`, a checklist that is
   the chat's pinned message, an album of three photos, a voice note and a
   short video, an edited
   message, a location, a contact card, an unread divider and a view-once
@@ -4158,7 +4185,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `scripts/*-test.ts` | Unit tests: group chats (`groups-test.ts`: signed state accepted and refused, group fields and mentions in payloads, readers of a shared upload, one outbox job per member, received group payloads, leaving is final, being added needs a yes, pending members, who counts for the ticks and "Delivered N/M", a waiting copy, a copy noted on the stored row, a "yes" that arrives while my own invitation waits, backups), view once (`once-test.ts`: the `once` flag and the `opened` receipt, closed / opened / expired, opened on another device, the sender's copy, no content in search, export, backup or link, the content-free quote of a reply to one, made content-free again when the reply arrives), rotating keys (chain, message key, signed records, expiry, deletion, handoff between devices: `fs-test.ts`), crypto and payloads (photo, audio and file messages, P2P and call signaling, P2P frames and file headers, relay-only SDP too), backup, invites, client inbox, received batches, outbox, text, grouping, swipe, double-click reply and menu keys, export, device-link trim and download (resume, kept copy), disappearing messages (timer changes, also from a message request, expiry, late arrivals, quotes, sync, backup), verified / pin / archive / marked as unread from another device, the new-chat notice for the default timer, GIF blocks (`media-test.ts`: frames, what is stripped). |
 | `web/src/lib/lockcrypto.ts`, `lock.svelte.ts`, `shared/src/lock.ts`, `web/src/components/LockScreen.svelte`, `LockSettings.svelte` | App lock: the crypto and sealed rows, the lock's record and unlocking, its requests, the lock screen, its settings. Unit test: `scripts/lock-test.ts` (also: the unlock token, every case of `lockOpenStep`). |
 | `web/src/lib/cover.ts`, `textsize.ts` | The app-switcher cover; the text size (applied before the first paint). |
-| `web/src/lib/text.ts`, `web/src/components/FormattedText.svelte` | Links, link cleaning and formatting (bold, italic, strike, inline code, code blocks, spoilers) as a list of spans; the one component that draws them (text nodes only). Test: `scripts/text-test.ts`. |
+| `web/src/lib/markdown.ts`, `web/src/lib/text.ts`, `web/src/lib/paste.ts`, `web/src/components/FormattedText.svelte` | Markdown formatting as blocks and spans (`markdown.ts`), links and link cleaning (`text.ts`), pasted HTML as Markdown (`paste.ts`); the one component that draws them (text nodes only). Test: `scripts/text-test.ts`. |
 | `web/src/lib/location.ts`, `chatfilter.ts` | A shared place: rounding, the text of a bubble, the maps link per platform, the one position reading. The chat list's All / Unread / Groups tabs. Test: `scripts/share-test.ts` (also: the `contact`, `loc`, `pin` and album payloads, album rows of the log, export lines, backup rows). Received cards, places, albums and pins: `scripts/batch-test.ts`. |
 
 | `web/src/lib/videoplan.ts`, `transcode.ts`, `transcode-video.ts`, `transcode-opus.ts` | Video: the plan that makes a clip fit the size limit (pure), the light entry points, and the two halves that load Mediabunny on demand (video, audio). Test: `scripts/video-test.ts` (the plan, the `video` kind in payloads, P2P headers, previews, view once, export). |

@@ -110,7 +110,8 @@ import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from '.
 import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import { countQueued, ctrlKey, groupKey, groupKeyPrefix, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
-import { cleanLinks, plainText } from './text.ts';
+import { plainText } from './markdown.ts';
+import { cleanLinks } from './text.ts';
 import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
 import { Calls, callSupported } from './call.svelte.ts';
