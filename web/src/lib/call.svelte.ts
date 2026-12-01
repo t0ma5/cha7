@@ -41,6 +41,11 @@ export interface CallNote {
 const ANSWER_MS = CALL_RING_MS + CALL_ANSWER_GRACE_MS;
 /** A dropped path gets this long to come back before the call ends. */
 const RECONNECT_MS = 20_000;
+/**
+ * From Accept (microphone open) to the answer being sent: relay credentials
+ * (up to 10 s with relay only), gathering addresses (GATHER_MS) and the send.
+ */
+const SETUP_MS = 30_000;
 
 interface Live {
   peer: string;
@@ -82,7 +87,14 @@ async function openMic(): Promise<MediaStream> {
   }
 }
 
-const stopMic = (m: MediaStream | null) => m?.getTracks().forEach((t) => t.stop());
+const stopMic = (m: MediaStream | null) =>
+  m?.getTracks().forEach((t) => {
+    t.onmute = t.onunmute = t.onended = null;
+    t.stop();
+  });
+
+const MIC_PAUSED = "Your microphone is paused by this device: they can't hear you right now.";
+const MIC_GONE = "Your microphone was turned off by this device: they can't hear you. End the call and call again.";
 
 /** Opus only: every browser has it, and the SDP stays small enough for one envelope. */
 function preferOpus(pc: RTCPeerConnection): void {
@@ -161,6 +173,7 @@ export class Calls {
     } catch {
       return this.finish(s, 'nomic');
     }
+    this.watchMic(s);
     const relayOnly = this.relayOnly();
     const ice = await waitRelays(this.relays, relayOnly);
     // Ended, blocked or logged out meanwhile: don't send my addresses.
@@ -181,6 +194,24 @@ export class Calls {
       if (!this.gone(s) && this.call?.state === 'calling') s.stopRing = startRing('out');
     } catch {
       this.finish(s, 'nosend');
+    }
+  }
+
+  /**
+   * The device can take the microphone away in the middle of a call (iPhone:
+   * a phone call, Siri, sometimes the app put aside). The call goes on, but
+   * they hear nothing: the call screen says so, until the microphone is back.
+   */
+  private watchMic(s: Live): void {
+    const show = (text: string) => {
+      if (!this.gone(s)) this.error = text;
+    };
+    for (const t of s.mic?.getAudioTracks() ?? []) {
+      t.onmute = () => show(MIC_PAUSED);
+      t.onunmute = () => {
+        if (!this.gone(s) && this.error === MIC_PAUSED) this.error = '';
+      };
+      t.onended = () => show(MIC_GONE);
     }
   }
 
@@ -212,8 +243,11 @@ export class Calls {
       this.error = e instanceof Error ? e.message : '';
       return;
     }
+    this.watchMic(s);
     this.quiet(s);
-    s.timer = setTimeout(() => this.finish(s, 'failed'), CONNECT_MS);
+    // Getting the answer ready (relay credentials, addresses) has its own limit:
+    // the time to connect only counts once the answer is on its way.
+    s.timer = setTimeout(() => this.finish(s, 'failed'), SETUP_MS);
     const relayOnly = this.relayOnly();
     const ice = await waitRelays(this.relays, relayOnly);
     if (this.gone(s)) return;
@@ -236,6 +270,10 @@ export class Calls {
       }
       if (sdp.length > MAX_SDP_CHARS) throw new Error('sdp too big');
       await this.signal(s.peer, { t: 'p2p', kind: 'callanswer', sid: s.sid, sdp });
+      // Both sides have the SDP now (unless the audio is already through: a fast caller).
+      if (this.gone(s) || s.connectedAt) return;
+      if (s.timer) clearTimeout(s.timer);
+      s.timer = setTimeout(() => this.finish(s, 'failed'), CONNECT_MS);
     } catch {
       this.finish(s, 'failed');
     }

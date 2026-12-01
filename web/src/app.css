@@ -48,6 +48,8 @@ body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
+  /* iPhone and iPad: a list dragged past its end must not pull the whole app along (the page itself has nothing to scroll). */
+  overscroll-behavior: none;
 }
 
 #app {

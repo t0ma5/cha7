@@ -29,20 +29,32 @@ export class VoiceRecorder {
   private started = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private done: ((b: Blob | null) => void) | null = null;
+  /** `cancel` was called: a microphone that opens after that (the prompt was still up) is closed again at once. */
+  private cancelled = false;
+  /** A recording the browser ended by itself, kept until `stop` asks for it. */
+  private finished: { blob: Blob; dur: number } | null = null;
 
   /** `maxBytes`: the largest file where the recording goes (the instance's limit in a chat). */
   constructor(private maxBytes: number = MAX_MEDIA_BYTES) {}
 
   /** Called when the recording stops on its own (time or size limit). */
   onAutoStop: (() => void) | null = null;
+  /**
+   * Called when the browser ended the recording (the microphone was taken
+   * away: a phone call, Siri, the app put aside on an iPhone). What was
+   * recorded until then is kept: `stop` returns it.
+   */
+  onInterrupted: (() => void) | null = null;
 
   get seconds(): number {
     return this.started ? Math.floor((Date.now() - this.started) / 1000) : 0;
   }
 
-  async start(): Promise<void> {
+  /** Opens the microphone and starts. false: cancelled while the browser was still asking (nothing is open, nothing runs). */
+  async start(): Promise<boolean> {
+    let stream: MediaStream;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
     } catch (e) {
@@ -53,56 +65,85 @@ export class VoiceRecorder {
           : 'No microphone found.',
       );
     }
+    if (this.cancelled) {
+      // Cancelled while the permission prompt was open: the microphone must not stay open.
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    this.stream = stream;
     const mime = pickMime();
+    let rec: MediaRecorder;
     try {
-      this.rec = new MediaRecorder(this.stream, mime ? { mimeType: mime, audioBitsPerSecond: VOICE_BITRATE } : undefined);
+      rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: VOICE_BITRATE } : undefined);
     } catch {
       this.cleanup(); // the microphone must not stay open
       throw new Error("This browser can't record audio.");
     }
+    this.rec = rec;
     this.parts = [];
     this.bytes = 0;
-    this.rec.ondataavailable = (e) => {
+    rec.ondataavailable = (e) => {
       if (!e.data.size) return;
       this.parts.push(e.data);
       this.bytes += e.data.size;
       if (this.bytes > this.maxBytes * 0.95) this.autoStop();
     };
-    this.rec.onstop = () => {
-      const type = this.rec?.mimeType || mime || 'audio/webm';
+    rec.onstop = () => {
+      const type = rec.mimeType || mime || 'audio/webm';
       const blob = new Blob(this.parts, { type });
+      const dur = this.seconds;
       this.parts = []; // the recording lives on in `blob` only
       this.cleanup();
-      this.done?.(blob);
+      const done = this.done;
       this.done = null;
+      if (done) return done(blob);
+      // Nobody asked for the stop: the browser ended it. The recording waits for `stop`.
+      this.finished = { blob, dur };
+      this.onInterrupted?.();
     };
-    this.rec.start(1000);
+    // The microphone went away, or the recorder failed: end with what there is (the browser may not do it itself).
+    const ended = () => {
+      if (this.rec === rec && rec.state !== 'inactive') rec.stop();
+    };
+    rec.onerror = ended;
+    for (const t of stream.getAudioTracks()) t.onended = ended;
+    rec.start(1000);
     this.started = Date.now();
     this.timer = setTimeout(() => this.autoStop(), MAX_RECORD_SECONDS * 1000);
+    return true;
   }
 
   private autoStop(): void {
-    if (this.rec?.state === 'recording') {
-      this.onAutoStop?.();
-    }
+    if (this.rec?.state !== 'recording') return;
+    if (this.onAutoStop) this.onAutoStop();
+    else this.rec.stop(); // nobody listens any more: the microphone still goes off
   }
 
   /** Stops and returns the recording as a Blob with a supported audio type. */
   stop(): Promise<{ data: Blob; mime: string; dur: number } | null> {
+    const pack = (b: Blob | null, dur: number) => {
+      const mime = b ? normalizeAudioMime(b.type) : null;
+      return b && mime && b.size > 0 ? { data: new Blob([b], { type: mime }), mime, dur } : null;
+    };
+    // Ended by the browser before: what was recorded until then.
+    const f = this.finished;
+    if (f) {
+      this.finished = null;
+      return Promise.resolve(pack(f.blob, f.dur));
+    }
     const dur = this.seconds;
     return new Promise((resolve) => {
       if (!this.rec || this.rec.state !== 'recording') return resolve(null);
-      this.done = (b) => {
-        const mime = b ? normalizeAudioMime(b.type) : null;
-        resolve(b && mime && b.size > 0 ? { data: new Blob([b], { type: mime }), mime, dur } : null);
-      };
+      this.done = (b) => resolve(pack(b, dur));
       this.rec.stop();
     });
   }
 
   cancel(): void {
+    this.cancelled = true;
     this.done = null;
-    if (this.rec) this.rec.ondataavailable = this.rec.onstop = null;
+    this.finished = null;
+    if (this.rec) this.rec.ondataavailable = this.rec.onstop = this.rec.onerror = null;
     if (this.rec?.state === 'recording') this.rec.stop();
     this.parts = [];
     this.cleanup();
@@ -111,7 +152,10 @@ export class VoiceRecorder {
   private cleanup(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream?.getTracks().forEach((t) => {
+      t.onended = null;
+      t.stop();
+    });
     this.stream = null;
     this.rec = null;
     this.started = 0;

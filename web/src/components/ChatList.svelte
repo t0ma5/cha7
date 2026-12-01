@@ -231,6 +231,8 @@
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
+    /* Dragged past its end, the list bounces by itself: the page behind it stays put. */
+    overscroll-behavior: contain;
   }
   .filter {
     position: sticky;

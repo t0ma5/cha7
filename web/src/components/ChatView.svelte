@@ -1357,7 +1357,8 @@
     document.body.append(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    // A minute, as for a backup file: Safari on iPhone asks "Download?" first, and the answer may take a while.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
   async function exportChat(kind: 'txt' | 'json') {
@@ -2393,17 +2394,30 @@
   // ---------- Voice notes ----------
 
   async function startRecording() {
+    // One at a time: a second tap while the browser still asks for the microphone starts nothing.
+    if (rec) return;
     error = '';
     dropVoice();
-    rec = new VoiceRecorder(chats.maxFile);
-    rec.onAutoStop = () => void stopRecording('send');
+    const r = new VoiceRecorder(chats.maxFile);
+    rec = r;
+    r.onAutoStop = () => void stopRecording('send');
+    // The browser took the microphone away (a phone call, the app put aside):
+    // what was recorded waits in the small player, nothing is sent by itself.
+    r.onInterrupted = () => {
+      if (rec !== r) return;
+      void stopRecording('keep').then(() => {
+        if (voice) say('The recording was interrupted. Listen to it, then send or delete it.', 6000);
+      });
+    };
     try {
-      await rec.start();
+      // false: the chat was left while the browser was still asking.
+      if (!(await r.start())) return;
     } catch (err) {
-      rec = null;
+      if (rec === r) rec = null;
       fail(err, 'Recording failed.');
       return;
     }
+    if (rec !== r) return r.cancel();
     recording = true;
     recSeconds = 0;
     recTimer = setInterval(() => (recSeconds = rec?.seconds ?? 0), 250);
@@ -4091,6 +4105,8 @@
     min-height: 120px;
     overflow-y: auto;
     overflow-x: hidden;
+    /* Dragged past its end, the list bounces by itself: the page behind it stays put. */
+    overscroll-behavior: contain;
     list-style: none;
     /* The scrollbar sits at the window's edge, and my bubbles keep the same
        gap on the right as theirs have on the left. */
@@ -4765,6 +4781,15 @@
     .reactrow .emo {
       min-width: 40px;
       min-height: 44px;
+    }
+    /* A long press opens the message menu (Copy is in it). iPhone and iPad have no
+       contextmenu event to cancel, so without this Safari's own long press runs next
+       to the menu: a word selected under the finger, the sheet of a photo or a link.
+       A mouse (pointer: fine) keeps selecting text as in any page. */
+    .log li {
+      -webkit-touch-callout: none;
+      user-select: none;
+      -webkit-user-select: none;
     }
   }
   /* "12 min left" on Edit, at the row's end. */

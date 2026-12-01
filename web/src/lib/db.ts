@@ -315,6 +315,7 @@ let dbp: Promise<IDBDatabase> | null = null;
 function db(): Promise<IDBDatabase> {
   dbp ??= new Promise((resolve, reject) => {
     const opening = performance.now();
+    let blocked = false;
     let req: IDBOpenDBRequest;
     try {
       req = indexedDB.open(DB_NAME, VERSION);
@@ -344,6 +345,8 @@ function db(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => {
       const d = req.result;
+      // Reported as blocked before (the caller has its error, a later call opens anew): nobody would ever use or close this one.
+      if (blocked) return d.close();
       // iOS can drop the connection after a long time in the background
       // ("Connection to Indexed Database server lost"): forget it, so the next
       // call opens a new one instead of failing until the app is reloaded.
@@ -360,7 +363,10 @@ function db(): Promise<IDBDatabase> {
       resolve(d);
     };
     req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error('Close other cha7 tabs and reload.'));
+    req.onblocked = () => {
+      blocked = true;
+      reject(new Error('Close other cha7 tabs and reload.'));
+    };
   });
   const mine = dbp;
   // A failed open (error, blocked, or a throw) isn't kept: the next call tries again.

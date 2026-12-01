@@ -14,6 +14,7 @@
   // The file itself is read from the device only while the bubble is near the
   // visible part of the list (lib/near.ts): until then a photo shows its small
   // blurred preview. Far away again, it is let go (chats.holdUrl / releaseUrl).
+  import { flushSync } from 'svelte';
   import { cleanFileName } from '@cha7/shared';
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
@@ -79,6 +80,7 @@
   const isVideo = $derived(media.kind === 'video');
   /** A video's player is open (tapped). Closed again when it is scrolled far away and not playing. */
   let videoOn = $state(false);
+  let videoEl: HTMLVideoElement | undefined = $state();
   $effect(() => {
     if (videoOn && !isNear && !playing) videoOn = false;
   });
@@ -100,8 +102,14 @@
   }
   /** A tap on a video's picture: load it if it isn't here, else open the player. */
   function tapVideo() {
-    if (media.have) videoOn = true;
-    else if (waiting || (!m.out && !!media.error && !expired && !removed)) load();
+    if (media.have) {
+      videoOn = true;
+      // Safari only lets a video with sound start from inside a tap, and the
+      // file is read a moment after this one. So the player is put on the page
+      // now and asked to play right here: it starts by itself once its file is there.
+      flushSync();
+      void videoEl?.play().catch(() => {});
+    } else if (waiting || (!m.out && !!media.error && !expired && !removed)) load();
     else if (canAsk) void chats.askDevices(m);
   }
 
@@ -227,11 +235,13 @@
   </button>
 {:else if media.kind === 'video'}
   <div class="video" use:aspect={ratio} use:near={nearby}>
-    {#if videoOn && url}
+    {#if videoOn}
+      <!-- There from the tap on (see tapVideo), its file a moment later: until then it shows the poster. -->
       <!-- svelte-ignore a11y_media_has_caption -->
       <video
+        bind:this={videoEl}
         use:unload
-        src={url}
+        src={url ?? undefined}
         poster={media.thumb ? thumbUrl(media.thumb) : undefined}
         controls
         playsinline
@@ -254,7 +264,7 @@
         {/if}
         <span class="state">
           {#if media.have}
-            {#if videoOn}Opening…{:else}<Icon name="video" /> {fmtDur(media.dur ?? 0)} · {sizeLabel}{/if}
+            <Icon name="video" /> {fmtDur(media.dur ?? 0)} · {sizeLabel}
           {:else if media.error}
             <Icon name="warn" /> {media.error}
           {:else if askedDevices}

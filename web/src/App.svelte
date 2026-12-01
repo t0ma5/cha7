@@ -4,6 +4,7 @@
   import { loadIdentity, type Identity } from './lib/identity.ts';
   import { forgetLink, forgetStaleLink } from './lib/link.ts';
   import { dropOldLocks, followOtherTabs, readLock, watchAutoLock, type LockRecord } from './lib/lock.svelte.ts';
+  import { claimTab, tab, takeTab } from './lib/tab.svelte.ts';
   import LockScreen from './components/LockScreen.svelte';
   import Welcome from './components/Welcome.svelte';
   import Home from './components/Home.svelte';
@@ -60,6 +61,27 @@
     }
   }
 
+  // One tab of the app at a time (lib/tab.svelte.ts): with an account, this
+  // tab asks whether it is the one. While another tab is, only a notice shows
+  // here, with "Use here"; nothing of the app runs (no socket, nothing read).
+  $effect(() => {
+    if (me) claimTab();
+  });
+  /** The notice was up since the account was read: the other tab may have changed it, so it is read again before the app comes back. */
+  let stale = $state(false);
+  $effect(() => {
+    if (tab.mine === false) stale = true;
+    else if (tab.mine && stale) {
+      loadIdentity().then(
+        (id) => {
+          me = id;
+          stale = false;
+        },
+        () => location.reload(),
+      );
+    }
+  });
+
   onMount(async () => {
     followOtherTabs();
     try {
@@ -87,6 +109,14 @@
       loading = true;
       void boot();
     }} />
+{:else if me && tab.mine === false}
+  <main class="narrow">
+    <h1>cha7 is open in another tab</h1>
+    <p class="muted">cha7 works in one tab or window at a time on a device. Go on there, or use it here: the other one then stops and shows this notice.</p>
+    <button type="button" onclick={takeTab}>Use here</button>
+  </main>
+{:else if me && (tab.mine === null || stale)}
+  <main class="narrow"><p class="muted">Loading…</p></main>
 {:else if me}
   {#if inviteIgnored}
     <p class="notice">You already have an account on this device, so the link was ignored.</p>

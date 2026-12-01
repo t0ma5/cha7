@@ -527,6 +527,9 @@ export class Chats {
     this.onceTimer = null;
     if (this.expireTimer) clearInterval(this.expireTimer);
     this.expireTimer = null;
+    // Waiting receipts are saved (savePending): the tab that runs the app next sends them.
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
     this.p2p.dispose();
     this.calls.dispose();
     this.inbox.stop();

@@ -10,12 +10,30 @@
 const CACHE = 'cha7-v5';
 const NAV_WAIT_MS = 2500;
 
+/** The app's own files a page names (content-hashed, under /assets/). */
+const assetsOf = (html) => [...new Set(html.match(/\/assets\/[A-Za-z0-9._-]+/g) ?? [])];
+
+/** A complete answer: not an error, and not a part of a file (206, what Safari asks of video and audio), which a cache can't take. */
+const whole = (res) => res.ok && res.status !== 206;
+
+/** Puts a copy into the cache. Never fails the request it belongs to (no room left, a body that can't be stored). */
+function keep(req, res) {
+  const copy = res.clone();
+  caches
+    .open(CACHE)
+    .then((cache) => cache.put(req, copy))
+    .catch(() => {});
+}
+
 self.addEventListener('install', () => self.skipWaiting());
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       for (const key of await caches.keys()) if (key !== CACHE) await caches.delete(key);
+      // Files of the demo an earlier worker kept: not part of the app (see the fetch handler).
+      const cache = await caches.open(CACHE);
+      for (const key of await cache.keys()) if (new URL(key.url).pathname.startsWith('/demo')) await cache.delete(key);
       await self.clients.claim();
     })(),
   );
@@ -40,14 +58,24 @@ self.addEventListener('fetch', (event) => {
         saving = (async () => {
           const html = await copy.clone().text();
           const cache = await caches.open(CACHE);
-          const assets = [...new Set(html.match(/\/assets\/[A-Za-z0-9._-]+/g) ?? [])];
+          const assets = assetsOf(html);
           for (const a of assets) {
             if (await cache.match(a)) continue;
             const r = await fetch(a);
             if (!r.ok || (r.headers.get('Content-Type') ?? '').includes('text/html')) return; // not complete: keep the old shell
             await cache.put(a, r);
           }
+          const before = await cache.match('/');
+          const old = before ? assetsOf(await before.text()) : [];
           await cache.put('/', copy);
+          // Another version of the app: the files of the one before go (their names
+          // never come back). Parts loaded when first used are fetched again then.
+          if (old.length && (old.length !== assets.length || old.some((a) => !assets.includes(a)))) {
+            for (const key of await cache.keys()) {
+              const path = new URL(key.url).pathname;
+              if (path.startsWith('/assets/') && !assets.includes(path)) await cache.delete(key);
+            }
+          }
         })().catch(() => {});
       }
       return res;
@@ -83,18 +111,21 @@ self.addEventListener('fetch', (event) => {
         if (cached) return cached;
         const res = await fetch(req);
         // Never cache an HTML fallback page under an asset name (a file gone after a deploy).
-        if (res.ok && !(res.headers.get('Content-Type') ?? '').includes('text/html')) (await caches.open(CACHE)).put(req, res.clone());
+        if (whole(res) && !(res.headers.get('Content-Type') ?? '').includes('text/html')) keep(req, res);
         return res;
       })(),
     );
     return;
   }
 
+  // The demo is not part of the installed app: always from the network, nothing of it kept.
+  if (url.pathname.startsWith('/demo')) return;
+
   event.respondWith(
     (async () => {
       try {
         const res = await fetch(req);
-        if (res.ok) (await caches.open(CACHE)).put(req, res.clone());
+        if (whole(res)) keep(req, res);
         return res;
       } catch {
         return (await caches.match(req)) ?? Response.error();
@@ -134,13 +165,22 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
       // App already open and visible: the live connection shows the message (or the call).
+      // A notification is shown all the same and taken away at once: Safari counts
+      // every push that shows none, and after a few it ends the subscription.
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      if (wins.some((w) => w.visibilityState === 'visible' && w.focused)) return;
+      const inFront = wins.some((w) => w.visibilityState === 'visible' && w.focused);
+      const tag = call ? 'cha7-call' : 'cha7-new';
+      if (inFront) {
+        // Its own tag: a notification already there for an earlier message stays as it is.
+        await self.registration.showNotification('cha7', { body: call ? 'Incoming call' : 'New message', tag: 'cha7-seen', silent: true, icon: '/icon-192.png', badge: '/icon-192.png' });
+        for (const n of await self.registration.getNotifications({ tag: 'cha7-seen' })) n.close();
+        return;
+      }
       if (call) {
         // One at a time: a second ring (or the page's own pop-up, same tag) replaces it.
         await self.registration.showNotification('cha7', {
           body: 'Incoming call',
-          tag: 'cha7-call',
+          tag,
           renotify: true,
           icon: '/icon-192.png',
           badge: '/icon-192.png',
@@ -150,7 +190,7 @@ self.addEventListener('push', (event) => {
       }
       await self.registration.showNotification('cha7', {
         body: 'New message',
-        tag: 'cha7-new',
+        tag,
         renotify: true,
         icon: '/icon-192.png',
         badge: '/icon-192.png',

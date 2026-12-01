@@ -24,7 +24,7 @@ const firstImport = main.split('\n').find((l) => /^\s*import\b/.test(l)) ?? '';
 need(/from '\.\/lockdown\.ts'/.test(firstImport), "demo/main.ts: the first import must be './lockdown.ts'");
 
 const lock = readFileSync(join(web, 'demo', 'lockdown.ts'), 'utf8');
-for (const name of ["'indexedDB'", "'localStorage'", "'sessionStorage'", "'fetch'", "'WebSocket'", "'XMLHttpRequest'", "'RTCPeerConnection'", "'BroadcastChannel'", "'serviceWorker'", "'locks'", "'caches'"])
+for (const name of ["'indexedDB'", "'localStorage'", "'sessionStorage'", "'fetch'", "'WebSocket'", "'XMLHttpRequest'", "'RTCPeerConnection'", "'BroadcastChannel'", "'serviceWorker'", "'locks'", "'caches'", "'WebTransport'", "'SharedWorker'", "'setAppBadge'", "'clearAppBadge'"])
   need(lock.includes(name), `demo/lockdown.ts no longer swaps ${name}`);
 
 need(existsSync(join(dist, 'demo.html')), 'dist/demo.html is missing');

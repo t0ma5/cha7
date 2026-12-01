@@ -307,7 +307,14 @@ signed envelopes along and deletes them once they're delivered.
   - *Being called, app open:* a full-screen card over whatever is open, "NAME is
     calling", with **Accept** (green) and Decline, a ring tone (made in the
     browser, no sound file) and vibration on phones, until the call is 60
-    seconds old; then it is a "Missed call".
+    seconds old; then it is a "Missed call". The ring is heard once the
+    page was tapped or typed in at least once since it opened (`lib/ring.ts`:
+    one AudioContext for the app, started inside that first tap, since
+    Safari starts one nowhere else, then put to rest and woken for each
+    ring); before that it is on screen and vibrates only.
+  - *Microphone taken away during a call* (iPhone: a phone call, Siri): the
+    call screen says "Your microphone is paused by this device" until it is
+    back, or that it was turned off (then end and call again).
   - *Being called, app closed* (with "Notify me when the app is closed" on):
     the device shows a notification that says only **Incoming call**: no
     name, no number of any kind (the push that brings it carries nothing
@@ -617,7 +624,13 @@ signed envelopes along and deletes them once they're delivered.
   "0:04 / 0:23", then **Send** or **Delete**. The stopped recording is only
   in memory; Delete, sending it, starting a new recording or leaving the
   chat lets go of it (the player is emptied and its object URL revoked).
-  The view-once toggle works on it as on any voice note.
+  The view-once toggle works on it as on any voice note. If the device
+  takes the microphone away while recording (iPhone: a phone call, Siri,
+  the app put aside), what was recorded until then lands in the same player
+  with a notice; nothing is sent by itself. Leaving the chat while the
+  browser still asks for the microphone, or a second tap on the mic
+  meanwhile, starts nothing: a microphone allowed after that is closed at
+  once (`lib/recorder.ts`).
 - <a id="share-contact"></a>**Share a contact:** attach button › **Contact** › pick one of your
   accepted contacts › **Send**. The chat gets a **contact card**: the name
   and one button.
@@ -2485,6 +2498,24 @@ signed envelopes along and deletes them once they're delivered.
   the passkey sheet was opened and while a call or a P2P chat is on (the
   app lock's own `holdAutoLock` / `setLockBusy` signals). Nothing under
   the cover is stopped or unloaded.
+- <a id="one-tab"></a>**One tab at a time** (`web/src/lib/tab.svelte.ts`): with
+  an account, the app runs only in the tab or window that holds the Web
+  Lock `cha7-tab`. Two would share one device id and one inbox socket: each
+  message would be stored by whichever is first and dropped as a duplicate
+  by the other, and each would write its stale unread counts over the
+  other's. Any other tab shows "cha7 is open in another tab" with **Use
+  here**, which takes the lock (`steal`): the first tab then stops (socket
+  closed, call and P2P chat ended) and shows the same notice. A tab with
+  the notice asks again when it comes to the front, so closing the app's
+  tab hands the app to the next one used; it doesn't queue for the lock
+  (a reload of the app's tab would hand the app to a tab in the
+  background). Without Web Locks (the demo) a tab is the app as before.
+- **iPhone and iPad touch:** a long press on a message opens only cha7's
+  menu (Copy is in it): bubbles have `-webkit-touch-callout: none` and no
+  text selection on touch screens (`pointer: coarse`); a mouse still selects
+  text. The page doesn't bounce when a list is dragged past its end
+  (`overscroll-behavior`). A tapped video is put on the page and asked to
+  play inside the tap, so Safari starts it with sound on the first tap.
 - **Mark as unread** is a mark (`marked`) on the chat row, sent to my
   other devices as `sync` op `unread` and taken away by the `read` op
   that opening a chat sends anyway. **Reply privately** needs no new
@@ -2788,6 +2819,15 @@ that file). The start page's **How it works** opens it.
   answer still updates the cache, but a new app shell replaces the cached one
   only once all the files it loads are cached too (no blank start offline
   after a deploy), and an HTML fallback page is never cached as an asset.
+  When a new shell is kept, the `/assets/` files the old one named and the
+  new one doesn't are deleted (parts loaded on first use, like the QR
+  reader, are fetched again then). The demo (`/demo*`) is never cached, nor
+  a partial answer (206, what Safari asks for media); a cache that can't
+  take a copy never fails the request.
+- **Push while the app is in front:** the live connection shows the
+  message, but the service worker still shows a silent notification (tag
+  `cha7-seen`) and closes it at once: Safari ends a push subscription after
+  a few pushes that show nothing.
 - **Lost database (iOS):** iOS can drop an installed app's IndexedDB
   connection after a long time in the background. cha7 then opens a new one
   and retries the failed step once, instead of failing until the app is
