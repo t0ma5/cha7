@@ -48,6 +48,11 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Encrypted backup file](DOCS.md#backup), protected by a passphrase only you know, and a reminder when a single device has none in 30 days.
 - [Automatic backups to a folder](DOCS.md#auto-backup) (Chrome, Edge): weekly or daily, encrypted, into a folder you pick, for example one your cloud drive syncs.
 
+**AI agents & Scripts**
+- [`cha7 send`](DOCS.md#cli): a command-line program with its own account (a bot, invited like a person), so a script or an agent can message you, end-to-end encrypted, that a job is done or failed: `cha7 send --to me "Backup OK"`, also `--file` and groups.
+- [Replies as orders](DOCS.md#cli-listen): `cha7 listen` starts a command (an agent) for each message from the bot's owner, and only for those; the result comes back as a message. The bot says when it starts and stops listening.
+- [`cli/SKILL.md`](cli/SKILL.md) tells AI agents how to use it.
+
 **Groups**
 - [Group chats](DOCS.md#group-chats) for 3 to 10 people, with @mentions and "Delivered N/M" ticks.
 - The server can't see groups: the sender's app writes to each member separately.
@@ -76,11 +81,6 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - Offline queue: messages wait on the device and go out when the connection is back.
 - Message requests: a stranger can send up to 10 messages until you accept.
 - [Import WhatsApp / Telegram history](DOCS.md#import); export a chat as .txt or .json.
-
-**AI agents & Scripts**
-- [`cha7 send`](DOCS.md#cli): a command-line program with its own account (a bot, invited like a person), so a script or an agent can message you, end-to-end encrypted, that a job is done or failed: `cha7 send --to me "Backup OK"`, also `--file` and groups.
-- [Replies as orders](DOCS.md#cli-listen): `cha7 listen` starts a command (an agent) for each message from the bot's owner, and only for those; the result comes back as a message. The bot says when it starts and stops listening.
-- [`cli/SKILL.md`](cli/SKILL.md) tells AI agents how to use it.
 
 **Admin**
 - Member list with who invited whom; remove or rename members.
