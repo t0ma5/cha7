@@ -27,18 +27,26 @@ Security problems: [report privately](SECURITY.md).
 
 Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
-**Messaging**
-- 1:1 chats with delivered / read ticks, quote replies, edit (1 hour) and delete.
-- [Reactions](DOCS.md#reactions), [formatting](DOCS.md#formatting): `*bold*` / `_italic_` / `~strike~`, inline code, code blocks, `||spoilers||` and `[ ]` / `[x]` [checklists](DOCS.md#checklists); clickable links.
-- [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
-- Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).
-- [Forward](DOCS.md#forward), search across the whole history, Saved Messages (a chat with yourself).
-- [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
-- [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices; [All / Unread / Groups tabs](DOCS.md#chat-filters) above the chat list.
-- [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, and a [text size](DOCS.md#text-size) setting.
-- Offline queue: messages wait on the device and go out when the connection is back.
-- Message requests: a stranger can send up to 10 messages until you accept.
-- [Import WhatsApp / Telegram history](DOCS.md#import); export a chat as .txt or .json.
+**Privacy & security**
+- End-to-end encryption for text, photos, videos, audio, files, receipts and sync between your devices.
+- [Forward secrecy, light version](DOCS.md#rotating-keys): keys rotate daily and old ones are deleted.
+- [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared; in person, [scan the other phone's code](DOCS.md#safety-qr) and cha7 compares for you.
+- [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
+- Push notifications carry no content: "New message" or "Incoming call", no name, no text.
+- [Hide message previews](DOCS.md#hide-previews) in the chat list, and [hide cha7 in the app switcher](DOCS.md#app-switcher).
+- [Link cleaning](DOCS.md#link-cleaning) removes tracking parameters; read receipts can be turned off; photos can stay blurred until tapped.
+- Strict Content Security Policy: no third-party scripts, fonts or images.
+
+**P2P Calls & Chats**
+- [Voice calls](DOCS.md#voice-calls); a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
+- [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos, videos, voice notes and files.
+- STUN tries a direct path first; an optional Cloudflare TURN relay steps in when there is none.
+
+**Devices & backup**
+- One invite link creates the account and connects the new member with whoever invited them.
+- [Several devices](DOCS.md#linking-a-device) on one account, linked with a QR code plus a short code.
+- [Encrypted backup file](DOCS.md#backup), protected by a passphrase only you know, and a reminder when a single device has none in 30 days.
+- [Automatic backups to a folder](DOCS.md#auto-backup) (Chrome, Edge): weekly or daily, encrypted, into a folder you pick, for example one your cloud drive syncs.
 
 **Groups**
 - [Group chats](DOCS.md#group-chats) for 3 to 10 people, with @mentions and "Delivered N/M" ticks.
@@ -56,28 +64,20 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [View once](DOCS.md#view-once): a text, photo, video, voice note, audio or file that can be opened one time.
 - Each file is encrypted on the device with its own key; see [Media](DOCS.md#media).
 
-**Calls & P2P**
-- [Voice calls](DOCS.md#voice-calls); a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
-- [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos, videos, voice notes and files.
-- STUN tries a direct path first; an optional Cloudflare TURN relay steps in when there is none.
+**Messaging**
+- 1:1 chats with delivered / read ticks, quote replies, edit (1 hour) and delete.
+- [Reactions](DOCS.md#reactions), [formatting](DOCS.md#formatting): `*bold*` / `_italic_` / `~strike~`, inline code, code blocks, `||spoilers||` and `[ ]` / `[x]` [checklists](DOCS.md#checklists); clickable links.
+- [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
+- Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).
+- [Forward](DOCS.md#forward), search across the whole history, Saved Messages (a chat with yourself).
+- [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
+- [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices; [All / Unread / Groups tabs](DOCS.md#chat-filters) above the chat list.
+- [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, and a [text size](DOCS.md#text-size) setting.
+- Offline queue: messages wait on the device and go out when the connection is back.
+- Message requests: a stranger can send up to 10 messages until you accept.
+- [Import WhatsApp / Telegram history](DOCS.md#import); export a chat as .txt or .json.
 
-**Privacy & security**
-- End-to-end encryption for text, photos, videos, audio, files, receipts and sync between your devices.
-- [Forward secrecy, light version](DOCS.md#rotating-keys): keys rotate daily and old ones are deleted.
-- [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared; in person, [scan the other phone's code](DOCS.md#safety-qr) and cha7 compares for you.
-- [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
-- Push notifications carry no content: "New message" or "Incoming call", no name, no text.
-- [Hide message previews](DOCS.md#hide-previews) in the chat list, and [hide cha7 in the app switcher](DOCS.md#app-switcher).
-- [Link cleaning](DOCS.md#link-cleaning) removes tracking parameters; read receipts can be turned off; photos can stay blurred until tapped.
-- Strict Content Security Policy: no third-party scripts, fonts or images.
-
-**Devices & backup**
-- One invite link creates the account and connects the new member with whoever invited them.
-- [Several devices](DOCS.md#linking-a-device) on one account, linked with a QR code plus a short code.
-- [Encrypted backup file](DOCS.md#backup), protected by a passphrase only you know, and a reminder when a single device has none in 30 days.
-- [Automatic backups to a folder](DOCS.md#auto-backup) (Chrome, Edge): weekly or daily, encrypted, into a folder you pick, for example one your cloud drive syncs.
-
-**Scripts & AI agents**
+**AI agents & Scripts**
 - [`cha7 send`](DOCS.md#cli): a command-line program with its own account (a bot, invited like a person), so a script or an agent can message you, end-to-end encrypted, that a job is done or failed: `cha7 send --to me "Backup OK"`, also `--file` and groups.
 - [Replies as orders](DOCS.md#cli-listen): `cha7 listen` starts a command (an agent) for each message from the bot's owner, and only for those; the result comes back as a message. The bot says when it starts and stops listening.
 - [`cli/SKILL.md`](cli/SKILL.md) tells AI agents how to use it.
