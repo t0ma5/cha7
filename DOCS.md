@@ -46,6 +46,27 @@ signed envelopes along and deletes them once they're delivered.
 
 - 1:1 chats with delivered / read ticks, quote replies, edit (1 hour), delete
   for me or for everyone (2 days), multi-select forward, copy and delete, undo.
+- <a id="tick-times"></a>**When it was read:** hovering the ticks of my message says when:
+  "Delivered 21:04", "Read 21:07" (with the date if not today); in a group
+  "Read by 3 of 4 · last 21:07" or "Delivered to …". The time is when the
+  receipt reached the server (its envelope stamp), stored with my message
+  (`rc` on the row, `receiptTimes` / `tickText` in `web/src/lib/receipts.ts`);
+  nothing new is sent. Messages from before this show just "Read".
+- <a id="share-in"></a>**Share into cha7** (installed app on Android, and Chrome / Edge on a
+  computer; the iPhone doesn't offer this to web apps): cha7 is in the
+  system's share sheet for photos, videos, audio, any file, links and text.
+  The share is a POST to `/share` that the **service worker** answers on the
+  device (`takeShare` in `web/public/sw.js`): it keeps up to 20 files and
+  the text in a cache of its own (`cha7-share`) and opens the app. After the
+  app lock, cha7 asks **Send to…** (`ShareTo.svelte`); the chosen chat
+  opens with the files in the usual preview (edit, caption, album) or the
+  text in the message box, links cleaned (`web/src/lib/sharein.ts`).
+  Nothing goes to the server until you press Send. Whatever is shared is
+  deleted from that cache once taken, or after 15 minutes. Until then it
+  sits there unencrypted (also with the app lock on: the service worker
+  has no key). Without the service worker (the very first share before it
+  ever ran) the request reaches the site, which only answers "back to the
+  app" (`web/public/_redirects`) and keeps nothing.
 - <a id="group-chats"></a>**Group chats** (phase 1): a chat for 3 to 10 people (how many is the
   admin's *Max group size*, 3 unless raised). Text, photos, audio, files,
   replies, edits, deletes, reactions, forwards and receipts work as in a 1:1
@@ -592,7 +613,11 @@ signed envelopes along and deletes them once they're delivered.
   long-press): on a bubble's background it starts a reply, like Reply in
   the menu, on my own messages and on other people's, in 1:1 and group
   chats. The background is the padding, the empty rest of a line after the
-  text ends, the space around the time and the ticks, a file's row. **On
+  text ends, the space around the time and the ticks, a file's row, and
+  **the whole row the message stands on**: the empty space beside the
+  bubble, across the full width of the chat, as in Telegram, so a bubble
+  full of text is still easy to reply to (`rowDblClick`; an album's row
+  replies to its first photo; day lines and the unread line are not rows). **On
   the text itself a double-click selects the word**, as in any page, so it
   can be copied; no reply then. Which of the two it is, is asked of the
   browser: the caret position under the pointer, then whether the pointer
@@ -985,6 +1010,31 @@ signed envelopes along and deletes them once they're delivered.
 
 ### Accounts and devices
 
+- <a id="avatars"></a>**Profile photo** (Settings › General, at the top): pick a picture, crop
+  it square in the photo editor (its avatar mode: a circle guide, Rotate,
+  **Use photo**), and the app makes a 256 × 256 WebP (JPEG where the
+  browser can't encode WebP) of at most 10 KB (`encodeAvatar` in
+  `web/src/lib/media.ts`). **Remove** goes back to the coloured initial.
+  - *Who gets it:* an `avatar` payload (`{at, img}`, `img` empty to remove),
+    sealed like a message, one envelope to each **accepted** contact and
+    one to my own other devices, only when it changes. A new contact gets it
+    once: on accepting a request, on unblocking, when someone joins with my
+    invite, and right behind my first message to a contact I added by link.
+    Never to a message request I haven't accepted, never to someone I
+    blocked, never to a group as such. The server sees only one more
+    envelope.
+  - *What is kept:* checked on arrival (`shared/src/avatar.ts`): base64url,
+    at most 10 KB, a still WebP or a JPEG told by its first bytes, no side
+    over 512 px (so a tiny file can't unpack into a huge picture); anything
+    else is dropped. Stored on the contact's row (`av`), the newest wins.
+    Shown only for accepted contacts, not for blocked ones; deleting the
+    chat deletes it. My own is on my Saved Messages row, so backups and
+    device links carry it and the app lock seals it with the rest.
+  - *Where it shows:* the chat list, the chat header, the top of a 1:1 chat
+    info page, group member lists, the @mention list, contact cards,
+    Settings and the share picker (`Avatar.svelte`). Not in the Forward
+    list, the call screen or beside group messages yet. *Blur photos*
+    doesn't apply to it.
 - One invite link creates the account *and* connects the new member with
   whoever invited them. Any member can invite (within limits).
 - Several devices on one account (QR code plus a short code).

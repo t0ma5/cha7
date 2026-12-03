@@ -42,7 +42,8 @@
     "test:photoedit": "node scripts/photoedit-test.ts",
     "test:video": "node --experimental-transform-types --no-warnings scripts/video-test.ts",
     "test:webpush": "node scripts/webpush-test.ts",
-    "test:usage": "node scripts/usage-test.ts"
+    "test:usage": "node scripts/usage-test.ts",
+    "test:avatar": "node scripts/avatar-test.ts"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",

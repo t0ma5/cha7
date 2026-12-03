@@ -35,6 +35,7 @@ import {
   cleanName,
   judgeGroupState,
   validMentions,
+  type AvatarPayload,
   type ClientFrame,
   type GroupJoinPayload,
   type GroupState,
@@ -57,6 +58,7 @@ import {
 } from './groups.ts';
 import { ONCE_PREVIEW, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { expQuote, expiryOf } from './expire.ts';
+import { receiptTimes } from './receipts.ts';
 
 /** Outgoing statuses in order: a receipt only ever moves a message forward. */
 export const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
@@ -233,6 +235,8 @@ export type Effect =
   | { t: 'gtimer'; g: string; who: string }
   /** A chat with this contact began on this device (they joined with my invite): it gets my default timer, if I set one. */
   | { t: 'started'; pub: string }
+  /** Someone may be missing my profile photo (a new contact, or one I added who now knows me): send it where it is due. */
+  | { t: 'avatar' }
   /**
    * Signaling of a P2P chat or a voice call. `age`: how long ago the server took it, ms.
    * `late`: too old to act on, passed on only so a call that rang while this
@@ -451,6 +455,12 @@ class Planner {
       if ((fresh || late) && this.s.contacts.get(m.from)?.status === 'accepted') this.effects.push({ t: 'p2p', from: m.from, payload: p, age, late });
       return false;
     }
+    if (p.t === 'avatar') {
+      // A profile photo: a contact's, or my own, changed on another device of mine.
+      this.avatar(m.from, p);
+      this.markSeen(m);
+      return false;
+    }
     // Anything else from my own key does nothing; from others:
     if (m.from === me || p.t === 'p2p') {
       // nothing
@@ -481,6 +491,7 @@ class Planner {
     if (p.name && c.status === 'request') c.name = p.name;
     const viewing = this.active === m.from && !hidden;
     const accepted = c.status === 'accepted';
+    if (accepted) this.heard(c);
     // Ordered by arrival time at the SERVER (its queue key; "now" for a live
     // delivery): a sender can't backdate a message into the past, and a device
     // catching up after a while places the waiting messages where they belong
@@ -960,11 +971,19 @@ class Planner {
   /**
    * Ticks for my own messages: only ever forward (delivered, then read). In a
    * group (`g`) each member's receipt is noted with its time, and the
-   * message's one status is worked out from all of them.
+   * message's one status is worked out from all of them. In a 1:1 chat the
+   * times go into the row's `rc`.
    */
   private receipt(peer: string, kind: ReceiptKind, ids: string[], g: string | undefined, at: number): void {
     // Out of the group: its receipts are dropped like everything else.
     if (g && this.s.contacts.get(g)?.group?.out !== undefined) return;
+    // A receipt in a 1:1 chat only comes from someone who accepted me.
+    const who = g ? undefined : this.s.contacts.get(peer);
+    if (who?.avWait && who.status === 'accepted') {
+      const c = { ...who };
+      this.heard(c);
+      this.save(c);
+    }
     for (const id of ids) {
       const msg = this.row(g ?? peer, id);
       if (!msg || !msg.out) continue;
@@ -977,11 +996,54 @@ class Planner {
       }
       if (kind === 'opened') {
         // Opened means it arrived; whether it shows as "read" stays with the read receipt.
-        if (!msg.once!.at) this.store({ ...msg, once: { ...msg.once!, at }, status: RANK[msg.status] >= RANK.delivered ? msg.status : 'delivered' });
+        if (!msg.once!.at) this.store({ ...msg, once: { ...msg.once!, at }, status: RANK[msg.status] >= RANK.delivered ? msg.status : 'delivered', rc: receiptTimes(msg.rc, 'delivered', at) });
         continue;
       }
       if (RANK[msg.status] >= RANK[kind]) continue;
-      this.store({ ...msg, status: kind });
+      // The time is kept with it: the ticks say "Read 21:07".
+      this.store({ ...msg, status: kind, rc: receiptTimes(msg.rc, kind, at) });
+    }
+  }
+
+  /**
+   * A contact I added shows they know me (a message, a receipt, their own
+   * photo), or my first message to them left: my profile photo no longer
+   * waits (`avWait`, see db.ts). Changes `c` in place; the caller saves it.
+   */
+  private heard(c: Contact): void {
+    if (!c.avWait) return;
+    delete c.avWait;
+    this.effects.push({ t: 'avatar' });
+  }
+
+  /**
+   * A profile photo was set or removed (`img` empty). A contact's is kept on
+   * their row; also while they are still a request (the photo of someone who
+   * just added me comes right behind their first message), where it is not
+   * shown. Never from someone without a row here, or blocked. My own, changed
+   * on another device of mine, is kept on the row of the chat with myself;
+   * that device sends it to my contacts, so here they count as sent. The
+   * newest change wins (`at`, never one from this device's future).
+   */
+  private avatar(from: string, p: AvatarPayload): void {
+    const { me, now } = this.ctx;
+    const had = this.s.contacts.get(from);
+    if (!had || had.group || had.status === 'blocked') return;
+    const c = { ...had };
+    if (from !== me && c.status === 'accepted') this.heard(c);
+    const at = Math.min(p.at, now);
+    if ((c.av?.at ?? 0) >= at) {
+      if (c.avWait !== had.avWait) this.save(c);
+      return;
+    }
+    c.av = { at, ...(p.img ? { img: p.img } : {}) };
+    this.save(c);
+    if (from !== me) return;
+    for (const x of [...this.s.contacts.values()]) {
+      if (x.group || x.pub === me || x.status !== 'accepted' || x.avWait || x.avSent === at) continue;
+      // Never had a photo of mine and there is none now: nothing was sent to them.
+      if (!p.img && x.avSent === undefined) continue;
+      this.save({ ...x, avSent: at });
     }
   }
 
@@ -1003,6 +1065,7 @@ class Planner {
     const c = { ...(existing ?? blankContact(from, p.name, 'accepted', now)) };
     if (c.status === 'request' || !c.name) c.name = p.name;
     c.status = 'accepted';
+    delete c.avWait;
     c.lastTs = Math.max(c.lastTs, now);
     c.lastText = 'Joined with your invite';
     c.lastOut = false;
@@ -1010,6 +1073,8 @@ class Planner {
     this.effects.push({ t: 'frame', frame: { t: 'contact', pub: from, state: 'accepted' } });
     this.effects.push({ t: 'syncContact', pub: from });
     if (existing?.status !== 'accepted') this.effects.push({ t: 'started', pub: from });
+    // They know me (they joined with my invite): my profile photo goes to them.
+    this.effects.push({ t: 'avatar' });
     if (this.ctx.hidden && !c.muted) this.effects.push({ t: 'notify', title: displayName(c), body: 'Joined with your invite', pub: from });
   }
 
@@ -1079,8 +1144,12 @@ class Planner {
     if (p.op === 'react') return this.react(peer, p.id, 'reactMe', p.e);
     if (p.op === 'contact') {
       if (isGroupId(peer)) return;
-      const c = this.s.contacts.get(peer) ?? blankContact(peer, p.name, p.status, now);
-      this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias });
+      const had = this.s.contacts.get(peer);
+      const c = had ?? blankContact(peer, p.name, p.status, now);
+      // Newly a contact, on another device of mine: that device sends them my profile photo, this one counts it as sent.
+      const mine = this.s.contacts.get(me)?.av?.at;
+      const sent = p.status === 'accepted' && had?.status !== 'accepted' && mine !== undefined ? { avSent: mine } : {};
+      this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias, ...sent });
       // Tell the server too (idempotent): the device that made the change may have been offline.
       this.effects.push({ t: 'frame', frame: { t: 'contact', pub: peer, state: p.status } });
       return;
@@ -1112,7 +1181,9 @@ class Planner {
         else if (p.msg.media) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(p.msg.media.blob) } });
         return;
       }
-      const c = this.s.contacts.get(peer) ?? blankContact(peer, '', 'accepted', now);
+      const c = { ...(this.s.contacts.get(peer) ?? blankContact(peer, '', 'accepted', now)) };
+      // My first message to someone I added here went out from another device of mine: my profile photo follows from this one.
+      if (!c.group && peer !== me && c.status === 'accepted') this.heard(c);
       // In a group: who it went to (the members now), so their receipts can be noted here too.
       const mem = c.group ? Object.fromEntries(otherMembers(c.group, me).map((x) => [x, { st: 'sent' as const }])) : undefined;
       const mentions = c.group ? validMentions(p.msg.mentions, c.group.members) : [];

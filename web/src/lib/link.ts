@@ -170,6 +170,12 @@ export function newestThatFit<T>(messages: T[], budget: number, ts: (m: T) => nu
   return out.reverse();
 }
 
+/** A contact's row without their profile photo. */
+function withoutPhoto(c: Contact): Contact {
+  const { av: _av, ...rest } = c;
+  return rest;
+}
+
 /** Uploads the encrypted bundle. Returns the link to show as a QR code, its
  *  expiry, and how many old messages didn't fit (they stay on this device). */
 export async function createLink(
@@ -190,6 +196,10 @@ export async function createLink(
     v: BUNDLE_VERSION, identity: { ...rest, seed: toB64url(seed) }, fs: packChain(chain),
     contacts: contacts.filter((c) => !c.group), groups: contacts.filter((c) => !!c.group),
   };
+  // Profile photos don't shrink: with very many contacts they alone could fill the link. Past half
+  // of it they stay behind (a backup carries them; a contact's comes again when they change it).
+  // (My own, on the row of the chat with myself, always goes along.)
+  if (utf8(JSON.stringify(base.contacts)).length > LINK_BUDGET / 2) base.contacts = base.contacts.map((c) => (c.pub === me.pub ? c : withoutPhoto(c)));
   const { packed, kept } = await packBundle(base, all, LINK_BUDGET);
   const id = toB64url(randomBytes(16));
   const qrSecret = toB64url(randomBytes(32));

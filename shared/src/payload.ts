@@ -6,6 +6,7 @@ import { fromUtf8, utf8 } from './bytes.ts';
 import { BLOB_ID_RE, MAX_CHUNKS, MAX_MEDIA_BYTES } from './blob.ts';
 import { HANDOFF_EPOCH, MKEY_RE, XKEY_RE } from './rkey.ts';
 import { FILE_MIME, cleanFileName } from './filename.ts';
+import { isAvatar } from './avatar.ts';
 import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_GROUP_VER, MAX_MENTIONS, parseGroupState, type GroupState } from './groups.ts';
 
 /** A quoted message (reply). The snippet travels along, so it shows even if the original is gone. */
@@ -398,12 +399,26 @@ export type P2pPayload =
  */
 export type KeysPayload = { t: 'keys'; op: 'ask'; hx: string; hm: string } | { t: 'keys'; op: 'give'; e: number; ck: string };
 
+/**
+ * My profile photo was changed: to every accepted contact (one envelope
+ * each), and to my own devices. `img`: a small still WebP or JPEG, base64url
+ * (shared/src/avatar.ts says what passes); empty: the photo was removed.
+ * `at`: when it was changed (the sender's clock); the newest change wins.
+ * Never stored as a message, never receipted.
+ */
+export interface AvatarPayload {
+  t: 'avatar';
+  at: number;
+  img: string;
+}
+
 export type Payload =
   | TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload
-  | KeysPayload | GroupStatePayload | GroupLeavePayload | GroupJoinPayload | TimerPayload | ContactCardPayload | LocationPayload | PinPayload;
+  | KeysPayload | GroupStatePayload | GroupLeavePayload | GroupJoinPayload | TimerPayload | ContactCardPayload | LocationPayload | PinPayload
+  | AvatarPayload;
 
 /** Every payload type this app knows (anything else decrypts as "from a newer cha7"). */
-export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin', 'timer', 'contact', 'loc', 'pin'];
+export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin', 'timer', 'contact', 'loc', 'pin', 'avatar'];
 
 /** A data-channel SDP with a dozen candidates is about 2 KB, a call's (Opus only) about 3 KB; this leaves room and still fits one envelope. */
 export const MAX_SDP_CHARS = 8000;
@@ -659,6 +674,12 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
     const g = parseG(o.g);
     return g && { t: 'pin', ...(o.id !== undefined ? { id: o.id as string } : {}), at: o.at, ...g };
+  }
+  if (o.t === 'avatar') {
+    if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
+    // No picture (removed), or one that passes the check: its first bytes, its size in bytes and in pixels.
+    if (o.img !== '' && !isAvatar(o.img)) return null;
+    return { t: 'avatar', at: o.at, img: o.img };
   }
   if (o.t === 'edit') {
     if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;

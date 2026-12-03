@@ -5,6 +5,7 @@
   import { forgetLink, forgetStaleLink } from './lib/link.ts';
   import { dropOldLocks, followOtherTabs, readLock, watchAutoLock, type LockRecord } from './lib/lock.svelte.ts';
   import { claimTab, tab, takeTab } from './lib/tab.svelte.ts';
+  import { dropStaleShare, openedByShare } from './lib/sharein.ts';
   import LockScreen from './components/LockScreen.svelte';
   import Home from './components/Home.svelte';
 
@@ -21,6 +22,9 @@
   // "Use a different link" (an expired or used link must not be a dead end).
   let action = $state<FragmentAction | null>(parseFragment(location.hash));
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  // Opened by a share from another app (the service worker's redirect, lib/sharein.ts): the mark goes
+  // from the address. What was shared waits on this device; Home asks where to send it.
+  if (openedByShare()) history.replaceState(null, '', location.pathname);
 
   let me = $state<Identity | null>(null);
   /** True only if an account already existed when this link was opened. */
@@ -89,6 +93,8 @@
 
   onMount(async () => {
     followOtherTabs();
+    // Something shared into the app long ago and never sent: gone, also while the app is still locked.
+    void dropStaleShare();
     try {
       locked = await readLock();
     } catch {

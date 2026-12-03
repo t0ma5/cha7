@@ -23,6 +23,7 @@
   import type { Message } from '../lib/db.ts';
   import { firstMessageFrom, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { cleanLinks } from '../lib/text.ts';
+  import { groupTickText, tickText } from '../lib/receipts.ts';
   import { htmlToMarkdown } from '../lib/paste.ts';
   import { logRows, runEnd, runStart } from '../lib/group.ts';
   import {
@@ -39,6 +40,7 @@
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, textAtPoint, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
+  import Avatar from './Avatar.svelte';
   import ImageViewer from './ImageViewer.svelte';
   import MediaGallery from './MediaGallery.svelte';
   import DatePicker from './DatePicker.svelte';
@@ -279,8 +281,13 @@
   /**
    * Desktop: double-click on a bubble's background, mine or theirs, starts a
    * reply; on the text it selects the word as in any page (lib/swipe.ts).
+   * The same on the message's whole row: the empty space left and right of
+   * the bubble, across the chat (`rowDblClick`), so a bubble full of text
+   * still has somewhere to double-click.
    */
   function dblClick(e: MouseEvent, m: Message) {
+    // Handled here: the row this bubble is in doesn't take it a second time.
+    e.stopPropagation();
     if (!dblReply(lastPointer, selecting, dblAllowed(m))) return;
     if ((e.target as Element).closest(DBL_NO_REPLY)) return;
     const noSelect = (el: Element) => {
@@ -293,6 +300,32 @@
     window.getSelection()?.removeAllRanges(); // what the double-click selected next to the point
     startReply(m);
   }
+
+  /**
+   * A double-click on a message's row, outside its bubble. By the bubble's
+   * rules: the mouse only, not while selecting, not on a button, a link or
+   * the open menu, and on text (the sender's name, the time) the word is
+   * selected instead. An album's bubble has no double-click of its own:
+   * inside it nothing happens, as before.
+   */
+  function rowDblClick(e: MouseEvent, m: Message) {
+    const at = e.target as Element;
+    if (at.closest('.bubble')) return;
+    if (!dblReply(lastPointer, selecting, dblAllowed(m))) return;
+    if (at.closest(DBL_NO_REPLY)) return;
+    const noSelect = (el: Element) => {
+      const s = getComputedStyle(el);
+      return (s.userSelect || s.webkitUserSelect) === 'none';
+    };
+    if (textAtPoint(document, e.clientX, e.clientY, e.currentTarget as Element, noSelect, window.getSelection())) return;
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges(); // what the double-click selected next to the point
+    startReply(m);
+  }
+  /** A press anywhere on a message's row: which kind of pointer it was (a double-click replies with the mouse only). */
+  const rowDown = (e: PointerEvent) => {
+    lastPointer = e.pointerType;
+  };
 
   // ---------- Import (WhatsApp / Telegram) ----------
   let waInput: HTMLInputElement | undefined = $state();
@@ -534,6 +567,12 @@
   let stick = $state(true);
 
   // Composer modes
+  // Shared into cha7 from another app, and this chat was picked for it (lib/sharein.ts):
+  // the files go to the usual preview, the text into the message box (see the drafts below).
+  // svelte-ignore state_referenced_locally
+  let sharedIn = chats.shareIn?.peer === chats.active ? chats.shareIn : null;
+  // svelte-ignore state_referenced_locally
+  chats.shareIn = null;
   // "Reply privately" in a group brought me here: the quote of that message is waiting.
   // svelte-ignore state_referenced_locally
   const waitingReply = chats.replyDraft?.peer === chats.active ? chats.replyDraft.quote : null;
@@ -929,6 +968,18 @@
     st === 'sending'
       ? chats.status === 'online' ? 'Sending' : 'Waiting for connection'
       : ({ sent: 'Sent', delivered: 'Delivered', read: 'Read' } as Record<string, string>)[st] ?? '';
+  /** A receipt's time for the ticks: hours and minutes, with the day if it isn't today. */
+  const when = (t: number) => {
+    const d = new Date(t);
+    return d.toDateString() === new Date().toDateString() ? time(t) : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time(t)}`;
+  };
+  /** What the ticks of my message say when pointed at: the status, and when the receipt came ("Read 21:07"; a group: "Read by 3 of 4 · last 21:07"). */
+  const tickTitle = (m: Message, st: string) =>
+    st !== 'sent' && st !== 'delivered' && st !== 'read'
+      ? label(st)
+      : m.mem && c?.group
+        ? groupTickText(counts(m), showRead, when)
+        : tickText(st, m.rc, when);
   const authorName = (q: Quote) => (q.author === myPub ? 'You' : grp ? chats.memberName(q.author, c?.pub) : c ? displayName(c) : '');
 
   /** Messages that arrived while the reader was scrolled up (the "jump" pill). */
@@ -1222,6 +1273,16 @@
     draftPub = pub;
     draftReady = false;
     draft = '';
+    if (sharedIn?.peer === pub) {
+      // What was shared comes first: its text is the message (it takes the place of a draft saved for this chat).
+      // With files, the text becomes their caption, which is one line.
+      const s = sharedIn;
+      sharedIn = null;
+      const text = cleanLinks(s.text);
+      if (text) draft = s.files.length ? text.replace(/\s*\n\s*/g, ' ') : text;
+      // After this effect: preparing a file reads and sets state of its own.
+      if (s.files.length) void tick().then(() => takeFiles(s.files));
+    }
     void kvGet<string>('draft:' + pub)
       .then((saved) => {
         if (draftPub !== pub) return;
@@ -2559,6 +2620,12 @@
     {:else}
       <header>
         <button type="button" class="icon-btn" onclick={onBack} aria-label="Back to chats"><Icon name="back" /></button>
+        {#if !grp && !notes}
+          <!-- Their profile photo, or their initial. A tap opens the chat info, like the name next to it. -->
+          <button type="button" class="hav" tabindex="-1" aria-hidden="true" onclick={() => (menu = !menu)}>
+            <Avatar {chats} pub={c.pub} name={displayName(c)} size={32} blocked={c.status === 'blocked'} />
+          </button>
+        {/if}
         <button
           type="button"
           class="title"
@@ -2653,14 +2720,13 @@
           <p class="muted small">
             A muted group sends no pop-ups or badge count, except for messages that mention you with @. An archived chat
             moves under “Archived” in the chat list and stays there when new messages come. Mute applies to this device
-            only; pin, archive and “Mark as unread” (a dot in the chat list until you open the chat) follow to your other
-            devices.
+            only; pin, archive and “Mark as unread” follow to your other devices.
           </p>
         </div>
         {#if !gOut}
         <div class="sect">
           <span class="label"><Icon name="timer" /> Disappearing messages</span>
-          <div class="seg">
+          <div class="seg choice">
             {#each TTL_CHOICES as t (t.ttl)}
               <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
             {/each}
@@ -2693,6 +2759,7 @@
             {#each gListed as p (p)}
               {@const waits = !gOut && !!grp.pending?.includes(p)}
               <li>
+                <Avatar {chats} pub={p} name={chats.memberName(p, c.pub)} size={28} />
                 <span class="mname mc{memberColour(p)}">{who(p)}</span>
                 {#if p === grp.owner}<span class="owner"><Icon name="crown" /> owner</span>{/if}
                 <!-- Added, but their app hasn't said yes yet: nothing is sent to them. -->
@@ -2751,7 +2818,7 @@
           {/if}
         </div>
         <div class="sect">
-          <div class="seg">
+          <div class="row">
             <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
             <button type="button" onclick={() => exportChat('json')}>Export .json</button>
           </div>
@@ -2781,6 +2848,9 @@
       </div>
       {:else}
       <div class="panel chatmenu">
+        {#if !notes && chats.avatarUrl(c.pub)}
+          <div class="bigav"><Avatar {chats} pub={c.pub} name={displayName(c)} size={72} /></div>
+        {/if}
         <div class="sect">
           <div class="seg">
             <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
@@ -2800,7 +2870,7 @@
             Muted chats send no pop-ups or badge count. If cha7 is closed, a general “New message” alert can still
             arrive: for privacy, it doesn't say which chat it's from. An archived chat moves under “Archived” in the
             chat list and stays there when new messages come. Mute applies to this device only; pin, archive and
-            “Mark as unread” (a dot in the chat list until you open the chat) follow to your other devices.
+            “Mark as unread” follow to your other devices.
           </p>
         </div>
         <div class="sect topline">
@@ -2813,7 +2883,7 @@
         {#if !notes && c.status === 'accepted'}
         <div class="sect">
           <span class="label"><Icon name="timer" /> Disappearing messages</span>
-          <div class="seg">
+          <div class="seg choice">
             {#each TTL_CHOICES as t (t.ttl)}
               <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
             {/each}
@@ -2825,7 +2895,7 @@
         </div>
         {/if}
         <div class="sect">
-          <div class="seg">
+          <div class="row">
             <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
             <button type="button" disabled={importBusy} onclick={() => tgInput?.click()}>Import Telegram</button>
           </div>
@@ -2856,7 +2926,7 @@
           {/if}
         </div>
         <div class="sect">
-          <div class="seg">
+          <div class="row">
             <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
             <button type="button" onclick={() => exportChat('json')}>Export .json</button>
           </div>
@@ -3110,10 +3180,13 @@
         {@const items = chats.messages.slice(i, i + r.n)}
         {@const tail = items[items.length - 1]}
         {@const opened = items.find((x) => x.id === menuFor)}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <li
           class="msg"
           class:out={m.out}
           data-id={m.id}
+          onpointerdown={rowDown}
+          ondblclick={(e) => rowDblClick(e, m)}
           class:g-cont={!first}
           class:g-first={first && !last}
           class:g-mid={!first && !last}
@@ -3197,7 +3270,7 @@
                   <span class="tick" title={label(shown)}><Icon name="clock" label={label(shown)} /></span>
                 {:else}
                   {@const st = shown === 'read' && !showRead ? 'delivered' : shown}
-                  <span class="tick" class:read={st === 'read'} title={label(st)}>
+                  <span class="tick" class:read={st === 'read'} title={tickTitle(tail, st)}>
                     <Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} />
                   </span>
                 {/if}
@@ -3208,10 +3281,13 @@
           </div>
         </li>
         {:else}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <li
           class="msg"
           class:out={m.out}
           data-id={m.id}
+          onpointerdown={rowDown}
+          ondblclick={(e) => rowDblClick(e, m)}
           class:swiping={swipe?.id === m.id}
           class:picked={selecting && picked.includes(m.id)}
           class:g-cont={!first}
@@ -3300,7 +3376,11 @@
                 <!-- A shared contact: a name and a button. Nobody is added without a tap on "Add". -->
                 {@const known = contactOf(m.card.pub)}
                 <div class="card">
-                  <span class="cardicon" aria-hidden="true"><Icon name="contact" /></span>
+                  {#if chats.avatarUrl(m.card.pub)}
+                    <Avatar {chats} pub={m.card.pub} name={cardName(m.card)} size={32} />
+                  {:else}
+                    <span class="cardicon" aria-hidden="true"><Icon name="contact" /></span>
+                  {/if}
                   <span class="cardmain">
                     <span class="cardname">{cardName(m.card)}</span>
                     <span class="muted small">Contact</span>
@@ -3379,7 +3459,7 @@
                 {:else}
                   <!-- My read receipts off: theirs aren't shown either (read shows as delivered). -->
                   {@const st = shown === 'read' && !showRead ? 'delivered' : shown}
-                  <span class="tick" class:read={st === 'read'} title={label(st)}>
+                  <span class="tick" class:read={st === 'read'} title={tickTitle(m, st)}>
                     <Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} />
                   </span>
                 {/if}
@@ -3697,7 +3777,7 @@
               class:sel={i === mIndex}
               onmousedown={(e) => e.preventDefault()}
               onpointerdown={(e) => e.preventDefault()}
-              onclick={() => pickMention(mm)}><Icon name="at" /> <span class="mc{memberColour(mm.pub)}">{mm.name}</span></button>
+              onclick={() => pickMention(mm)}><Avatar {chats} pub={mm.pub} name={mm.name} size={28} /> <span class="mc{memberColour(mm.pub)}">{mm.name}</span></button>
           {/each}
         </div>
       {/if}
@@ -3866,6 +3946,13 @@
   }
   button.title:hover {
     background: var(--panel-2);
+  }
+  /* The round picture in the header: no button look, the picture is the button. */
+  .hav {
+    background: none;
+    padding: 0;
+    border-radius: 50%;
+    display: flex;
   }
   button.title .name {
     display: flex;
@@ -4044,6 +4131,11 @@
     flex-direction: column;
     gap: 8px;
   }
+  /* The contact's profile photo, on top of their chat info. */
+  .bigav {
+    display: flex;
+    justify-content: center;
+  }
   /* A dividing line above (same as above "App lock" in Settings). */
   .sect.topline {
     margin-top: 10px;
@@ -4069,6 +4161,11 @@
   }
   .dangerrow {
     grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+  }
+  /* One of several (the disappearing-messages timer): the chosen one in the app's green, dark text like a green button. */
+  .chatmenu .seg.choice button[aria-pressed='true'] {
+    background: var(--green);
+    color: var(--accent-ink);
   }
   .label {
     display: inline-flex;

@@ -3,6 +3,7 @@
   import { kvGet, kvSet, type Contact } from '../lib/db.ts';
   import { TAB_MIN_CHATS, inTab, isChatTab, isUnreadChat, type ChatTab } from '../lib/chatfilter.ts';
   import Icon from './Icon.svelte';
+  import Avatar from './Avatar.svelte';
 
   let { chats, onOpen }: { chats: Chats; onOpen: (pub: string) => void } = $props();
 
@@ -54,19 +55,6 @@
   /** Open by a tap, and while a search finds something in there. */
   const archOpen = $derived(showArchived || (!!q && archivedShown.length > 0));
 
-  /** Avatar colours (see `.avatar.tN`): the logo's four first, then orange, purple, lime, teal. */
-  const TINTS = 8;
-  /**
-   * Avatar colour per chat: by the order chats were added (oldest first), so
-   * no two chats share a colour until there are more than 8. Stable while
-   * the list doesn't change; a removed chat shifts the ones added after it.
-   */
-  const tints = $derived.by(() => {
-    const order = [...chats.contacts].sort((a, b) => a.added - b.added || (a.pub < b.pub ? -1 : 1));
-    return new Map(order.map((c, i) => [c.pub, i % TINTS]));
-  });
-  const tint = (pub: string) => `t${tints.get(pub) ?? 0}`;
-
   const when = (ts: number) => {
     if (!ts) return '';
     const d = new Date(ts);
@@ -79,10 +67,8 @@
 
 {#snippet chatRow(c: Contact)}
         <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
-          <span class="avatar {tint(c.pub)}" class:blocked={c.status === 'blocked'} aria-hidden="true">
-            <!-- A group chat shows the group icon, a contact their initial. -->
-            {#if c.group}<Icon name="group" />{:else}{[...displayName(c)][0]?.toUpperCase() ?? '?'}{/if}
-          </span>
+          <!-- A group chat shows the group icon, a contact their profile photo or their initial (my notes chat: its initial). -->
+          <Avatar {chats} pub={c.pub} name={displayName(c)} icon={c.group ? 'group' : undefined} photo={!chats.isNotes(c.pub)} blocked={c.status === 'blocked'} />
           <span class="mid">
             <span class="name"><span class="nm">{displayName(c)}</span>{#if c.verified && !c.group}<span class="vtick"><Icon name="verified" label="Safety number verified" /></span>{/if}</span>
             <span class="last">
@@ -341,46 +327,10 @@
     font-weight: 700;
     flex-shrink: 0;
   }
-  /* Avatars: the logo's four colours, then four more, solid, letter in a readable ink. */
-  .avatar.t0 {
-    background: var(--blue);
-    color: #0b0d12;
-  }
-  .avatar.t1 {
-    background: var(--red);
-    color: #fff;
-  }
-  .avatar.t2 {
-    background: var(--green);
-    color: #0b0d12;
-  }
-  .avatar.t3 {
-    background: var(--yellow);
-    color: #0b0d12;
-  }
-  .avatar.t4 {
-    background: #f08c3c;
-    color: #0b0d12;
-  }
-  .avatar.t5 {
-    background: #a98bf0;
-    color: #0b0d12;
-  }
-  .avatar.t6 {
-    background: #9bc53d;
-    color: #0b0d12;
-  }
-  .avatar.t7 {
-    background: #2f8f86;
-    color: #fff;
-  }
+  /* (A chat's own round picture is Avatar.svelte; here: the rows that aren't a chat.) */
   .avatar.req {
     background: var(--panel-2);
     color: var(--muted);
-  }
-  .avatar.blocked {
-    background: var(--panel-2);
-    color: var(--danger);
   }
   .mid {
     flex: 1;

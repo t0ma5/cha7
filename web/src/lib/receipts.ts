@@ -69,3 +69,48 @@ export function receiptsDue(batches: Iterable<readonly [key: string, due: number
 /** A saved batch's time after a restart: never later than a receipt noted now would be, and due at once if it wasn't saved with one. */
 export const restoredDue = (saved: unknown, now: number): number =>
   typeof saved === 'number' && Number.isFinite(saved) ? Math.min(saved, now + GROUP_RECEIPT_DELAY_MS) : now;
+
+// ---------- When a receipt came ----------
+
+/** When the receipts for a 1:1 message of mine came: `d` delivered, `r` read (Message.rc). */
+export interface ReceiptTimes {
+  d?: number;
+  r?: number;
+}
+
+/**
+ * The times with one more receipt noted at `at`. A time once noted stays: a
+ * repeat changes nothing. "Read" (and "opened", for a view-once message)
+ * proves it arrived too.
+ */
+export const receiptTimes = (rc: ReceiptTimes | undefined, kind: ReceiptKind, at: number): ReceiptTimes => ({
+  ...rc,
+  d: rc?.d ?? at,
+  ...(kind === 'read' ? { r: rc?.r ?? at } : {}),
+});
+
+/**
+ * What the ticks of a 1:1 message of mine say when pointed at: "Read 21:07",
+ * "Delivered 21:04", or just the word for a row from before the times were
+ * kept. `st`: the status as shown (read shows as delivered where read
+ * receipts are off). `clock`: a time as the chat writes it.
+ */
+export function tickText(st: 'sent' | 'delivered' | 'read', rc: ReceiptTimes | undefined, clock: (t: number) => string): string {
+  if (st === 'sent') return 'Sent';
+  const at = st === 'read' ? rc?.r : rc?.d;
+  return `${st === 'read' ? 'Read' : 'Delivered'}${at ? ` ${clock(at)}` : ''}`;
+}
+
+/**
+ * The same for a group message of mine: "Read by 3 of 4 · last 21:07", or
+ * "Delivered to 2 of 4 · last 21:04" while nobody read it (or where read
+ * receipts are off). `mem`: the members who count now (groups.ts `countedMem`).
+ */
+export function groupTickText(mem: Record<string, ReceiptTimes>, showRead: boolean, clock: (t: number) => string): string {
+  const all = Object.values(mem);
+  const read = showRead ? all.flatMap((m) => (m.r ? [m.r] : [])) : [];
+  const got = all.flatMap((m) => (m.d || m.r ? [(m.d ?? m.r)!] : []));
+  const times = read.length ? read : got;
+  if (!times.length) return 'Sent';
+  return `${read.length ? 'Read by' : 'Delivered to'} ${times.length} of ${all.length} · last ${clock(Math.max(...times))}`;
+}

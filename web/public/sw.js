@@ -7,8 +7,55 @@
 //   updates the cache for next time.
 // - /assets/* (content-hashed): cache first.
 
+// - POST /share (the manifest's share_target): files or text another app
+//   shared into cha7. They are kept on this device (a cache of their own) and
+//   the app is opened, which asks where to send them. Nothing of it goes to
+//   the network.
+
 const CACHE = 'cha7-v5';
 const NAV_WAIT_MS = 2500;
+/** What was shared into the app and not sent yet (lib/sharein.ts reads and empties it). */
+const SHARE_CACHE = 'cha7-share';
+const SHARE_META = '/share-data/meta';
+const SHARE_FILE = '/share-data/file/';
+/** More files than a chat takes at once are not kept (the app says "only the first 10"). */
+const SHARE_MAX_FILES = 20;
+/** Shared text is cut here (a message holds 10 KB). */
+const SHARE_MAX_TEXT = 20000;
+
+/**
+ * Something was shared into cha7: keep it in the share cache (replacing what
+ * was there) and go to the app. Whatever goes wrong, the answer is the app.
+ */
+async function takeShare(req) {
+  try {
+    const form = await req.formData();
+    await caches.delete(SHARE_CACHE);
+    const cache = await caches.open(SHARE_CACHE);
+    const str = (k) => {
+      const v = form.get(k);
+      return typeof v === 'string' ? v.slice(0, SHARE_MAX_TEXT) : '';
+    };
+    const files = form.getAll('files').filter((f) => typeof f !== 'string' && f.size > 0);
+    const kept = files.slice(0, SHARE_MAX_FILES);
+    const meta = {
+      at: Date.now(),
+      title: str('title'),
+      text: str('text'),
+      url: str('url'),
+      more: files.length - kept.length,
+      files: kept.map((f) => ({ name: String(f.name || '').slice(0, 300), type: String(f.type || ''), last: Number(f.lastModified) || 0 })),
+    };
+    for (let i = 0; i < kept.length; i++) {
+      await cache.put(SHARE_FILE + i, new Response(kept[i], { headers: { 'Content-Type': 'application/octet-stream' } }));
+    }
+    // Written last: without it the app sees nothing shared.
+    await cache.put(SHARE_META, new Response(JSON.stringify(meta), { headers: { 'Content-Type': 'application/json' } }));
+  } catch {
+    // not a form, or no room to keep it: the app opens without it
+  }
+  return Response.redirect('/?share=1', 303);
+}
 
 /** The app's own files a page names (content-hashed, under /assets/). */
 const assetsOf = (html) => [...new Set(html.match(/\/assets\/[A-Za-z0-9._-]+/g) ?? [])];
@@ -30,7 +77,7 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      for (const key of await caches.keys()) if (key !== CACHE) await caches.delete(key);
+      for (const key of await caches.keys()) if (key !== CACHE && key !== SHARE_CACHE) await caches.delete(key);
       // Files of the demo an earlier worker kept: not part of the app (see the fetch handler).
       const cache = await caches.open(CACHE);
       for (const key of await cache.keys()) if (new URL(key.url).pathname.startsWith('/demo')) await cache.delete(key);
@@ -41,9 +88,13 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // Shared into the app from another app: answered here, never sent to the server.
+  if (req.method === 'POST' && url.pathname === '/share') return event.respondWith(takeShare(req));
+  if (req.method !== 'GET') return;
+  // What was shared is read from its cache by the app itself, never served as a page or a file.
+  if (url.pathname.startsWith('/share-data/')) return event.respondWith(new Response(null, { status: 404 }));
   if (url.pathname.startsWith('/inbox/') || url.pathname.startsWith('/api/') || url.pathname === '/version.json') return;
 
   if (req.mode === 'navigate') {

@@ -34,6 +34,8 @@ import {
   parseCard,
   parseLoc,
   blobKey,
+  isAvatar,
+  readAvatar,
   type BlobRef,
   type CardInfo,
   type LocInfo,
@@ -102,7 +104,7 @@ import { RANK, batchNeeds, blankContact, chatLine, displayName, lastLine, pinnab
 import { diag } from './diag.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import {
-  acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberCopy, memberName, otherMembers, ownName, sysPreview, sysRow,
+  acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberColour, memberCopy, memberName, otherMembers, ownName, sysPreview, sysRow,
 } from './groups.ts';
 import { GROUP_RECEIPT_DELAY_MS, readOn, receiptDue, receiptOut, receiptPerson, receiptsDue, restoredDue } from './receipts.ts';
 import { planUploads, type ForwardUpload } from './forward.ts';
@@ -220,6 +222,9 @@ export interface OnceContent {
 export const MAX_PINNED = 5;
 /** Disappearing messages that are due are looked for this often while the app is open (one index read). */
 const EXPIRE_SWEEP_MS = 30_000;
+
+/** Colours a round picture without a photo can have (see Avatar.svelte `.tN`): the logo's four, then orange, purple, lime, teal. */
+const AVATAR_TINTS = 8;
 
 /** Forward (single message or a selection): at most this many chats, and this many messages, at once. */
 export const MAX_FORWARD_CHATS = 3;
@@ -478,6 +483,8 @@ export class Chats {
     }, EXPIRE_SWEEP_MS);
     void this.sweepOldMedia().catch(() => {});
     this.inbox.start();
+    // My profile photo, to whoever should have it and doesn't (a send that never got queued).
+    this.later(() => this.shareAvatar());
     // View-once messages nobody opened in 14 days go, also in chats that are never opened.
     void this.sweepOnce().catch(() => {});
     this.onceTimer = setInterval(() => void this.sweepOnce().catch(() => {}), 6 * 3600_000);
@@ -536,6 +543,7 @@ export class Chats {
     this.p2p.dispose();
     this.calls.dispose();
     this.inbox.stop();
+    for (const pub of [...this.avUrls.keys()]) this.dropAvatarUrl(pub);
   }
   /**
    * Largest photo, video, audio or file the server accepts (admin setting, from
@@ -579,6 +587,8 @@ export class Chats {
   replyDraft: { peer: string; quote: Quote } | null = null;
   /** The chat whose "Shared in this chat" opens with Clean up, as soon as the chat does (from the storage page). */
   cleanUpFor: string | null = null;
+  /** Shared into cha7 from another app (lib/sharein.ts) and a chat was picked for it: the chat view takes it when it opens. */
+  shareIn: { peer: string; files: File[]; text: string } | null = null;
 
   private pushTestDone: ((f: PushTestAnswer) => void) | null = null;
 
@@ -874,6 +884,7 @@ export class Chats {
         else if (e.t === 'share') this.later(() => this.shareFile(e.peer, e.id));
         else if (e.t === 'gtimer') this.later(() => this.tellTimer(e.g, e.who));
         else if (e.t === 'started') this.later(() => this.startTimer(e.pub, true));
+        else if (e.t === 'avatar') this.later(() => this.shareAvatar());
         else this.later(() => this.syncContact(e.pub));
       } catch {
         // one failed pop-up or frame must not stop the rest
@@ -925,6 +936,7 @@ export class Chats {
   private rememberAll(changed: Contact[], gone: string[]): void {
     if (!changed.length && !gone.length) return;
     const drop = new Set(gone);
+    for (const pub of drop) this.dropAvatarUrl(pub);
     const list = drop.size ? this.contacts.filter((c) => !drop.has(c.pub)) : [...this.contacts];
     const at = new Map(list.map((c, i) => [c.pub, i]));
     for (const c of changed) {
@@ -1636,6 +1648,119 @@ export class Chats {
     this.urls.delete(id);
   }
 
+  // ---------- Profile photos ----------
+  // A photo is kept on its person's row (`av`, db.ts): a contact's on theirs,
+  // mine on the row of the chat with myself, so backups and device links
+  // carry them with the contacts. It travels as one sealed `avatar` payload
+  // per contact (shared/src/avatar.ts): to accepted contacts only, once per
+  // change (`avSent` says which change a contact was sent).
+
+  /** Object URLs of the photos being shown, by account key, with the change (`at`) each was made from. */
+  private avUrls = new Map<string, { at: number; url: string }>();
+  private byPub = $derived(new Map(this.contacts.map((c) => [c.pub, c] as const)));
+
+  /**
+   * A person's profile photo as an object URL, or null: no photo, no contact
+   * of mine, a request not accepted yet, or someone I blocked. For my own
+   * key: my photo. The URL is made once per photo and revoked when the photo
+   * changes or goes.
+   */
+  avatarUrl(pub: string): string | null {
+    const c = this.byPub.get(pub);
+    const av = c && !c.group && c.status === 'accepted' && c.av?.img ? c.av : null;
+    const have = this.avUrls.get(pub);
+    if (av && have?.at === av.at) return have.url;
+    if (have) this.dropAvatarUrl(pub);
+    const pic = av ? readAvatar(av.img) : null;
+    if (!av || !pic) return null;
+    const url = URL.createObjectURL(new Blob([pic.bytes], { type: pic.info.mime }));
+    this.avUrls.set(pub, { at: av.at, url });
+    return url;
+  }
+
+  /**
+   * Colours of the round pictures without a photo, per chat: by the order
+   * chats were added (oldest first), so no two share a colour until there
+   * are more than AVATAR_TINTS. Stable while the list doesn't change.
+   */
+  private tints = $derived.by(() => {
+    const order = [...this.contacts].sort((a, b) => a.added - b.added || (a.pub < b.pub ? -1 : 1));
+    return new Map(order.map((c, i) => [c.pub, i % AVATAR_TINTS]));
+  });
+
+  /** The colour (0 to AVATAR_TINTS - 1) of a chat's or a person's round picture. Someone without a chat here: by their key. */
+  tint(pub: string): number {
+    return this.tints.get(pub) ?? memberColour(pub) % AVATAR_TINTS;
+  }
+
+  private dropAvatarUrl(pub: string): void {
+    const e = this.avUrls.get(pub);
+    if (e) URL.revokeObjectURL(e.url);
+    this.avUrls.delete(pub);
+  }
+
+  /** Do I have a profile photo? */
+  get hasAvatar(): boolean {
+    return !!this.byPub.get(this.me.pub)?.av?.img;
+  }
+
+  /**
+   * Sets my profile photo (`img`: a small WebP or JPEG as base64url, see
+   * lib/media.ts `encodeAvatar`), or removes it (null). My other devices and
+   * my accepted contacts are told: one envelope each.
+   */
+  async setAvatar(img: string | null): Promise<void> {
+    if (img !== null && !isAvatar(img)) throw new Error("That picture can't be used as a profile photo.");
+    const mine = await getContact(this.me.pub);
+    if (!mine || (!img && !mine.av?.img)) return;
+    // Later than the one before, also when the clock was set back in between.
+    const at = Math.max(Date.now(), (mine.av?.at ?? 0) + 1);
+    await this.save({ ...mine, av: { at, ...(img ? { img } : {}) } });
+    if (this.multi) await this.queueControl(this.me.pub, { t: 'avatar', at, img: img ?? '' }, false);
+    await this.shareAvatar();
+    await this.flushOutbox();
+  }
+
+  /** Queues my profile photo for one person, as it is now. Returns its `at`; undefined: I never set one. */
+  private async queueAvatar(pub: string): Promise<number | undefined> {
+    const mine = (await getContact(this.me.pub))?.av;
+    if (!mine) return undefined;
+    await this.queueControl(pub, { t: 'avatar', at: mine.at, img: mine.img ?? '' }, false);
+    return mine.at;
+  }
+
+  /** One at a time: two runs at once would send it twice. */
+  private avatarRun: Promise<void> = Promise.resolve();
+
+  /**
+   * Sends my profile photo to every accepted contact who wasn't sent this
+   * one yet: after a change, to everyone; else only to whoever became a
+   * contact since. Not to requests, blocked people or groups, and not yet to
+   * someone I added who may not know me (`avWait`). Costs nothing when
+   * nobody is due.
+   */
+  shareAvatar(): Promise<void> {
+    const run = this.avatarRun.then(() => this.shareAvatarNow());
+    this.avatarRun = run.catch(() => {});
+    return run;
+  }
+
+  private async shareAvatarNow(): Promise<void> {
+    const mine = (await getContact(this.me.pub))?.av;
+    if (!mine || this.inbox.ended) return;
+    let queued = false;
+    for (const c of await listContacts()) {
+      if (c.group || c.status !== 'accepted' || c.pub === this.me.pub || c.avWait || c.avSent === mine.at) continue;
+      // No photo now, and they never had one of mine: nothing to take back.
+      if (!mine.img && c.avSent === undefined) continue;
+      await this.queueControl(c.pub, { t: 'avatar', at: mine.at, img: mine.img ?? '' }, false);
+      const now = await getContact(c.pub);
+      if (now) await this.save({ ...now, avSent: mine.at });
+      queued = true;
+    }
+    if (queued) await this.flushOutbox();
+  }
+
   // ---------- Contacts ----------
 
   /** Adds (or re-accepts) a contact from their link or key. Returns the pub. */
@@ -1648,11 +1773,13 @@ export class Chats {
     const c = existing ?? this.blank(pub, name, 'accepted');
     c.status = 'accepted';
     if (!c.name && name) c.name = cleanName(name);
-    await this.save({ ...c });
+    // Someone I just added may not know me: my profile photo waits for my first message to them (`avWait`).
+    await this.save({ ...c, ...(!before ? { avWait: true } : {}) });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
     await this.syncContact(pub);
     // A new chat starts with my default timer. Someone whose request I answer knows me; someone I just added may not.
     if (!before || before === 'request') await this.startTimer(pub, before === 'request');
+    if (before && before !== 'accepted') this.later(() => this.shareAvatar());
     return pub;
   }
 
@@ -1663,6 +1790,8 @@ export class Chats {
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
     await this.syncContact(pub);
     if (c.status === 'request') await this.startTimer(pub, true);
+    // A contact now: they get my profile photo.
+    this.later(() => this.shareAvatar());
     if (this.active === pub) {
       await this.readAll(pub);
       void this.retryDownloads();
@@ -1703,6 +1832,8 @@ export class Chats {
     await this.save({ ...c, status: 'accepted' });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
     await this.syncContact(pub);
+    // My profile photo may have changed while they were blocked.
+    this.later(() => this.shareAvatar());
   }
 
   async rename(pub: string, alias: string): Promise<void> {
@@ -1827,7 +1958,8 @@ export class Chats {
     const c = await getContact(pub);
     if (c?.status === 'blocked') {
       // The block stays; what I knew of them as a contact (verified, the timer, pin, archive, the pinned message) goes.
-      const { verified: _v, ttl: _t, ttlAt: _ta, ttlTell: _tt, marked: _mk, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, ...rest } = c;
+      // (Their profile photo goes too, and what I knew of mine on their side.)
+      const { verified: _v, ttl: _t, ttlAt: _ta, ttlTell: _tt, marked: _mk, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, av: _av, avSent: _as, avWait: _aw, ...rest } = c;
       await this.save({ ...rest, lastText: '', lastTs: 0, lastOut: false, unread: 0 });
     } else {
       await deleteContact(pub);
@@ -1836,6 +1968,7 @@ export class Chats {
       // No contact any more, but still in a group chat with me: no stranger to my inbox.
       if (this.serverState(pub) === 'group') this.inbox.sendFrame({ t: 'contact', pub, state: 'group' });
     }
+    this.dropAvatarUrl(pub);
     await this.syncOut({ t: 'sync', op: 'remove', peer: pub });
     void kvDel(`draft:${pub}`);
     void kvDel(`scroll:${pub}`);
@@ -2576,6 +2709,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // Sent while looking at an older window of this chat: back to the newest page, where it shows.
     if (this.hasNewer && this.active === msg.peer) await this.loadLatest();
     const notes = this.isNotes(msg.peer);
+    /** My profile photo went out behind this message: the `at` of that photo. */
+    let avSent: number | undefined;
     // A note is done at once: nothing is sent, my other devices get the sync copy.
     if (notes) msg = { ...msg, status: 'sent', ...(msg.media ? { media: { ...msg.media, uploaded: true } } : {}) };
     if (c.group) {
@@ -2594,6 +2729,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         await this.mutateOutbox((k) => [...k, messageKey(msg.peer, msg.id)]);
         // The default timer of a new chat, once more: an app that didn't know me when I set it knows me by this message.
         if (c.ttlTell && c.ttlAt) await this.queueControl(msg.peer, { t: 'timer', ttl: c.ttl ?? 0, at: c.ttlAt }, false);
+        // My profile photo, the same way: it waited for this message (`avWait`), so their app has a chat with me to keep it on.
+        if (c.avWait) avSent = await this.queueAvatar(msg.peer);
       }
     }
     // A group message: the copy for my other devices leaves right behind the
@@ -2652,8 +2789,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       );
     }
     // Re-read: the row on hand may be older than a group change that came in meanwhile.
-    const { ttlTell: _tt, ...row } = (c.group ? await getContact(c.pub) : null) ?? c;
-    await this.save({ ...row, lastTs: msg.ts, ...lastLine(row, msg), lastOut: true });
+    const { ttlTell: _tt, avWait: _aw, ...row } = (c.group ? await getContact(c.pub) : null) ?? c;
+    await this.save({ ...row, ...(avSent !== undefined ? { avSent } : {}), lastTs: msg.ts, ...lastLine(row, msg), lastOut: true });
     if (flush) await this.flushOutbox();
     // View once with nobody to send it to (a group of one): nothing will ever leave, so it goes now.
     if (msg.once) await this.onceLeft(msg.peer, msg.id);
@@ -3206,6 +3343,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         done: finish,
         failed: async (err) => {
           await finish();
+          // A profile photo that was refused is nothing to tell the person about.
+          if (pl.t === 'avatar') return;
           // Something for a group (an edit, a reaction, its state): the error belongs to that chat.
           const g = pl.t === 'gstate' ? pl.state.id : 'g' in pl ? pl.g : undefined;
           if (g) {

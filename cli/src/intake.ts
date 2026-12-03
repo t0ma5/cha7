@@ -155,7 +155,7 @@ export function applyIncoming(d: BotState, me: string, m: Item, now: number, fx:
     return true;
   }
 
-  // hello (the bot makes no invites), receipt, react, pin, sync, p2p, keys: nothing to do.
+  // hello (the bot makes no invites), receipt, react, pin, avatar, sync, p2p, keys: nothing to do.
   return true;
 }
 

@@ -5,6 +5,7 @@ export * from './membership.ts';
 export * from './groups.ts';
 export * from './filename.ts';
 export * from './payload.ts';
+export * from './avatar.ts';
 export * from './blob.ts';
 export * from './devices.ts';
 export * from './lock.ts';

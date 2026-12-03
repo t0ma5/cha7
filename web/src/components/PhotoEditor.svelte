@@ -3,27 +3,35 @@
   // Rotate, and Hide (rectangles filled black, or pixelated in big blocks).
   // Works on one canvas at the photo's working size (lib/photoedit.ts), from
   // the picked file; Done encodes it the way every photo is encoded.
+  // `avatar`: the same editor for a profile photo. Only a square crop (always
+  // on) and Rotate; Done hands back the small square picture (`onAvatar`).
   import { onDestroy, onMount } from 'svelte';
   import Icon from './Icon.svelte';
   import { trapFocus } from '../lib/focus.ts';
-  import { decodeToCanvas, encodeCanvas, freeCanvas, type PreparedImage } from '../lib/media.ts';
+  import { decodeToCanvas, encodeAvatar, encodeCanvas, freeCanvas, type PreparedImage } from '../lib/media.ts';
   import {
-    MIN_HIDE, applyStep, cropOk, dragRect, inRect, moveRect, renderSteps, startCrop,
+    MIN_CROP, MIN_HIDE, applyStep, cropOk, dragRect, inRect, moveRect, renderSteps, startCrop,
     type EditStep, type HideMode, type Rect,
   } from '../lib/photoedit.ts';
 
   let {
     src,
     initial = [],
+    avatar = false,
     onDone,
+    onAvatar,
     onCancel,
   }: {
     /** The picture to edit: the picked file. */
     src: Blob;
     /** Steps from an earlier visit to the editor: they can be undone like new ones. */
     initial?: EditStep[];
+    /** A profile photo is being made: a square part of the picture, nothing else. */
+    avatar?: boolean;
     /** The edited photo, encoded, and the steps that made it. */
-    onDone: (p: PreparedImage, steps: EditStep[]) => void;
+    onDone?: (p: PreparedImage, steps: EditStep[]) => void;
+    /** `avatar`: the square part, encoded as a profile photo (base64url). */
+    onAvatar?: (img: string) => void;
     onCancel: () => void;
   } = $props();
 
@@ -49,8 +57,10 @@
   let steps = $state.raw<EditStep[]>(initial);
   /** Something was done (or undone) in this visit. */
   let changed = false;
-  let tool = $state<'crop' | 'hide' | null>(null);
-  let square = $state(false);
+  // svelte-ignore state_referenced_locally
+  let tool = $state<'crop' | 'hide' | null>(avatar ? 'crop' : null);
+  // svelte-ignore state_referenced_locally
+  let square = $state(avatar);
   let hideMode = $state<HideMode>('black');
   /** Crop: the part that stays. */
   let sel = $state.raw<Rect | null>(null);
@@ -63,6 +73,7 @@
       if (!view) return;
       renderSteps(base, view, steps);
       dims = { w: view.width, h: view.height };
+      if (avatar) sel = startCrop(dims.w, dims.h, true);
       ready = true;
     } catch (e) {
       error = e instanceof Error ? e.message : "Can't read that image.";
@@ -97,9 +108,10 @@
     if (busy) return;
     changed ||= steps.length > 0;
     steps = [];
-    tool = null;
+    tool = avatar ? 'crop' : null;
     sel = draft = null;
     redraw();
+    if (avatar) sel = startCrop(dims.w, dims.h, true);
   }
   function rotate() {
     if (busy || !ready) return;
@@ -163,13 +175,28 @@
 
   async function done() {
     if (busy || !view || !ready) return;
+    if (avatar) return doneAvatar();
     if (!changed) return onCancel(); // nothing changed: the photo stays as it is
     busy = true;
     error = '';
     try {
-      onDone(await encodeCanvas(view), steps);
+      onDone?.(await encodeCanvas(view), steps);
     } catch (e) {
       error = e instanceof Error ? e.message : "Can't encode that image.";
+      busy = false;
+    }
+  }
+
+  /** A profile photo: the square inside the frame, made small (lib/media.ts `encodeAvatar`). */
+  async function doneAvatar() {
+    if (!view) return;
+    const r = sel && sel.w >= MIN_CROP && sel.h >= MIN_CROP ? sel : startCrop(dims.w, dims.h, true);
+    busy = true;
+    error = '';
+    try {
+      onAvatar?.(await encodeAvatar(view, r));
+    } catch (e) {
+      error = e instanceof Error ? e.message : "Can't use that picture.";
       busy = false;
     }
   }
@@ -179,7 +206,7 @@
     e.stopPropagation();
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (tool) pick(tool);
+      if (tool && !avatar) pick(tool);
       else onCancel();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
@@ -194,13 +221,13 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="ov" role="dialog" aria-modal="true" aria-label="Edit photo" tabindex="-1" use:trapFocus onkeydown={onKey}>
+<div class="ov" role="dialog" aria-modal="true" aria-label={avatar ? 'Profile photo' : 'Edit photo'} tabindex="-1" use:trapFocus onkeydown={onKey}>
   <div class="bar">
     <button type="button" class="ghost" onclick={onCancel} disabled={busy}>Cancel</button>
     <span class="gap"></span>
     <button type="button" class="icon-btn" aria-label="Undo the last step" title="Undo" disabled={!steps.length || busy} onclick={undo}><Icon name="undo" /></button>
     <button type="button" class="ghost" disabled={!steps.length || busy} onclick={reset}>Reset</button>
-    <button type="button" class="done" disabled={busy || !ready} onclick={done}>{busy ? 'Saving…' : 'Done'}</button>
+    <button type="button" class="done" disabled={busy || !ready} onclick={done}>{busy ? 'Saving…' : avatar ? 'Use photo' : 'Done'}</button>
   </div>
 
   <div class="stage" class:drawing={!!tool} bind:clientWidth={stageW} bind:clientHeight={stageH}>
@@ -224,6 +251,8 @@
           {#if tool === 'crop' && sel}
             <path d={dimPath} fill="#000" fill-opacity="0.55" fill-rule="evenodd" />
             <rect x={sel.x} y={sel.y} width={sel.w} height={sel.h} fill="none" stroke="#fff" stroke-width={line} />
+            <!-- A profile photo is shown round: the circle is what will be seen of the square. -->
+            {#if avatar}<circle cx={sel.x + sel.w / 2} cy={sel.y + sel.h / 2} r={Math.min(sel.w, sel.h) / 2} fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width={line} />{/if}
           {/if}
           {#if draft}
             <rect x={draft.x} y={draft.y} width={draft.w} height={draft.h} fill="#000" fill-opacity={hideMode === 'black' ? 1 : 0.5} stroke="#fff" stroke-width={line} />
@@ -236,7 +265,9 @@
 
   <div class="foot">
     {#if error}<p class="error" role="alert"><Icon name="warn" /> {error}</p>{/if}
-    {#if tool === 'crop'}
+    {#if avatar}
+      <p class="tip">Drag over the part to use, or drag inside the frame to move it. It is shown round, and small.</p>
+    {:else if tool === 'crop'}
       <div class="opts">
         <div class="seg">
           <button type="button" aria-pressed={!square} onclick={() => setSquare(false)}>Free</button>
@@ -258,9 +289,9 @@
       </p>
     {/if}
     <div class="tools">
-      <button type="button" class="tool" aria-pressed={tool === 'crop'} disabled={!ready || busy} onclick={() => pick('crop')}><Icon name="crop" /> Crop</button>
+      {#if !avatar}<button type="button" class="tool" aria-pressed={tool === 'crop'} disabled={!ready || busy} onclick={() => pick('crop')}><Icon name="crop" /> Crop</button>{/if}
       <button type="button" class="tool" disabled={!ready || busy} onclick={rotate}><Icon name="retry" /> Rotate</button>
-      <button type="button" class="tool" aria-pressed={tool === 'hide'} disabled={!ready || busy} onclick={() => pick('hide')}><Icon name="eye-slash" /> Hide</button>
+      {#if !avatar}<button type="button" class="tool" aria-pressed={tool === 'hide'} disabled={!ready || busy} onclick={() => pick('hide')}><Icon name="eye-slash" /> Hide</button>{/if}
     </div>
   </div>
 </div>

@@ -11,7 +11,7 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, isAvatar, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, GroupInfo, GroupInvite, MemberState, Message, SysLine } from './db.ts';
 import type { Chain } from './e2e.ts';
@@ -245,9 +245,27 @@ export function cleanContacts(list: unknown): Contact[] {
   return (list as Contact[])
     .filter(validContact)
     .map((c) => {
-      const { ttl: _t, ttlAt: _ta, verified: _v, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, ...rest } = c;
-      return { ...rest, pub: canonB64url(c.pub, 32) ?? c.pub, name: cleanName(c.name), alias: cleanName(c.alias), ...chatFlags(c), ...(c.verified === true ? { verified: true } : {}) };
+      const { ttl: _t, ttlAt: _ta, verified: _v, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, av: _av, avSent: _as, avWait: _aw, ...rest } = c;
+      return { ...rest, pub: canonB64url(c.pub, 32) ?? c.pub, name: cleanName(c.name), alias: cleanName(c.alias), ...chatFlags(c), ...(c.verified === true ? { verified: true } : {}), ...photoParts(c) };
     });
+}
+
+/**
+ * The profile-photo parts of a contact's row (their photo; on the row of the
+ * chat with myself, mine; and which of mine they were sent), checked like a
+ * photo that arrives: one that doesn't pass is left out, the contact stays.
+ */
+function photoParts(c: Contact): Pick<Contact, 'av' | 'avSent' | 'avWait'> {
+  const stamp = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0);
+  const av = c.av as { at?: unknown; img?: unknown } | undefined;
+  const at = typeof av === 'object' && av !== null ? stamp(av.at) : 0;
+  const img = at && av!.img !== undefined ? (isAvatar(av!.img) ? av!.img : null) : undefined;
+  const sent = stamp(c.avSent);
+  return {
+    ...(at && img !== null ? { av: { at, ...(img ? { img } : {}) } } : {}),
+    ...(sent ? { avSent: sent } : {}),
+    ...(c.avWait === true ? { avWait: true } : {}),
+  };
 }
 
 /** What a chat's row carries on top of the contact or group: pin, archive, the disappearing-messages timer and the pinned message. Checked. */
@@ -390,6 +408,16 @@ function cleanGroupParts(m: Message): Pick<Message, 'from' | 'mentions' | 'mem' 
   return out;
 }
 
+/** When the receipts for a 1:1 message of mine came (Message.rc): only real times, only on my own message. */
+function receiptTimesOf(m: Message): Pick<Message, 'rc'> {
+  const rc = m.rc as { d?: unknown; r?: unknown } | undefined;
+  if (!m.out || typeof rc !== 'object' || rc === null) return {};
+  const stamp = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : undefined);
+  const d = stamp(rc.d);
+  const r = stamp(rc.r);
+  return d || r ? { rc: { ...(d ? { d } : {}), ...(r ? { r } : {}) } } : {};
+}
+
 /** A message that was still on its way when the backup or link was made comes back as failed, with a retry button. */
 export function unsentFailed(m: Message): Message {
   if (!m.out) return m;
@@ -435,7 +463,7 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
   const now = Date.now();
   for (const m of (list as Message[]).filter((x) => validMessage(x) && (KEY_RE.test(x.peer) || gids.has(x.peer)))) {
     // `rcv` (when this device got it) is the other device's own clock: not carried over.
-    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, al: _al, card: _cd, loc: _lc, ...rest } = m;
+    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, al: _al, card: _cd, loc: _lc, rc: _rc, ...rest } = m;
     // A shared contact or place: checked like a received one (a malformed one drops the row). An album id: kept if it is one.
     const card = m.card === undefined || m.deleted ? undefined : typeof m.card === 'object' && m.card !== null ? parseCard(m.card.pub, m.card.name) : null;
     const loc = m.loc === undefined || m.deleted ? undefined : typeof m.loc === 'object' && m.loc !== null ? parseLoc(m.loc.lat, m.loc.lon, m.loc.acc) : null;
@@ -461,6 +489,7 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
       ...(al ? { al } : {}),
       ...(card ? { card } : {}),
       ...(loc ? { loc } : {}),
+      ...receiptTimesOf(m),
     };
     out.push(carryOnce(row));
   }

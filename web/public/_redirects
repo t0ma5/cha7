@@ -1,0 +1,4 @@
+# /share is the app's share target (manifest.webmanifest): the service worker
+# answers it on the device. Without one (the app not installed yet), nothing
+# is done with what was posted: back to the app.
+/share / 303

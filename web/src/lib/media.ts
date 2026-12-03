@@ -8,6 +8,9 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import {
   blobKey,
   AUDIO_MIMES,
+  AVATAR_SIDE,
+  MAX_AVATAR_BYTES,
+  isAvatar,
   FILE_MIME,
   H_FROM,
   H_NONCE,
@@ -162,6 +165,43 @@ export async function encodeCanvas(c: HTMLCanvasElement): Promise<PreparedImage>
     return { data, mime: data.type, w, h, thumb };
   } finally {
     freeCanvas(t);
+  }
+}
+
+/** The steps a profile photo is tried at until it is small enough: its side in px, then the encoder's quality. */
+const AVATAR_SIDES = [AVATAR_SIDE, 192, 128, 96];
+const AVATAR_QUALITIES = [0.8, 0.65, 0.5, 0.35];
+
+/**
+ * Makes a profile photo from the square part `r` of a canvas: 256 x 256 px
+ * (smaller if the part is), WebP, or JPEG where WebP can't be encoded, as
+ * base64url. It must fit one envelope (MAX_AVATAR_BYTES): the quality goes
+ * down first, then the size. Only pixels go in, so no metadata comes out.
+ */
+export async function encodeAvatar(src: HTMLCanvasElement, r: { x: number; y: number; w: number; h: number }): Promise<string> {
+  if (r.w < 1 || r.h < 1) throw new Error("Can't use that picture.");
+  const c = document.createElement('canvas');
+  try {
+    for (const max of AVATAR_SIDES) {
+      const side = Math.max(1, Math.min(max, Math.round(Math.min(r.w, r.h))));
+      c.width = side;
+      c.height = side;
+      const ctx = c.getContext('2d')!;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(src, r.x, r.y, r.w, r.h, 0, 0, side, side);
+      for (const mime of canEncodeWebp() ? ['image/webp', 'image/jpeg'] : ['image/jpeg']) {
+        for (const q of AVATAR_QUALITIES) {
+          const data = await canvasBlob(c, mime, q);
+          if (!data || data.type !== mime) break; // this browser doesn't write that type
+          if (data.size > MAX_AVATAR_BYTES) continue;
+          const img = toB64url(new Uint8Array(await data.arrayBuffer()));
+          if (isAvatar(img)) return img;
+        }
+      }
+    }
+    throw new Error("Can't make that picture small enough.");
+  } finally {
+    freeCanvas(c);
   }
 }
 

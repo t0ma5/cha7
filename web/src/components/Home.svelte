@@ -18,6 +18,11 @@
   import AddContact from './AddContact.svelte';
   import NewGroup from './NewGroup.svelte';
   import Icon from './Icon.svelte';
+  import Avatar from './Avatar.svelte';
+  import PhotoEditor from './PhotoEditor.svelte';
+  import ShareTo from './ShareTo.svelte';
+  import { takeShared, type SharedIn } from '../lib/sharein.ts';
+  import { isImageFile } from '../lib/media.ts';
   import Devices from './Devices.svelte';
   import LockSettings from './LockSettings.svelte';
   import Usage from './Usage.svelte';
@@ -98,6 +103,49 @@
     { v: 'small', label: 'Only up to 1 MB (most photos and voice notes)' },
     { v: 'never', label: 'Never: tap each one' },
   ];
+  // ---------- Shared into cha7 from another app (lib/sharein.ts) ----------
+  /** Files or text another app shared: "Send to…" is open until a chat is picked (or it is cancelled). */
+  let shared = $state.raw<SharedIn | null>(null);
+  async function sendSharedTo(pub: string) {
+    const s = shared;
+    shared = null;
+    if (!s) return;
+    if (chats.active === pub) chats.close(); // opened anew, so the chat view takes what was shared
+    chats.shareIn = { peer: pub, files: s.files, text: s.text };
+    await openChat(pub);
+  }
+
+  // ---------- Profile photo ----------
+  let avatarInput: HTMLInputElement | undefined = $state();
+  /** The picture picked for a profile photo: the editor is open on it (a square part is chosen there). */
+  let avatarFile = $state.raw<File | null>(null);
+  let avatarBusy = $state(false);
+  let avatarMsg = $state('');
+  function pickAvatar(el: HTMLInputElement) {
+    const f = el.files?.[0];
+    el.value = '';
+    avatarMsg = '';
+    if (!f) return;
+    if (!isImageFile(f)) {
+      avatarMsg = 'Pick a photo or another picture.';
+      return;
+    }
+    avatarFile = f;
+  }
+  /** `img`: the new photo (from the editor), or null to remove mine. */
+  async function saveAvatar(img: string | null) {
+    avatarFile = null;
+    avatarMsg = '';
+    avatarBusy = true;
+    try {
+      await chats.setAvatar(img);
+    } catch (err) {
+      avatarMsg = err instanceof Error ? err.message : 'Could not change the photo.';
+    } finally {
+      avatarBusy = false;
+    }
+  }
+
   // ---------- Text size (this device; lib/textsize.ts) ----------
   let textSize = $state<TextSize>(loadTextSize());
   function pickTextSize(v: TextSize) {
@@ -546,6 +594,9 @@
     // The app lock never cuts off a call or a P2P chat that runs in the background.
     setLockBusy(() => chats.calls.call !== null || chats.p2p.session !== null);
     chats.start();
+    // Something shared into cha7 from another app waits for a chat to be picked. (Home is only
+    // there once the app lock is open and this tab is the app: nothing of it shows before.)
+    void takeShared().then((s) => (shared = s));
     // Opened from an "Incoming call" notification, or anyway: the app is on screen now.
     if (!document.hidden) void clearCallNotifications();
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
@@ -664,6 +715,12 @@
 </script>
 
 <CallScreen {chats} />
+{#if shared}
+  <ShareTo {chats} {shared} onPick={(pub) => void sendSharedTo(pub)} onCancel={() => (shared = null)} />
+{/if}
+{#if avatarFile}
+  <PhotoEditor src={avatarFile} avatar onAvatar={(img) => void saveAvatar(img)} onCancel={() => (avatarFile = null)} />
+{/if}
 
 <div class="shell" class:pane-open={view !== 'list'} class:in-chat={view === 'chat'}>
   <aside class="side">
@@ -799,6 +856,7 @@
   {:else if view === 'me'}
     <div class="scroll col">
       <header class="pane-head">
+        <Avatar {chats} pub={me.pub} name={me.name} />
         <h1>{me.name}</h1>{#if me.admin}<span class="tag">admin</span>{/if}
       </header>
       <div class="seg">
@@ -833,6 +891,27 @@
       {:else if mePanel === 'devices'}
         <Devices {chats} {me} />
       {:else if mePanel === 'settings'}
+        <section class="panel">
+          <h2><Icon name="contact" /> Profile photo</h2>
+          <div class="myphoto">
+            <Avatar {chats} pub={me.pub} name={me.name} size={72} />
+            <div class="myphoto-btns">
+              <button type="button" disabled={avatarBusy || chats.status === 'removed'} onclick={() => avatarInput?.click()}>
+                {avatarBusy ? 'Saving…' : chats.hasAvatar ? 'Change photo' : 'Choose photo'}
+              </button>
+              {#if chats.hasAvatar}
+                <button type="button" class="ghost danger" disabled={avatarBusy} onclick={() => void saveAvatar(null)}>Remove</button>
+              {/if}
+            </div>
+          </div>
+          <input bind:this={avatarInput} type="file" accept="image/*" hidden onchange={(e) => pickAvatar(e.currentTarget)} />
+          {#if avatarMsg}<p class="error small" role="alert">{avatarMsg}</p>{/if}
+          <p class="muted small">
+            Your contacts see it next to your name, small and round. It goes to them end-to-end encrypted, like a
+            message; the server never sees it. Only contacts get it: nobody whose request you haven't accepted,
+            nobody you blocked.
+          </p>
+        </section>
         <section class="panel">
           <h2><Icon name="bell" /> Notifications</h2>
           <label class="check">
@@ -1403,6 +1482,17 @@
   }
   .newgroup {
     margin-top: 10px;
+  }
+  /* Settings > General: my profile photo and its buttons. */
+  .myphoto {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .myphoto-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
   .pane-head h1 {
     font-size: 1.5rem;

@@ -155,6 +155,21 @@ export interface Contact {
   pinMsgAt?: number;
   /** Muted chats make no notifications and don't count in the badge. */
   muted?: boolean;
+  /**
+   * Their profile photo as they last sent it: `img`, a small WebP or JPEG as
+   * base64url (shared/src/avatar.ts); without it, they removed their photo.
+   * `at`: when they changed it (their clock); an older change that arrives
+   * late is ignored. On the row of the chat with myself: my own photo.
+   */
+  av?: { at: number; img?: string };
+  /** The `at` of my profile photo this contact was last sent (none: never). */
+  avSent?: number;
+  /**
+   * I added them and they may not know me yet (their app drops a photo from a
+   * stranger): my profile photo goes right behind my first message to them,
+   * or once they show they know me.
+   */
+  avWait?: boolean;
   /** Set on a group chat. */
   group?: GroupInfo;
 }
@@ -202,6 +217,8 @@ export interface Message {
   mentions?: string[];
   /** Group chat, my message: how far it got, per member it went to. `status` is the summary (groupStatus). */
   mem?: Record<string, MemberState>;
+  /** 1:1 chat, my message: when their receipts came (`d` delivered, `r` read; the server's stamp, like `mem` in a group). */
+  rc?: { d?: number; r?: number };
   /** Group chat: the other members' reactions (key -> one of REACTIONS). */
   reacts?: Record<string, string>;
   /** Group chat: a line about the group itself, not a message. */
