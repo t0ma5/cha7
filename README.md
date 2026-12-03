@@ -63,7 +63,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - Photos, [animated GIFs](DOCS.md#gif), voice notes and audio files up to 25 MB (the admin sets the limit; 10 MB by default), with a per-chat gallery.
 - [Short videos](DOCS.md#video): re-encoded on the device to fit the size limit (up to 720p), metadata dropped.
 - [Edit a photo before sending](DOCS.md#photo-editor): crop, rotate, and hide a face or a name under a black box.
-- [Several photos at once](DOCS.md#albums) (up to 10), shown as an album; [listen to a voice note](DOCS.md#voice-preview) before sending it.
+- [Several photos at once](DOCS.md#albums) (up to 10), shown as an album; [listen to a voice note](DOCS.md#voice-preview) before sending it; voice notes show a [waveform](DOCS.md#voice-waveform).
 - [Clean up](DOCS.md#clean-up): free a chat's photos, videos, audio or files from this device; the messages stay.
 - [Auto clean-up](DOCS.md#auto-clean-up) of files older than 30 or 90 days, and a [storage](DOCS.md#storage) page with the chats that use the most.
 - [File sharing](DOCS.md#file-sharing): any other file up to the same limit.

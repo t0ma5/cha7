@@ -149,6 +149,8 @@ export interface Attachment {
   w?: number;
   h?: number;
   dur?: number;
+  /** A recorded voice note's waveform (MediaPayload.wave). */
+  wave?: string;
   thumb?: string;
   fname?: string;
 }
@@ -2638,7 +2640,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
               ? {
                   media: {
                     kind: md.kind, mime: md.mime, blob: { id: md.id, key: md.key, nb: md.nb, n: md.n, size: md.size, ...(md.at ? { at: md.at } : {}), ...(md.src ? { src: md.src } : {}) },
-                    ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}),
+                    ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}), ...(md.wave ? { wave: md.wave } : {}),
                     ...(md.thumb ? { thumb: md.thumb } : {}), ...(md.fname ? { fname: md.fname } : {}),
                   },
                 }
@@ -2728,6 +2730,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       ...(shared ? { at: this.me.pub } : {}),
       ...(ref.src && share ? { rd: share.readers } : {}),
       ...(a.w ? { w: a.w } : {}), ...(a.h ? { h: a.h } : {}), ...(a.dur ? { dur: a.dur } : {}),
+      ...(a.wave && a.kind === 'audio' && !a.fname ? { wave: a.wave } : {}),
       ...(a.thumb ? { thumb: a.thumb } : {}), ...(a.fname ? { fname: a.fname } : {}),
     };
     const ts = Date.now();
@@ -2912,7 +2915,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       pub,
       {
         kind: md.kind, data: data!, mime: md.mime,
-        ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}),
+        ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}), ...(md.wave ? { wave: md.wave } : {}),
         ...(md.thumb ? { thumb: md.thumb } : {}), ...(md.fname ? { fname: md.fname } : {}),
       },
       m.text,
@@ -3073,7 +3076,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     }
     return {
       t: 'media', kind: m.kind, name: this.me.name, blob: ref, mime: m.mime,
-      ...(m.w ? { w: m.w } : {}), ...(m.h ? { h: m.h } : {}), ...(m.dur ? { dur: m.dur } : {}),
+      ...(m.w ? { w: m.w } : {}), ...(m.h ? { h: m.h } : {}), ...(m.dur ? { dur: m.dur } : {}), ...(m.wave ? { wave: m.wave } : {}),
       ...(m.thumb ? { thumb: m.thumb } : {}), ...(m.fname ? { fname: m.fname } : {}),
       ...(msg.text ? { caption: msg.text } : {}), ...reply, ...fwd, ...grp, ...once,
       ...(msg.al && m.kind === 'image' && !msg.once ? { al: msg.al } : {}),

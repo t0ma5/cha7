@@ -3,7 +3,7 @@
 // about 180 KB a minute. The browser's echo cancelling, noise suppression and
 // auto gain clean the signal first, which also helps the codec.
 
-import { MAX_MEDIA_BYTES } from '@cha7/shared';
+import { MAX_MEDIA_BYTES, WAVE_BARS, WAVE_LEVELS, encodeWave } from '@cha7/shared';
 import { normalizeAudioMime } from './media.ts';
 
 export const MAX_RECORD_SECONDS = 10 * 60;
@@ -19,6 +19,40 @@ function pickMime(): string {
     if (MediaRecorder.isTypeSupported(m)) return m;
   }
   return '';
+}
+
+/** Sample rate the recording is decoded at for its waveform: plenty for loudness, little memory. */
+const WAVE_RATE = 16_000;
+
+/**
+ * A voice note's waveform (MediaPayload.wave): the recording is decoded once
+ * on this device and cut into WAVE_BARS parts; each part's loudness (RMS),
+ * relative to the loudest, becomes one level. Nothing of it reaches the
+ * server except inside the sealed message. undefined if the browser can't
+ * decode it (then the note simply has no waveform).
+ */
+export async function waveOf(data: Blob): Promise<string | undefined> {
+  try {
+    const ctx = new OfflineAudioContext(1, 1, WAVE_RATE);
+    const buf = await ctx.decodeAudioData(await data.arrayBuffer());
+    const s = buf.getChannelData(0);
+    if (s.length < WAVE_BARS) return undefined;
+    const rms: number[] = [];
+    for (let b = 0; b < WAVE_BARS; b++) {
+      const from = Math.floor((b * s.length) / WAVE_BARS);
+      const to = Math.floor(((b + 1) * s.length) / WAVE_BARS);
+      let sum = 0;
+      for (let i = from; i < to; i++) sum += s[i] * s[i];
+      rms.push(Math.sqrt(sum / Math.max(1, to - from)));
+    }
+    const top = Math.max(...rms);
+    // Silence throughout: flat, not noise blown up to full height.
+    if (top < 1e-4) return encodeWave(rms.map(() => 0));
+    // A gentle curve: quiet speech still shows, the loudest part is full height.
+    return encodeWave(rms.map((r) => Math.pow(r / top, 0.7) * (WAVE_LEVELS - 1)));
+  } catch {
+    return undefined;
+  }
 }
 
 export class VoiceRecorder {

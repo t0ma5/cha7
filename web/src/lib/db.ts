@@ -172,6 +172,8 @@ export interface MediaMeta extends BlobRef {
   w?: number;
   h?: number;
   dur?: number;
+  /** A recorded voice note's waveform (MediaPayload.wave). */
+  wave?: string;
   thumb?: string;
   /** A file's name (cleaned); a label for audio files. */
   fname?: string;

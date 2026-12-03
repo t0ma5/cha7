@@ -169,6 +169,18 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('file with picture size, length or preview refused', [{ w: 10 }, { h: 10 }, { dur: 3 }, { thumb: 'AAAA' }].every((x) => decodePayload(enc({ ...fileMsg, ...x })) === null));
   check('oversize (over 25 MB) or empty file refused', decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 25 * 1024 * 1024 + 1, n: 17 } })) === null && decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 0 } })) === null && decodePayload(enc({ ...fileMsg, blob: { ...blob, size: 25 * 1024 * 1024, n: 17 } }))?.t === 'media');
   check('a media kind a newer app might add is refused', decodePayload(enc({ ...fileMsg, kind: 'sticker' })) === null);
+  // A recorded voice note's waveform: 48 levels, one character each (0-9a-v).
+  const { WAVE_BARS, encodeWave, decodeWave } = await import('../shared/src/index.ts');
+  const voiceMsg = { t: 'media', kind: 'audio', name: 'A', blob, mime: 'audio/webm', dur: 4 };
+  const wave = encodeWave(Array.from({ length: WAVE_BARS }, (_, i) => i % 32));
+  const vp = decodePayload(enc({ ...voiceMsg, wave }));
+  check('voice note with a waveform accepted, waveform kept', vp?.t === 'media' && vp.wave === wave);
+  check('waveform: levels clamp to 0-31 and read back as 0-1', encodeWave([-5, 40, 15.6]) === '0vg' && decodeWave('0v')[0] === 0 && decodeWave('0v')[1] === 1);
+  check('waveform of the wrong length or with other characters refused', [wave.slice(1), wave + '0', wave.slice(1) + 'w', wave.slice(1) + 'V', 7, ''].every((w) => decodePayload(enc({ ...voiceMsg, wave: w })) === null));
+  check('waveform on a photo, a video, a file or an audio file (with a name) refused', decodePayload(enc({ ...media, wave })) === null && decodePayload(enc({ ...fileMsg, wave })) === null && decodePayload(enc({ ...voiceMsg, fname: 'Audio', wave })) === null);
+  check('waveform on a view-once voice note refused', decodePayload(enc({ ...voiceMsg, once: true, wave })) === null);
+  const syncVoice = decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: 'G'.repeat(22), ts: 5, kind: 'audio', text: '', media: { blob, mime: 'audio/webm', dur: 4, wave } } }));
+  check('sync copy of a voice note keeps its waveform', syncVoice?.t === 'sync' && syncVoice.op === 'msg' && syncVoice.msg.media?.wave === wave);
   const syncFile = decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: 'G'.repeat(22), ts: 5, kind: 'file', text: 'cap', media: { kind: 'file', blob, mime: 'application/octet-stream', fname: 'a.zip' } } }));
   check('sync msg with a file accepted', syncFile?.t === 'sync' && syncFile.op === 'msg' && syncFile.msg.kind === 'file' && syncFile.msg.media?.kind === 'file' && syncFile.msg.media.fname === 'a.zip' && syncFile.msg.media.blob.id === blob.id);
   check('sync msg with a file of another type, or without a name, refused', decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: 'G'.repeat(22), ts: 5, kind: 'file', text: '', media: { blob, mime: 'text/html', fname: 'a.html' } } })) === null && decodePayload(enc({ t: 'sync', op: 'msg', peer: b.pub, msg: { id: 'G'.repeat(22), ts: 5, kind: 'file', text: '', media: { blob, mime: 'application/octet-stream' } } })) === null);

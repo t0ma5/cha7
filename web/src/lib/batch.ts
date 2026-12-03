@@ -124,6 +124,7 @@ export function metaFrom(p: MediaPayload): MediaMeta {
     ...(p.w !== undefined ? { w: p.w } : {}),
     ...(p.h !== undefined ? { h: p.h } : {}),
     ...(p.dur !== undefined ? { dur: p.dur } : {}),
+    ...(p.wave ? { wave: p.wave } : {}),
     ...(p.thumb ? { thumb: p.thumb } : {}),
     ...(p.fname ? { fname: p.fname } : {}),
   };

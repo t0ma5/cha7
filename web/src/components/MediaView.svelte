@@ -15,7 +15,7 @@
   // visible part of the list (lib/near.ts): until then a photo shows its small
   // blurred preview. Far away again, it is let go (chats.holdUrl / releaseUrl).
   import { flushSync } from 'svelte';
-  import { cleanFileName } from '@cha7/shared';
+  import { cleanFileName, decodeWave } from '@cha7/shared';
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
   import { fmtDur, thumbUrl } from '../lib/media.ts';
@@ -45,6 +45,10 @@
   let playing = $state(false);
   let pos = $state(0);
   let length = $state(0);
+  /** A recorded voice note's waveform (heights 0-1), or null: then the plain seek bar. */
+  const bars = $derived(media.kind === 'audio' && media.wave ? decodeWave(media.wave) : null);
+  /** How much has been played, 0-1: the bars up to here are green. */
+  const played = $derived((length || media.dur || 0) > 0 ? pos / (length || media.dur || 1) : 0);
 
   function toggle() {
     const el = audioEl;
@@ -319,15 +323,34 @@
         <button type="button" class="play" aria-label={playing ? 'Pause' : 'Play'} onclick={toggle} disabled={!url}>
           <Icon name={playing ? 'pause' : 'play'} />
         </button>
-        <input
-          class="seek"
-          type="range"
-          min="0"
-          max={length || media.dur || 0}
-          step="0.1"
-          value={pos}
-          aria-label="Position"
-          oninput={(e) => seek(Number(e.currentTarget.value))} />
+        {#if bars}
+          <!-- A recorded voice note: its waveform, played part in green. The
+               slider lies on top, invisible, for taps, drags and the keyboard. -->
+          <span class="wave">
+            <span class="bars" aria-hidden="true">
+              {#each bars as hgt, i}<span class="bar" class:done={(i + 0.5) / bars.length <= played} style:height={`${Math.max(12, hgt * 100)}%`}></span>{/each}
+            </span>
+            <input
+              class="seek over"
+              type="range"
+              min="0"
+              max={length || media.dur || 0}
+              step="0.1"
+              value={pos}
+              aria-label="Position"
+              oninput={(e) => seek(Number(e.currentTarget.value))} />
+          </span>
+        {:else}
+          <input
+            class="seek"
+            type="range"
+            min="0"
+            max={length || media.dur || 0}
+            step="0.1"
+            value={pos}
+            aria-label="Position"
+            oninput={(e) => seek(Number(e.currentTarget.value))} />
+        {/if}
         <span class="t">{fmtDur(Math.round(playing || pos ? pos : length || media.dur || 0))}</span>
         <button
           type="button"
@@ -524,6 +547,46 @@
     /* Grey: the green play button is enough colour. */
     accent-color: var(--muted);
     height: 20px;
+  }
+  /* A voice note's waveform: the bars, and the slider over them (invisible, still focusable). */
+  .wave {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+  }
+  .bars {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    pointer-events: none;
+  }
+  .bar {
+    flex: 1;
+    min-width: 1px;
+    border-radius: 2px;
+    background: var(--muted);
+    opacity: 0.55;
+  }
+  .bar.done {
+    background: var(--green);
+    opacity: 1;
+  }
+  .seek.over {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .wave:has(.over:focus-visible) {
+    outline: 2px solid var(--green);
+    outline-offset: 2px;
+    border-radius: 4px;
   }
   .t {
     font-size: 0.72rem;

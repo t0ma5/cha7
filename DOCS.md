@@ -658,6 +658,20 @@ signed envelopes along and deletes them once they're delivered.
   browser still asks for the microphone, or a second tap on the mic
   meanwhile, starts nothing: a microphone allowed after that is closed at
   once (`lib/recorder.ts`).
+- <a id="voice-waveform"></a>**Voice note waveform:** a recorded voice note shows 48 bars instead
+  of the plain seek bar, tall where it is loud and low in pauses; the part
+  already played is green, and a tap or a drag on the bars jumps there (an
+  invisible slider lies on top, so the keyboard and screen readers work as
+  before). The sender's app works it out once after recording stops: it
+  decodes the recording (`waveOf` in `lib/recorder.ts`, 16 kHz mono), cuts
+  it into 48 parts and measures each part's loudness (RMS) against the
+  loudest, on a gentle curve so quiet speech still shows. The 48 levels
+  (0 to 31) travel in the message as `wave`, one character each (`0-9a-v`,
+  48 bytes), sealed with the rest; the server learns nothing new and does
+  no extra work. Only on recorded voice notes: not on audio files, view
+  once notes (it would tell something before opening, like a preview
+  picture), the P2P chat or the "listen before sending" player. Voice notes
+  from before this have no waveform and keep the plain bar.
 - <a id="share-contact"></a>**Share a contact:** attach button › **Contact** › pick one of your
   accepted contacts › **Send**. The chat gets a **contact card**: the name
   and one button.
@@ -2443,7 +2457,7 @@ signed envelopes along and deletes them once they're delivered.
   The setting says so, with the real number of days. Applies to copies from my other devices too.
 - **In the chat:** photos as they are, or blurred until opened with *Blur
   photos* on (the full-screen viewer can save them). Audio plays in the app's own compact player (play/pause, grey
-  seek bar, time, 1× / 1.5× / 2×), with no download, menu or file details. A video is its first frame
+  seek bar, or a [waveform](#voice-waveform) for a recorded voice note, time, 1× / 1.5× / 2×), with no download, menu or file details. A video is its first frame
   (blurred with *Blur photos* on) with a play button, its length and size; a tap opens the browser's
   player in the same box, which starts playing. None of this stops a
   screenshot or a screen recording. A file is a row: file icon, name, size

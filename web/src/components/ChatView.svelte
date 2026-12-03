@@ -35,7 +35,7 @@
   import PhotoEditor from './PhotoEditor.svelte';
   import { convertVideo, shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VideoError, looksLikeVideo } from '../lib/videoplan.ts';
-  import { VoiceRecorder, recordingSupported } from '../lib/recorder.ts';
+  import { VoiceRecorder, recordingSupported, waveOf } from '../lib/recorder.ts';
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, textAtPoint, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
@@ -618,7 +618,7 @@
   let recSeconds = $state(0);
   let recTimer: ReturnType<typeof setInterval> | null = null;
   /** A recording that was stopped to listen to it first: it waits here for Send or Delete (only in memory). */
-  let voice = $state.raw<{ data: Blob; mime: string; dur: number; url: string } | null>(null);
+  let voice = $state.raw<{ data: Blob; mime: string; dur: number; url: string; wave?: string } | null>(null);
   let voiceEl: HTMLAudioElement | undefined = $state();
   let voicePlaying = $state(false);
   let voicePos = $state(0);
@@ -2462,13 +2462,15 @@
       return;
     }
     if (out.dur < 1) return; // accidental tap
+    // The waveform is worked out here, on this device, and travels sealed in the message.
+    const wave = await waveOf(out.data);
     if (how === 'keep') {
       dropVoice();
       voicePos = 0;
-      voice = { ...out, url: URL.createObjectURL(out.data) };
+      voice = { ...out, url: URL.createObjectURL(out.data), ...(wave ? { wave } : {}) };
       return;
     }
-    await sendVoice(to, out);
+    await sendVoice(to, { ...out, ...(wave ? { wave } : {}) });
   }
 
   /** Lets go of the kept recording: the player stops and forgets it, its object URL is revoked. */
@@ -2501,17 +2503,18 @@
     if (!v || !c) return;
     const to = c.pub;
     dropVoice(); // the Blob itself lives on in `v` until it is stored
-    await sendVoice(to, { data: v.data, mime: v.mime, dur: v.dur });
+    await sendVoice(to, { data: v.data, mime: v.mime, dur: v.dur, ...(v.wave ? { wave: v.wave } : {}) });
   }
 
-  async function sendVoice(to: string, out: { data: Blob; mime: string; dur: number }) {
+  async function sendVoice(to: string, out: { data: Blob; mime: string; dur: number; wave?: string }) {
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     const once = takeOnce();
     replyTo = null;
     stick = true;
     try {
-      await chats.sendMedia(to, { kind: 'audio', data: out.data, mime: out.mime, dur: out.dur }, '', reply, false, undefined, once);
+      // View once: no waveform, as no preview picture (it would tell something before it is opened).
+      await chats.sendMedia(to, { kind: 'audio', data: out.data, mime: out.mime, dur: out.dur, ...(out.wave && !once ? { wave: out.wave } : {}) }, '', reply, false, undefined, once);
     } catch (err) {
       fail(err, 'Send failed.');
     }

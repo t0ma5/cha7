@@ -89,6 +89,17 @@ export interface BlobRef {
   src?: string;
 }
 
+/** Bars in a voice note's waveform (MediaPayload.wave). */
+export const WAVE_BARS = 48;
+/** Levels per bar: 0 to 31, one character each. */
+export const WAVE_LEVELS = 32;
+const WAVE_DIGITS = '0123456789abcdefghijklmnopqrstuv';
+const WAVE_RE = new RegExp(`^[0-9a-v]{${WAVE_BARS}}$`);
+/** Levels (0-31) as the `wave` string. */
+export const encodeWave = (levels: number[]): string => levels.map((l) => WAVE_DIGITS[Math.max(0, Math.min(WAVE_LEVELS - 1, Math.round(l)))]).join('');
+/** The `wave` string as heights from 0 to 1. */
+export const decodeWave = (wave: string): number[] => [...wave].map((ch) => WAVE_DIGITS.indexOf(ch) / (WAVE_LEVELS - 1));
+
 /** The id a file's chunks are stored under on the server (and bound to by their encryption). */
 export const blobKey = (b: Pick<BlobRef, 'id' | 'src'>): string => b.src ?? b.id;
 
@@ -104,6 +115,12 @@ export interface MediaPayload {
   h?: number;
   /** Audio or video length in seconds. */
   dur?: number;
+  /**
+   * A recorded voice note's waveform: WAVE_BARS loudness levels, one
+   * character each (0-9a-v = 0 to 31), measured while recording. Voice notes
+   * only (audio without `fname`).
+   */
+  wave?: string;
   /** Small JPEG preview, base64url: a photo's tiny blurred one, a video's first frame. */
   thumb?: string;
   /** File name: required and cleaned (cleanFileName) for a file; a label for audio files. */
@@ -586,6 +603,7 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (o.w !== undefined && !isNum(o.w, 20000)) return null;
     if (o.h !== undefined && !isNum(o.h, 20000)) return null;
     if (o.dur !== undefined && !isNum(o.dur, 24 * 3600)) return null;
+    if (o.wave !== undefined && (o.kind !== 'audio' || o.fname !== undefined || typeof o.wave !== 'string' || !WAVE_RE.test(o.wave))) return null;
     if (o.thumb !== undefined && (!isStr(o.thumb, MAX_THUMB_CHARS) || !B64.test(o.thumb))) return null;
     if (o.fname !== undefined && !isStr(o.fname, 200)) return null;
     if (o.caption !== undefined && (typeof o.caption !== 'string' || utf8(o.caption).length > MAX_CAPTION_BYTES)) return null;
@@ -596,8 +614,8 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     const once = parseOnce(o.once, o.fwd);
     const ttl = parseTtl(o.ttl);
     if (!g || !mentions || !once || !ttl) return null;
-    // View once: no preview picture travels with it.
-    if (once.once && o.thumb !== undefined) return null;
+    // View once: no preview picture or waveform travels with it.
+    if (once.once && (o.thumb !== undefined || o.wave !== undefined)) return null;
     const al = parseAl(o.al, o.kind, !!once.once);
     if (!al) return null;
     return {
@@ -605,6 +623,7 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
       ...(o.w !== undefined ? { w: o.w as number } : {}),
       ...(o.h !== undefined ? { h: o.h as number } : {}),
       ...(o.dur !== undefined ? { dur: o.dur as number } : {}),
+      ...(o.wave !== undefined ? { wave: o.wave as string } : {}),
       ...(o.thumb !== undefined ? { thumb: o.thumb as string } : {}),
       ...(o.fname !== undefined ? { fname: (o.fname as string).replace(/[\p{Cc}\p{Cf}]/gu, '') } : {}),
       ...(o.caption ? { caption: o.caption as string } : {}),

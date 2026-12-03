@@ -9,6 +9,7 @@ import { kvSet, putContact, putMedia, putMessage, type Contact, type MediaMeta, 
 import { lastLine } from '../src/lib/batch.ts';
 import { encodeCanvas, freeCanvas, prepareAudio, prepareImage, type PreparedImage } from '../src/lib/media.ts';
 import { newBlobRef } from '../src/lib/blobcrypt.ts';
+import { waveOf } from '../src/lib/recorder.ts';
 import type { Identity } from '../src/lib/identity.ts';
 import { ILKE, MAYA, TAIKA, TOM } from './people.ts';
 import { hub } from './hub.ts';
@@ -109,6 +110,7 @@ interface Stored {
   w?: number;
   h?: number;
   dur?: number;
+  wave?: string;
   thumb?: string;
 }
 
@@ -129,7 +131,10 @@ async function voice(n: number): Promise<Stored | null> {
   if (!b) return null;
   const typed = b.type ? b : new Blob([b], { type: 'audio/mp4' });
   try {
-    return { kind: 'audio', ...(await prepareAudio(typed)) };
+    const a = await prepareAudio(typed);
+    // A voice note, so a waveform, worked out the same way the app does after recording.
+    const wave = await waveOf(a.data);
+    return { kind: 'audio', ...a, ...(wave ? { wave } : {}) };
   } catch {
     return null;
   }
@@ -150,7 +155,7 @@ async function media(s: Stored): Promise<MediaMeta> {
   await putMedia(ref.id, s.data);
   return {
     ...ref, kind: s.kind, mime: s.mime, have: true, uploaded: true,
-    ...(s.w ? { w: s.w } : {}), ...(s.h ? { h: s.h } : {}), ...(s.dur ? { dur: s.dur } : {}), ...(s.thumb ? { thumb: s.thumb } : {}),
+    ...(s.w ? { w: s.w } : {}), ...(s.h ? { h: s.h } : {}), ...(s.dur ? { dur: s.dur } : {}), ...(s.wave ? { wave: s.wave } : {}), ...(s.thumb ? { thumb: s.thumb } : {}),
   };
 }
 
