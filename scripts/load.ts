@@ -136,7 +136,7 @@ function connect(u: U, device: string, autoAck = true): Promise<{ ws: WebSocket;
 function env(from: U, to: string, bytes: number) {
   // The server never decrypts: random bytes stand for the one-time and the rotating key.
   const epoch = Math.floor(Date.now() / 86_400_000);
-  const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: from.pub, to, ts: Date.now(), k: epoch, ek: toB64url(randomBytes(32)), re: epoch, rk: toB64url(randomBytes(32)) };
+  const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: from.pub, to, ts: Date.now(), k: epoch, ek: toB64url(randomBytes(32)), kc: toB64url(randomBytes(1088)), re: epoch, rk: toB64url(randomBytes(32)) };
   const u = { ...h, ct: toB64url(randomBytes(bytes)) };
   return { ...u, sig: from.sign(envelopeSigningBytes(u)) };
 }

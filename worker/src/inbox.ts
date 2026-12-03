@@ -95,6 +95,7 @@ import {
   epochOf,
   rkeyGetSigningBytes,
   rkeySigningBytes,
+  rkeyWithoutPq,
   LOCK_MAX_TRIES,
   LOCK_OPENS_PER_MINUTE,
   MAX_LOCKS,
@@ -194,7 +195,8 @@ const INBOX_FULL = 507;
 /** How long a forgotten device stays turned away (given the signed proof, it wipes itself on its next connect). */
 const GONE_KEEP_DAYS = 365;
 
-const MAX_WS_FRAME_CHARS = 64 * 1024;
+/** The biggest frame an app sends is an `rkeys` frame: up to MAX_RKEYS records of 1.75 KB (the ML-KEM key is most of it). */
+const MAX_WS_FRAME_CHARS = 128 * 1024;
 const MAX_DELIVERY_BATCH = 200;
 /** Keep each delivery frame well under the WebSocket message limit. */
 const MAX_DELIVERY_BYTES = 512 * 1024;
@@ -240,6 +242,16 @@ function stalePush(message: string): boolean {
   try {
     const o = JSON.parse(message) as { t?: unknown; endpoint?: unknown } | null;
     return o?.t === 'push' && typeof o.endpoint === 'string';
+  } catch {
+    return false;
+  }
+}
+
+/** An `rkeys` frame from an app that publishes keys without an ML-KEM key (a build from before hybrid sealing)? */
+function staleRkeys(message: string): boolean {
+  try {
+    const o = JSON.parse(message) as { t?: unknown; keys?: unknown } | null;
+    return o?.t === 'rkeys' && Array.isArray(o.keys) && o.keys.length > 0 && o.keys.length <= MAX_RKEYS && o.keys.every(rkeyWithoutPq);
   } catch {
     return false;
   }
@@ -1000,16 +1012,19 @@ export class InboxDO extends DurableObject<Env> {
     const owner = this.owner();
     if (!owner) return 400;
     const cur = epochOf(now);
-    const held = mode === 'reset' ? [] : this.rkeys();
-    if (mode === 'first' && held.length) return 409;
+    if (mode === 'first' && this.rkeys().length) return 409;
+    // Records stored before hybrid sealing have no ML-KEM key: no sender can
+    // use them, so they count as not there and the owner's app publishes anew.
+    const held = mode === 'reset' ? [] : this.rkeys().filter((r) => typeof r.m === 'string');
     const byEpoch = new Map(held.map((r) => [r.e, r]));
     for (const r of keys) {
       if (r.e < cur - 1 || r.e > cur + RKEY_AHEAD + 2) return 400;
       const have = byEpoch.get(r.e);
-      if (have && have.x !== r.x) return 409;
+      if (have && (have.x !== r.x || have.m !== r.m)) return 409;
       if (have) continue;
-      if (!(await verifyEd25519(owner, r.sig, rkeySigningBytes(owner, r.e, r.x)))) return 400;
-      byEpoch.set(r.e, { e: r.e, x: r.x, sig: r.sig });
+      // One signature over both keys of the epoch.
+      if (!(await verifyEd25519(owner, r.sig, rkeySigningBytes(owner, r.e, r.x, r.m)))) return 400;
+      byEpoch.set(r.e, { e: r.e, x: r.x, m: r.m, sig: r.sig });
     }
     // Keys nobody may seal to any more go (the newest always stays, so the owner's apps can recognise their chain).
     const oldest = cur - Math.ceil(RKEY_GRACE_MS / ROTATE_MS) - 1;
@@ -1659,6 +1674,9 @@ export class InboxDO extends DurableObject<Env> {
       // makes it give that copy up until the app is reloaded.
       const id = staleSelfId(message);
       if (id) ws.send(JSON.stringify({ t: 'sent', id, s: 400 } satisfies ServerFrame));
+      // The same for the keys it publishes without an ML-KEM key (on every connect, once the
+      // account's updated device has published): refused, and it publishes nothing more on that answer.
+      else if (staleRkeys(message)) ws.send(JSON.stringify({ t: 'rkeys', s: 400, rk: this.rkState(Date.now()) } satisfies ServerFrame));
       // The same for its push frame (sent on every connect): not taken, and not worth a reconnect loop.
       else if (!stalePush(message)) ws.close(1008, 'bad frame');
       return;

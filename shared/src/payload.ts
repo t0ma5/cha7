@@ -4,7 +4,7 @@ import { MAX_PAYLOAD_BYTES, MAX_TEXT_BYTES, MSG_ID_RE, PUBKEY_RE } from './proto
 import { cleanName, MAX_NAME_CHARS } from './membership.ts';
 import { fromUtf8, utf8 } from './bytes.ts';
 import { BLOB_ID_RE, MAX_CHUNKS, MAX_MEDIA_BYTES } from './blob.ts';
-import { HANDOFF_EPOCH, XKEY_RE } from './rkey.ts';
+import { HANDOFF_EPOCH, MKEY_RE, XKEY_RE } from './rkey.ts';
 import { FILE_MIME, cleanFileName } from './filename.ts';
 import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_GROUP_VER, MAX_MENTIONS, parseGroupState, type GroupState } from './groups.ts';
 
@@ -371,14 +371,15 @@ export type P2pPayload =
 /**
  * A device of mine that holds the account key but not the chain of rotating
  * keys (it was in use before they existed) asks my other devices for it.
- *   ask   `hx`: a one-time X25519 key made for this by the asking device
+ *   ask   `hx`, `hm`: a one-time X25519 key and a one-time ML-KEM-768 key,
+ *         made for this by the asking device
  *   give  the chain: its oldest kept epoch `e` and that epoch's chain key
- *         `ck` (32 bytes, base64url). Sealed to `hx` (envelope `k` = 0), so
- *         only the asking device can open it, and nobody later: `hx` is
- *         deleted once the chain is in.
+ *         `ck` (32 bytes, base64url). Sealed to `hx` and `hm` (envelope `k` =
+ *         0), so only the asking device can open it, and nobody later: both
+ *         are deleted once the chain is in.
  * Only ever from my own key to my own inbox. Never stored as a message.
  */
-export type KeysPayload = { t: 'keys'; op: 'ask'; hx: string } | { t: 'keys'; op: 'give'; e: number; ck: string };
+export type KeysPayload = { t: 'keys'; op: 'ask'; hx: string; hm: string } | { t: 'keys'; op: 'give'; e: number; ck: string };
 
 export type Payload =
   | TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload
@@ -691,7 +692,10 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     return { t: 'p2p', kind: o.kind, sid: o.sid, sdp: o.sdp };
   }
   if (o.t === 'keys') {
-    if (o.op === 'ask') return typeof o.hx === 'string' && XKEY_RE.test(o.hx) ? { t: 'keys', op: 'ask', hx: o.hx } : null;
+    if (o.op === 'ask') {
+      if (typeof o.hx !== 'string' || !XKEY_RE.test(o.hx) || typeof o.hm !== 'string' || !MKEY_RE.test(o.hm)) return null;
+      return { t: 'keys', op: 'ask', hx: o.hx, hm: o.hm };
+    }
     if (o.op !== 'give') return null;
     if (typeof o.e !== 'number' || !Number.isSafeInteger(o.e) || o.e <= HANDOFF_EPOCH) return null;
     if (typeof o.ck !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(o.ck)) return null;

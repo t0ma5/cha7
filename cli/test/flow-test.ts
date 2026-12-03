@@ -123,7 +123,7 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   const inbox = server.inboxes.get(bot)!;
   const cur = epochOf(Date.now());
   check('rotating keys published: today and 35 days ahead, all signed by the bot',
-    inbox.rkeys.length === RKEY_AHEAD + 1 && inbox.rkeys[0].e === cur && inbox.rkeys.every((k) => verify(bot, k.sig, rkeySigningBytes(bot, k.e, k.x))));
+    inbox.rkeys.length === RKEY_AHEAD + 1 && inbox.rkeys[0].e === cur && inbox.rkeys.every((k) => verify(bot, k.sig, rkeySigningBytes(bot, k.e, k.x, k.m))));
   check('first publish used mode "first"', inbox.frames.some((f) => f.t === 'rkeys' && f.mode === 'first'));
   check("the owner is on the bot's contact list", inbox.frames.some((f) => f.t === 'contacts' && f.accepted.includes(owner.pub)));
   const got = take(owner);
@@ -195,6 +195,11 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   const unknown = new Peer('nobody');
   const none = await cha7(['send', '--to', unknown.pub, 'x']);
   check('recipient without a published key -> exit 1', none.code === 1 && /key/i.test(none.err), none.err);
+  // Someone whose app is from before hybrid sealing: their published keys have no ML-KEM key.
+  const classic = new Peer('classic');
+  const classicInbox = server.addMember(classic.pub, classic.rkeys().map(({ e, x, sig }) => ({ e, x, sig }) as never));
+  const old = await cha7(['send', '--to', classic.pub, 'x']);
+  check('recipient whose keys have no ML-KEM key -> exit 1, says they need to update, nothing is sent', old.code === 1 && old.err.includes('They need to update cha7') && classicInbox.queue.length === 0, old.err);
 }
 
 // ---------- files ----------

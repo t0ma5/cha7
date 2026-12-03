@@ -3,23 +3,25 @@
 // beyond TextEncoder/atob/btoa.
 
 import { concat, utf8 } from './bytes.ts';
-import { HANDOFF_EPOCH, MAX_RKEYS, XKEY_RE, epochOf, parseRkey, rkeyExpiry, type Rkey, type RkeyState } from './rkey.ts';
+import { HANDOFF_EPOCH, MAX_RKEYS, MCT_RE, MKEY_RE, XKEY_RE, epochOf, parseRkey, rkeyExpiry, type Rkey, type RkeyState } from './rkey.ts';
 
 /**
- * v3: sealed with a one-time key of the sender to a rotating key of the
- * recipient (forward secrecy, see rkey.ts). v2 (one static key per pair) and
- * v1 (plaintext) are rejected.
+ * v4: hybrid. Sealed with a one-time X25519 key of the sender and an
+ * ML-KEM-768 encapsulation, both to the recipient's rotating keys (forward
+ * secrecy, see rkey.ts): an envelope recorded today stays shut for a quantum
+ * computer too. v3 (X25519 only), v2 (one static key per pair) and v1
+ * (plaintext) are rejected.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** Signature contexts. Every signature is over context + canonical fields,
  *  so an auth signature can never be replayed as a message signature. */
 export const CTX_AUTH = 'cha7-auth-v1';
 export const CTX_MSG = 'cha7-msg-v1';
 /** Associated data for message encryption. */
-export const CTX_AEAD = 'cha7-aead-v3';
+export const CTX_AEAD = 'cha7-aead-v4';
 /** HKDF info prefix for the per-message key. */
-export const CTX_KDF = 'cha7-msgkey-v3';
+export const CTX_KDF = 'cha7-msgkey-v4';
 
 /** Ed25519 public key, 32 bytes as base64url (43 chars). Also the inbox id. */
 export const PUBKEY_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -37,7 +39,8 @@ export const MAX_TEXT_BYTES = 10 * 1024;
 /** Max encoded payload (JSON) before encryption. JSON escaping can grow text. */
 export const MAX_PAYLOAD_BYTES = 14 * 1024;
 /** Hard cap on an HTTP body, checked before parsing. Room for a 10 KB text
- *  after encryption + base64url + envelope fields. */
+ *  after encryption + base64url + envelope fields. The largest envelope is
+ *  22.8 KB: 19.2 KB of `ct`, 3 KB of ML-KEM (`kc`, `rm`), 0.6 KB for the rest. */
 export const MAX_BODY_BYTES = 24 * 1024;
 /** One POST may carry several envelopes to the same inbox (a backlog, receipts
  *  with a reply): one request instead of many. */
@@ -95,9 +98,17 @@ export interface Envelope {
   k: number;
   /** The sender's one-time X25519 public key for this envelope, base64url. */
   ek: string;
+  /** ML-KEM-768 ciphertext for the recipient's ML-KEM key of epoch `k`, base64url. */
+  kc: string;
   /** The sender's own current rotating key (`rk`, X25519, base64url) and its epoch: how a contact learns it without asking the server. */
   re: number;
   rk: string;
+  /**
+   * The ML-KEM-768 key that goes with `rk`, base64url. It is big (1.6 KB), so
+   * it rides along once per contact and epoch, not in every envelope: without
+   * it a contact goes on using the keys it holds.
+   */
+  rm?: string;
   /** XChaCha20-Poly1305 ciphertext of the JSON payload, base64url. */
   ct: string;
   /** Ed25519 signature over envelopeSigningBytes, base64url. */
@@ -108,18 +119,18 @@ export type UnsignedEnvelope = Omit<Envelope, 'sig'>;
 
 /** Everything except the signature is covered, including `to`. */
 export function envelopeSigningBytes(e: UnsignedEnvelope): Uint8Array {
-  return canonical(CTX_MSG, [String(e.v), e.id, e.from, e.to, String(e.ts), String(e.k), e.ek, String(e.re), e.rk, e.ct]);
+  return canonical(CTX_MSG, [String(e.v), e.id, e.from, e.to, String(e.ts), String(e.k), e.ek, e.kc, String(e.re), e.rk, e.rm ?? '', e.ct]);
 }
 
-export type EnvelopeHeader = Pick<Envelope, 'v' | 'id' | 'from' | 'to' | 'ts' | 'k' | 'ek' | 're' | 'rk'>;
+export type EnvelopeHeader = Pick<Envelope, 'v' | 'id' | 'from' | 'to' | 'ts' | 'k' | 'ek' | 'kc' | 're' | 'rk' | 'rm'>;
 
 /**
  * Associated data bound into the ciphertext: a message cannot be moved to
- * another sender, recipient, id, time or key, and the sender's rotating key
+ * another sender, recipient, id, time or key, and the sender's rotating keys
  * it announces cannot be swapped.
  */
 export function aeadAD(e: EnvelopeHeader): Uint8Array {
-  return canonical(CTX_AEAD, [String(e.v), e.id, e.from, e.to, String(e.ts), String(e.k), e.ek, String(e.re), e.rk]);
+  return canonical(CTX_AEAD, [String(e.v), e.id, e.from, e.to, String(e.ts), String(e.k), e.ek, e.kc, String(e.re), e.rk, e.rm ?? '']);
 }
 
 /**
@@ -138,8 +149,8 @@ export function parseEnvelope(x: unknown): Envelope | null {
   if (typeof x !== 'object' || x === null) return null;
   const o = x as Record<string, unknown>;
   const keys = Object.keys(o);
-  if (keys.length !== 11) return null;
-  const { v, id, from, to, ts, k, ek, re, rk, ct, sig } = o;
+  const { v, id, from, to, ts, k, ek, kc, re, rk, rm, ct, sig } = o;
+  if (keys.length !== (rm === undefined ? 12 : 13)) return null;
   if (v !== PROTOCOL_VERSION) return null;
   if (typeof id !== 'string' || !MSG_ID_RE.test(id)) return null;
   if (typeof from !== 'string' || !PUBKEY_RE.test(from)) return null;
@@ -147,11 +158,13 @@ export function parseEnvelope(x: unknown): Envelope | null {
   if (typeof ts !== 'number' || !Number.isSafeInteger(ts) || ts <= 0) return null;
   if (typeof k !== 'number' || !Number.isSafeInteger(k) || k < HANDOFF_EPOCH) return null;
   if (typeof ek !== 'string' || !XKEY_RE.test(ek)) return null;
-  if (typeof re !== 'number' || !Number.isSafeInteger(re) || re <= HANDOFF_EPOCH) return null;
+  if (typeof kc !== 'string' || !MCT_RE.test(kc)) return null;
+  if (typeof re!== 'number' || !Number.isSafeInteger(re) || re <= HANDOFF_EPOCH) return null;
   if (typeof rk !== 'string' || !XKEY_RE.test(rk)) return null;
-  if (typeof ct !== 'string' || ct.length === 0 || ct.length > MAX_CT_CHARS || !/^[A-Za-z0-9_-]+$/.test(ct)) return null;
+  if (rm !== undefined && (typeof rm !== 'string' || !MKEY_RE.test(rm))) return null;
+  if (typeof ct!== 'string' || ct.length === 0 || ct.length > MAX_CT_CHARS || !/^[A-Za-z0-9_-]+$/.test(ct)) return null;
   if (typeof sig !== 'string' || !SIG_RE.test(sig)) return null;
-  return { v, id, from, to, ts, k, ek, re, rk, ct, sig };
+  return { v, id, from, to, ts, k, ek, kc, re, rk, ...(rm === undefined ? {} : { rm }), ct, sig };
 }
 
 // ---------- WebSocket frames ----------

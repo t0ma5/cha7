@@ -144,8 +144,8 @@ export class FakeServer {
           const held = new Map((f.mode === 'reset' ? [] : inbox.rkeys).map((r) => [r.e, r]));
           for (const r of f.keys) {
             const have = held.get(r.e);
-            if (have && have.x !== r.x) status = 409;
-            else if (!verify(pub, r.sig, rkeySigningBytes(pub, r.e, r.x))) status = 400;
+            if (have && (have.x !== r.x || have.m !== r.m)) status = 409;
+            else if (!verify(pub, r.sig, rkeySigningBytes(pub, r.e, r.x, r.m))) status = 400;
             else held.set(r.e, r);
           }
           if (status === 200) inbox.rkeys = [...held.values()].sort((a, b) => a.e - b.e);

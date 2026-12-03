@@ -1,8 +1,8 @@
 // Unit test for web/src/lib/e2e.ts. Run: node scripts/e2e-test.ts
 
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { PROTOCOL_VERSION, epochOf, randomBytes, toB64url, type Envelope, type Payload } from '../shared/src/index.ts';
-import { newChain, open, rotatingPub, rotatingSecret, seal, sealBytes } from '../web/src/lib/e2e.ts';
+import { MAX_BODY_BYTES, PROTOCOL_VERSION, epochOf, parseEnvelope, parseRkey, randomBytes, rkeyWithoutPq, toB64url, type Envelope, type Payload } from '../shared/src/index.ts';
+import { newChain, open, rotatingKeys, seal, sealBytes, signRkey, verifyRkey, type PubKeys } from '../web/src/lib/e2e.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -16,7 +16,8 @@ const E = epochOf(NOW);
 const user = () => {
   const seed = ed25519.utils.randomSecretKey();
   const chain = newChain(NOW);
-  return { seed, pub: toB64url(ed25519.getPublicKey(seed)), chain, x: rotatingPub(chain, E)!, secretFor: (k: number) => rotatingSecret(chain, k) };
+  const keys = rotatingKeys(chain, E)!.pub;
+  return { seed, pub: toB64url(ed25519.getPublicKey(seed)), chain, x: keys.x, keys, secretFor: (k: number) => rotatingKeys(chain, k) };
 };
 type User = ReturnType<typeof user>;
 const a = user();
@@ -25,7 +26,7 @@ const c = user();
 
 /** Header of an envelope from `from` to `to`, sealed to `to`'s key of this epoch. */
 const head = (from: User, to: User) => ({ v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: from.pub, to: to.pub, ts: NOW, k: E, re: E, rk: from.x });
-const sealTo = (from: User, to: User, payload: Payload): Envelope => ({ ...seal(from.seed, head(from, to), to.x, payload), sig: 'x'.repeat(86) });
+const sealTo = (from: User, to: User, payload: Payload): Envelope => ({ ...seal(from.seed, head(from, to), to.keys, payload), sig: 'x'.repeat(86) });
 const env = (from: User, to: User, text: string): Envelope => sealTo(from, to, { t: 'text', text, name: 'A' });
 
 const e = env(a, b, 'secret hello');
@@ -47,6 +48,90 @@ check('two envelopes with the same text share nothing', (() => {
   const e2 = env(a, b, 'secret hello');
   return e2.ek !== e.ek && e2.ct !== e.ct;
 })());
+
+// Hybrid sealing: X25519 and ML-KEM-768 together.
+{
+  const b64 = (s: string) => Buffer.from(s, 'base64url');
+  check('envelope carries an ML-KEM ciphertext of 1088 bytes', b64(e.kc).length === 1088 && e.v === 4);
+  check('published ML-KEM key is 1184 bytes', b64(b.keys.m).length === 1184);
+  const kc = b64(e.kc);
+  kc[100] ^= 1;
+  check('tampered ML-KEM ciphertext fails', open(b.seed, b.pub, { ...e, kc: kc.toString('base64url') }, b.secretFor) === null);
+  check('ML-KEM ciphertext of another envelope fails', open(b.seed, b.pub, { ...e, kc: env(a, b, 'x').kc }, b.secretFor) === null);
+  check('ML-KEM ciphertext of the wrong length fails', open(b.seed, b.pub, { ...e, kc: e.kc.slice(4) }, b.secretFor) === null);
+  // Each half alone opens nothing: the right X25519 key with another ML-KEM key, and the other way round.
+  const other = rotatingKeys(newChain(NOW), E)!;
+  const mine = b.secretFor(E)!;
+  check('right X25519 key, wrong ML-KEM key: fails', open(b.seed, b.pub, e, () => ({ x: mine.x, m: other.m, pub: { x: mine.pub.x, m: other.pub.m } })) === null);
+  check('right ML-KEM key, wrong X25519 key: fails', open(b.seed, b.pub, e, () => ({ x: other.x, m: mine.m, pub: { x: other.pub.x, m: mine.pub.m } })) === null);
+  check('both right: opens (the same keys open again)', open(b.seed, b.pub, e, () => mine)?.t === 'text' && open(b.seed, b.pub, e, () => mine)?.t === 'text');
+  check('the two secrets of an epoch differ, and so do epochs', (() => {
+    const next = rotatingKeys(b.chain, E + 1)!;
+    return next.pub.m !== mine.pub.m && next.pub.x !== mine.pub.x && rotatingKeys(b.chain, E)!.pub.m === mine.pub.m;
+  })());
+
+  // A recipient whose keys have no ML-KEM key (an app from before hybrid sealing): never sealed the old way.
+  let said = '';
+  try {
+    seal(a.seed, head(a, b), { x: b.keys.x } as PubKeys, { t: 'text', text: 'x', name: 'A' });
+  } catch (err) {
+    said = err instanceof Error ? err.message : '';
+  }
+  check('recipient keys without an ML-KEM key: refused with a clear error', said === 'They need to update cha7.');
+  let bad = false;
+  try {
+    seal(a.seed, head(a, b), { x: b.keys.x, m: b.keys.m.slice(8) }, { t: 'text', text: 'x', name: 'A' });
+  } catch {
+    bad = true;
+  }
+  check('recipient ML-KEM key of the wrong length: refused', bad);
+
+  // The published record: one signature over both keys.
+  const rec = signRkey(b.seed, b.pub, b.chain, E)!;
+  check('published record verifies', verifyRkey(b.pub, rec) && parseRkey(rec)?.m === b.keys.m);
+  check('swapped ML-KEM key fails verification', !verifyRkey(b.pub, { ...rec, m: c.keys.m }));
+  check('swapped X25519 key fails verification', !verifyRkey(b.pub, { ...rec, x: c.keys.x }));
+  check('another epoch fails verification', !verifyRkey(b.pub, { ...rec, e: E + 1 }));
+  check('record of another account fails verification', !verifyRkey(c.pub, rec));
+  const { m: _m, ...oldRec } = rec;
+  check('record without an ML-KEM key: not a usable record, and told apart', parseRkey(oldRec) === null && rkeyWithoutPq(oldRec) && !rkeyWithoutPq(rec) && !rkeyWithoutPq(null));
+
+  // The announced ML-KEM key (`rm`) is optional, and under the cipher's associated data.
+  const told = { ...seal(a.seed, { ...head(a, b), rm: a.keys.m }, b.keys, { t: 'text', text: 'hi', name: 'A' }), sig: 'x'.repeat(86) };
+  check('envelope with my ML-KEM key opens', open(b.seed, b.pub, told, b.secretFor)?.t === 'text' && parseEnvelope(told)?.rm === a.keys.m);
+  check('swapped announced ML-KEM key fails (AD)', open(b.seed, b.pub, { ...told, rm: c.keys.m }, b.secretFor) === null);
+  const { rm: _rm, ...stripped } = told;
+  check('stripped announced ML-KEM key fails (AD)', open(b.seed, b.pub, stripped, b.secretFor) === null && parseEnvelope(stripped) !== null);
+  check('envelope without it parses, old format (no ML-KEM ciphertext) does not', parseEnvelope(e) !== null && (() => {
+    const { kc: _kc, ...v3 } = e;
+    return parseEnvelope(v3) === null && parseEnvelope({ ...v3, v: 3 }) === null && parseEnvelope({ ...e, v: 3 }) === null;
+  })());
+
+  // Sizes: the largest payload, with the announced key, still fits one request body.
+  const big = { ...seal(a.seed, { ...head(a, b), rm: a.keys.m }, b.keys, { t: 'text', text: 'x'.repeat(10 * 1024), name: 'A' }), sig: 'x'.repeat(86) };
+  const lines = 'v=0\r\n' + 'a=x\r\n'.repeat((8000 - 5) / 5);
+  const sdp = { ...seal(a.seed, { ...head(a, b), rm: a.keys.m }, b.keys, { t: 'p2p', kind: 'offer', sid: 'S'.repeat(22), sdp: lines }), sig: 'x'.repeat(86) };
+  console.log(`      sizes: short text ${JSON.stringify(e).length} chars, with rm ${JSON.stringify(told).length}, 10 KB text with rm ${JSON.stringify(big).length}, largest SDP with rm ${JSON.stringify(sdp).length}`);
+  check('10 KB text and the largest SDP, with the announced key, fit one body (24 KB)', JSON.stringify(big).length <= MAX_BODY_BYTES && JSON.stringify(sdp).length <= MAX_BODY_BYTES && parseEnvelope(big) !== null && parseEnvelope(sdp) !== null);
+  // The worst case the cipher text cap allows (14 KB payload) fits too.
+  const worst = JSON.stringify(big).length - big.ct.length + Math.ceil(((14 * 1024 + 16) * 4) / 3);
+  check('largest possible envelope fits one body', worst <= MAX_BODY_BYTES);
+
+  // Speed: a group send to 10 members, and a backlog of 200 (keys worked out once, as the key ring does).
+  const members = Array.from({ length: 10 }, user);
+  let t0 = performance.now();
+  for (const m of members) sealTo(a, m, { t: 'text', text: 'hello group', name: 'A' });
+  const cold = performance.now() - t0;
+  t0 = performance.now();
+  for (const m of members) sealTo(a, m, { t: 'text', text: 'hello group', name: 'A' });
+  const warm = performance.now() - t0;
+  const backlog = Array.from({ length: 200 }, (_, i) => env(a, b, `m${i}`));
+  t0 = performance.now();
+  const all = backlog.every((x) => open(b.seed, b.pub, x, () => mine)?.t === 'text');
+  const opening = performance.now() - t0;
+  console.log(`      speed: seal to 10 members ${cold.toFixed(0)} ms first, ${warm.toFixed(0)} ms after; open 200 in ${opening.toFixed(0)} ms`);
+  check('group send to 10 and a backlog of 200 stay fast', all && warm < 500 && opening < 5000);
+}
 
 const r = sealTo(b, a, { t: 'receipt', kind: 'read', ids: [e.id] });
 const rp = open(a.seed, a.pub, r, a.secretFor);
@@ -228,7 +313,7 @@ check('payload over 14 KB after escaping refused by seal', threw);
   const f = parseFragment(`#c=${odd}.QQ`);
   check('contact link with a variant key names the real inbox', f?.kind === 'contact' && f.pub === canon);
 
-  const encRaw = (obj: object): Envelope => ({ ...sealBytes(a.seed, head(a, b), b.x, new TextEncoder().encode(JSON.stringify(obj))), sig: 'x'.repeat(86) });
+  const encRaw = (obj: object): Envelope => ({ ...sealBytes(a.seed, head(a, b), b.keys, new TextEncoder().encode(JSON.stringify(obj))), sig: 'x'.repeat(86) });
   check('unknown payload type -> wait for update', openDetailed(b.seed, b.pub, encRaw({ t: 'poll', q: 'x' }), b.secretFor).unknown === true);
   check('broken known type -> dropped, not kept', openDetailed(b.seed, b.pub, encRaw({ t: 'text' }), b.secretFor).unknown === false);
   check('a key handoff is a known type (never waits for an update)', openDetailed(b.seed, b.pub, encRaw({ t: 'keys', op: 'nope' }), b.secretFor).unknown === false);

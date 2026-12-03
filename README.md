@@ -29,6 +29,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 **Privacy & security**
 - End-to-end encryption for text, photos, videos, audio, files, receipts and sync between your devices.
+- [Post-quantum](DOCS.md#post-quantum): every message is sealed with X25519 and ML-KEM-768 together, so messages recorded today stay safe from a future quantum computer.
 - [Forward secrecy, light version](DOCS.md#rotating-keys): keys rotate daily and old ones are deleted.
 - [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared; in person, [scan the other phone's code](DOCS.md#safety-qr) and cha7 compares for you.
 - [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.

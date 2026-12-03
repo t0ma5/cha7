@@ -15,7 +15,7 @@
 //  - a device that has the account key but no chain (it was in use before
 //    rotating keys existed, and another device of the account made the chain
 //    first) asks my other devices: `keys` payloads `ask` / `give`, the answer
-//    sealed to a one-time key of the asking device;
+//    sealed to one-time keys of the asking device;
 //  - if no other device is left (or nothing usable is published any more),
 //    the device starts a new chain and publishes it with `reset`.
 
@@ -28,14 +28,16 @@ import {
   oldestNeeded,
   parseRkey,
   parseRkeyState,
+  randomBytes,
   rkeyUsable,
+  rkeyWithoutPq,
   toB64url,
   type ClientFrame,
   type KeysPayload,
   type Rkey,
   type RkeyState,
 } from '@cha7/shared';
-import { chainAt, newChain, oneTimeKey, rotatingPub, rotatingSecret, signRkey, verifyRkey, xPub, type Chain } from './e2e.ts';
+import { KEM_SEED_BYTES, chainAt, keyPair, newChain, oneTimeKey, rotatingKeys, rotatingPub, signRkey, verifyRkey, type Chain, type KeyPair, type PubKeys } from './e2e.ts';
 import { diag } from './diag.ts';
 import { kvDel, kvGet, kvSet } from './db.ts';
 
@@ -62,15 +64,21 @@ interface StoredChain extends Chain {
 interface StoredAsk {
   /** One-time X25519 secret the answer is sealed to. */
   hx: Uint8Array;
+  /** Seed of the one-time ML-KEM key pair the answer is sealed to as well (random, not made from `hx`). */
+  hm: Uint8Array;
   /** When the ask last went out. */
   at: number;
 }
-/** A rotating key of someone else: epoch, public key, and the time of the envelope (or lookup) it came with. */
-interface PeerKey {
+/** The rotating keys of someone else: epoch, both public keys, and the time of the envelope (or lookup) they came with. */
+interface PeerKey extends PubKeys {
   e: number;
-  x: string;
   at: number;
 }
+/** Public rotating keys and their epoch: what an envelope is sealed to, or announces. */
+export type EpochKeys = PubKeys & { e: number };
+
+const validAsk = (a: StoredAsk | undefined): a is StoredAsk =>
+  !!a && a.hx instanceof Uint8Array && a.hx.length === 32 && a.hm instanceof Uint8Array && a.hm.length === KEM_SEED_BYTES;
 
 const validChain = (c: unknown): c is StoredChain => {
   const x = c as StoredChain | undefined;
@@ -98,10 +106,10 @@ export function unpackChain(v: unknown): Chain | null {
   return validChain(c) ? { e: c.e, ck: c.ck } : null;
 }
 
-/** What to do after looking at the server's state: publish keys, and/or ask my other devices with this one-time key. */
+/** What to do after looking at the server's state: publish keys, and/or ask my other devices with these one-time keys. */
 export interface Next {
   publish?: Extract<ClientFrame, { t: 'rkeys' }>;
-  ask?: string;
+  ask?: PubKeys;
 }
 
 export class KeyRing {
@@ -109,11 +117,15 @@ export class KeyRing {
   /** A chain made here whose publish the server hasn't confirmed. Not used for anything until it has. */
   private trial: Chain | null = null;
   private asking: StoredAsk | null = null;
+  /** The one-time keys of `asking`, worked out once. */
+  private askKeys: KeyPair | null = null;
   /** What the inbox said it holds (signature checked), and whether this is the account's only device. */
   private srv: RkeyState | null = null;
-  private secrets = new Map<number, Uint8Array>();
-  private pubs = new Map<number, string>();
+  /** My keys per epoch, worked out once: making an ML-KEM key pair per message would be slow. */
+  private days = new Map<number, KeyPair>();
   private peers = new Map<string, PeerKey>();
+  /** Who got my ML-KEM key of which epoch in an envelope (this session): it rides along once, not every time. */
+  private announced = new Map<string, number>();
   /** One-time keys already answered this session (a replayed ask gets nothing new). */
   private given = new Set<string>();
   /** Called when this device got its chain by making it or by a handoff (not from a link or backup). */
@@ -135,7 +147,35 @@ export class KeyRing {
       else this.trial = { e: c.e, ck: c.ck };
     }
     const a = await this.store.get<StoredAsk>(ASK);
-    if (a && a.hx instanceof Uint8Array && a.hx.length === 32) this.asking = { hx: a.hx, at: Number(a.at) || 0 };
+    if (validAsk(a)) this.asking = { hx: a.hx, hm: a.hm, at: Number(a.at) || 0 };
+  }
+
+  /** My keys of epoch `e`, from the chain (kept: a backlog or a group send asks for the same epoch many times). */
+  private day(e: number): KeyPair | null {
+    if (!this.chain) return null;
+    const hit = this.days.get(e);
+    if (hit) return hit;
+    const k = rotatingKeys(this.chain, e);
+    if (k) {
+      if (this.days.size > 200) this.forgetDays();
+      this.days.set(e, k);
+    }
+    return k;
+  }
+
+  private forgetDays(from = Infinity): void {
+    for (const [e, k] of this.days) {
+      if (e >= from) continue;
+      k.x.fill(0);
+      k.m.fill(0);
+      this.days.delete(e);
+    }
+  }
+
+  /** The one-time keys a handoff to this device is sealed to. */
+  private handoff(): KeyPair | null {
+    if (!this.asking) return null;
+    return (this.askKeys ??= keyPair(this.asking.hx, this.asking.hm));
   }
 
   /** This device can seal and open messages. */
@@ -149,36 +189,37 @@ export class KeyRing {
   }
 
   /**
-   * My own rotating key of the current epoch: what an envelope to myself is
-   * sealed to, and what every envelope announces as mine. Without a chain it
-   * is the one the server holds (only good for asking my other devices).
+   * My own rotating keys of the current epoch: what an envelope to myself is
+   * sealed to, and what an envelope announces as mine. Without a chain they
+   * are the ones the server holds (only good for asking my other devices).
    */
-  mine(now: number): { e: number; x: string } | null {
-    if (!this.chain) return this.srv && rkeyUsable(this.srv.e, now) ? { e: this.srv.e, x: this.srv.x } : null;
+  mine(now: number): EpochKeys | null {
+    if (!this.chain) return this.srv && rkeyUsable(this.srv.e, now) ? { e: this.srv.e, x: this.srv.x, m: this.srv.m } : null;
     const e = Math.max(epochOf(now), this.chain.e);
-    let x = this.pubs.get(e);
-    if (!x) {
-      x = rotatingPub(this.chain, e) ?? undefined;
-      if (!x) return null;
-      if (this.pubs.size > 100) this.pubs.clear();
-      this.pubs.set(e, x);
-    }
-    return { e, x };
+    const k = this.day(e);
+    return k ? { e, x: k.pub.x, m: k.pub.m } : null;
   }
 
-  /** My X25519 secret for epoch `k` (0: the one-time key of a handoff I asked for). null: gone, or never mine. */
-  secretFor(k: number): Uint8Array | null {
-    if (k === HANDOFF_EPOCH) return this.asking?.hx ?? null;
+  /** My secrets for epoch `k` (0: the one-time keys of a handoff I asked for). null: gone, or never mine. */
+  secretFor(k: number): KeyPair | null {
+    if (k === HANDOFF_EPOCH) return this.handoff();
     // Nothing is ever sealed to an epoch further ahead than what gets published.
     if (!this.chain || k > epochOf(Date.now()) + RKEY_AHEAD + 2) return null;
-    const hit = this.secrets.get(k);
-    if (hit) return hit;
-    const s = rotatingSecret(this.chain, k);
-    if (s) {
-      if (this.secrets.size > 200) this.secrets.clear();
-      this.secrets.set(k, s);
-    }
-    return s;
+    return this.day(k);
+  }
+
+  /**
+   * Does the next envelope to `to` have to carry my ML-KEM key of epoch `e`
+   * (`rm`)? Once per contact and epoch is enough; `told` is called when such
+   * an envelope was taken by their inbox.
+   */
+  untold(to: string, e: number): boolean {
+    return to !== this.me.pub && this.announced.get(to) !== e;
+  }
+
+  told(to: string, e: number): void {
+    if (this.announced.size > 5000) this.announced.clear();
+    this.announced.set(to, e);
   }
 
   // ---------- The server's state and mine ----------
@@ -213,8 +254,9 @@ export class KeyRing {
     this.chain = c;
     this.trial = null;
     this.asking = null;
-    this.secrets.clear();
-    this.pubs.clear();
+    this.askKeys = null;
+    this.forgetDays();
+    this.announced.clear();
     await this.store.set(CHAIN, { ...c, ok: true } satisfies StoredChain);
     await this.store.del(ASK);
     this.onNew?.();
@@ -235,8 +277,8 @@ export class KeyRing {
       // Two chains for one account (should not happen): the published one is the account's.
       diag('keys: the server holds another chain than this device; asking my other devices');
       this.chain = null;
-      this.secrets.clear();
-      this.pubs.clear();
+      this.forgetDays();
+      this.announced.clear();
       await this.store.del(CHAIN);
     }
     if (this.trial && srv && this.fits(this.trial, srv) === true) {
@@ -245,7 +287,13 @@ export class KeyRing {
       return reply ? {} : { publish: this.topUp(now) };
     }
     if (reply && !srv) return {}; // the publish wasn't taken and nothing is there: the next connect tries again
-    if (!srv) return this.begin('first', now);
+    if (!srv) {
+      // Keys published before hybrid sealing (no ML-KEM key) are no use to anyone. While another
+      // device may still have their chain, it stays the account's: `first` is refused until that
+      // device has published anew, then this one asks it. Otherwise start over, as below.
+      const old = rkeyWithoutPq(raw) ? Number((raw as { e?: unknown }).e) : null;
+      return this.begin(!reply && old !== null && (alone || !rkeyUsable(old, now)) ? 'reset' : 'first', now);
+    }
     // Nobody else can have the chain (or nothing usable is published any more): start over.
     if (!reply && (alone || !rkeyUsable(srv.e, now))) return this.begin('reset', now);
     return this.askOthers(now);
@@ -265,12 +313,12 @@ export class KeyRing {
       this.trial = null;
       await this.store.del(CHAIN);
     }
-    this.asking ??= { hx: oneTimeKey().secret, at: 0 };
+    this.asking ??= { hx: oneTimeKey().secret, hm: randomBytes(KEM_SEED_BYTES), at: 0 };
     if (now - this.asking.at < ASK_AGAIN_MS) return {};
     this.asking.at = now;
     await this.store.set(ASK, this.asking);
     diag('keys: asking my other devices for the chain');
-    return { ask: xPub(this.asking.hx) };
+    return { ask: this.handoff()!.pub };
   }
 
   /** The ask could not be sent: try again on the next connect. */
@@ -315,50 +363,54 @@ export class KeyRing {
     if (!next) return;
     this.chain.ck.fill(0);
     this.chain = next;
-    for (const k of [...this.secrets.keys()]) {
-      if (k < oldest) {
-        this.secrets.get(k)?.fill(0);
-        this.secrets.delete(k);
-      }
-    }
+    this.forgetDays(oldest);
     await this.store.set(CHAIN, { ...next, ok: true } satisfies StoredChain);
   }
 
   // ---------- Other people's rotating keys ----------
 
   /**
-   * A contact's rotating key, as announced in an envelope they signed (or as
-   * looked up). Kept if it is usable now and newer than what is known.
+   * A contact's rotating keys, as announced in an envelope they signed (or as
+   * looked up). Kept if they are usable now and newer than what is known.
+   * `m` undefined: the envelope carried the X25519 key only (the ML-KEM key
+   * comes once per epoch). A pair is only ever kept whole, so then the keys
+   * held stay in use; but a different X25519 key for the epoch held means
+   * they started a new chain, and what is held is dropped (looked up again).
    */
-  learn(pub: string, e: number, x: string, at: number, now: number): void {
+  learn(pub: string, e: number, x: string, m: string | undefined, at: number, now: number): void {
     if (pub === this.me.pub || !rkeyUsable(e, now)) return;
     const cur = this.peers.get(pub);
     if (cur && (e < cur.e || (e === cur.e && (x === cur.x || at <= cur.at)))) return;
-    const next = { e, x, at };
+    if (!m) {
+      if (cur && e === cur.e) this.forgetPeer(pub);
+      return;
+    }
+    const next = { e, x, m, at };
     if (this.peers.size > 5000) this.peers.clear();
     this.peers.set(pub, next);
     void this.store.set(peerSlot(pub), next).catch(() => {});
   }
 
-  /** A looked-up record: taken only if `pub` signed it and it is usable now. */
+  /** A looked-up record: taken only if `pub` signed it (both keys are under the signature) and it is usable now. */
   learnRecord(pub: string, raw: unknown, now: number): boolean {
     const r = parseRkey(raw);
     if (!r || !verifyRkey(pub, r) || !rkeyUsable(r.e, now)) return false;
-    this.learn(pub, r.e, r.x, now, now);
+    this.learn(pub, r.e, r.x, r.m, now, now);
     return true;
   }
 
-  /** The key to seal to for `pub`, if one that may still be used is known. */
-  async peer(pub: string, now: number): Promise<{ e: number; x: string } | null> {
+  /** The keys to seal to for `pub`, if a pair that may still be used is known. */
+  async peer(pub: string, now: number): Promise<EpochKeys | null> {
     let k = this.peers.get(pub);
     if (!k) {
       const saved = await this.store.get<PeerKey>(peerSlot(pub)).catch(() => undefined);
-      if (saved && typeof saved.e === 'number' && typeof saved.x === 'string') {
-        k = { e: saved.e, x: saved.x, at: Number(saved.at) || 0 };
+      // One saved without an ML-KEM key (by the app before hybrid sealing) is no use: looked up again.
+      if (saved && typeof saved.e === 'number' && typeof saved.x === 'string' && typeof saved.m === 'string') {
+        k = { e: saved.e, x: saved.x, m: saved.m, at: Number(saved.at) || 0 };
         this.peers.set(pub, k);
       }
     }
-    return k && rkeyUsable(k.e, now) ? { e: k.e, x: k.x } : null;
+    return k && rkeyUsable(k.e, now) ? { e: k.e, x: k.x, m: k.m } : null;
   }
 
   /** The server said this key is too old (or the contact started over): look it up again next time. */

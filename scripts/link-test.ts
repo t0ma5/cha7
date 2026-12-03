@@ -15,10 +15,22 @@ import {
   unpackBundle,
   type LinkStore,
 } from '../web/src/lib/link.ts';
-import { LINK_TTL_MS, MAX_LINK_PARTS, linkReadGraceMs, randomBytes, toB64url } from '../shared/src/index.ts';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { LINK_TTL_MS, MAX_LINK_PARTS, PROTOCOL_VERSION, epochOf, linkReadGraceMs, randomBytes, toB64url } from '../shared/src/index.ts';
 import type { Identity } from '../web/src/lib/identity.ts';
 import type { Message } from '../web/src/lib/db.ts';
-import { newChain, rotatingPub } from '../web/src/lib/e2e.ts';
+import { newChain, open as openEnvelope, rotatingKeys, rotatingPub, seal, signRkey, verifyRkey, type Chain } from '../web/src/lib/e2e.ts';
+
+/** A message sealed (hybrid) to the keys the account has published for today: does the chain `linked` open it? */
+function opensNew(seed: Uint8Array, original: Chain, linked: Chain): boolean {
+  const me = toB64url(ed25519.getPublicKey(seed));
+  const now = Date.now();
+  const rec = signRkey(seed, me, original, epochOf(now))!;
+  const from = ed25519.utils.randomSecretKey();
+  const head = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: toB64url(ed25519.getPublicKey(from)), to: me, ts: now, k: rec.e, re: rec.e, rk: rec.x };
+  const env = { ...seal(from, head, rec, { t: 'text', text: 'new', name: 'S' }), sig: 's'.repeat(86) };
+  return verifyRkey(me, rec) && env.kc.length === 1451 && openEnvelope(seed, me, env, (k) => rotatingKeys(linked, k))?.t === 'text';
+}
 
 let failures = 0;
 const check = (name: string, ok: boolean, info = '') => {
@@ -172,6 +184,7 @@ check('grace: nonsense counts as one part', linkReadGraceMs(0) === 3 * 60_000 &&
     check('right code after a wrong one: no request but "done"', calls.join() === 'done', calls.join());
     check('the bundle arrives whole', r.messages.length === history.length && r.messages.at(-1)?.text === history.at(-1)?.text && r.contacts.length === 1 && Buffer.from(r.identity.seed).equals(Buffer.from(me.seed)));
     check('the chain of rotating keys comes along (same keys on the new device)', r.chain.e === chain.e && rotatingPub(r.chain, chain.e + 3) === rotatingPub(chain, chain.e + 3));
+    check('the new device has the same ML-KEM keys and opens new (hybrid) messages', rotatingKeys(r.chain, chain.e + 3)!.pub.m === rotatingKeys(chain, chain.e + 3)!.pub.m && opensNew(r.identity.seed, chain, r.chain) && !opensNew(r.identity.seed, chain, newChain(Date.now())));
     check('success clears the kept download', m.size === 0, [...m.keys()].join());
     const e3 = await fails(fetchLink(l.id, l.key, l.code, store));
     check('a used link says so (not "no connection")', e3 instanceof LinkError && !e3.retry && /already used or has expired/.test(e3.message));

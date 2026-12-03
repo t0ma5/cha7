@@ -164,8 +164,9 @@ function envelope(from: User, to: string, text: string, k = epochOf(Date.now()))
     ts: Date.now(),
     k,
     // The server never decrypts, so the smoke test can send the payload bytes
-    // as-is, with random bytes for the one-time and the rotating key.
+    // as-is, with random bytes for the one-time key, the ML-KEM ciphertext and the rotating key.
     ek: toB64url(randomBytes(32)),
+    kc: toB64url(randomBytes(1088)),
     re: epochOf(Date.now()),
     rk: toB64url(randomBytes(32)),
     ct: toB64url(encodePayload({ t: 'text', text, name: 'smoke' })),
@@ -908,7 +909,8 @@ async function main() {
     const x = user();
     x.cert = (await api('join', joinBody(x, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
     const cur = epochOf(Date.now());
-    const rkey = (u: User, e: number, xk = toB64url(randomBytes(32))) => ({ e, x: xk, sig: u.sign(rkeySigningBytes(u.pub, e, xk)) });
+    // Random bytes stand for the X25519 key and the ML-KEM-768 key (1184 bytes): the server checks shape and signature only.
+    const rkey = (u: User, e: number, xk = toB64url(randomBytes(32)), mk = toB64url(randomBytes(1184))) => ({ e, x: xk, m: mk, sig: u.sign(rkeySigningBytes(u.pub, e, xk, mk)) });
     const getKey = async (asker: User, of: string, opt: { signer?: User; cert?: string | null } = {}) => {
       const ts = Date.now();
       const headers: Record<string, string> = { [H_FROM]: asker.pub, [H_TS]: String(ts), [H_SIG]: (opt.signer ?? asker).sign(rkeyGetSigningBytes(of, asker.pub, ts)) };
@@ -935,12 +937,32 @@ async function main() {
     check('owner publishes its first rotating keys', first?.s === 200 && first.rk?.e === cur && first.rk.x === k0.x && first.rk.to === cur + 1, JSON.stringify(first));
     check('a second "first" is refused (another device was first)', (await publish('first', [rkey(x, cur)]))?.s === 409);
     check('another key for an epoch already there is refused', (await publish('add', [rkey(x, cur)]))?.s === 409);
+    check('the same X25519 key with another ML-KEM key for an epoch already there is refused', (await publish('add', [rkey(x, cur, k0.x)]))?.s === 409);
     check('a key not signed by the owner is refused', (await publish('add', [rkey(a, cur + 2)]))?.s === 400);
+    check('an ML-KEM key the signature does not cover is refused', (await publish('add', [{ ...rkey(x, cur + 2), m: toB64url(randomBytes(1184)) }]))?.s === 400);
+    {
+      // A whole publish as the app sends it (36 records with ML-KEM keys, about 63 KB) fits one frame.
+      const y = user();
+      y.cert = (await api('join', joinBody(y, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+      const yc = await open(wsUrl(y));
+      await frameOf(yc, 'hello');
+      const answer = frameOf(yc, 'rkeys');
+      const keys = Array.from({ length: 36 }, (_, i) => rkey(y, cur + i));
+      yc.ws.send(JSON.stringify({ t: 'rkeys', mode: 'first', keys }));
+      const full = await answer;
+      check('35 days of keys with ML-KEM keys are taken in one frame', full?.s === 200 && full.rk?.to === cur + 35 && full.rk.m === keys[0].m, JSON.stringify(full)?.slice(0, 200));
+      await close(yc);
+    }
     check('an epoch far ahead is refused', (await publish('add', [rkey(x, cur + 400)]))?.s === 400);
     const more = await publish('add', [k1, rkey(x, cur + 2)]);
     check('more epochs of the same chain are added', more?.s === 200 && more.rk?.to === cur + 2 && more.rk.x === k0.x);
     const got = await getKey(a, x.pub);
-    check('a member gets the current key, with the owner signature', got.status === 200 && got.json?.e === cur && got.json.x === k0.x && got.json.sig === k0.sig, JSON.stringify(got));
+    check('a member gets the current key, with the owner signature', got.status === 200 && got.json?.e === cur && got.json.x === k0.x && got.json.m === k0.m && got.json.sig === k0.sig, JSON.stringify(got)?.slice(0, 300));
+    {
+      const { kc: _kc, ...v3 } = envelope(a, x.pub, 'old format');
+      const old = { ...v3, v: 3 };
+      check('an envelope in the format before hybrid sealing (v3, no ML-KEM ciphertext) -> 400', (await post(x.pub, JSON.stringify({ ...old, sig: a.sign(utf8('x')) }), a.cert)) === 400 && (await post(x.pub, JSON.stringify({ ...envelope(a, x.pub, 'short'), kc: 'abcd' }), a.cert)) === 400);
+    }
     check('key lookup signed by another key -> 401', (await getKey(a, x.pub, { signer: b })).status === 401);
     check('key lookup without a certificate -> 403', (await getKey(a, x.pub, { cert: null })).status === 403);
     check("key lookup with someone else's certificate -> 403", (await getKey(a, x.pub, { cert: b.cert })).status === 403);

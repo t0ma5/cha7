@@ -10,11 +10,12 @@
 // envelopes to one inbox go in one POST.
 //
 // Rotating keys (forward secrecy, see e2e.ts and keys.ts): every envelope is
-// sealed to a rotating key of the recipient and announces the sender's own, so
-// people who write to each other never ask the server for a key. Only the
-// first message to someone (or the first after more than a week of silence)
-// costs one lookup. My own keys are published over the socket that is open
-// anyway, about once a week.
+// sealed to the rotating keys of the recipient (X25519 and ML-KEM-768) and
+// announces the sender's own, so people who write to each other never ask the
+// server for a key. The ML-KEM key is big, so it rides along once per contact
+// and epoch, not in every envelope. Only the first message to someone (or the
+// first after more than a week of silence) costs one lookup. My own keys are
+// published over the socket that is open anyway, about once a week.
 
 import { diag } from './diag.ts';
 import {
@@ -38,6 +39,7 @@ import {
   parseEnvelope,
   randomBytes,
   rkeyGetSigningBytes,
+  rkeyWithoutPq,
   unlinkProofOk,
   toB64url,
   utf8,
@@ -47,8 +49,9 @@ import {
   type ServerFrame,
 } from '@cha7/shared';
 import { verify, type Identity } from './identity.ts';
-import { openDetailed, seal } from './e2e.ts';
-import type { KeyRing, Next } from './keys.ts';
+import { openDetailed, seal, type Opened, type PubKeys } from './e2e.ts';
+import type { EpochKeys, KeyRing, Next } from './keys.ts';
+import { openOld } from './legacy.ts'; // REMOVE AFTER 2026-12-17 (see legacy.ts)
 
 /**
  * - removed: the server ended this account.
@@ -119,8 +122,8 @@ export interface InboxOptions {
 }
 
 export type KeyState = 'ready' | 'starting' | 'waiting';
-/** A rotating key to seal to (or to announce): its epoch and the X25519 public key. */
-type RKey = { e: number; x: string };
+/** Rotating keys to seal to (or to announce): their epoch and the two public keys. */
+type RKey = EpochKeys;
 
 /**
  * One envelope to send. `push`: wake the recipient's closed apps (real messages only).
@@ -219,7 +222,7 @@ export class Inbox {
 
   /** Rotating-key lookups under way, and people who had none: pub -> { ask again from, next wait }. */
   private lookups = new Map<string, Promise<RKey>>();
-  private noKey = new Map<string, { until: number; wait: number }>();
+  private noKey = new Map<string, { until: number; wait: number; old: boolean }>();
   private keyState: KeyState | null = null;
 
   constructor(
@@ -605,26 +608,34 @@ export class Inbox {
       // The stored seq comes back with the ack: the server deletes by key, no lookup.
       const k = typeof ks[n] === 'number' && (ks[n] as number) > 0 ? (ks[n] as number) : undefined;
       const env = parseEnvelope(f.envs[n]);
-      if (!env) {
+      // REMOVE AFTER 2026-12-17 (see legacy.ts; `old` is then always null): an
+      // envelope of the format before hybrid sealing that was already waiting here.
+      const old = env ? null : openOld(this.me, f.envs[n], (e) => this.keys.secretFor(e), Date.now());
+      const head = env ?? old;
+      if (!head) {
         // Not an envelope of this protocol version (one that waited on the
         // server since before an update): nothing can read it, so it goes.
         const junk = junkKey(f.envs[n], k);
         if (junk) acks.push(junk);
         continue;
       }
-      const key: AckKey = k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id };
-      if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
-        // Signed by them: the rotating key it announces is theirs. Replies need no lookup.
-        this.keys.learn(env.from, env.re, env.rk, env.ts, Date.now());
-        const { payload, unknown } = openDetailed(this.me.seed, this.me.pub, env, (e) => this.keys.secretFor(e));
+      const key: AckKey = k ? { from: head.from, id: head.id, k } : { from: head.from, id: head.id };
+      let opened: Opened | null = old;
+      if (env && env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
+        // Signed by them: the rotating keys it announces are theirs. Replies need no lookup.
+        this.keys.learn(env.from, env.re, env.rk, env.rm, env.ts, Date.now());
+        opened = openDetailed(this.me.seed, this.me.pub, env, (e) => this.keys.secretFor(e));
+      }
+      if (opened) {
+        const { payload, unknown } = opened;
         if (payload?.t === 'keys') {
           // A device of mine without the chain asks for it. Answered here, never stored.
-          if (env.from === this.me.pub && payload.op === 'ask' && env.k !== HANDOFF_EPOCH) void this.giveChain(payload.hx);
+          if (env && env.from === this.me.pub && payload.op === 'ask' && env.k !== HANDOFF_EPOCH) void this.giveChain({ x: payload.hx, m: payload.hm });
           acks.push(key);
           continue;
         }
         if (payload || unknown) {
-          items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
+          items.push({ id: head.id, from: head.from, ts: head.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
           slots.push({ n: acks.length, key });
           acks.push(null);
           continue;
@@ -695,26 +706,26 @@ export class Inbox {
   }
 
   /** Asks my other devices for the chain. Sealed to the account's published key, which they can open. */
-  private async askForChain(hx: string): Promise<void> {
+  private async askForChain(once: PubKeys): Promise<void> {
     const now = Date.now();
     const mine = this.keys.mine(now);
     let ok = false;
     try {
-      ok = !!mine && (await this.sendOwn(this.envelope(this.me.pub, mine, mine, { id: toB64url(randomBytes(16)), ts: now, payload: { t: 'keys', op: 'ask', hx } })));
+      ok = !!mine && (await this.sendOwn(this.envelope(this.me.pub, mine, mine, { id: toB64url(randomBytes(16)), ts: now, payload: { t: 'keys', op: 'ask', hx: once.x, hm: once.m } })));
     } catch {
       // could not seal: counts as not sent
     }
     if (!ok) await this.keys.askFailed().catch(() => {});
   }
 
-  /** Hands the chain to a device of mine that asked: sealed to its one-time key (epoch 0), so only it can open this. */
-  private async giveChain(hx: string): Promise<void> {
+  /** Hands the chain to a device of mine that asked: sealed to its one-time keys (epoch 0), so only it can open this. */
+  private async giveChain(once: PubKeys): Promise<void> {
     const now = Date.now();
     const mine = this.keys.mine(now);
-    const payload = this.keys.give(hx);
+    const payload = this.keys.give(once.x);
     if (!mine || !payload) return;
     try {
-      await this.sendOwn(this.envelope(this.me.pub, { e: HANDOFF_EPOCH, x: hx }, mine, { id: toB64url(randomBytes(16)), ts: now, payload }));
+      await this.sendOwn(this.envelope(this.me.pub, { e: HANDOFF_EPOCH, ...once }, mine, { id: toB64url(randomBytes(16)), ts: now, payload }));
       diag('keys: chain handed to another device of mine');
     } catch {
       // a bad one-time key: nothing to answer
@@ -757,7 +768,7 @@ export class Inbox {
   /** Asks `to`'s inbox for their current rotating key (one request at a time per person). */
   private lookup(to: string): Promise<RKey> {
     const none = this.noKey.get(to);
-    if (none && none.until > Date.now()) return Promise.reject(noKeyError());
+    if (none && none.until > Date.now()) return Promise.reject(none.old ? needsUpdateError() : noKeyError());
     let p = this.lookups.get(to);
     if (!p) {
       p = this.fetchKey(to).finally(() => this.lookups.delete(to));
@@ -779,8 +790,9 @@ export class Inbox {
     }
     if (res.status !== 200 && res.status !== 404) throw statusError(res.status);
     const now = Date.now();
+    const record: unknown = res.status === 200 ? await res.json().catch(() => null) : null;
     // The record must carry their signature and still be usable: the server can only hand it on or hold it back.
-    if (res.status === 200 && this.keys.learnRecord(to, await res.json().catch(() => null), now)) {
+    if (record && this.keys.learnRecord(to, record, now)) {
       const k = await this.keys.peer(to, now);
       if (k) {
         this.noKey.delete(to);
@@ -789,19 +801,21 @@ export class Inbox {
     }
     const wait = Math.min(NO_KEY_MAX_MS, (this.noKey.get(to)?.wait ?? NO_KEY_MIN_MS / 2) * 2);
     if (this.noKey.size > 2000) this.noKey.clear();
-    this.noKey.set(to, { until: now + wait, wait });
-    throw noKeyError();
+    // Keys from before hybrid sealing (no ML-KEM key): nothing is sealed to X25519 alone.
+    const old = rkeyWithoutPq(record);
+    this.noKey.set(to, { until: now + wait, wait, old });
+    throw old ? needsUpdateError() : noKeyError();
   }
 
-  /** Signs an envelope sealed to `their` key. */
-  private envelope(to: string, their: RKey, mine: RKey, o: Outgoing): Envelope {
-    const head = { v: PROTOCOL_VERSION, id: o.id, from: this.me.pub, to, ts: o.ts, k: their.e, re: mine.e, rk: mine.x };
-    const unsigned = seal(this.me.seed, head, their.x, o.payload);
+  /** Signs an envelope sealed to `their` keys. `tell`: it carries my ML-KEM key too (`rm`). */
+  private envelope(to: string, their: RKey, mine: RKey, o: Outgoing, tell = false): Envelope {
+    const head = { v: PROTOCOL_VERSION, id: o.id, from: this.me.pub, to, ts: o.ts, k: their.e, re: mine.e, rk: mine.x, ...(tell ? { rm: mine.m } : {}) };
+    const unsigned = seal(this.me.seed, head, their, o.payload);
     return { ...unsigned, sig: this.me.sign(envelopeSigningBytes(unsigned)) };
   }
 
   /** Encrypts and signs one envelope. Throws SendError (not retryable) on bad input. */
-  private seal(to: string, o: Outgoing, k: { their: RKey; mine: RKey }): Envelope {
+  private seal(to: string, o: Outgoing, k: { their: RKey; mine: RKey }, tell = false): Envelope {
     const payload = o.payload;
     if (payload.t === 'text') {
       const n = utf8(payload.text).length;
@@ -809,7 +823,7 @@ export class Inbox {
       if (n > MAX_TEXT_BYTES) throw new SendError('Message is over 10 KB.', false);
     }
     try {
-      return this.envelope(to, k.their, k.mine, o);
+      return this.envelope(to, k.their, k.mine, o, tell);
     } catch (e) {
       throw new SendError(e instanceof Error ? e.message : 'Could not encrypt.', false);
     }
@@ -837,9 +851,11 @@ export class Inbox {
       const err = e instanceof SendError ? e : new SendError('Could not send.', true);
       return items.map(() => err);
     }
+    // My ML-KEM key of this epoch goes with the first envelope, if they haven't had it from this device yet.
+    const tell = this.keys.untold(to, keys.mine.e);
     items.forEach((o, i) => {
       try {
-        envs.push({ i, env: this.seal(to, o, keys), push: !!o.push, ring: !!o.ring });
+        envs.push({ i, env: this.seal(to, o, keys, tell && !envs.length), push: !!o.push, ring: !!o.ring });
       } catch (e) {
         out[i] = e instanceof SendError ? e : new SendError('Could not send.', false);
       }
@@ -873,6 +889,8 @@ export class Inbox {
       bytes += size;
     }
     await flush();
+    // Their inbox took the envelope with my ML-KEM key: the next ones go without it.
+    if (tell && envs.length && out[envs[0].i] === null) this.keys.told(to, keys.mine.e);
     // 410: their inbox says that key is too old to seal to. Ask for the current one next time.
     if (out.some((e) => e?.status === 410)) this.keys.forgetPeer(to);
     return out;
@@ -972,6 +990,8 @@ function junkKey(raw: unknown, k: number | undefined): { from: string; id: strin
 
 /** They have no usable rotating key published: the message waits in the outbox. */
 const noKeyError = () => new SendError("They haven't opened the updated cha7 yet. It goes out by itself once they do.", true, 404);
+/** Their published keys have no ML-KEM key: their app is from before hybrid sealing. The message waits; it is never sealed the old way. */
+const needsUpdateError = () => new SendError('They need to update cha7. It goes out by itself once they do.', true, 404);
 
 /** Server answer for one envelope: 202 = accepted (null), anything else = its SendError. */
 export function outcome(status: number): SendError | null {

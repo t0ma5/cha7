@@ -189,7 +189,7 @@ async function send(from: Peer, to: string, payload: Payload, o: { id?: string; 
     headers: { [H_FROM]: from.pub, [H_TS]: String(ts), [H_SIG]: from.sign(rkeyGetSigningBytes(to, from.pub, ts)), [MEMBER_HEADER]: from.cert, Origin: BASE },
   });
   const r = parseRkey(await k.json().catch(() => null));
-  if (!r || !verify(to, r.sig, rkeySigningBytes(to, r.e, r.x)) || !rkeyUsable(r.e, Date.now())) throw new Error(`no usable key for ${to.slice(0, 8)} (${k.status})`);
+  if (!r || !verify(to, r.sig, rkeySigningBytes(to, r.e, r.x, r.m)) || !rkeyUsable(r.e, Date.now())) throw new Error(`no usable key for ${to.slice(0, 8)} (${k.status})`);
   const e = from.envelope(to, r, payload, o);
   const res = await fetch(`${BASE}/inbox/${to}/send`, {
     method: 'POST',

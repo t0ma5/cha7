@@ -1,7 +1,8 @@
 // Rotating keys (forward secrecy, light version). Pure: no crypto library.
 //
 // Time is cut into epochs of ROTATE_MS (UTC days). Every account has one
-// X25519 key per epoch, taken from a one-way chain that all its devices hold
+// X25519 key and one ML-KEM-768 key per epoch (the second is the one a quantum
+// computer can't break), taken from a one-way chain that all its devices hold
 // (web/src/lib/e2e.ts): no device has to hand a new key to the others, and the
 // keys of the coming weeks can be signed and published ahead, so an account
 // that is offline still rotates. A message is sealed to the recipient's key of
@@ -36,15 +37,21 @@ export const MAX_RKEYS = 64;
 /** Envelope field `k` for a key handoff between my own devices: sealed to a one-time key, not to an epoch. */
 export const HANDOFF_EPOCH = 0;
 
-export const CTX_RKEY = 'cha7-rkey-v1';
+/** v2: the signature covers the ML-KEM key too. */
+export const CTX_RKEY = 'cha7-rkey-v2';
 export const CTX_RKEY_GET = 'cha7-rkey-get-v1';
 /** X25519 public key, 32 bytes as base64url (43 chars). */
 export const XKEY_RE = /^[A-Za-z0-9_-]{43}$/;
+/** ML-KEM-768 public key, 1184 bytes as base64url (1579 chars). */
+export const MKEY_RE = /^[A-Za-z0-9_-]{1579}$/;
+/** ML-KEM-768 ciphertext, 1088 bytes as base64url (1451 chars). */
+export const MCT_RE = /^[A-Za-z0-9_-]{1451}$/;
 
-/** A published rotating key: the account's X25519 key of epoch `e`, signed by its identity key. */
+/** A published rotating key: the account's X25519 key `x` and ML-KEM-768 key `m` of epoch `e`, both signed by its identity key. */
 export interface Rkey {
   e: number;
   x: string;
+  m: string;
   sig: string;
 }
 
@@ -72,8 +79,9 @@ export function oldestNeeded(now: number, keepMs: number): number {
   return Math.max(1, Math.floor((now - RKEY_GRACE_MS - keepMs - RKEY_MARGIN_MS) / ROTATE_MS));
 }
 
-export function rkeySigningBytes(pub: string, e: number, x: string): Uint8Array {
-  return canonical(CTX_RKEY, [pub, String(e), x]);
+/** Both keys are under one signature: neither can be swapped for another. */
+export function rkeySigningBytes(pub: string, e: number, x: string, m: string): Uint8Array {
+  return canonical(CTX_RKEY, [pub, String(e), x, m]);
 }
 
 /** A member asks `inbox` for its current rotating key. */
@@ -84,11 +92,23 @@ export function rkeyGetSigningBytes(inbox: string, from: string, ts: number): Ui
 /** Strict shape check (the signature is checked by whoever uses the key). */
 export function parseRkey(v: unknown): Rkey | null {
   if (typeof v !== 'object' || v === null) return null;
-  const { e, x, sig } = v as Record<string, unknown>;
+  const { e, x, m, sig } = v as Record<string, unknown>;
   if (typeof e !== 'number' || !Number.isSafeInteger(e) || e <= HANDOFF_EPOCH) return null;
   if (typeof x !== 'string' || !XKEY_RE.test(x)) return null;
+  if (typeof m !== 'string' || !MKEY_RE.test(m)) return null;
   if (typeof sig !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(sig)) return null;
-  return { e, x, sig };
+  return { e, x, m, sig };
+}
+
+/**
+ * A record without an ML-KEM key: published by an app from before hybrid
+ * sealing. Nothing is ever sealed to it; the sender is told that the other
+ * side has to update.
+ */
+export function rkeyWithoutPq(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null) return false;
+  const { x, m } = v as Record<string, unknown>;
+  return typeof x === 'string' && XKEY_RE.test(x) && m === undefined;
 }
 
 export function parseRkeyState(v: unknown): RkeyState | null {

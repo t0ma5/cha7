@@ -3,7 +3,20 @@
 import { cleanMessages, createBackup, createBackupWithKey, deriveBackupKey, restoreBackup } from '../web/src/lib/backup.ts';
 import { AUTO_KEEP, agoText, autoBackupDue, autoBackupMayRetry, autoBackupName, autoBackupPrune, isAutoBackup, isAutoBackupName } from '../web/src/lib/autobackup.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
-import { newChain, rotatingPub } from '../web/src/lib/e2e.ts';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { PROTOCOL_VERSION, epochOf, randomBytes, toB64url } from '../shared/src/index.ts';
+import { newChain, open as openEnvelope, rotatingKeys, rotatingPub, seal, signRkey, verifyRkey, type Chain } from '../web/src/lib/e2e.ts';
+
+/** A message sealed (hybrid) to the keys the account has published for today: does the chain `restored` open it? */
+function opensNew(seed: Uint8Array, original: Chain, restored: Chain): boolean {
+  const me = toB64url(ed25519.getPublicKey(seed));
+  const now = Date.now();
+  const rec = signRkey(seed, me, original, epochOf(now))!;
+  const from = ed25519.utils.randomSecretKey();
+  const head = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: toB64url(ed25519.getPublicKey(from)), to: me, ts: now, k: rec.e, re: rec.e, rk: rec.x };
+  const env = { ...seal(from, head, rec, { t: 'text', text: 'new', name: 'S' }), sig: 's'.repeat(86) };
+  return verifyRkey(me, rec) && env.kc.length === 1451 && openEnvelope(seed, me, env, (k) => rotatingKeys(restored, k))?.t === 'text';
+}
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -34,6 +47,8 @@ const file = await (await createBackup(id, pass, { chain, contacts, messages }))
 const r = await restoreBackup(file, pass);
 check('seed restored', Buffer.from(r.identity.seed).equals(Buffer.from(id.seed)));
 check('chain of rotating keys restored (same keys, also for later days)', r.chain.e === chain.e && rotatingPub(r.chain, chain.e + 40) === rotatingPub(chain, chain.e + 40));
+check('the ML-KEM keys follow from the restored chain (the file carries nothing more for them)', rotatingKeys(r.chain, chain.e + 40)!.pub.m === rotatingKeys(chain, chain.e + 40)!.pub.m);
+check('a restored device opens new (hybrid) messages', opensNew(r.identity.seed, chain, r.chain) && !opensNew(r.identity.seed, chain, newChain(Date.now())));
 {
   const old = JSON.parse(file);
   const msg = await restoreBackup(JSON.stringify({ ...old, v: 1 }), pass).then(() => '', (e: Error) => e.message);

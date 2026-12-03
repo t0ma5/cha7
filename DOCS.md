@@ -1221,23 +1221,40 @@ signed envelopes along and deletes them once they're delivered.
 
 ## Encryption and protocol
 
-- **Message key** (one per envelope, never reused): the sender makes a
-  one-time X25519 key and derives
+- <a id="post-quantum"></a>**Message key, post-quantum hybrid** (one per envelope, never reused): the
+  sender makes a one-time X25519 key, encapsulates to the recipient's
+  ML-KEM-768 key of the same epoch (`@noble/post-quantum`, FIPS 203), and
+  derives
   `key (32 bytes), nonce (24) = HKDF-SHA256(X25519(one-time, recipient's
-  rotating key of epoch k) || X25519(sender's account key, recipient's
-  account key), info = cha7-msgkey-v3 | from | to | k | one-time public key |
-  rotating public key)`. The one-time secret is dropped after sealing: not
-  even the sender can open the envelope again. The account-key part ties the
-  key to both identities, so a rotating key alone neither opens nor makes a
-  message.
-- **Envelope** (version 3) `{v, id, from, to, ts, k, ek, re, rk, ct, sig}`:
+  rotating X25519 key of epoch k) || ML-KEM shared secret || X25519(sender's
+  account key, recipient's account key), info = cha7-msgkey-v4 | from | to |
+  k | one-time public key | ML-KEM ciphertext | rotating X25519 public key |
+  rotating ML-KEM public key)`. Opening needs both the X25519 and the ML-KEM
+  secret of that epoch, so an envelope recorded today stays closed to a
+  future quantum computer ("harvest now, decrypt later"), and a flaw in
+  ML-KEM alone opens nothing either (the same hybrid idea as Signal's
+  PQXDH). The one-time secret is dropped after sealing: not even the sender
+  can open the envelope again. The account-key part ties the key to both
+  identities, so a rotating key alone neither opens nor makes a message.
+  Not post-quantum: Ed25519 signatures (forging needs a quantum computer at
+  the time, nothing recorded helps), and calls and P2P chat media (WebRTC's
+  own DTLS; their session descriptions are sealed like any envelope).
+  Cost: ~0.4 ms per seal or open; an envelope is about 1.5 KB larger.
+- **Envelope** (version 4) `{v, id, from, to, ts, k, ek, kc, re, rk, rm?, ct, sig}`:
   `k` = the epoch of the recipient's rotating key it is sealed to, `ek` = the
-  sender's one-time public key, `re` / `rk` = the sender's own current
-  rotating key and its epoch (how a contact learns it, see below). `ct` =
-  XChaCha20-Poly1305(key, nonce, AD = `cha7-aead-v3 | v | id | from | to | ts
-  | k | ek | re | rk`); `sig` = Ed25519 over canonical, length-prefixed bytes
+  sender's one-time public key, `kc` = the ML-KEM ciphertext (1,088 bytes),
+  `re` / `rk` = the sender's own current rotating X25519 key and its epoch,
+  `rm` = the sender's ML-KEM key of that epoch (how a contact learns them,
+  see below; `rm` is 1.2 KB, so it rides along only until the contact's
+  inbox has taken an envelope that carried it, once per contact and epoch,
+  and only on the first envelope of a batch). `ct` =
+  XChaCha20-Poly1305(key, nonce, AD = `cha7-aead-v4 | v | id | from | to | ts
+  | k | ek | kc | re | rk | rm`); `sig` = Ed25519 over canonical, length-prefixed bytes
   of every field (context `cha7-msg-v1`): this, as before, is what proves who
-  sent it. Versions 1 and 2 are refused everywhere. The app checks every
+  sent it. Versions 1 to 3 are refused by the server. **Transition:** the
+  app still opens version 3 envelopes that were waiting on the server when
+  it updated, until 17 December 2026 (`web/src/lib/legacy.ts`, also used by
+  the CLI; removed after that date). The app checks every
   Ed25519 signature strictly (RFC 8032, `zip215: false`), like the server's
   WebCrypto, so the two never disagree about an odd signature.
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
@@ -1258,8 +1275,8 @@ signed envelopes along and deletes them once they're delivered.
 - <a id="group-chats-protocol"></a>**Group chats** (code: `shared/src/groups.ts`, `web/src/lib/groups.ts`,
   the group parts of `web/src/lib/batch.ts` and `chats.svelte.ts`).
   - *Pairwise fan-out, no sender keys.* A group message is the same payload
-    sealed once per member (today's v3 envelopes: one-time key, rotating
-    key, forward secret) and POSTed to each member's inbox, plus one `sync`
+    sealed once per member (today's v4 envelopes: one-time key, rotating
+    key, forward secret, post-quantum) and POSTed to each member's inbox, plus one `sync`
     copy for my own devices. The payloads `text`, `media`, `edit`, `delete`,
     `react` and `receipt` carry `g`, the group id (16 random bytes,
     base64url: 22 characters, so it never looks like a 43-character key).
@@ -1724,9 +1741,12 @@ signed envelopes along and deletes them once they're delivered.
   message key), `web/src/lib/keys.ts` (what a device keeps and does),
   `worker/src/inbox.ts` (publishing and lookup).
   - *The chain.* Time is cut into epochs of 24 hours (UTC days). An account
-    has one X25519 key per epoch, taken from a one-way chain:
-    `chain key (e+1) = HKDF(chain key (e))`, `rotating secret (e) =
-    HKDF(chain key (e))`. A device stores only the chain key of the oldest
+    has one X25519 key and one ML-KEM-768 key pair per epoch, taken from a
+    one-way chain: `chain key (e+1) = HKDF(chain key (e))`, `rotating
+    secret (e) = HKDF(chain key (e), "cha7-fs-key-v1")`, ML-KEM key pair =
+    `ml_kem768.keygen(HKDF(chain key (e), "cha7-fs-mlkem-v1", 64 bytes))`.
+    Nothing new is stored, synced or backed up: whatever has the chain has
+    both. A device stores only the chain key of the oldest
     epoch it still needs (IndexedDB kv `fs`) and works out the later ones.
     The chain starts from 32 random bytes, never from the account key: the
     account key alone gives none of them.
@@ -1749,9 +1769,12 @@ signed envelopes along and deletes them once they're delivered.
     move 40 to 46. To shorten the window, lower *days undelivered messages
     are kept*; nothing else moves it much. The four numbers are constants in
     `shared/src/rkey.ts`.
-  - *Signed, with an expiry.* A published key is `{e, x, sig}`: the epoch,
-    the X25519 public key, and an Ed25519 signature by the account key over
-    `cha7-rkey-v1 | account key | e | x`. Its expiry is fixed by the epoch
+  - *Signed, with an expiry.* A published key is `{e, x, m, sig}`: the
+    epoch, the X25519 public key, the ML-KEM public key (1,184 bytes), and
+    an Ed25519 signature by the account key over
+    `cha7-rkey-v2 | account key | e | x | m`. A key without `m` (an app not
+    yet updated) is never used: a message to that person waits with "They
+    need to update cha7. It goes out by itself once they do." Its expiry is fixed by the epoch
     (end of that day + 7 days) and the epoch is inside the signature, so the
     server can hand a key on or hold it back, but can't make one, swap one or
     stretch its life. An app checks the signature and the expiry before it
@@ -1770,7 +1793,7 @@ signed envelopes along and deletes them once they're delivered.
     key). A message is sealed when it is sent, not when it is queued, so
     nothing sealed to an old key waits in the outbox.
   - *What the server does.* Each inbox stores its owner's signed keys (one
-    small value). The owner's app publishes 35 days ahead over the socket
+    value, about 80 KB with the ML-KEM keys; still one read and one write). The owner's app publishes 35 days ahead over the socket
     that is open anyway (`rkeys` frame) and tops up about once a week; the
     inbox's `hello` says what it holds. The inbox checks each signature and
     refuses envelopes sealed to an expired key or one from the future with
@@ -1787,7 +1810,8 @@ signed envelopes along and deletes them once they're delivered.
     account key but no chain (it was in use before rotating keys existed and
     another device made the chain first, also when both tried in the same
     second: the second `first` is refused) asks my other devices: a `keys`
-    payload `ask` with a one-time X25519 key; a device with the chain
+    payload `ask` with a one-time X25519 key and a one-time ML-KEM key
+    (`hx`, `hm`); a device with the chain
     answers `give`, sealed to that one-time key (envelope `k` = 0), which
     only the asking device can open and which is deleted right after. Until
     then that device shows "This device is waiting for its keys. Open cha7

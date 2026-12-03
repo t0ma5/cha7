@@ -43,6 +43,7 @@ import {
   parseEnvelope,
   randomBytes,
   rkeyGetSigningBytes,
+  rkeyWithoutPq,
   toB64url,
   utf8,
   type ClientFrame,
@@ -51,7 +52,8 @@ import {
   type Payload,
 } from '@cha7/shared';
 import { openDetailed, seal } from '../../web/src/lib/e2e.ts';
-import { KeyRing, type KeyStore } from '../../web/src/lib/keys.ts';
+import { KeyRing, type EpochKeys, type KeyStore } from '../../web/src/lib/keys.ts';
+import { openOld } from '../../web/src/lib/legacy.ts'; // REMOVE AFTER 2026-12-17 (see legacy.ts)
 import { pubFromSeed, signWith, verify } from '../../web/src/lib/identity.ts';
 import { encryptChunks, newBlobRef } from '../../web/src/lib/blobcrypt.ts';
 import { otherMembers } from '../../web/src/lib/groups.ts';
@@ -61,7 +63,9 @@ import { applyIncoming, noEffects, tidy, type Effects, type Item } from './intak
 import { sniffImage } from './image.ts';
 import type { OutboxItem, Store } from './state.ts';
 
-type RKey = { e: number; x: string };
+type RKey = EpochKeys;
+/** Not a server answer: their published keys have no ML-KEM key (an app from before hybrid sealing). */
+const NEEDS_UPDATE = 426;
 type AckKey = { from: string; id: string; k?: number };
 
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -83,6 +87,7 @@ export function sendFailure(status: number): string {
   if (status === 403) return 'Membership not accepted (was the bot removed?).';
   if (status === 404) return 'They have no key published yet (they must open cha7 once).';
   if (status === 410) return 'Their key changed; try again.';
+  if (status === NEEDS_UPDATE) return 'They need to update cha7.';
   if (status === 413) return 'Too big for the server.';
   if (status === 429) return 'Sending too fast, or their file space is full. Try again later.';
   if (status === 507) return 'Their inbox is full.';
@@ -90,7 +95,7 @@ export function sendFailure(status: number): string {
   return `Send failed (${status}).`;
 }
 
-const retryable = (status: number): boolean => status === 0 || status === 429 || status === 410 || status === 404 || status >= 500;
+const retryable = (status: number): boolean => status === 0 || status === 429 || status === 410 || status === 404 || status === NEEDS_UPDATE || status >= 500;
 
 export class Bot {
   readonly store: Store;
@@ -366,12 +371,15 @@ export class Bot {
         if (o && typeof o.from === 'string' && typeof o.id === 'string' && PUBKEY_RE.test(o.from) && MSG_ID_RE.test(o.id)) {
           acks.push(k ? { from: o.from, id: o.id, k } : { from: o.from, id: o.id });
         }
+        // REMOVE AFTER 2026-12-17 (see legacy.ts): an envelope of the format before hybrid sealing that was already waiting here.
+        const old = openOld({ seed: this.seed, pub: this.pub }, envs[n], (e) => this.keys.secretFor(e), now);
+        if (old && (old.payload || old.unknown)) items.push({ id: old.id, from: old.from, ts: old.ts, at: k ? Math.floor(k / 1000) : now, payload: old.payload });
         continue;
       }
       acks.push(k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id });
       if (env.to !== this.pub || !verify(env.from, env.sig, envelopeSigningBytes(env))) continue;
-      // Signed by them: the rotating key it announces is theirs. Replies need no lookup.
-      this.keys.learn(env.from, env.re, env.rk, env.ts, now);
+      // Signed by them: the rotating keys it announces are theirs. Replies need no lookup.
+      this.keys.learn(env.from, env.re, env.rk, env.rm, env.ts, now);
       const { payload, unknown } = openDetailed(this.seed, this.pub, env, (e) => this.keys.secretFor(e));
       if (payload || unknown) items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : now, payload });
     }
@@ -415,13 +423,18 @@ export class Bot {
       headers: { [H_FROM]: this.pub, [H_TS]: String(ts), [H_SIG]: this.sign(rkeyGetSigningBytes(to, this.pub, ts)), [MEMBER_HEADER]: this.d.cert },
     });
     const now = Date.now();
-    // The record must carry their signature and still be usable: the server can only hand it on or hold it back.
-    if (res.status === 200 && this.keys.learnRecord(to, await res.json().catch(() => null), now)) {
-      const k = await this.keys.peer(to, now);
-      if (k) return k;
+    if (res.status === 200) {
+      const record: unknown = await res.json().catch(() => null);
+      // The record must carry their signature and still be usable: the server can only hand it on or hold it back.
+      if (this.keys.learnRecord(to, record, now)) {
+        const k = await this.keys.peer(to, now);
+        if (k) return k;
+      }
+      // Keys without an ML-KEM key: nothing is sealed to X25519 alone.
+      throw new SendFailed(rkeyWithoutPq(record) ? NEEDS_UPDATE : 404);
     }
     await res.arrayBuffer().catch(() => {});
-    throw new SendFailed(res.status === 200 ? 404 : res.status);
+    throw new SendFailed(res.status);
   }
 
   /**
@@ -441,8 +454,10 @@ export class Bot {
         if (e instanceof SendFailed) return e.status;
         throw e;
       }
-      const head = { v: PROTOCOL_VERSION, id, from: this.pub, to, ts, k: their.e, re: mine.e, rk: mine.x };
-      const unsigned = seal(this.seed, head, their.x, payload);
+      // My ML-KEM key of this epoch rides along until their inbox took one envelope with it.
+      const tell = this.keys.untold(to, mine.e);
+      const head = { v: PROTOCOL_VERSION, id, from: this.pub, to, ts, k: their.e, re: mine.e, rk: mine.x, ...(tell ? { rm: mine.m } : {}) };
+      const unsigned = seal(this.seed, head, their, payload);
       const env: Envelope = { ...unsigned, sig: this.sign(envelopeSigningBytes(unsigned)) };
       const res = await this.http(`/inbox/${to}/send`, {
         method: 'POST',
@@ -460,6 +475,7 @@ export class Bot {
         this.keys.forgetPeer(to);
         continue;
       }
+      if (tell && res.status === 202) this.keys.told(to, mine.e);
       return res.status;
     }
   }

@@ -16,7 +16,7 @@ import {
   type Payload,
   type Rkey,
 } from '../../shared/src/index.ts';
-import { newChain, open, rotatingPub, rotatingSecret, seal, signRkey, type Chain } from '../../web/src/lib/e2e.ts';
+import { newChain, open, rotatingKeys, seal, signRkey, type Chain, type PubKeys } from '../../web/src/lib/e2e.ts';
 import { verify } from '../../web/src/lib/identity.ts';
 
 export class Peer {
@@ -44,23 +44,23 @@ export class Peer {
     return out;
   }
 
-  mine(now = Date.now()): { e: number; x: string } {
+  mine(now = Date.now()): PubKeys & { e: number } {
     const e = epochOf(now);
-    return { e, x: rotatingPub(this.chain, e)! };
+    return { e, ...rotatingKeys(this.chain, e)!.pub };
   }
 
-  /** A sealed, signed envelope for `to`, whose rotating key is `their`. */
-  envelope(to: string, their: { e: number; x: string }, payload: Payload, o: { id?: string; ts?: number } = {}): Envelope {
+  /** A sealed, signed envelope for `to`, whose rotating keys are `their`. It always carries my ML-KEM key (an app sends it once per contact and epoch). */
+  envelope(to: string, their: PubKeys & { e: number }, payload: Payload, o: { id?: string; ts?: number } = {}): Envelope {
     const mine = this.mine();
-    const head = { v: PROTOCOL_VERSION, id: o.id ?? toB64url(randomBytes(16)), from: this.pub, to, ts: o.ts ?? Date.now(), k: their.e, re: mine.e, rk: mine.x };
-    const unsigned = seal(this.seed, head, their.x, payload);
+    const head = { v: PROTOCOL_VERSION, id: o.id ?? toB64url(randomBytes(16)), from: this.pub, to, ts: o.ts ?? Date.now(), k: their.e, re: mine.e, rk: mine.x, rm: mine.m };
+    const unsigned = seal(this.seed, head, their, payload);
     return { ...unsigned, sig: this.sign(envelopeSigningBytes(unsigned)) };
   }
 
   /** Checks the sender's signature and decrypts. null: not for me, a bad signature, or not readable. */
   open(env: Envelope): Payload | null {
     if (!verify(env.from, env.sig, envelopeSigningBytes(env))) return null;
-    return open(this.seed, this.pub, env, (k) => rotatingSecret(this.chain, k));
+    return open(this.seed, this.pub, env, (k) => rotatingKeys(this.chain, k));
   }
 
   /** A group state signed by this user as its owner. */

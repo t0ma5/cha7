@@ -7,7 +7,7 @@ import {
   COUNT_FREE_BELOW, CURSOR_MIN_WASTE, HANDOFF_EPOCH, PROTOCOL_VERSION, RETRY_HEADER, boundIsEnough, cursorAdvance, envelopeSigningBytes, epochOf,
   parseClientFrame, randomBytes, storedBound, toB64url, type Envelope, type Payload,
 } from '../shared/src/index.ts';
-import { newChain, open, rotatingPub, rotatingSecret, seal, signRkey, type Chain } from '../web/src/lib/e2e.ts';
+import { newChain, open, rotatingKeys, rotatingPub, seal, signRkey, type Chain } from '../web/src/lib/e2e.ts';
 import { KeyRing, saveChain, type KeyStore } from '../web/src/lib/keys.ts';
 
 let failures = 0;
@@ -110,12 +110,13 @@ const inbox = new Inbox(me, {
 const person = () => {
   const s = ed25519.utils.randomSecretKey();
   const chain = newChain(NOW);
-  return { seed: s, pub: toB64url(ed25519.getPublicKey(s)), chain, x: rotatingPub(chain, E)! };
+  const keys = rotatingKeys(chain, E)!.pub;
+  return { seed: s, pub: toB64url(ed25519.getPublicKey(s)), chain, x: keys.x, keys };
 };
 const bea = person();
 const peer = bea.pub;
 // Her rotating key is known (she wrote before): sending to her needs no lookup.
-ring.learn(peer, E, bea.x, NOW, NOW);
+ring.learn(peer, E, bea.keys.x, bea.keys.m, NOW, NOW);
 const item = (id: string) => ({ id, ts: Date.now(), payload: { t: 'text' as const, text: 'hi', name: 'Me' } });
 
 // ---------- outcome() ----------
@@ -145,7 +146,8 @@ check('a first try is not marked as a retry', FakeWS.last!.sent.filter((f) => f.
     ws.sent.length = 0;
     batches.length = 0;
     ws.onmessage?.({ data: JSON.stringify(frame) });
-    await new Promise((r) => setTimeout(r, 20));
+    // Long enough for the first ML-KEM operations of the process (slow until the code is warm).
+    await new Promise((r) => setTimeout(r, 80));
     return ws.sent.filter((f) => f.t === 'ack');
   };
   let acks = await deliver();
@@ -283,9 +285,9 @@ inbox.stop();
 
 // ---------- rotating keys: whose key a message is sealed to ----------
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
-/** A signed envelope from `from` to me, sealed to my rotating key of this epoch. */
-const toMe = (from: ReturnType<typeof person>, payload: Payload, chain: Chain = myChain): Envelope => {
-  const u = seal(from.seed, { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: from.pub, to: pub, ts: Date.now(), k: E, re: E, rk: from.x }, rotatingPub(chain, E)!, payload);
+/** A signed envelope from `from` to me, sealed to my rotating keys of this epoch. `tell`: it carries their ML-KEM key too. */
+const toMe = (from: ReturnType<typeof person>, payload: Payload, chain: Chain = myChain, tell = true): Envelope => {
+  const u = seal(from.seed, { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: from.pub, to: pub, ts: Date.now(), k: E, re: E, rk: from.x, ...(tell ? { rm: from.keys.m } : {}) }, rotatingKeys(chain, E)!.pub, payload);
   return { ...u, sig: toB64url(ed25519.sign(envelopeSigningBytes(u), from.seed)) };
 };
 const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
@@ -313,24 +315,41 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   const s1 = await inbox.sendMany(cleo.pub, [item('j'.repeat(22))]);
   const sent = posts[0]?.body as Envelope | undefined;
   check('first message to someone: one lookup of their signed rotating key', s1[0] === null && gets === 1 && posts.length === 1);
-  check('sealed to that key, and only its owner opens it', sent?.v === PROTOCOL_VERSION && sent.k === E && open(cleo.seed, cleo.pub, sent, (k) => rotatingSecret(cleo.chain, k))?.t === 'text' && open(bea.seed, cleo.pub, sent, (k) => rotatingSecret(bea.chain, k)) === null);
+  check('sealed to that key, and only its owner opens it', sent?.v === PROTOCOL_VERSION && sent.k === E && open(cleo.seed, cleo.pub, sent, (k) => rotatingKeys(cleo.chain, k))?.t === 'text' && open(bea.seed, cleo.pub, sent, (k) => rotatingKeys(bea.chain, k)) === null);
   check('every envelope announces my own current rotating key', sent?.re === E && sent.rk === rotatingPub(myChain, E));
-  await inbox.sendMany(cleo.pub, [item('k'.repeat(22))]);
+  check('the first one to someone carries my ML-KEM key too, and an ML-KEM ciphertext', sent?.rm === rotatingKeys(myChain, E)!.pub.m && sent.kc.length === 1451);
+  await inbox.sendMany(cleo.pub, [item('k'.repeat(22)), item('K'.repeat(22))]);
   check('the next message asks nothing', gets === 1);
+  const next = posts[1]?.body as Envelope[] | undefined;
+  check('and goes without my ML-KEM key (it rides along once per contact and epoch)', !!next && next.length === 2 && next.every((x) => x.rm === undefined && x.rk === sent?.rk) && open(cleo.seed, cleo.pub, next[1], (k) => rotatingKeys(cleo.chain, k))?.t === 'text');
+  {
+    // Their inbox did not take the envelope that carried it: the next one carries it again.
+    const gil = person();
+    published.set(gil.pub, () => new Response(JSON.stringify(signRkey(gil.seed, gil.pub, gil.chain, E)), { status: 200 }));
+    posts.length = 0;
+    postStatus = 429;
+    await inbox.sendMany(gil.pub, [item('G'.repeat(22))]);
+    postStatus = 202;
+    await inbox.sendMany(gil.pub, [item('G'.repeat(22)), item('H'.repeat(22))]);
+    await inbox.sendMany(gil.pub, [item('I'.repeat(22))]);
+    const [p1, p2, p3] = posts.map((p) => p.body) as [Envelope, Envelope[], Envelope];
+    check('my ML-KEM key is sent again until an envelope with it was taken; in a batch only the first carries it', !!p1.rm && !!p2[0].rm && p2[1].rm === undefined && p3.rm === undefined);
+    posts.length = 0;
+  }
 
   postStatus = 410; // her inbox: that key is too old to seal to
   const s2 = await inbox.sendMany(cleo.pub, [item('l'.repeat(22))]);
   postStatus = 202;
   check('410 from an inbox is retryable', s2[0]?.retryable === true && s2[0].status === 410);
   const s3 = await inbox.sendMany(cleo.pub, [item('l'.repeat(22))]);
-  check('and the key is looked up again for the retry', s3[0] === null && gets === 2);
+  check('and the key is looked up again for the retry', s3[0] === null && gets === 3);
 
   const dan = person(); // has not opened the updated app: nothing published
   posts.length = 0;
   const s4 = await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
-  check('nobody to seal to: nothing is sent, the message waits (retryable)', s4[0]?.retryable === true && s4[0].status === 404 && posts.length === 0 && gets === 3);
+  check('nobody to seal to: nothing is sent, the message waits (retryable)', s4[0]?.retryable === true && s4[0].status === 404 && posts.length === 0 && gets === 4);
   await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
-  check('and the lookup is not repeated on every retry', gets === 3);
+  check('and the lookup is not repeated on every retry', gets === 4);
 
   const eve = person(); // the server hands out a key she never signed
   published.set(eve.pub, () => new Response(JSON.stringify({ ...signRkey(cleo.seed, cleo.pub, cleo.chain, E)! }), { status: 200 }));
@@ -339,6 +358,21 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   const old = person(); // only an expired key is handed out
   published.set(old.pub, () => new Response(JSON.stringify(signRkey(old.seed, old.pub, { e: E - 30, ck: randomBytes(32) }, E - 30)), { status: 200 }));
   check('nor an expired one', (await inbox.sendMany(old.pub, [item('o'.repeat(22))]))[0]?.retryable === true && posts.length === 0);
+  {
+    // Someone whose app is from before hybrid sealing: their published keys have no ML-KEM key.
+    const ned = person();
+    const { m: _m, ...classic } = signRkey(ned.seed, ned.pub, ned.chain, E)!;
+    published.set(ned.pub, () => new Response(JSON.stringify(classic), { status: 200 }));
+    const at = gets;
+    const s = await inbox.sendMany(ned.pub, [item('N'.repeat(22))]);
+    check('keys without an ML-KEM key: nothing is sent (never sealed the old way), the sender is told why', s[0]?.message.startsWith('They need to update cha7') === true && s[0].retryable === true && posts.length === 0 && gets === at + 1);
+    const again = await inbox.sendMany(ned.pub, [item('N'.repeat(22))]);
+    check('the message waits; the lookup is not repeated on every retry', again[0]?.message.startsWith('They need to update cha7') === true && gets === at + 1 && posts.length === 0);
+    // A swapped ML-KEM key under their signature is refused like any unsigned key.
+    const swap = person();
+    published.set(swap.pub, () => new Response(JSON.stringify({ ...signRkey(swap.seed, swap.pub, swap.chain, E)!, m: ned.keys.m }), { status: 200 }));
+    check('a record whose ML-KEM key was swapped is never used', (await inbox.sendMany(swap.pub, [item('S'.repeat(22))]))[0]?.retryable === true && posts.length === 0);
+  }
 
   // Someone writes to me: their envelope carries their rotating key, so the reply needs no lookup.
   const fay = person();
@@ -349,7 +383,21 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   posts.length = 0;
   const s6 = await inbox.sendMany(fay.pub, [item('p'.repeat(22))]);
   const reply = posts[0]?.body as Envelope | undefined;
-  check('a reply is sealed to the key their message announced: no lookup', batches.length === 1 && s6[0] === null && gets === before && !!reply && open(fay.seed, fay.pub, reply, (k) => rotatingSecret(fay.chain, k))?.t === 'text');
+  check('a reply is sealed to the key their message announced: no lookup', batches.length === 1 && s6[0] === null && gets === before && !!reply && open(fay.seed, fay.pub, reply, (k) => rotatingKeys(fay.chain, k))?.t === 'text');
+
+  {
+    // An envelope without their ML-KEM key, from someone whose keys are not known here: the reply looks them up.
+    const hal = person();
+    published.set(hal.pub, () => new Response(JSON.stringify(signRkey(hal.seed, hal.pub, hal.chain, E)), { status: 200 }));
+    batches.length = 0;
+    ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [toMe(hal, hi, myChain, false)] }) });
+    await tick();
+    const at = gets;
+    posts.length = 0;
+    const s = await inbox.sendMany(hal.pub, [item('h'.repeat(22))]);
+    const out = posts[0]?.body as Envelope | undefined;
+    check('an announced X25519 key alone is not sealed to: one lookup for the pair', batches.length === 1 && s[0] === null && gets === at + 1 && !!out && open(hal.seed, hal.pub, out, (k) => rotatingKeys(hal.chain, k))?.t === 'text');
+  }
 
   // A message sealed to a key this device no longer has (or never had) is junk: acked, not shown.
   ws.sent.length = 0;
@@ -405,7 +453,7 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   await tick();
   const give = ws.sent.find((x) => x.t === 'self')?.env;
   check('the device with the chain answers with an envelope sealed to the one-time key (epoch 0)', !!give && give.k === HANDOFF_EPOCH && batches.length === 0 && ws.sent.some((x) => x.t === 'ack' && x.keys?.[0]?.k === 2000));
-  check('which the chain itself does not open', !!give && open(seed, pub, give, (k) => rotatingSecret(myChain, k)) === null);
+  check('which the chain itself does not open', !!give && open(seed, pub, give, (k) => rotatingKeys(myChain, k)) === null);
   ws.sent.length = 0;
   ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [ask], ks: [2001] }) });
   await tick();

@@ -56,7 +56,7 @@ const texts = [
 ];
 for (const text of texts) {
   const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: pub, to, ts: Date.now(), k: their.e, re: myEpoch, rk: myKey };
-  const u = seal(seed, h, their.x, { t: 'text', text, name });
+  const u = seal(seed, h, their, { t: 'text', text, name });
   const res = await fetch(`${BASE}/inbox/${to}/send`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: cert },

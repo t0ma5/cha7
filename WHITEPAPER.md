@@ -30,7 +30,10 @@ community.
   the server on each visit (section 8.1).
 - **What it does less well than Signal:** forward secrecy is a light
   version (days, not messages), there is no recovery after a key theft, no
-  deniability, no hidden sender, and no post-quantum key exchange.
+  deniability, and no hidden sender.
+- **Post-quantum:** every message is sealed with X25519 **and** ML-KEM-768
+  together, so envelopes recorded today stay closed to a future quantum
+  computer (section 5.3). WhatsApp and Telegram don't do this yet.
 - **What Signal doesn't do:** let a group run its own server. Signal is one
   network run by one organisation; cha7 is built to be self-hosted, for
   free.
@@ -125,14 +128,14 @@ Details: [How it works](DOCS.md#how-it-works), [Delivery](DOCS.md#delivery).
 ### 5.1 Primitives
 
 All client cryptography is the open-source **noble** libraries
-(`@noble/curves`, `@noble/hashes`, `@noble/ciphers`; pure TypeScript, no
-native code), plus the browser's WebCrypto for SHA-256/512 where
-convenient.
+(`@noble/curves`, `@noble/hashes`, `@noble/ciphers`,
+`@noble/post-quantum`; pure TypeScript, no native code), plus the
+browser's WebCrypto for SHA-256/512 where convenient.
 
 | Purpose | Primitive |
 |---|---|
 | Identity, signatures | Ed25519 (strict RFC 8032 checks, `zip215: false`) |
-| Key agreement | X25519 |
+| Key agreement | X25519 + ML-KEM-768 (FIPS 203), both in every message key |
 | Key derivation | HKDF-SHA256 |
 | Encryption | XChaCha20-Poly1305 (24-byte nonces) |
 | Passphrases, link codes, PINs | scrypt (N = 2^17 for backups and device links, 2^15 for the app lock PIN; r = 8, p = 1) |
@@ -168,20 +171,29 @@ another.
 ![A message's path: sealed on your device, an envelope on the server, opened on theirs](docs/diagrams/message-path.svg)
 
 For each envelope ([details](DOCS.md#encryption-and-protocol)) the sender
-makes a **one-time X25519 key** and derives:
+makes a **one-time X25519 key**, **encapsulates** to the recipient's
+ML-KEM-768 key for the same day, and derives:
 
 ```
 key (32) || nonce (24) = HKDF-SHA256(
-    X25519(one-time secret, recipient's rotating key for day k)
+    X25519(one-time secret, recipient's rotating X25519 key for day k)
+ || ML-KEM-768 shared secret (to the recipient's ML-KEM key for day k)
  || X25519(sender's account key, recipient's account key),
-    info = "cha7-msgkey-v3" | from | to | k | one-time public | rotating public)
+    info = "cha7-msgkey-v4" | from | to | k | one-time public
+         | ML-KEM ciphertext | rotating X25519 public | rotating ML-KEM public)
 ```
 
+- **Hybrid, like Signal's PQXDH:** an attacker has to break X25519 *and*
+  ML-KEM. Envelopes recorded today ("harvest now, decrypt later") stay
+  closed to a future quantum computer, and a flaw found in the young
+  ML-KEM alone opens nothing either.
 - The one-time secret is deleted right after sealing: not even the sender
   can open the envelope again.
 - The account-key part ties every message key to both identities: a
   leaked rotating key alone neither opens nor creates a message.
-- **Envelope** `{v, id, from, to, ts, k, ek, re, rk, ct, sig}`; `ct` is
+- **Envelope** `{v, id, from, to, ts, k, ek, kc, re, rk, rm?, ct, sig}`
+  (`v` = 4, `kc` the ML-KEM ciphertext, 1,088 bytes; `rm` the sender's own
+  ML-KEM key, sent along until the contact has it); `ct` is
   XChaCha20-Poly1305 with every header field as associated data; `sig` is
   Ed25519 by the sender's account key over every field. The server checks
   the signature (and refuses envelopes sealed to an expired or future
@@ -196,17 +208,19 @@ key (32) || nonce (24) = HKDF-SHA256(
 
 ### 5.4 Rotating keys: forward secrecy, light version
 
-([Details](DOCS.md#rotating-keys).) Each account has **one X25519 key per
-UTC day**, taken from a one-way chain: `chain(e+1) = HKDF(chain(e))`,
-`secret(e) = HKDF(chain(e))`. The chain starts from random bytes, not from
-the account key.
+([Details](DOCS.md#rotating-keys).) Each account has **one X25519 key and
+one ML-KEM-768 key per UTC day**, taken from a one-way chain:
+`chain(e+1) = HKDF(chain(e))`, `secret(e) = HKDF(chain(e))`, and the
+ML-KEM key pair from a second HKDF output of the same chain key (64-byte
+seed). The chain starts from random bytes, not from the account key.
+Deleting a day's chain key deletes both secrets.
 
 - **Why a chain:** all devices of an account get the same keys with no
   sync messages; a device that was offline for weeks, or a restored
   backup, works out today's key alone; keys can be published weeks ahead.
 - **Published keys are signed** by the account key with their day inside
-  the signature, so the server can withhold a key but can't make, swap or
-  extend one.
+  the signature, over both public keys of the day, so the server can
+  withhold a key but can't make, swap or extend one.
 - **Most senders never ask the server:** every envelope carries the
   sender's current rotating key (signed), so people who talk regularly
   always hold a fresh key for the reply.
@@ -283,7 +297,9 @@ is authenticated by the contacts' keys and nobody in between (the cha7
 server, the TURN relay) can insert itself. P2P chat data and call audio
 (DTLS-SRTP) are end-to-end encrypted by WebRTC itself. A direct connection
 shows each side's IP address to the other; a "relay only" setting routes
-through TURN instead.
+through TURN instead. The session description is sealed post-quantum like
+every envelope, but the media key exchange inside DTLS is the browser's,
+classical ECDHE: browsers offer no post-quantum option for WebRTC yet.
 
 ### 5.8 Verifying a contact
 
@@ -403,12 +419,13 @@ repository.
   after checking, so stored history is plain text anyone could have typed,
   but a modified recipient app (or someone who logged envelopes on the
   server and later gets the recipient's keys) can prove authorship.
-- **No post-quantum key exchange:** X25519 only. Traffic recorded today
-  could be opened by a future quantum computer ("harvest now, decrypt
-  later"). Signal has post-quantum key agreement (PQXDH, 2023) and a
-  post-quantum ratchet (SPQR, 2025); WhatsApp's security whitepaper
-  (version 10, October 2026) still describes a classical key exchange;
-  cha7 has neither.
+- **Post-quantum: messages yes, the rest not yet.** Message sealing is
+  hybrid (section 5.3). Not post-quantum: the **signatures** (Ed25519; a
+  forger would need a quantum computer at the time of the attack, so
+  nothing recorded today helps), **calls and P2P chat media** (WebRTC's
+  DTLS, see 5.7), and the browser's HTTPS to the server (post-quantum in
+  current browsers on Cloudflare, but that is up to the browser). Signal
+  also has a post-quantum ratchet (SPQR, 2025); cha7 has no ratchet.
 - **No sealed sender:** the server sees the sender of each envelope (it
   needs it for rate limits, blocks and member checks, and timing would
   reveal it anyway on a small server).
@@ -445,10 +462,10 @@ their current documentation for changes.
 | Server knows group membership | No group object; can infer from traffic | Yes | Yes | No (private group credentials) |
 | End-to-end encrypted by default | Yes, everything | Yes (chats and calls) | **No.** Only "secret chats" (1:1, opt-in, one device); groups and cloud chats are readable by Telegram | Yes, everything |
 | Open source | Client and server (AGPL-3.0) | No | Clients only | Client and server |
-| Protocol | Own: X25519 + daily key chain, Ed25519-signed envelopes | Signal Protocol (classical: X3DH-style setup, Double Ratchet) | MTProto 2.0 (secret chats) | Signal Protocol: PQXDH + Double Ratchet + SPQR ("Triple Ratchet") |
+| Post-quantum key exchange | **Yes** (X25519 + ML-KEM-768 in every message, since Dec 2026) | No (whitepaper v10, Oct 2026: classical only; Meta's post-quantum work so far covers its own TLS, not chats) | No | Yes (PQXDH since 2023; SPQR ratchet since Oct 2025, with fallback for older peers) |
+| Protocol | Own: X25519 + ML-KEM-768 + daily key chain, Ed25519-signed envelopes | Signal Protocol (classical: X3DH-style setup, Double Ratchet) | MTProto 2.0 (secret chats) | Signal Protocol: PQXDH + Double Ratchet + SPQR ("Triple Ratchet") |
 | Forward secrecy | Per day, ~40-day window | Per message | Secret chats only | Per message |
 | Recovery after key theft | No | Yes (ratchet) | Secret chats only | Yes (ratchet) |
-| Post-quantum key exchange | No | No (whitepaper v10, Oct 2026: classical only; Meta's post-quantum work so far covers its own TLS, not chats) | No | Yes (PQXDH since 2023; SPQR ratchet since Oct 2025, with fallback for older peers) |
 | Server sees who talks to whom | Yes | Yes, and Meta's policy allows using metadata | Yes, and the content of non-secret chats | Mostly not (sealed sender), still sees IPs and timing |
 | Deniability | No (signed envelopes) | Yes | Secret chats: no signatures, shared-key authentication, so deniable in principle (not claimed or analysed by Telegram). Cloud chats: moot, Telegram stores the text | Yes |
 | Client delivery | Web app from the instance (section 8.1) | Signed native apps; web client with an optional code-verify extension | Signed native apps; open-source clients | Signed native apps; desktop app |
@@ -456,11 +473,12 @@ their current documentation for changes.
 **Where cha7 is stronger:** no phone number or email anywhere; invite-only
 with no way for strangers in; no server-side group object; nothing kept
 after delivery; anyone can run their own instance, so the operator can be
-someone the group knows rather than a company.
+someone the group knows rather than a company; and, unlike WhatsApp and
+Telegram, a post-quantum key exchange for every message.
 
 **Where it is weaker:** Signal's cryptography is stronger on every axis
 listed in section 8.2 (per-message forward secrecy, self-healing,
-deniability, post-quantum, sealed sender), Signal and WhatsApp ship signed
+deniability, a post-quantum ratchet, sealed sender), Signal and WhatsApp ship signed
 native apps, and Signal has had years of public review. cha7's design
 has had no independent review yet, only its own tests and internal
 audits: treat it as a carefully documented design, not a proven one.

@@ -75,6 +75,7 @@ const unsigned = {
   // The server never decrypts: random bytes stand for the one-time and the rotating key.
   k: Math.floor(Date.now() / 86_400_000),
   ek: toB64url(randomBytes(32)),
+  kc: toB64url(randomBytes(1088)),
   re: Math.floor(Date.now() / 86_400_000),
   rk: toB64url(randomBytes(32)),
   ct: toB64url(utf8('after hibernation')),
