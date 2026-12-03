@@ -327,9 +327,10 @@
           <!-- A recorded voice note: its waveform, played part in green. The
                slider lies on top, invisible, for taps, drags and the keyboard. -->
           <span class="wave">
-            <span class="bars" aria-hidden="true">
-              {#each bars as hgt, i}<span class="bar" class:done={(i + 0.5) / bars.length <= played} style:height={`${Math.max(12, hgt * 100)}%`}></span>{/each}
-            </span>
+            <!-- One unit per bar, 0.6 of it drawn: it scales to any width (a narrow phone bubble too). -->
+            <svg class="bars" viewBox={`0 0 ${bars.length} 100`} preserveAspectRatio="none" aria-hidden="true">
+              {#each bars as hgt, i}{@const h = Math.max(12, hgt * 100)}<rect class="bar" class:done={(i + 0.5) / bars.length <= played} x={i + 0.2} y={(100 - h) / 2} width="0.6" height={h} rx="0.3" ry="4"></rect>{/each}
+            </svg>
             <input
               class="seek over"
               type="range"
@@ -558,20 +559,16 @@
   .bars {
     position: absolute;
     inset: 0;
-    display: flex;
-    align-items: center;
-    gap: 2px;
+    width: 100%;
+    height: 100%;
     pointer-events: none;
   }
   .bar {
-    flex: 1;
-    min-width: 1px;
-    border-radius: 2px;
-    background: var(--muted);
+    fill: var(--muted);
     opacity: 0.55;
   }
   .bar.done {
-    background: var(--green);
+    fill: var(--green);
     opacity: 1;
   }
   .seek.over {
