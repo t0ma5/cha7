@@ -475,8 +475,8 @@
       <ul class="features">
         <li>
           <span class="fi"><Icon name="lock" /></span>
-          <h3>End-to-end encrypted</h3>
-          <p>Messages, photos, voice, files and calls are encrypted on your device. The server never sees what you say.</p>
+          <h3>End-to-end encrypted, post-quantum</h3>
+          <p>Messages, photos, voice, files and calls are encrypted on your device. Every message is sealed with X25519 and ML-KEM together, so even a future quantum computer can't open what is recorded today.</p>
         </li>
         <li>
           <span class="fi"><Icon name="incognito" /></span>
