@@ -1,4 +1,4 @@
-<p align="center"><b>A private messenger on a server you control.</b><br>
+<p align="center"><b>A private messenger you host yourself.</b><br>
 End-to-end encrypted · invite only · no phone number · free on Cloudflare</p>
 
 <p align="center">

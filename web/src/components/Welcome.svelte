@@ -257,7 +257,7 @@
     <div class="intro">
       <span class="logo big" aria-hidden="true"></span>
       <h1>cha7</h1>
-      <p class="tagline">A private messenger on a server you control.</p>
+      <p class="tagline">A private messenger you host yourself.</p>
       <ul class="chips" aria-label="In short">
         <li><Icon name="lock" /> End-to-end encrypted</li>
         <li><Icon name="add-user" /> Invite only</li>
