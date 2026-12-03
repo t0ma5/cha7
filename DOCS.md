@@ -2889,6 +2889,17 @@ that file). The start page's **How it works** opens it.
   reader, are fetched again then). The demo (`/demo*`) is never cached, nor
   a partial answer (206, what Safari asks for media); a cache that can't
   take a copy never fails the request.
+- <a id="update-notice"></a>**"A new version is ready":** an open app checks `/version.json` when
+  it comes back to the front, when the network returns and every 5
+  minutes (`web/src/lib/update.svelte.ts`), and offers a reload; it never
+  reloads by itself. The version is a hash the build works out
+  (`versionFile` in `web/vite.config.ts`) over the code and styles of every
+  file the app loads, now or later, with the hashes inside file names taken
+  out; the build writes it into `version.json` and into `index.html`
+  (`<meta name="cha7-build">`), where the running page reads its own. The
+  **start page** (`Welcome.svelte`) is a file of its own, loaded only
+  without an account, and left out of that hash: a change to its text, the
+  demo, the white paper or a picture is no update for people using the app.
 - **Push while the app is in front:** the live connection shows the
   message, but the service worker still shows a silent notification (tag
   `cha7-seen`) and closes it at once: Safari ends a push subscription after

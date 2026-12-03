@@ -3,18 +3,14 @@
 // network returns, and every 5 minutes. Never reloads by itself (a message
 // being typed would be lost); the UI offers a reload button.
 //
-// A version is named by the app's own files: the entry script and the
-// stylesheet index.html loads (content-hashed, so they change exactly when
-// the app's code or styles do). A deploy that changes only other files (the
-// demo, pictures, documents) is not an update. vite.config.ts writes the
-// same string into /version.json.
+// A version is a hash of the app's own code and styles, without the start
+// page (vite.config.ts writes it into index.html and /version.json). A deploy
+// that changes only other things (the start page's text, the demo, pictures,
+// documents) is not an update.
 
-/** This page's version: what index.html loaded, as `/assets/<entry>.js|/assets/<style>.css`. */
+/** This page's version, as the build wrote it into index.html (vite.config.ts: the app's content, without the start page). */
 function ownBuild(): string {
-  const js = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]');
-  const css = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href*="/assets/"]')];
-  const path = (u: string) => new URL(u, location.href).pathname;
-  return [js ? path(js.src) : '', ...css.map((l) => path(l.href)).sort()].join('|');
+  return document.querySelector<HTMLMetaElement>('meta[name="cha7-build"]')?.content ?? '';
 }
 
 /**

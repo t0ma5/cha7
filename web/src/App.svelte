@@ -6,8 +6,13 @@
   import { dropOldLocks, followOtherTabs, readLock, watchAutoLock, type LockRecord } from './lib/lock.svelte.ts';
   import { claimTab, tab, takeTab } from './lib/tab.svelte.ts';
   import LockScreen from './components/LockScreen.svelte';
-  import Welcome from './components/Welcome.svelte';
   import Home from './components/Home.svelte';
+
+  // The start page is a file of its own, loaded only without an account. It
+  // is left out of the app's version (vite.config.ts), so changing its text
+  // doesn't ask everyone who has the app open to update.
+  let welcome: Promise<typeof import('./components/Welcome.svelte').default> | null = null;
+  const loadWelcome = () => (welcome ??= import('./components/Welcome.svelte').then((m) => m.default));
 
   // Read the fragment once, then wipe it from the address bar and history so
   // invite tokens and bootstrap secrets don't linger.
@@ -123,17 +128,24 @@
   {/if}
   <Home {me} {contactLink} inviter={joinedVia} />
 {:else}
-  {#key action}
-    <Welcome
-      {invite}
-      {inviteLink}
-      {deviceLink}
-      onPasted={(a) => (action = a)}
-      onReady={(id) => {
-        if (action?.kind === 'invite') joinedVia = { ...action.inviter, token: action.token };
-        me = id;
-      }} />
-  {/key}
+  {#await loadWelcome() then Welcome}
+    {#key action}
+      <Welcome
+        {invite}
+        {inviteLink}
+        {deviceLink}
+        onPasted={(a) => (action = a)}
+        onReady={(id) => {
+          if (action?.kind === 'invite') joinedVia = { ...action.inviter, token: action.token };
+          me = id;
+        }} />
+    {/key}
+  {:catch}
+    <main class="narrow">
+      <p class="muted">The start page could not be loaded.</p>
+      <button type="button" onclick={() => location.reload()}>Reload</button>
+    </main>
+  {/await}
 {/if}
   {#snippet failed(_error, reset)}
     <main class="narrow">

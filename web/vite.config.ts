@@ -1,22 +1,57 @@
+import { createHash } from 'node:crypto';
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
+/** The start page: loaded only without an account, and not part of the app's version. */
+const START_PAGE = '/src/components/Welcome.svelte';
+/** A content hash in a built file name (`name-AbCd1234.js`): taken out, so a file whose own content is the same counts as the same. */
+const HASHED_NAME = /-[A-Za-z0-9_-]{8}(\.(?:js|css|woff2?|ttf|png|svg|webp|jpe?g|gif|wasm|json))/g;
+
 /**
- * Emits /version.json so a running app can tell a newer deploy exists. The
- * version is the app's own entry script and stylesheet (content-hashed), the
- * same string lib/update.svelte.ts reads from the page: a deploy that changes
- * nothing of the app (the demo, a picture, a document) is no update.
+ * The app's version, so a running app can tell a newer deploy exists
+ * (lib/update.svelte.ts): a hash of the code and styles of every file the
+ * app loads, now or later, with the start page left out, and with the hashes
+ * inside file names taken out. Written to /version.json and into index.html
+ * (`<meta name="cha7-build">`), where the running page reads its own. A
+ * deploy that changes nothing of the app (the start page's text, the demo,
+ * a picture, a document) is no update.
  */
 function versionFile(): Plugin {
   return {
     name: 'cha7-version',
     apply: 'build',
+    // After Vite has written index.html into the bundle.
+    enforce: 'post',
     generateBundle(_opts, bundle) {
       const entry = Object.values(bundle).find((c) => c.type === 'chunk' && c.isEntry);
-      if (!entry || entry.type !== 'chunk') throw new Error('version.json: no app entry chunk');
-      const css = [...(entry.viteMetadata?.importedCss ?? [])].map((f) => `/${f}`).sort();
-      const build = [`/${entry.fileName}`, ...css].join('|');
+      if (!entry || entry.type !== 'chunk') throw new Error('version: no app entry chunk');
+      const parts = new Map<string, string>();
+      const add = (file: string) => {
+        if (parts.has(file)) return;
+        const out = bundle[file];
+        if (!out) return;
+        if (out.type === 'asset') {
+          parts.set(file, typeof out.source === 'string' ? out.source : Buffer.from(out.source).toString('base64'));
+          return;
+        }
+        if (out.facadeModuleId?.replaceAll('\\', '/').endsWith(START_PAGE)) return;
+        parts.set(file, out.code);
+        for (const css of out.viteMetadata?.importedCss ?? []) add(css);
+        for (const f of [...out.imports, ...out.dynamicImports]) add(f);
+      };
+      add(entry.fileName);
+      const h = createHash('sha256');
+      for (const file of [...parts.keys()].sort()) {
+        h.update(file.replace(HASHED_NAME, '$1'));
+        h.update('\0');
+        h.update(parts.get(file)!.replace(HASHED_NAME, '$1'));
+        h.update('\0');
+      }
+      const build = h.digest('hex').slice(0, 20);
       this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build }) });
+      const html = bundle['index.html'];
+      if (!html || html.type !== 'asset' || typeof html.source !== 'string' || !html.source.includes('</head>')) throw new Error('version: no index.html to mark');
+      html.source = html.source.replace('</head>', `  <meta name="cha7-build" content="${build}" />\n  </head>`);
     },
   };
 }
