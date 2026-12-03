@@ -2886,7 +2886,8 @@
         {#if !notes}
         <div class="sect topline">
           <span class="label"><Icon name="fingerprint" /> Safety number</span>
-          <code class="safety">{safety}</code>
+          <!-- 12 groups of 5 digits, 4 to a row, centred over the QR code: easy to read out and compare group by group. -->
+          <code class="safety">{#each safety.split(' ') as g, i}{#if i}{' '}{/if}<span>{g}</span>{/each}</code>
           {#if safetyQr}<Qr text={safetyQr} label="Safety number as a QR code" />{/if}
           <p class="muted small">
             Ask {displayName(c)} to open this screen. If both numbers match, nobody swapped your contact links.
@@ -4102,9 +4103,12 @@
     color: var(--muted);
   }
   .safety {
+    display: grid;
+    grid-template-columns: repeat(4, auto);
+    justify-content: center;
+    column-gap: 1.1em;
     font-size: 1rem;
     letter-spacing: 0.05em;
-    word-spacing: 0.3em;
     line-height: 1.7;
   }
   .danger {
