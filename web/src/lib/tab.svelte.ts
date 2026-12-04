@@ -15,6 +15,8 @@
 // this tab is the app, as before.
 
 const NAME = 'cha7-tab';
+/** How long after a first "no" at start the lock is asked for once more. */
+const AGAIN_MS = 300;
 
 /** `mine`: this tab is the app. null: not known yet (asked, no answer so far). */
 export const tab = $state<{ mine: boolean | null }>({ mine: null });
@@ -33,8 +35,10 @@ let asking = false;
 /**
  * Asks for the lock. `steal`: take it from the tab that has it ("Use here");
  * otherwise only if no tab has it. The answer comes in `tab.mine`.
+ * `again`: a "no" is asked once more a moment later before it counts (see
+ * `claimTab`); until then the answer stays open.
  */
-function ask(steal: boolean): void {
+function ask(steal: boolean, again = false): void {
   const l = locks();
   if (!l) return void (tab.mine = true);
   if (asking && !steal) return;
@@ -45,6 +49,7 @@ function ask(steal: boolean): void {
   l.request(NAME, steal ? { steal: true } : { ifAvailable: true }, (lock) => {
     answered = true;
     asking = false;
+    if (!lock && again) return void setTimeout(() => ask(false), AGAIN_MS);
     if (!lock) return void (tab.mine = false); // another tab has it
     tab.mine = true;
     t = ++turn;
@@ -67,7 +72,9 @@ function ask(steal: boolean): void {
 export function claimTab(): void {
   if (asked) return;
   asked = true;
-  ask(false);
+  // Right after a reload the page that was here before may not have let go of
+  // the lock yet: a "no" now is asked once more before the notice shows.
+  ask(false, true);
   // Showing the notice and back in front: the other tab may be closed by now.
   const look = () => {
     if (tab.mine === false && !document.hidden) ask(false);

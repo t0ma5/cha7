@@ -53,7 +53,6 @@ import {
 } from '@cha7/shared';
 import { openDetailed, seal } from '../../web/src/lib/e2e.ts';
 import { KeyRing, type EpochKeys, type KeyStore } from '../../web/src/lib/keys.ts';
-import { openOld } from '../../web/src/lib/legacy.ts'; // REMOVE AFTER 2026-12-17 (see legacy.ts)
 import { pubFromSeed, signWith, verify } from '../../web/src/lib/identity.ts';
 import { encryptChunks, newBlobRef } from '../../web/src/lib/blobcrypt.ts';
 import { otherMembers } from '../../web/src/lib/groups.ts';
@@ -371,9 +370,6 @@ export class Bot {
         if (o && typeof o.from === 'string' && typeof o.id === 'string' && PUBKEY_RE.test(o.from) && MSG_ID_RE.test(o.id)) {
           acks.push(k ? { from: o.from, id: o.id, k } : { from: o.from, id: o.id });
         }
-        // REMOVE AFTER 2026-12-17 (see legacy.ts): an envelope of the format before hybrid sealing that was already waiting here.
-        const old = openOld({ seed: this.seed, pub: this.pub }, envs[n], (e) => this.keys.secretFor(e), now);
-        if (old && (old.payload || old.unknown)) items.push({ id: old.id, from: old.from, ts: old.ts, at: k ? Math.floor(k / 1000) : now, payload: old.payload });
         continue;
       }
       acks.push(k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id });

@@ -119,12 +119,15 @@ self.addEventListener('fetch', (event) => {
           const before = await cache.match('/');
           const old = before ? assetsOf(await before.text()) : [];
           await cache.put('/', copy);
-          // Another version of the app: the files of the one before go (their names
-          // never come back). Parts loaded when first used are fetched again then.
+          // Another version of the app: the files of versions before the last one go
+          // (their names never come back). The last one's stay until the next
+          // version: a page that was answered with the old shell a moment ago (the
+          // network was slow) is still loading them. Parts loaded when first used
+          // are fetched again when needed.
           if (old.length && (old.length !== assets.length || old.some((a) => !assets.includes(a)))) {
             for (const key of await cache.keys()) {
               const path = new URL(key.url).pathname;
-              if (path.startsWith('/assets/') && !assets.includes(path)) await cache.delete(key);
+              if (path.startsWith('/assets/') && !assets.includes(path) && !old.includes(path)) await cache.delete(key);
             }
           }
         })().catch(() => {});
@@ -206,6 +209,18 @@ self.addEventListener('notificationclick', (event) => {
 // this device, that says only {"t":"call"}: no caller, no key. It shows
 // "Incoming call"; a tap opens the app, which gets the waiting call the usual
 // way and rings if it still does.
+
+/**
+ * Safari (and every browser on an iPhone or iPad, all WebKit; the installed
+ * app there names no browser at all): each push has to show a notification.
+ * Chrome and its kin, also on Android, say "AppleWebKit" too, so they are
+ * told apart by their own names.
+ */
+const SHOW_EVERY_PUSH = (() => {
+  const ua = self.navigator?.userAgent ?? '';
+  return ua.includes('AppleWebKit/') && !['Chrome/', 'Chromium/', 'Android', 'Edg/'].some((x) => ua.includes(x));
+})();
+
 self.addEventListener('push', (event) => {
   let call = false;
   try {
@@ -216,12 +231,15 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
       // App already open and visible: the live connection shows the message (or the call).
-      // A notification is shown all the same and taken away at once: Safari counts
-      // every push that shows none, and after a few it ends the subscription.
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       const inFront = wins.some((w) => w.visibilityState === 'visible' && w.focused);
       const tag = call ? 'cha7-call' : 'cha7-new';
       if (inFront) {
+        // Safari counts every push that shows no notification, and after a few it ends the
+        // subscription: there one is shown all the same and taken away at once. Everywhere
+        // else nothing is shown (on Android the taking away came too late or not at all,
+        // and a "New message" stayed for a message already read).
+        if (!SHOW_EVERY_PUSH) return;
         // Its own tag: a notification already there for an earlier message stays as it is.
         await self.registration.showNotification('cha7', { body: call ? 'Incoming call' : 'New message', tag: 'cha7-seen', silent: true, icon: '/icon-192.png', badge: '/icon-192.png' });
         for (const n of await self.registration.getNotifications({ tag: 'cha7-seen' })) n.close();

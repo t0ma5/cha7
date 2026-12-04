@@ -62,11 +62,18 @@ export function onNotificationClick(fn: (pub: string) => void): () => void {
 /** The tag of "Incoming call" notifications: the service worker's (from a push) and the page's replace each other. */
 export const CALL_TAG = 'cha7-call';
 
-/** The app is on screen: an "Incoming call" notification has done its job (the call screen shows what there is). */
-export async function clearCallNotifications(): Promise<void> {
+/** The service worker's notifications for a push (public/sw.js): "New message", and the one shown and taken away while the app is in front. */
+const PUSH_TAGS = ['cha7-new', 'cha7-seen'];
+
+/**
+ * The app is on screen: an "Incoming call" notification has done its job (the
+ * call screen shows what there is), and so has a "New message" one (the chat
+ * list shows what is new).
+ */
+export async function clearNotifications(): Promise<void> {
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
-    for (const n of (await reg?.getNotifications({ tag: CALL_TAG })) ?? []) n.close();
+    for (const tag of [CALL_TAG, ...PUSH_TAGS]) for (const n of (await reg?.getNotifications({ tag })) ?? []) n.close();
   } catch {
     // no service worker, or no permission: nothing to clear
   }

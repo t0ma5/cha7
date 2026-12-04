@@ -397,7 +397,14 @@ signed envelopes along and deletes them once they're delivered.
 - Message requests: strangers can send up to 10 messages until accepted;
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out
-  when the connection is back.
+  when the connection is back. What fails for a passing reason (no network,
+  a busy or full inbox) is tried again after 5 s, then 10, 20, 40, at most
+  60. What only waits for a contact's keys doesn't slow that down: it is
+  looked at once a minute, after everything else, and never holds back
+  messages to other people (`nextRetry`, `waitingLast` in
+  `web/src/lib/outbox.ts`). A newer profile photo replaces an older one
+  still queued for the same person. The diagnostics log (Settings) has an
+  `outbox:` line when the outcome changes.
 - Enter sends on computers (Shift+Enter for a new line, and never while an
   input method is composing a word); on phones Enter is a new line and the
   send button sends. Tapping Send keeps the keyboard open (the button never
@@ -1315,10 +1322,8 @@ signed envelopes along and deletes them once they're delivered.
   XChaCha20-Poly1305(key, nonce, AD = `cha7-aead-v4 | v | id | from | to | ts
   | k | ek | kc | re | rk | rm`); `sig` = Ed25519 over canonical, length-prefixed bytes
   of every field (context `cha7-msg-v1`): this, as before, is what proves who
-  sent it. Versions 1 to 3 are refused by the server. **Transition:** the
-  app still opens version 3 envelopes that were waiting on the server when
-  it updated, until 17 December 2026 (`web/src/lib/legacy.ts`, also used by
-  the CLI; removed after that date). The app checks every
+  sent it. Versions 1 to 3 are refused by the server and by the apps (an
+  old envelope still waiting is acked as unreadable). The app checks every
   Ed25519 signature strictly (RFC 8032, `zip215: false`), like the server's
   WebCrypto, so the two never disagree about an odd signature.
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
@@ -1865,8 +1870,13 @@ signed envelopes along and deletes them once they're delivered.
     stale app can't leave a message nobody has a key for.
   - *If someone has no usable key published* (they haven't opened the
     updated app yet, or were away for more than 5 weeks): messages to them
-    wait in my outbox and go out once they open cha7. The lookup is repeated
-    after 10 minutes, then less and less often (up to every 6 hours).
+    wait in my outbox and go out once they open cha7. In the background
+    the lookup is repeated after 10 minutes, then less and less often (up
+    to every 6 hours); but whenever I send something to them, the app comes
+    to the front, the network returns or the socket connects, it asks again
+    at once (`askAgain` in `web/src/lib/inbox.ts`), and anything that
+    arrives from them ends the wait. A profile photo for such a contact
+    leaves the outbox and goes once they are back (`avWait`).
   - *Several devices.* A device link and a backup carry the chain, so a
     linked or restored device has the same keys at once. The very first
     device of an account makes the chain and publishes it with mode `first`,
@@ -2951,9 +2961,16 @@ that file). The start page's **How it works** opens it.
   without an account, and left out of that hash: a change to its text, the
   demo, the white paper or a picture is no update for people using the app.
 - **Push while the app is in front:** the live connection shows the
-  message, but the service worker still shows a silent notification (tag
-  `cha7-seen`) and closes it at once: Safari ends a push subscription after
-  a few pushes that show nothing.
+  message, and the service worker shows nothing. Only on Safari and every
+  iPhone / iPad browser (WebKit without Chrome's name in the user agent,
+  `SHOW_EVERY_PUSH`) it shows a silent notification (tag `cha7-seen`) and
+  closes it at once: Safari ends a push subscription after a few pushes
+  that show nothing. On Android the closing came too late or not at all,
+  leaving "New message" for a message already read. Opening the app clears
+  any "New message" left in the notification shade (`clearNotifications`).
+  When a new app version's files are cached, the previous version's stay
+  until the next one, so a page still starting on the old version keeps
+  them.
 - **Lost database (iOS):** iOS can drop an installed app's IndexedDB
   connection after a long time in the background. cha7 then opens a new one
   and retries the failed step once, instead of failing until the app is

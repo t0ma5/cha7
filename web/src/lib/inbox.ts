@@ -49,9 +49,8 @@ import {
   type ServerFrame,
 } from '@cha7/shared';
 import { verify, type Identity } from './identity.ts';
-import { openDetailed, seal, type Opened, type PubKeys } from './e2e.ts';
+import { openDetailed, seal, type PubKeys } from './e2e.ts';
 import type { EpochKeys, KeyRing, Next } from './keys.ts';
-import { openOld } from './legacy.ts'; // REMOVE AFTER 2026-12-17 (see legacy.ts)
 
 /**
  * - removed: the server ended this account.
@@ -315,6 +314,7 @@ export class Inbox {
   poke(): void {
     if (this.closed) return;
     this.attempt = 0; // a person is here: no long wait left over from a night of failed tries
+    this.askAgain('resume');
     if (this.ws) {
       if (this.ws.readyState === WebSocket.OPEN) this.probe(PONG_WAIT_RESUME_MS);
       else if (this.ws.readyState === WebSocket.CONNECTING && Date.now() - this.connectWall > STALE_CONNECT_MS) {
@@ -361,6 +361,8 @@ export class Inbox {
       // (see onFrame 'hello'): a socket closed right after opening keeps backing off.
       // A new socket starts as "here" on the server.
       if (this.away) ws.send(JSON.stringify({ t: 'away' } satisfies ClientFrame));
+      // Before the outbox is flushed (onStatus): whoever had no keys may have them by now.
+      this.askAgain('connected');
       this.opts.onStatus('online');
       if (this.connectTimer) clearTimeout(this.connectTimer);
       this.connectTimer = null;
@@ -608,34 +610,28 @@ export class Inbox {
       // The stored seq comes back with the ack: the server deletes by key, no lookup.
       const k = typeof ks[n] === 'number' && (ks[n] as number) > 0 ? (ks[n] as number) : undefined;
       const env = parseEnvelope(f.envs[n]);
-      // REMOVE AFTER 2026-12-17 (see legacy.ts; `old` is then always null): an
-      // envelope of the format before hybrid sealing that was already waiting here.
-      const old = env ? null : openOld(this.me, f.envs[n], (e) => this.keys.secretFor(e), Date.now());
-      const head = env ?? old;
-      if (!head) {
+      if (!env) {
         // Not an envelope of this protocol version (one that waited on the
         // server since before an update): nothing can read it, so it goes.
         const junk = junkKey(f.envs[n], k);
         if (junk) acks.push(junk);
         continue;
       }
-      const key: AckKey = k ? { from: head.from, id: head.id, k } : { from: head.from, id: head.id };
-      let opened: Opened | null = old;
-      if (env && env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
+      const key: AckKey = k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id };
+      if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
         // Signed by them: the rotating keys it announces are theirs. Replies need no lookup.
         this.keys.learn(env.from, env.re, env.rk, env.rm, env.ts, Date.now());
-        opened = openDetailed(this.me.seed, this.me.pub, env, (e) => this.keys.secretFor(e));
-      }
-      if (opened) {
-        const { payload, unknown } = opened;
+        // Something from them arrived: what waits for their keys is tried again (see `lookup`).
+        if (this.noKey.delete(env.from)) diag('keys: heard from someone who had none, asking again');
+        const { payload, unknown } = openDetailed(this.me.seed, this.me.pub, env, (e) => this.keys.secretFor(e));
         if (payload?.t === 'keys') {
           // A device of mine without the chain asks for it. Answered here, never stored.
-          if (env && env.from === this.me.pub && payload.op === 'ask' && env.k !== HANDOFF_EPOCH) void this.giveChain({ x: payload.hx, m: payload.hm });
+          if (env.from === this.me.pub && payload.op === 'ask' && env.k !== HANDOFF_EPOCH) void this.giveChain({ x: payload.hx, m: payload.hm });
           acks.push(key);
           continue;
         }
         if (payload || unknown) {
-          items.push({ id: head.id, from: head.from, ts: head.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
+          items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
           slots.push({ n: acks.length, key });
           acks.push(null);
           continue;
@@ -763,6 +759,30 @@ export class Inbox {
     if (!mine) throw new SendError(this.keys.waiting ? WAITING_FOR_KEYS : 'Setting up encryption. It goes out by itself in a moment.', true);
     if (to === this.me.pub) return { their: mine, mine };
     return { their: (await this.keys.peer(to, now)) ?? (await this.lookup(to)), mine };
+  }
+
+  /** Does something for `to` wait because they had no usable keys when last asked? (A flush sends to such inboxes last.) */
+  waits(to: string): boolean {
+    return this.noKey.has(to);
+  }
+
+  /**
+   * A moment when waiting for the long backoff makes no sense: I just sent
+   * something to `to`, or (no `to`: everyone) the app came to the front, the
+   * network came back, or the socket opened. The next send asks their inbox
+   * for keys again at once. The backoff itself is kept, for the retries the
+   * outbox makes by itself in the background: those still cost only a few
+   * requests a day per person.
+   */
+  askAgain(why: string, to?: string): void {
+    const now = Date.now();
+    let n = 0;
+    for (const [pub, none] of to === undefined ? this.noKey : [[to, this.noKey.get(to)] as const]) {
+      if (!none || none.until <= now) continue;
+      this.noKey.set(pub, { ...none, until: 0 });
+      n++;
+    }
+    if (n) diag(`keys: asking again for ${n} without keys (${why})`);
   }
 
   /** Asks `to`'s inbox for their current rotating key (one request at a time per person). */

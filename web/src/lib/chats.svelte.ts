@@ -111,7 +111,9 @@ import { planUploads, type ForwardUpload } from './forward.ts';
 import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
-import { countQueued, ctrlKey, groupKey, groupKeyPrefix, messageKey, parseOutboxKey, receiptKey, replacesQueued } from './outbox.ts';
+import {
+  RETRY_MIN_MS, countQueued, ctrlKey, groupKey, groupKeyPrefix, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
+} from './outbox.ts';
 import { plainText } from './markdown.ts';
 import { cleanLinks } from './text.ts';
 import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
@@ -129,9 +131,6 @@ export const NOTES_NAME = 'Saved Messages';
 const UNKNOWN_WAIT_MS = 7 * 24 * 3600_000;
 /** At most this many such messages wait per sender. */
 const MAX_UNKNOWN_PER_SENDER = 20;
-/** Outbox retry after a failed flush (network, 5xx, 429), doubling up to the max. */
-const RETRY_MIN_MS = 5_000;
-const RETRY_MAX_MS = 60_000;
 /** Messages loaded when a chat opens, and added by each "earlier messages" page. */
 const HISTORY_PAGE = 200;
 /** The loaded window never holds more than this: paging one way drops rows at the other end. */
@@ -293,9 +292,16 @@ export class Chats {
   private flushAt = 0;
   /** Saves of `pending`, one after another (the latest state wins). */
   private pendingSave: Promise<void> = Promise.resolve();
-  /** Outbox retry while something is still queued (5 s, doubling to 1 min). */
+  /** Outbox retry while something is still queued (see `nextRetry` in outbox.ts). */
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When `retryTimer` fires. */
+  private retryAt = 0;
+  /** The wait the next failed flush gets (5 s, doubling to 1 min; short again once nothing fails). */
   private retryDelay = RETRY_MIN_MS;
+  /** The flush now running had a send that failed for now (no network, a busy inbox): not one that only waits for keys. */
+  private flushFailed = false;
+  /** What the log last said about a flush (the same line is not written again and again). */
+  private retryNote = '';
   private flushing = false;
   private flushAgain = false;
   private downloading = new Set<string>();
@@ -1753,12 +1759,31 @@ export class Chats {
       if (c.group || c.status !== 'accepted' || c.pub === this.me.pub || c.avWait || c.avSent === mine.at) continue;
       // No photo now, and they never had one of mine: nothing to take back.
       if (!mine.img && c.avSent === undefined) continue;
+      // They had no keys when last asked: the photo waits on their row, not in the outbox (see `avatarWaits`).
+      if (this.inbox.waits(c.pub)) {
+        await this.save({ ...c, avWait: true });
+        continue;
+      }
       await this.queueControl(c.pub, { t: 'avatar', at: mine.at, img: mine.img ?? '' }, false);
       const now = await getContact(c.pub);
       if (now) await this.save({ ...now, avSent: mine.at });
       queued = true;
     }
     if (queued) await this.flushOutbox();
+  }
+
+  /**
+   * My profile photo could not go to `pub`: their inbox has no keys to seal
+   * to. It is taken out of the outbox and waits on their row instead
+   * (`avWait`), like for someone I just added: it goes once anything arrives
+   * from them, or behind my next message to them.
+   */
+  private async avatarWaits(pub: string): Promise<void> {
+    const c = await getContact(pub);
+    if (!c || c.group) return;
+    const { avSent: _as, ...row } = c;
+    await this.save({ ...row, avWait: true });
+    diag('outbox: a profile photo waits for its contact (no keys there)');
   }
 
   // ---------- Contacts ----------
@@ -2647,9 +2672,10 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const id = toB64url(randomBytes(16));
     // A reaction replaces one for the same message that is still waiting here
     // (tapping through the row offline, or on and off again): one message goes
-    // out, with the last choice. Same for the sync copy to my own inbox.
+    // out, with the last choice. Same for the sync copy to my own inbox, and
+    // for my profile photo: only the newest waits for an inbox.
     const stale: { key: string; id: string }[] = [];
-    if (payload.t === 'react' || (payload.t === 'sync' && payload.op === 'react')) {
+    if (mayReplaceQueued(payload)) {
       for (const key of await this.outbox()) {
         const e = parseOutboxKey(key);
         if (e?.type !== 'ctrl' || e.peer !== peer) continue;
@@ -2791,6 +2817,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // Re-read: the row on hand may be older than a group change that came in meanwhile.
     const { ttlTell: _tt, avWait: _aw, ...row } = (c.group ? await getContact(c.pub) : null) ?? c;
     await this.save({ ...row, ...(avSent !== undefined ? { avSent } : {}), lastTs: msg.ts, ...lastLine(row, msg), lastOut: true });
+    // I am writing to them now: if they had no keys when last asked, their inbox is asked again at once.
+    for (const p of c.group ? otherMembers(c.group, this.me.pub) : notes ? [] : [msg.peer]) this.inbox.askAgain('sending', p);
     if (flush) await this.flushOutbox();
     // View once with nobody to send it to (a group of one): nothing will ever leave, so it goes now.
     if (msg.once) await this.onceLeft(msg.peer, msg.id);
@@ -3259,6 +3287,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     out: Outgoing;
     done: () => Promise<void>;
     failed: (err: SendError) => Promise<void>;
+    /** Their inbox has no keys to seal to. Without this the entry simply stays queued until it has. */
+    waiting?: () => Promise<void>;
   } | null> {
     const entry = parseOutboxKey(key);
     if (!entry) {
@@ -3352,6 +3382,15 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
             this.error = `${this.memberName(peer, g)}: ${err.message || 'Send failed.'}`;
           } else report(err);
         },
+        // A profile photo doesn't sit in the outbox for someone without keys (gone, or never opened the app).
+        ...(pl.t === 'avatar' && peer !== this.me.pub
+          ? {
+              waiting: async () => {
+                await finish();
+                await this.avatarWaits(peer);
+              },
+            }
+          : {}),
       };
     }
     const id = entry.id;
@@ -3386,7 +3425,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   /**
    * Sends queued items oldest first; stops at the first network failure.
    * Neighbouring items for the same inbox go in one request (a backlog after
-   * being offline, receipts with a reply, a photo's caption).
+   * being offline, receipts with a reply, a photo's caption). Inboxes that
+   * had no keys when last asked come last (in their own order): asking them
+   * again never holds up a send to anyone else.
    */
   async flushOutbox(): Promise<void> {
     if (this.inbox.ended) return;
@@ -3395,12 +3436,16 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       return;
     }
     this.flushing = true;
+    this.flushFailed = false;
+    const began = Date.now();
+    let had = -1;
     try {
       do {
         this.flushAgain = false;
         // Peers whose inbox answered with a retryable server error (429 slow
-        // down, 503 daily limit, any 5xx): skip them, keep sending to others.
-        // Only "no network" (status 0) stops the whole flush.
+        // down, 503 daily limit, any 5xx), or has no keys to seal to: skip
+        // them, keep sending to others. Only "no network" (status 0) stops
+        // the whole flush.
         const busy = new Set<string>();
         // Group messages whose file couldn't be uploaded right now: their other members' copies wait too.
         const stuck = new Set<string>();
@@ -3424,7 +3469,14 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
               await items[k].done();
               continue;
             }
+            if (waitsForKeys(err)) {
+              // Nothing failed: they have no keys yet. It waits (or, a profile photo, leaves the outbox).
+              busy.add(peer);
+              await items[k].waiting?.();
+              continue;
+            }
             if (err.retryable) {
+              this.flushFailed = true;
               if (err.status > 0) {
                 busy.add(peer);
                 continue;
@@ -3435,7 +3487,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           }
           return true;
         };
-        for (const key of await this.outbox()) {
+        const keys = await this.outbox();
+        if (had < 0) had = keys.length;
+        for (const key of waitingLast(keys, (p) => this.inbox.waits(p))) {
           const parsed = parseOutboxKey(key);
           const peer = parsed?.peer;
           if (peer && busy.has(peer)) continue;
@@ -3461,6 +3515,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
               this.error = e.message;
               continue;
             }
+            this.flushFailed = true;
             if (e instanceof SendError && e.retryable && e.status > 0 && peer) {
               // A group message's upload goes to my own inbox: it is that, not the member's inbox, that said "later".
               if (parsed?.type === 'gmessage') stuck.add(`${parsed.gid} ${parsed.id}`);
@@ -3475,27 +3530,45 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       } while (this.flushAgain);
     } finally {
       this.flushing = false;
-      void this.scheduleRetry().catch(() => {});
+      void this.scheduleRetry(this.flushFailed, had, began).catch(() => {});
     }
   }
 
   /**
-   * Something is still queued after a flush (no network, a 5xx, an inbox that
-   * said "slow down"): try again by itself, without waiting for a reconnect or
-   * the next send. Nothing queued: back to the short delay.
+   * Something is still queued after a flush: try again by itself, without
+   * waiting for a reconnect or the next send. A send that failed for now (no
+   * network, a 5xx, an inbox that said "slow down") is retried after 5 s,
+   * doubling to a minute. Entries that only wait for someone's keys don't
+   * count as failures: they are looked at once a minute and leave the delay
+   * short, so the next real failure is retried soon (see `nextRetry`).
+   * `failed`: the flush had such a failure. `had`, `began`: what it started
+   * with and when, for the log.
    */
-  private async scheduleRetry(): Promise<void> {
-    if (this.retryTimer) return;
-    if (!(await this.outbox()).length) {
-      this.retryDelay = RETRY_MIN_MS;
+  private async scheduleRetry(failed: boolean, had: number, began: number): Promise<void> {
+    const left = (await this.outbox()).length;
+    const next = nextRetry(left, failed, this.retryDelay);
+    this.retryDelay = next.delay;
+    // Nothing to say about a flush of an empty outbox (most of them), and the
+    // same outcome again (the look once a minute at waiting entries) is said once.
+    const note = had > 0 || left > 0 ? `${had < 0 ? '?' : had} queued, ${left} left (${next.why})` : '';
+    if (note && note !== this.retryNote) {
+      diag(`outbox: ${note} after ${Date.now() - began} ms${next.wait === null ? '' : `, next try in ${Math.round(next.wait / 1000)} s`}`);
+    }
+    this.retryNote = note;
+    if (next.wait === null) {
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = null;
       return;
     }
-    const d = this.retryDelay;
-    this.retryDelay = Math.min(RETRY_MAX_MS, d * 2);
+    // A try already set for sooner stays (flushes come often: each message that arrives makes one).
+    const at = Date.now() + next.wait;
+    if (this.retryTimer && this.retryAt <= at) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryAt = at;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       void this.flushOutbox();
-    }, d);
+    }, next.wait);
   }
 
   private async dropFromOutbox(key: string): Promise<void> {

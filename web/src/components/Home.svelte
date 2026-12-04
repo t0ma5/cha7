@@ -42,7 +42,7 @@
     showNotification,
     type NotifySettings,
     CALL_TAG,
-    clearCallNotifications,
+    clearNotifications,
   } from '../lib/notify.ts';
   import { kvDel, kvGet, kvSet, wipeLocal } from '../lib/db.ts';
 
@@ -486,7 +486,7 @@
   const onVisible = () => {
     chats.setVisible(!document.hidden);
     if (!document.hidden) {
-      void clearCallNotifications();
+      void clearNotifications();
       chats.poke();
       if (view === 'chat') chats.markRead();
       autoTick();
@@ -598,7 +598,7 @@
     // there once the app lock is open and this tab is the app: nothing of it shows before.)
     void takeShared().then((s) => (shared = s));
     // Opened from an "Incoming call" notification, or anyway: the app is on screen now.
-    if (!document.hidden) void clearCallNotifications();
+    if (!document.hidden) void clearNotifications();
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
     kvGet<boolean>('installDismissed').then((d) => (installDismissed = d === true));
     kvGet<number>(BACKUP_NOTE_KEY).then((t) => (backupHiddenUntil = typeof t === 'number' ? t : 0), () => (backupHiddenUntil = 0));

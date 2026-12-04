@@ -177,8 +177,8 @@ export const xPub = (secret: Uint8Array): string => toB64url(x25519.getPublicKey
 
 // ---------- One message ----------
 
-/** X25519. Exported for legacy.ts only. */
-export function dh(secret: Uint8Array, pubB64: string): Uint8Array {
+/** X25519. */
+function dh(secret: Uint8Array, pubB64: string): Uint8Array {
   const pub = fromB64url(pubB64);
   if (!pub || pub.length !== 32) throw new Error('bad key');
   const shared = x25519.getSharedSecret(secret, pub); // throws on low-order points
@@ -202,8 +202,8 @@ function kemPub(m: string): Uint8Array {
 /** Per account key (the seed object itself, so a result is never handed to another key): peer -> shared secret. */
 const pairCache = new WeakMap<Uint8Array, Map<string, Uint8Array>>();
 
-/** X25519 of the two account keys (the same both ways). Costs a scalar multiplication, so kept per pair. Exported for legacy.ts only. */
-export function accountSecret(mySeed: Uint8Array, peerPub: string): Uint8Array {
+/** X25519 of the two account keys (the same both ways). Costs a scalar multiplication, so kept per pair. */
+function accountSecret(mySeed: Uint8Array, peerPub: string): Uint8Array {
   let mine = pairCache.get(mySeed);
   if (!mine) pairCache.set(mySeed, (mine = new Map()));
   const hit = mine.get(peerPub);
@@ -266,8 +266,8 @@ export interface Opened {
   unknown: boolean;
 }
 
-/** Decrypted bytes -> payload. Exported for legacy.ts only. */
-export function readPlain(plain: Uint8Array): Opened {
+/** Decrypted bytes -> payload. */
+function readPlain(plain: Uint8Array): Opened {
   const payload = decodePayload(plain);
   if (payload) return { payload, unknown: false };
   // Only a type this app has never heard of waits for an update; a broken

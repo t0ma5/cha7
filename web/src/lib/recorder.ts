@@ -29,9 +29,24 @@ const WAVE_RATE = 16_000;
  * on this device and cut into WAVE_BARS parts; each part's loudness (RMS),
  * relative to the loudest, becomes one level. Nothing of it reaches the
  * server except inside the sealed message. undefined if the browser can't
- * decode it (then the note simply has no waveform).
+ * decode it, or doesn't get it done within `waitMs` (a decoder that never
+ * answers must not keep the note from being sent): then the note simply has
+ * no waveform.
  */
-export async function waveOf(data: Blob): Promise<string | undefined> {
+export function waveOf(data: Blob, waitMs = WAVE_WAIT_MS): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), waitMs);
+    void readWave(data).then((w) => {
+      clearTimeout(timer);
+      resolve(w);
+    });
+  });
+}
+
+/** How long a voice note waits for its waveform before it is sent without one. */
+const WAVE_WAIT_MS = 3_000;
+
+async function readWave(data: Blob): Promise<string | undefined> {
   try {
     const ctx = new OfflineAudioContext(1, 1, WAVE_RATE);
     const buf = await ctx.decodeAudioData(await data.arrayBuffer());

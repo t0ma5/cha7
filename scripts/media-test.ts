@@ -54,6 +54,41 @@ check('other formats untouched', (await stripId3(ogg)) === ogg);
   check('GIF: told by its first bytes', isGifHead(anim) && isGifHead(bytes('GIF87a')) && !isGifHead(bytes('GIF90a')) && readGif(bytes('PNG....', frame, frame, [0x3b])) === null);
 }
 
+// ---------- a voice note's waveform never keeps the note from being sent (web/src/lib/recorder.ts) ----------
+{
+  const { waveOf } = await import('../web/src/lib/recorder.ts');
+  const g = globalThis as Record<string, unknown>;
+  const note = new Blob([new Uint8Array(64)]);
+  // A decoder that never answers (seen on phones): the note goes without a waveform.
+  g.OfflineAudioContext = class {
+    decodeAudioData(): Promise<never> {
+      return new Promise(() => {});
+    }
+  };
+  const t0 = Date.now();
+  const none = await waveOf(note, 60);
+  const took = Date.now() - t0;
+  check('a decoder that never answers: no waveform, after the wait', none === undefined && took >= 50 && took < 1000);
+  // One that answers in time: 48 levels, the loudest part full height.
+  g.OfflineAudioContext = class {
+    async decodeAudioData(): Promise<{ getChannelData(): Float32Array }> {
+      const s = new Float32Array(4800);
+      for (let i = 0; i < s.length; i++) s[i] = i < 2400 ? 0.05 : 0.5;
+      return { getChannelData: () => s };
+    }
+  };
+  const wave = await waveOf(note, 60);
+  check('a decoder that answers in time: the waveform', typeof wave === 'string' && wave.length === 48 && wave.endsWith('v') && wave[0] !== 'v');
+  // One that fails: no waveform, at once.
+  g.OfflineAudioContext = class {
+    async decodeAudioData(): Promise<never> {
+      throw new Error('cannot decode');
+    }
+  };
+  check('a decoder that fails: no waveform', (await waveOf(note, 60)) === undefined);
+  delete g.OfflineAudioContext;
+}
+
 if (failures) {
   console.log(`${failures} media check(s) failed.`);
   process.exit(1);

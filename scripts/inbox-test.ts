@@ -350,6 +350,45 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   check('nobody to seal to: nothing is sent, the message waits (retryable)', s4[0]?.retryable === true && s4[0].status === 404 && posts.length === 0 && gets === 4);
   await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
   check('and the lookup is not repeated on every retry', gets === 4);
+  {
+    // The long wait is for the outbox's own retries in the background. A moment someone is there asks again.
+    check('an inbox that had no keys is one a flush sends to last', inbox.waits(dan.pub) && !inbox.waits(cleo.pub));
+    const at = gets;
+    inbox.askAgain('sending', cleo.pub); // someone else: nothing changes for dan
+    await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
+    check('writing to someone else asks nothing about them', gets === at);
+    inbox.askAgain('sending', dan.pub);
+    const a1 = await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
+    check('writing to them asks their inbox again at once', gets === at + 1 && a1[0]?.status === 404 && inbox.waits(dan.pub));
+    await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
+    check('and after that answer the background wait is back', gets === at + 1);
+    FakeWS.pong = true;
+    inbox.poke(); // the app came to the front, or the network came back
+    await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
+    check('coming back to the app asks again too', gets === at + 2);
+    // They opened the app meanwhile: the next question finds their keys, and nothing waits any more.
+    published.set(dan.pub, () => new Response(JSON.stringify(signRkey(dan.seed, dan.pub, dan.chain, E)), { status: 200 }));
+    await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
+    check('still waiting until someone is there again (no request per retry)', gets === at + 2 && posts.length === 0);
+    inbox.poke();
+    const a2 = await inbox.sendMany(dan.pub, [item('m'.repeat(22))]);
+    check('then it goes out, and their inbox no longer counts as waiting', a2[0] === null && gets === at + 3 && posts.length === 1 && !inbox.waits(dan.pub));
+    posts.length = 0;
+
+    // Anything that arrives from someone who had no keys ends the wait for them.
+    const ida = person();
+    await inbox.sendMany(ida.pub, [item('i'.repeat(22))]);
+    const was = gets;
+    check('someone without keys waits', inbox.waits(ida.pub) && posts.length === 0);
+    published.set(ida.pub, () => new Response(JSON.stringify(signRkey(ida.seed, ida.pub, ida.chain, E)), { status: 200 }));
+    batches.length = 0;
+    ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [toMe(ida, hi, myChain, false)] }) });
+    await tick();
+    check('an envelope from them (even without their ML-KEM key) ends the wait', batches.length === 1 && !inbox.waits(ida.pub));
+    const a3 = await inbox.sendMany(ida.pub, [item('i'.repeat(22))]);
+    check('and the next send asks their inbox and goes out', a3[0] === null && gets === was + 1 && posts.length === 1);
+    posts.length = 0;
+  }
 
   const eve = person(); // the server hands out a key she never signed
   published.set(eve.pub, () => new Response(JSON.stringify({ ...signRkey(cleo.seed, cleo.pub, cleo.chain, E)! }), { status: 200 }));

@@ -58,15 +58,68 @@ export function countQueued(keys: string[]): number {
 
 /**
  * Does a newly queued control make an older one, still waiting for the same
- * inbox, pointless? Only reactions: my newest reaction to a message replaces
- * an unsent earlier one (`react` to the other side, or the `sync` copy of it
+ * inbox, pointless? Reactions: my newest reaction to a message replaces an
+ * unsent earlier one (`react` to the other side, or the `sync` copy of it
  * for the same chat; in a group, the one to the same member for the same
- * group: the caller matches the inbox). Everything else is sent as queued.
+ * group: the caller matches the inbox). And my profile photo: only the
+ * newest one goes to an inbox. Everything else is sent as queued.
  */
 export function replacesQueued(newer: Payload, older: Payload | undefined | null): boolean {
   if (!older) return false;
   if (newer.t === 'react') return older.t === 'react' && older.id === newer.id && older.g === newer.g;
   if (newer.t === 'sync' && newer.op === 'react')
     return older.t === 'sync' && older.op === 'react' && older.peer === newer.peer && older.id === newer.id;
+  if (newer.t === 'avatar') return older.t === 'avatar';
   return false;
+}
+
+/** Can a newly queued payload replace an older one at all (is `replacesQueued` worth asking)? */
+export const mayReplaceQueued = (p: Payload): boolean => p.t === 'react' || p.t === 'avatar' || (p.t === 'sync' && p.op === 'react');
+
+// ---------- Trying again ----------
+
+/** Outbox retry after a send that failed for now (no network, 5xx, 429), doubling up to the max. */
+export const RETRY_MIN_MS = 5_000;
+export const RETRY_MAX_MS = 60_000;
+/** Entries that only wait for someone's keys are looked at this often (the inbox itself asks their server far less, see lib/inbox.ts). */
+export const WAIT_LOOK_MS = 60_000;
+
+/**
+ * Does this failed send only wait for the other side's keys (they have none
+ * published, or their app is from before hybrid sealing)? Nothing is wrong
+ * with the network or the server then: such an entry must not slow down the
+ * retries of everything else.
+ */
+export const waitsForKeys = (err: { retryable: boolean; status: number }): boolean => err.retryable && err.status === 404;
+
+/**
+ * When the outbox is tried again by itself after a flush. `left`: entries
+ * still queued. `failed`: a send failed for now in that flush (no network, a
+ * busy or full inbox, a server error), as opposed to entries that only wait
+ * for someone's keys. `delay`: the wait a failure gets now.
+ *
+ * Returns `wait` (ms until the next try; null: none), the delay the failure
+ * after this one gets, and the reason in words (for the diagnostics log).
+ * Only failures back off: with nothing but waiting entries left, the delay
+ * is short again, so the next real failure is retried soon.
+ */
+export function nextRetry(left: number, failed: boolean, delay: number): { wait: number | null; delay: number; why: string } {
+  if (left <= 0) return { wait: null, delay: RETRY_MIN_MS, why: 'nothing queued' };
+  if (failed) return { wait: delay, delay: Math.min(RETRY_MAX_MS, delay * 2), why: 'a send failed for now' };
+  return { wait: WAIT_LOOK_MS, delay: RETRY_MIN_MS, why: 'only waiting entries left' };
+}
+
+/**
+ * The order a flush goes through the outbox: entries for inboxes that wait
+ * for keys come last, so the question to their server (or a slow answer)
+ * never holds up a send to anyone else. The order per inbox stays as queued.
+ */
+export function waitingLast(keys: string[], waits: (peer: string) => boolean): string[] {
+  const first: string[] = [];
+  const last: string[] = [];
+  for (const k of keys) {
+    const peer = parseOutboxKey(k)?.peer;
+    (peer && waits(peer) ? last : first).push(k);
+  }
+  return last.length ? [...first, ...last] : keys;
 }
