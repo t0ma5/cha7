@@ -24,6 +24,7 @@ import {
 } from '@cha7/shared';
 import { LOCK_DROP_KEY, LOCK_KEY, kvDel, kvGet, kvSet, kvUpdate, recryptAll, setDbKey, wipeLocal } from './db.ts';
 import type { Identity } from './identity.ts';
+import { signedFetch } from './clock.ts';
 import { bioWrapKey, newDbKey, panicLocalHash, pinProof, pinStretch, pinWrapKey, sameBytes, unwrapDbKey, wrapDbKey } from './lockcrypto.ts';
 
 /** The lock's record in kv "lock". Never sealed: it is what the lock screen reads. Nothing in it opens the data by itself. */
@@ -159,17 +160,18 @@ class Offline extends Error {
   }
 }
 
-async function post(pub: string, body: LockRequest, timeoutMs = 15_000): Promise<Response> {
+async function post(pub: string, body: LockRequest | ((ts: number) => LockRequest), timeoutMs = 15_000): Promise<Response> {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), timeoutMs);
+  const req = (b: LockRequest) => ({
+    url: `/inbox/${pub}/lock`,
+    init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), cache: 'no-store' as const, signal: stop.signal },
+  });
   try {
-    return await fetch(`/inbox/${pub}/lock`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      cache: 'no-store',
-      signal: stop.signal,
-    });
+    // A signed change is built for the time it is signed with (lib/clock.ts); an unlock try carries no time.
+    if (typeof body === 'function') return await signedFetch((ts) => req(body(ts)));
+    const r = req(body);
+    return await fetch(r.url, r.init);
   } catch {
     throw new Offline();
   } finally {
@@ -182,10 +184,12 @@ type SignedRequest = SignedLockRequest;
 
 /** A lock change, signed by the account key (only possible while unlocked). */
 async function signedPost(me: Identity, r: Unsigned<SignedRequest>): Promise<Response> {
-  const full = { ...r, ts: Date.now(), nonce: toB64url(randomBytes(16)), sig: '' } as SignedRequest;
-  full.sig = me.sign(lockSigningBytes(me.pub, full));
-  const res = await post(me.pub, full);
-  if (res.status === 401) throw new Error('Your device clock looks wrong. Fix the time and try again.');
+  const res = await post(me.pub, (ts) => {
+    const full = { ...r, ts, nonce: toB64url(randomBytes(16)), sig: '' } as SignedRequest;
+    full.sig = me.sign(lockSigningBytes(me.pub, full));
+    return full;
+  });
+  if (res.status === 401) throw new Error("The server refused this device's signature. Check its date and time and try again.");
   if (res.status === 429) throw new Error((await res.text()) || 'Too many changes. Wait a minute and try again.');
   if (res.status === 409) throw new Error((await res.text()) || 'Not possible. Try again.');
   if (!res.ok) throw new Error(`Server error (${res.status}). Try again.`);

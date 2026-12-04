@@ -1,4 +1,4 @@
-import { PUBKEY_RE, canonB64url, certBytes, fromB64url, toB64url, utf8 } from '@cha7/shared';
+import { CLOCK_HEADER, PUBKEY_RE, canonB64url, certBytes, fromB64url, toB64url, utf8 } from '@cha7/shared';
 
 /**
  * On every server response: never sniffed as another type, and if a browser
@@ -7,6 +7,11 @@ import { PUBKEY_RE, canonB64url, certBytes, fromB64url, toB64url, utf8 } from '@
 export const SAFE_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" };
 
 export const text = (status: number, body = '') => new Response(body, { status, headers: SAFE_HEADERS });
+/**
+ * 401 for a timestamp outside the window, with the server's time: a device
+ * whose clock is wrong reads it and signs again (shared/src/clock.ts).
+ */
+export const stale = (now: number) => new Response('', { status: 401, headers: { ...SAFE_HEADERS, [CLOCK_HEADER]: String(now) } });
 export const noContent = () => new Response(null, { status: 204, headers: SAFE_HEADERS });
 export const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { ...SAFE_HEADERS, 'Content-Type': 'application/json' } });

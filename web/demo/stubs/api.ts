@@ -33,7 +33,7 @@ export async function usageToday(me: Identity, _fresh = false): Promise<UsageRes
     setup: true,
     at: Date.now(),
     lines: USAGE_KEYS.map((key) => ({ key, used: Math.round(FREE_LIMITS[key] * share[key]), limit: FREE_LIMITS[key] })),
-    parts: { worker: 0, pages: Math.round(FREE_LIMITS.requests * share.requests) },
+    parts: { worker: 0, pages: Math.round(FREE_LIMITS.requests * share.requests), own: 27_400, scripts: [{ name: 'pages-worker--1234567-production', requests: 27_400 }, { name: 'pages-worker--7654321-production', requests: 3_600 }], ownScript: 'pages-worker--1234567-production' },
     own: { members: demoMembers(me.pub).length, registryReads: 412, registryReadLimit: config.registryDailyReads, inboxReadLimit: config.inboxDailyReads },
   };
 }

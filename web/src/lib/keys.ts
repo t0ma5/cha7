@@ -130,6 +130,12 @@ export class KeyRing {
   private given = new Set<string>();
   /** Called when this device got its chain by making it or by a handoff (not from a link or backup). */
   onNew: (() => void) | null = null;
+  /**
+   * The clock epochs are counted by. The app sets its corrected one
+   * (lib/clock.ts): epochs must be the server's, also on a device whose own
+   * clock is wrong.
+   */
+  clock: () => number = Date.now;
 
   // Plain fields (no parameter properties): the unit tests load this file with Node's type stripping.
   private me: { seed: Uint8Array; pub: string };
@@ -204,7 +210,7 @@ export class KeyRing {
   secretFor(k: number): KeyPair | null {
     if (k === HANDOFF_EPOCH) return this.handoff();
     // Nothing is ever sealed to an epoch further ahead than what gets published.
-    if (!this.chain || k > epochOf(Date.now()) + RKEY_AHEAD + 2) return null;
+    if (!this.chain || k > epochOf(this.clock()) + RKEY_AHEAD + 2) return null;
     return this.day(k);
   }
 
@@ -352,8 +358,8 @@ export class KeyRing {
    * moves on to the oldest epoch still needed and the old chain key is
    * overwritten. `keepMs`: how long the server holds undelivered messages.
    * Call only when the clock is known to be right (just after the inbox
-   * accepted a signed connect): a clock far in the future would delete keys
-   * that are still needed.
+   * accepted a connect signed with that same clock): a clock far in the
+   * future would delete keys that are still needed.
    */
   async prune(now: number, keepMs: number): Promise<void> {
     if (!this.chain) return;

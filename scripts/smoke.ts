@@ -964,6 +964,21 @@ async function main() {
       check('an envelope in the format before hybrid sealing (v3, no ML-KEM ciphertext) -> 400', (await post(x.pub, JSON.stringify({ ...old, sig: a.sign(utf8('x')) }), a.cert)) === 400 && (await post(x.pub, JSON.stringify({ ...envelope(a, x.pub, 'short'), kc: 'abcd' }), a.cert)) === 400);
     }
     check('key lookup signed by another key -> 401', (await getKey(a, x.pub, { signer: b })).status === 401);
+    {
+      // A device whose clock is an hour off: refused, and told what time it is (shared/src/clock.ts).
+      const lookup = (ts: number, signer = a) =>
+        fetch(`${BASE}/inbox/${x.pub}/key`, {
+          headers: { [H_FROM]: a.pub, [H_TS]: String(ts), [H_SIG]: signer.sign(rkeyGetSigningBytes(x.pub, a.pub, ts)), [MEMBER_HEADER]: a.cert },
+        });
+      const off = await lookup(Date.now() + 3600_000);
+      const told = Number(off.headers.get('Cha7-Now'));
+      check('key lookup signed an hour ahead -> 401 with the server time (Cha7-Now)', off.status === 401 && Math.abs(told - Date.now()) < 10_000, `${off.status} ${off.headers.get('Cha7-Now')}`);
+      const again = await lookup(told);
+      check('...signed again with that time -> 200', again.status === 200);
+      const forged = await lookup(Date.now(), b);
+      check('a 401 for a wrong signature (the time was right) carries no Cha7-Now', forged.status === 401 && forged.headers.get('Cha7-Now') === null);
+      check('hello carries the server time', typeof hello?.now === 'number' && Math.abs(hello.now - Date.now()) < 60_000, String(hello?.now));
+    }
     check('key lookup without a certificate -> 403', (await getKey(a, x.pub, { cert: null })).status === 403);
     check("key lookup with someone else's certificate -> 403", (await getKey(a, x.pub, { cert: b.cert })).status === 403);
     check('key lookup for an inbox that does not exist -> 404', (await getKey(a, user().pub)).status === 404);

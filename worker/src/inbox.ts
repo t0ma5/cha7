@@ -116,7 +116,7 @@ import {
   type RkeyState,
   type ServerFrame,
 } from '@cha7/shared';
-import { SAFE_HEADERS, json, noContent, readBodyCapped, readBytesCapped, sha256b64, text, verifyCert, verifyEd25519 } from './util.ts';
+import { SAFE_HEADERS, json, noContent, readBodyCapped, readBytesCapped, sha256b64, stale, text, verifyCert, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
 import { meteredSql, type Metered } from './meter.ts';
 
@@ -604,7 +604,7 @@ export class InboxDO extends DurableObject<Env> {
     const maxChunks = Math.min(MAX_CHUNKS, Math.ceil((this.cfg().maxFileMB * MB) / CHUNK_BYTES));
     if (total < 1 || total > maxChunks || idx >= total) return text(total > maxChunks ? 413 : 400);
     const now = Date.now();
-    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
     const body = await readBytesCapped(req, MAX_CHUNK_BODY);
     if (body === null) return text(413);
     if (body.length < 17) return text(400);
@@ -678,7 +678,7 @@ export class InboxDO extends DurableObject<Env> {
     const sig = req.headers.get(H_SIG) ?? '';
     if (!/^\d{1,16}$/.test(tsRaw) || !NONCE16_RE.test(nonce) || !SIG_RE.test(sig)) return text(401);
     const ts = Number(tsRaw);
-    if (Math.abs(Date.now() - ts) > AUTH_SKEW_MS) return text(401);
+    if (Math.abs(Date.now() - ts) > AUTH_SKEW_MS) return stale(Date.now());
     const from = req.headers.get(H_FROM);
     if (from !== null && from !== inbox) return this.readerGet(req, inbox, from, id, idx, ts, nonce, sig);
     if (!(await verifyEd25519(inbox, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401);
@@ -928,7 +928,7 @@ export class InboxDO extends DurableObject<Env> {
     if (!/^\d{1,16}$/.test(tsRaw) || !NONCE16_RE.test(nonce) || !SIG_RE.test(sig)) return text(401);
     const ts = Number(tsRaw);
     const now = Date.now();
-    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
 
     // Verify first, so unauthenticated callers cannot write anything.
     if (!(await verifyEd25519(inbox, sig, authSigningBytes(inbox, origin, ts, nonce)))) return text(401);
@@ -983,6 +983,7 @@ export class InboxDO extends DurableObject<Env> {
       t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '', maxFile: this.cfg().maxFileMB * MB, keep: this.retention(),
       maxGroup: this.cfg().maxGroupSize,
       rk: this.rkState(Date.now()),
+      now: Date.now(),
     };
   }
 
@@ -1046,7 +1047,7 @@ export class InboxDO extends DurableObject<Env> {
     if (!PUBKEY_RE.test(from) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig)) return text(400);
     const ts = Number(tsRaw);
     const now = Date.now();
-    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
     if (!(await verifyEd25519(from, sig, rkeyGetSigningBytes(inbox, from, ts)))) return text(401);
     if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
     if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET);
@@ -1133,7 +1134,7 @@ export class InboxDO extends DurableObject<Env> {
     }
 
     // Set, panic PIN, remove: signed by the account key, each request good once.
-    if (Math.abs(now - r.ts) > AUTH_SKEW_MS) return text(401);
+    if (Math.abs(now - r.ts) > AUTH_SKEW_MS) return stale(now);
     if (!(await verifyEd25519(inbox, r.sig, lockSigningBytes(inbox, r)))) return text(401);
     if (this.owner() !== inbox) return text(401);
     if (!this.rateOk('lockset', LOCK_CHANGES_PER_MINUTE)) return text(429);

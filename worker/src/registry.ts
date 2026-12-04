@@ -39,12 +39,13 @@ import {
   ACCOUNT_ID_RE,
   parseUsage,
   usageQueries,
+  PAGES_SCRIPT_RE,
   type UsageAnswers,
   type UsageQuery,
   type UsageResponse,
 } from '@cha7/shared';
 import { meteredSql } from './meter.ts';
-import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
+import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, stale, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
 
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
@@ -74,6 +75,12 @@ type OptionalEnv = Env & {
   /** "Usage today": an API token with Account Analytics: Read, and the account's id. */
   CF_ANALYTICS_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
+  /**
+   * Optional, a plain variable: the name cha7's Pages Functions run under
+   * ("pages-worker--<id>-production"), when other Pages projects on the
+   * account have Functions too. The card then shows cha7's own requests.
+   */
+  CF_PAGES_SCRIPT?: string;
 };
 
 /**
@@ -257,7 +264,7 @@ export class RegistryDO extends DurableObject<Env> {
       return text(400);
     const ts = Number(tsRaw);
     const now = Date.now();
-    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
     const body = await readBytesCapped(req, LINK_PART_BYTES + 64);
     if (body === null) return text(413);
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
@@ -383,7 +390,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (typeof sig !== 'string' || !SIG_RE.test(sig)) return text(400);
     if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
     const now = Date.now();
-    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
     if (!(await verifyEd25519(by, sig, adminSigningBytes(action, fields, ts, nonce)))) return text(401);
     // Non-members never get to write a nonce row (but see deleteSelf's gate).
     const stop = gate(by);
@@ -458,12 +465,15 @@ export class RegistryDO extends DurableObject<Env> {
     const account = (env.CF_ACCOUNT_ID ?? '').trim().toLowerCase();
     const token = (env.CF_ANALYTICS_TOKEN ?? '').trim();
     const setup = ACCOUNT_ID_RE.test(account) && token.length > 0;
+    const pagesScript = (env.CF_PAGES_SCRIPT ?? '').trim();
     const now = Date.now();
     const cached = (this.usageCache ??= this.kv.get<UsageResponse>('usage'));
-    // Never yesterday's numbers after 00:00 UTC, nor an answer from before the secrets were set.
+    // Never yesterday's numbers after 00:00 UTC, nor an answer from before the secrets were set
+    // (or kept by a version that did not count by project yet).
     if (
       cached &&
       cached.setup === setup &&
+      Array.isArray(cached.parts?.scripts) &&
       now - cached.at < (fresh ? USAGE_FRESH_MS : USAGE_REUSE_MS) &&
       Math.floor(cached.at / DAY_MS) === Math.floor(now / DAY_MS)
     )
@@ -473,7 +483,9 @@ export class RegistryDO extends DurableObject<Env> {
     const res: UsageResponse = {
       setup,
       at: now,
-      ...(setup ? parseUsage(await this.askCloudflare(account, token, now)) : { lines: [], parts: { worker: null, pages: null } }),
+      ...(setup
+        ? parseUsage(await this.askCloudflare(account, token, now), PAGES_SCRIPT_RE.test(pagesScript) ? pagesScript : '')
+        : { lines: [], parts: { worker: null, pages: null, own: null, scripts: [], ownScript: '' } }),
       own: {
         members: this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM members').one().n,
         registryReads: this.readsToday().n,
@@ -486,7 +498,7 @@ export class RegistryDO extends DurableObject<Env> {
     return json(200, res);
   }
 
-  /** One GraphQL query per dataset, all at once (6 subrequests); a failed one is left out. */
+  /** One GraphQL query per dataset, all at once (7 subrequests); a failed one is left out. */
   private async askCloudflare(account: string, token: string, now: number): Promise<UsageAnswers> {
     const answers: UsageAnswers = {};
     await Promise.all(
@@ -711,7 +723,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (typeof secret !== 'string') return text(400);
     if (expectKind === 'bootstrap' ? !BOOTSTRAP_RE.test(secret) : !REDEEM_RE.test(secret)) return text(400);
     const now = Date.now();
-    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
     if (!(await verifyEd25519(pub, sig, joinSigningBytes(expectKind, secret, pub, ts)))) return text(401);
 
     // Same generic answer for every reason a secret is refused.
@@ -777,7 +789,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (typeof sig !== 'string' || !SIG_RE.test(sig)) return text(400);
     if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
     const now = Date.now();
-    if (Math.abs(now - ts) > AUTH_SKEW_MS) return text(401);
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
     // Signature first: otherwise 403 vs 401 would tell outsiders which keys are members.
     if (!(await verifyEd25519(by, sig, adminSigningBytes('invite', [hash], ts, nonce)))) return text(401);
     const creator = this.isMember(by);

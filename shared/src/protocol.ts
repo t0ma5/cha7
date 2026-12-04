@@ -186,6 +186,8 @@ export type ServerFrame =
       /** Most members a group chat may have, owner included (admin setting). */
       maxGroup?: number;
       rk?: RkeyState | null;
+      /** The server's time (ms): the app corrects a wrong device clock with it (clock.ts). */
+      now?: number;
     }
   /** Answer to an `rkeys` frame: 200 stored, 409 refused (keys are there already, or differ); `rk` as in hello, after the change. */
   | { t: 'rkeys'; s: number; rk: RkeyState | null }

@@ -33,7 +33,8 @@ import {
   type BlobRef,
 } from '@cha7/shared';
 import type { Identity } from './identity.ts';
-import { SendError } from './inbox.ts';
+import { SendError, refusedError } from './inbox.ts';
+import { RefusedError, signedFetch } from './clock.ts';
 
 export const MAX_IMAGE_SIDE = 1600;
 const THUMB_SIDE = 40;
@@ -424,22 +425,29 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
   for (let i = 0; i < chunks.length; i++) {
     const body = chunks[i];
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body as Uint8Array<ArrayBuffer>)));
-    const ts = Date.now();
     let res: Response;
     try {
-      res = await fetch(`/inbox/${to}/blob/${id}/${i}?n=${ref.n}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          [H_FROM]: me.pub,
-          [H_TS]: String(ts),
-          [H_SIG]: me.sign(share ? blobSharePutSigningBytes(to, id, i, ref.n, ts, hash, share) : blobPutSigningBytes(to, id, i, ref.n, ts, hash)),
-          [MEMBER_HEADER]: me.cert,
-          ...(share ? { [H_READERS]: share.join(',') } : {}),
-        },
-        body: body as Uint8Array<ArrayBuffer>,
-      });
-    } catch {
+      // The time in the signature is the app's clock; a refusal for a wrong clock is signed again (lib/clock.ts).
+      res = await signedFetch(
+        (ts) => ({
+          url: `/inbox/${to}/blob/${id}/${i}?n=${ref.n}`,
+          init: {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              [H_FROM]: me.pub,
+              [H_TS]: String(ts),
+              [H_SIG]: me.sign(share ? blobSharePutSigningBytes(to, id, i, ref.n, ts, hash, share) : blobPutSigningBytes(to, id, i, ref.n, ts, hash)),
+              [MEMBER_HEADER]: me.cert,
+              ...(share ? { [H_READERS]: share.join(',') } : {}),
+            },
+            body: body as Uint8Array<ArrayBuffer>,
+          },
+        }),
+        true,
+      );
+    } catch (e) {
+      if (e instanceof RefusedError) throw refusedError();
       throw new SendError('No connection.', true);
     }
     if (res.status === 202) continue;
@@ -467,14 +475,19 @@ export async function downloadFile(me: Identity, ref: BlobRef, at: string = me.p
   const id = blobKey(ref);
   let off = 0;
   for (let i = 0; i < ref.n; i++) {
-    const ts = Date.now();
-    const nonce = toB64url(randomBytes(16));
-    const res = await fetch(`/inbox/${at}/blob/${id}/${i}`, {
-      headers: {
-        [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: me.sign(blobGetSigningBytes(at, id, i, ts, nonce)),
-        ...(at !== me.pub ? { [H_FROM]: me.pub, [MEMBER_HEADER]: me.cert } : {}),
-      },
-    });
+    // (A new nonce each time it is signed: the inbox takes each one once.)
+    const res = await signedFetch((ts) => {
+      const nonce = toB64url(randomBytes(16));
+      return {
+        url: `/inbox/${at}/blob/${id}/${i}`,
+        init: {
+          headers: {
+            [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: me.sign(blobGetSigningBytes(at, id, i, ts, nonce)),
+            ...(at !== me.pub ? { [H_FROM]: me.pub, [MEMBER_HEADER]: me.cert } : {}),
+          },
+        },
+      };
+    }, true);
     if (res.status === 404) throw new GoneError('This file is no longer on the server.');
     if (!res.ok) throw new Error(`Download failed (${res.status}).`);
     const ct = new Uint8Array(await res.arrayBuffer());

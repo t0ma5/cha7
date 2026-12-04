@@ -18,6 +18,7 @@
   import { cleanFileName, decodeWave } from '@cha7/shared';
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
+  import { clockNow } from '../lib/clock.ts';
   import { fmtDur, thumbUrl } from '../lib/media.ts';
   import { near } from '../lib/near.ts';
   import Icon from './Icon.svelte';
@@ -166,7 +167,7 @@
   /** Waited longer than the server keeps files: there is nothing left to load. */
   /** Removed from this device with "Clean up": nothing loads by itself, and there is nothing on the server to load. */
   const removed = $derived(!media.have && !!media.removed);
-  const expired = $derived(!media.have && !removed && !m.out && Date.now() - m.ts > chats.retention);
+  const expired = $derived(!media.have && !removed && !m.out && clockNow() - m.ts > chats.retention);
   const waiting = $derived(
     !media.have &&
       !removed &&

@@ -18,7 +18,10 @@
 // published over the socket that is open anyway, about once a week.
 
 import { diag } from './diag.ts';
+import { RefusedError, clockNow, clockOffset, noteTime, signedFetch, syncClock } from './clock.ts';
 import {
+  CLOCK_STEP_MS,
+  GIVE_UP_MS,
   HANDOFF_EPOCH,
   H_FROM,
   H_SIG,
@@ -32,8 +35,10 @@ import {
   PUSH_HEADER,
   PUSH_RING,
   PUBKEY_RE,
+  Pace,
   RETENTION_MS,
   RETRY_HEADER,
+  Refusals,
   authSigningBytes,
   envelopeSigningBytes,
   parseEnvelope,
@@ -118,6 +123,18 @@ export interface InboxOptions {
    * device of mine has to hand the chain over).
    */
   onKeys?(state: KeyState): void;
+  /**
+   * true: the server turned this device's connects away five times in a row
+   * while it could be reached, so the inbox stopped trying by itself (it
+   * tries once every 15 minutes, and when a person comes back). false: it
+   * connected again.
+   */
+  onRefused?(stopped: boolean): void;
+  /**
+   * true: for five minutes no connect got to the server at all, though the
+   * device says it is online (a network that blocks the server). false: over.
+   */
+  onUnreachable?(on: boolean): void;
 }
 
 export type KeyState = 'ready' | 'starting' | 'waiting';
@@ -169,6 +186,9 @@ const SLICE_MS = 16;
  */
 const SLOW_AFTER_ATTEMPTS = 8;
 const SLOW_BACKOFF_MS = 10 * 60_000;
+/** The server counts as unreachable after this many connects in a row that never got to it, over at least this long, while online. */
+const UNREACHABLE_MISSES = 5;
+const UNREACHABLE_MS = 5 * 60_000;
 /**
  * Someone with no rotating key published (they haven't opened the updated
  * app, or they are gone): asked again after this long, doubling up to the
@@ -189,8 +209,9 @@ export class Inbox {
   private queue: Promise<void> = Promise.resolve();
   /** `self` frames waiting for the server's `sent`, by envelope id. */
   private selfWait = new Map<string, (status: number) => void>();
-  /** When this session began: what was written before may have been sent in an earlier one. */
-  private readonly since = Date.now();
+  /** When this session began (the app's clock, like a message's time): what was written before may have been sent in an earlier one. */
+  private since = clockNow();
+  private begun = false;
   /** Envelopes handed to the network in this session, by "<inbox> <id>". */
   private tried = new Set<string>();
   /** Gave up reconnecting while hidden/offline; poke() resumes. */
@@ -238,7 +259,7 @@ export class Inbox {
   /** Is this `unlinked` frame a statement by my own account key that this very device is forgotten? */
   private unlinkProven(data: string): boolean {
     try {
-      return unlinkProofOk(JSON.parse(data), this.me.pub, this.opts.deviceId(), Date.now(), verify);
+      return unlinkProofOk(JSON.parse(data), this.me.pub, this.opts.deviceId(), clockNow(), verify);
     } catch {
       return false;
     }
@@ -247,6 +268,12 @@ export class Inbox {
   start(): void {
     if (this.ended) return;
     this.closed = false;
+    if (!this.begun) {
+      // Only now is the remembered clock correction in (see lib/clock.ts).
+      this.begun = true;
+      this.since = clockNow();
+      this.keys.clock = clockNow;
+    }
     this.tellKeys();
     this.connect();
   }
@@ -313,21 +340,134 @@ export class Inbox {
    */
   poke(): void {
     if (this.closed) return;
-    this.attempt = 0; // a person is here: no long wait left over from a night of failed tries
     this.askAgain('resume');
+    const now = Date.now();
     if (this.ws) {
       if (this.ws.readyState === WebSocket.OPEN) this.probe(PONG_WAIT_RESUME_MS);
-      else if (this.ws.readyState === WebSocket.CONNECTING && Date.now() - this.connectWall > STALE_CONNECT_MS) {
+      else if (this.ws.readyState === WebSocket.CONNECTING && now - this.connectWall > STALE_CONNECT_MS && this.pokes.go(now)) {
         diag('resume: connect pending too long, starting a fresh one');
         this.replace(this.ws, true);
       }
       return;
     }
-    diag(this.parked ? 'resume: connecting (was parked)' : 'resume: connecting');
+    if (this.refusals.stopped) {
+      // The server keeps turning this device away. A person is here: one more
+      // try, if the last one is a minute old. Else the long wait stays.
+      if (!this.refusals.resume(now)) {
+        if (!this.timer) this.waitLong();
+        return;
+      }
+      diag('refused: resumed (a person is here), connecting once');
+    } else if (!this.pokes.go(now)) {
+      // "visible" and "online" can come many times in a row on a phone: a
+      // forced connect at most once per 30 s. The try already set stays.
+      if (!this.timer) {
+        this.parked = false;
+        this.timer = setTimeout(() => {
+          this.timer = null;
+          this.poke();
+        }, this.pokes.wait(now));
+      }
+      return;
+    } else {
+      diag(this.parked ? 'resume: connecting (was parked)' : 'resume: connecting');
+      this.attempt = 0; // a person is here: no long wait left over from a night of failed tries
+    }
     this.parked = false;
     if (this.timer) clearTimeout(this.timer);
-    this.attempt = 0;
+    this.timer = null;
     this.connect();
+  }
+
+  /** Forced reconnects (the app came to the front, the network came back): at most one per 30 s. */
+  private pokes = new Pace();
+  /** Connects signed again at once after the clock turned out wrong: at most one per 30 s. */
+  private resigns = new Pace();
+  /** Connects in a row that the server turned away while it could be reached (see `refusedConnect`). */
+  private refusals = new Refusals();
+
+  /** The inbox stopped connecting by itself: the server keeps turning this device away. */
+  get refused(): boolean {
+    return this.refusals.stopped;
+  }
+
+  /**
+   * A connect that never opened. The browser hides why (a 401 looks the same
+   * as no network), so the server is asked for the time with a request for a
+   * plain file, which costs nothing (lib/clock.ts `syncClock`). An answer
+   * means the server is there and turned this connect away. If the clock
+   * turned out to be wrong, the connect is signed again at once with the
+   * right time. If not, it counts: after five in a row the inbox stops trying
+   * by itself (`waitLong`), instead of asking for ever what it won't get.
+   * `used`: the clock correction the connect was signed with.
+   */
+  private async refusedConnect(used: number): Promise<void> {
+    const reached = navigator.onLine && (await syncClock());
+    if (this.closed || this.ws || this.timer) return; // stopped, or connecting again already
+    const now = Date.now();
+    if (reached) this.reached();
+    if (reached && Math.abs(clockOffset() - used) >= CLOCK_STEP_MS && this.resigns.go(now)) {
+      diag('clock: the connect was signed with the wrong time, connecting again');
+      return this.connect();
+    }
+    if (reached) {
+      const gaveUp = this.refusals.refused(now);
+      diag(`refused: the server turned the connect away (${this.refusals.n} in a row)`);
+      if (gaveUp) {
+        diag('refused: gave up connecting, one try every 15 min');
+        this.opts.onRefused?.(true);
+      }
+      if (this.refusals.stopped) return this.waitLong();
+    } else this.notReached();
+    this.scheduleReconnect();
+  }
+
+  /** Connects in a row that never got to the server, though the device says it is online; and since when. */
+  private misses = 0;
+  private missSince = 0;
+  private unreachable = false;
+
+  /**
+   * A connect that did not reach the server at all. A short drop is nothing
+   * to talk about. But five in a row over five minutes, with the device
+   * online, is a network that blocks the server (some block all of
+   * pages.dev, by DNS or by name): the app says so, since "Offline" would
+   * send the person looking at their own connection.
+   */
+  private notReached(): void {
+    if (!navigator.onLine) return this.reached();
+    const now = Date.now();
+    if (!this.misses++ || now < this.missSince) this.missSince = now;
+    if (this.unreachable || this.misses < UNREACHABLE_MISSES || now - this.missSince < UNREACHABLE_MS) return;
+    this.unreachable = true;
+    diag(`unreachable: ${this.misses} connects in ${Math.round((now - this.missSince) / 60_000)} min never got to the server, though online`);
+    this.opts.onUnreachable?.(true);
+  }
+
+  /** The server answered (or the device is offline, which is its own story). */
+  private reached(): void {
+    this.misses = 0;
+    if (!this.unreachable) return;
+    this.unreachable = false;
+    diag('unreachable: over');
+    this.opts.onUnreachable?.(false);
+  }
+
+  /** Stopped (see `refusedConnect`): one try by itself after the long wait. */
+  private waitLong(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.closed || this.ws) return;
+      if (!navigator.onLine || (document.hidden && !this.opts.keepAliveHidden?.())) {
+        diag('parked (hidden or offline)');
+        this.parked = true; // poke() on "visible" / "online" tries
+        return;
+      }
+      this.refusals.trying(Date.now());
+      diag('refused: trying to connect once');
+      this.connect();
+    }, this.refusals.wait(Date.now()) || GIVE_UP_MS);
   }
 
   private connect(): void {
@@ -340,7 +480,10 @@ export class Inbox {
     this.probeExtended = false;
     this.leftWaiting = false;
     diag(`connect (try ${this.attempt + 1})`);
-    const ts = Date.now();
+    // Signed with the app's clock: the device clock, corrected by the server's time.
+    const used = clockOffset();
+    const ts = Date.now() + used;
+    let opened = false;
     const nonce = toB64url(randomBytes(16));
     const sig = this.me.sign(authSigningBytes(this.me.pub, location.origin, ts, nonce));
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -352,11 +495,14 @@ export class Inbox {
       this.connectTimer = null;
       if (this.ws === ws && ws.readyState === WebSocket.CONNECTING) {
         diag(`connect timed out after ${CONNECT_TIMEOUT_MS / 1000} s`);
+        this.notReached();
         this.replace(ws, false);
       }
     }, CONNECT_TIMEOUT_MS);
 
     ws.onopen = () => {
+      opened = true;
+      this.reached();
       // The backoff resets only once this socket has stayed up for a while
       // (see onFrame 'hello'): a socket closed right after opening keeps backing off.
       // A new socket starts as "here" on the server.
@@ -435,7 +581,10 @@ export class Inbox {
       this.opts.onStatus('offline');
       // 1013 "try again later": the inbox is over its daily limit. Go slow at once.
       if (ev.code === 1013) this.attempt = Math.max(this.attempt, SLOW_AFTER_ATTEMPTS);
-      if (!this.closed) this.scheduleReconnect();
+      if (this.closed) return;
+      // Never opened: turned away by the server (a wrong clock?), or the server wasn't reached.
+      if (!opened) void this.refusedConnect(used);
+      else this.scheduleReconnect();
     };
   }
 
@@ -574,6 +723,12 @@ export class Inbox {
         if (this.ws === ws && ws.readyState === WebSocket.OPEN) this.attempt = 0;
       }, 10_000);
       const h = frame as Extract<ServerFrame, { t: 'hello' }>;
+      // The server's time, as exact as it gets without asking (the frame is a few ms old).
+      if (typeof h.now === 'number') noteTime(h.now, Date.now(), Date.now());
+      if (this.refusals.ok()) {
+        diag('refused: connected again');
+        this.opts.onRefused?.(false);
+      }
       if (typeof h.device === 'string' && Array.isArray(h.devices) && typeof h.vapid === 'string') {
         await this.keysHello(ws, h).catch(() => diag('keys: could not be stored'));
         this.opts.onHello(h);
@@ -582,7 +737,7 @@ export class Inbox {
     }
     if (f.t === 'rkeys') {
       // The answer to my publish: a chain made here counts only once the inbox took it.
-      await this.keysNext(ws, await this.keys.sync((frame as { rk?: unknown }).rk, this.alone, Date.now(), true)).catch(() => {});
+      await this.keysNext(ws, await this.keys.sync((frame as { rk?: unknown }).rk, this.alone, clockNow(), true)).catch(() => {});
       return;
     }
     if (f.t !== 'msgs' || !Array.isArray(f.envs)) return;
@@ -620,7 +775,7 @@ export class Inbox {
       const key: AckKey = k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id };
       if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
         // Signed by them: the rotating keys it announces are theirs. Replies need no lookup.
-        this.keys.learn(env.from, env.re, env.rk, env.rm, env.ts, Date.now());
+        this.keys.learn(env.from, env.re, env.rk, env.rm, env.ts, clockNow());
         // Something from them arrived: what waits for their keys is tried again (see `lookup`).
         if (this.noKey.delete(env.from)) diag('keys: heard from someone who had none, asking again');
         const { payload, unknown } = openDetailed(this.me.seed, this.me.pub, env, (e) => this.keys.secretFor(e));
@@ -631,7 +786,7 @@ export class Inbox {
           continue;
         }
         if (payload || unknown) {
-          items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : Date.now(), payload });
+          items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : clockNow(), payload });
           slots.push({ n: acks.length, key });
           acks.push(null);
           continue;
@@ -672,11 +827,13 @@ export class Inbox {
 
   /** After a connect: delete keys that are past their time, then bring the server's copy and mine in line. */
   private async keysHello(ws: WebSocket, h: Extract<ServerFrame, { t: 'hello' }>): Promise<void> {
-    const now = Date.now();
+    const now = clockNow();
     this.alone = h.devices.length <= 1;
     const keep = typeof h.keep === 'number' && h.keep > 0 ? Math.min(RETENTION_MS, h.keep) : RETENTION_MS;
-    // The inbox just accepted a connect signed with this clock (2 minutes of
-    // slack), so the clock is right: a wrong one must never delete keys.
+    // The inbox just accepted a connect signed with this clock (the device
+    // clock plus the correction; 2 minutes of slack), so this clock is right:
+    // a wrong one must never delete keys. (Never the bare device clock here:
+    // it may be the one that is wrong.)
     await this.keys.prune(now, keep);
     await this.keysNext(ws, await this.keys.sync(h.rk, this.alone, now));
   }
@@ -703,7 +860,7 @@ export class Inbox {
 
   /** Asks my other devices for the chain. Sealed to the account's published key, which they can open. */
   private async askForChain(once: PubKeys): Promise<void> {
-    const now = Date.now();
+    const now = clockNow();
     const mine = this.keys.mine(now);
     let ok = false;
     try {
@@ -716,7 +873,7 @@ export class Inbox {
 
   /** Hands the chain to a device of mine that asked: sealed to its one-time keys (epoch 0), so only it can open this. */
   private async giveChain(once: PubKeys): Promise<void> {
-    const now = Date.now();
+    const now = clockNow();
     const mine = this.keys.mine(now);
     const payload = this.keys.give(once.x);
     if (!mine || !payload) return;
@@ -754,7 +911,7 @@ export class Inbox {
   /** The keys for an envelope to `to`: theirs to seal to, mine to announce. Throws SendError. */
   private async sealKeys(to: string): Promise<{ their: RKey; mine: RKey }> {
     if (!PUBKEY_RE.test(to)) throw new SendError('That is not a valid contact key.', false);
-    const now = Date.now();
+    const now = clockNow(); // the epoch of the keys: the server's time, not a wrong device clock
     const mine = this.keys.ready ? this.keys.mine(now) : null;
     if (!mine) throw new SendError(this.keys.waiting ? WAITING_FOR_KEYS : 'Setting up encryption. It goes out by itself in a moment.', true);
     if (to === this.me.pub) return { their: mine, mine };
@@ -799,21 +956,26 @@ export class Inbox {
 
   private async fetchKey(to: string): Promise<RKey> {
     if (this.ended) throw new SendError('Account removed, sorry.', false, 403);
-    const ts = Date.now();
     let res: Response;
     try {
-      res = await fetch(`/inbox/${to}/key`, {
-        headers: { [H_FROM]: this.me.pub, [H_TS]: String(ts), [H_SIG]: this.me.sign(rkeyGetSigningBytes(to, this.me.pub, ts)), [MEMBER_HEADER]: this.me.cert },
-      });
-    } catch {
+      // (Signed again with the server's time if a wrong clock got it refused; not asked at all while the server keeps refusing this device.)
+      res = await signedFetch(
+        (ts) => ({
+          url: `/inbox/${to}/key`,
+          init: { headers: { [H_FROM]: this.me.pub, [H_TS]: String(ts), [H_SIG]: this.me.sign(rkeyGetSigningBytes(to, this.me.pub, ts)), [MEMBER_HEADER]: this.me.cert } },
+        }),
+        true,
+      );
+    } catch (e) {
+      if (e instanceof RefusedError) throw refusedError();
       throw new SendError('No connection.', true);
     }
     if (res.status !== 200 && res.status !== 404) throw statusError(res.status);
-    const now = Date.now();
+    const now = Date.now(); // for the waits below; the keys go by the app's clock
     const record: unknown = res.status === 200 ? await res.json().catch(() => null) : null;
     // The record must carry their signature and still be usable: the server can only hand it on or hold it back.
-    if (record && this.keys.learnRecord(to, record, now)) {
-      const k = await this.keys.peer(to, now);
+    if (record && this.keys.learnRecord(to, record, clockNow())) {
+      const k = await this.keys.peer(to, clockNow());
       if (k) {
         this.noKey.delete(to);
         return k;
@@ -1013,6 +1175,13 @@ const noKeyError = () => new SendError("They haven't opened the updated cha7 yet
 /** Their published keys have no ML-KEM key: their app is from before hybrid sealing. The message waits; it is never sealed the old way. */
 const needsUpdateError = () => new SendError('They need to update cha7. It goes out by itself once they do.', true, 404);
 
+/**
+ * A request that was not sent: the server refused this device's signature
+ * five times in a row (lib/clock.ts). It waits in the outbox like for a busy
+ * server (503), and goes out once a request is accepted again.
+ */
+export const refusedError = () => new SendError("The server keeps refusing this device. Check its date and time. It goes out by itself once that works.", true, 503);
+
 /** Server answer for one envelope: 202 = accepted (null), anything else = its SendError. */
 export function outcome(status: number): SendError | null {
   return status === 202 ? null : statusError(status);
@@ -1022,6 +1191,9 @@ export function outcome(status: number): SendError | null {
 function statusError(status: number): SendError {
   if (status === 403)
     return new SendError('Your membership was not accepted. Restore your backup or ask for a new invite.', false, 403);
+  // 401: the signature's time or the signature itself was refused, also after signing again with the server's time (lib/clock.ts). Never retried by itself.
+  if (status === 401)
+    return new SendError("The server refused this device's signature. Check that its date and time are right, then send it again.", false, 401);
   if (status === 413) return new SendError('Too big for the server. Send a smaller photo or a shorter recording.', false, 413);
   if (status === 400)
     return new SendError("The server refused this message. Check that this device's date and time are right, then send it again.", false, 400);

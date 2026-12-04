@@ -8,7 +8,7 @@ import type { Incoming, InboxOptions, Outgoing, Taken } from '../../src/lib/inbo
 import { SendError } from '../../src/lib/inbox.ts';
 import { hub } from '../hub.ts';
 
-export { SendError, outcome } from '../../src/lib/inbox.ts';
+export { SendError, outcome, refusedError } from '../../src/lib/inbox.ts';
 export type { Incoming, InboxOptions, KeyState, Outgoing, Status, Taken } from '../../src/lib/inbox.ts';
 
 export class Inbox {

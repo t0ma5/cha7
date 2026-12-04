@@ -125,6 +125,7 @@ check('429 is retryable', outcome(429)?.retryable === true);
 check('500 is retryable', outcome(500)?.retryable === true);
 check('400 is final', outcome(400)?.retryable === false);
 check('403 is final', outcome(403)?.retryable === false);
+check('401 is final: a refused signature is never retried by itself', outcome(401)?.retryable === false && outcome(401)?.status === 401);
 
 // ---------- self frames over the socket ----------
 inbox.start();
@@ -659,6 +660,142 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
     if (to !== null && rows.some((r) => !r.have && r.seq <= to)) stranded++;
   }
   check('no un-acked row is ever passed', stranded === 0);
+}
+
+// ---------- a wrong device clock, and a server that keeps refusing ----------
+{
+  const { clockOffset } = await import('../web/src/lib/clock.ts');
+  const HOUR = 3600_000;
+  const realNow = Date.now;
+  const realFetch = g.fetch;
+  /** Moves the device clock forward (the stand-in for waiting). */
+  let ahead = 0;
+  Date.now = () => realNow() + ahead;
+  /** The server's clock: an hour behind this device's. null: the server can't be reached. */
+  let serverBehind: number | null = HOUR;
+  let asked = 0;
+  g.fetch = async (url: string) => {
+    if (!String(url).startsWith('/version.json')) throw new Error('unexpected request');
+    asked++;
+    if (serverBehind === null) throw new Error('offline');
+    return new Response('{}', { status: 200, headers: { Date: new Date(Date.now() - serverBehind).toUTCString() } });
+  };
+  const turns = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  const tsOf = (ws: FakeWS) => Number(new URL(ws.url).searchParams.get('ts'));
+  /** The server turns the connect away: the browser only says "closed", never why. */
+  const refuseWs = async (ws: FakeWS) => {
+    ws.readyState = 3;
+    ws.onclose?.({ code: 1006 });
+    await turns();
+  };
+  /** The reconnect timer fires now (instead of waiting out the backoff). */
+  const fire = (ib: unknown) => {
+    const x = ib as { timer: ReturnType<typeof setTimeout> | null; connect(): void };
+    if (x.timer) clearTimeout(x.timer);
+    x.timer = null;
+    x.connect();
+  };
+  const stops: boolean[] = [];
+  const blocked: boolean[] = [];
+  const ib = new Inbox(me, {
+    onStatus: () => {},
+    onBatch: async (items) => items.map(() => 'done' as const),
+    contactsFrame: async () => null,
+    deviceId: () => 'e'.repeat(22),
+    onHello: () => {},
+    onRefused: (s) => stops.push(s),
+    onUnreachable: (on) => blocked.push(on),
+  }, ring);
+  ib.start();
+  const first = FakeWS.last!;
+  check('clock: the first connect is signed with the device clock (nothing known yet)', Math.abs(tsOf(first) - Date.now()) < 2000);
+  await refuseWs(first);
+  const second = FakeWS.last!;
+  check('clock: turned away -> the server is asked for the time (a plain file)', asked === 1);
+  check('clock: the clock was an hour off -> connected again at once', second !== first && Math.abs(clockOffset() + HOUR) < 2000, String(clockOffset()));
+  check('clock: ...signed with the server time', Math.abs(tsOf(second) - (Date.now() - HOUR)) < 2000);
+  check('clock: that refusal does not count', !ib.refused && stops.length === 0);
+  second.open();
+  second.onmessage?.({ data: JSON.stringify({ t: 'hello', now: Date.now() - HOUR }) });
+  await turns();
+  check('clock: connected', second.readyState === 1 && !ib.refused);
+
+  // The connection ends, and from now on the server turns this device away whatever the time.
+  second.readyState = 3;
+  second.onclose?.({ code: 1006 });
+  await turns();
+  check('refused: a connection that was open and closed is not a refusal', !ib.refused && FakeWS.last === second);
+  let ws = second;
+  for (let i = 1; i <= 5; i++) {
+    fire(ib);
+    ws = FakeWS.last!;
+    await refuseWs(ws);
+    if (i < 5) check(`refused: ${i} in a row: still trying`, !ib.refused && stops.length === 0);
+  }
+  check('refused: five in a row: gave up', ib.refused && stops.join() === 'true');
+  check('refused: no connect was signed again (the clock was right each time)', FakeWS.last === ws);
+  const long = (ib as unknown as { timer: { _idleTimeout?: number } | null }).timer;
+  check('refused: the next try by itself is 15 minutes away', !!long && long._idleTimeout! > 14.9 * 60_000 && long._idleTimeout! <= 15 * 60_000, String(long?._idleTimeout));
+  ib.poke();
+  ib.poke();
+  await turns();
+  check('refused: the app comes to the front a moment later: no connect', FakeWS.last === ws);
+  ahead += 61_000;
+  ib.poke();
+  const third = FakeWS.last!;
+  ib.poke();
+  check('refused: a minute later: one connect, not two', third !== ws && FakeWS.last === third);
+  await refuseWs(third);
+  check('refused: turned away again: waits again, says nothing new', ib.refused && stops.join() === 'true' && FakeWS.last === third);
+  ahead += 61_000;
+  ib.poke();
+  const fourth = FakeWS.last!;
+  fourth.open();
+  fourth.onmessage?.({ data: JSON.stringify({ t: 'hello', now: Date.now() - HOUR }) });
+  await turns();
+  check('refused: accepted again: all normal', fourth !== third && !ib.refused && stops.join() === 'true,false');
+
+  // Forced reconnects are paced: "visible" and "online" many times in a row cost one connect.
+  ahead += 61_000;
+  serverBehind = null; // the network is gone: connects fail, nothing is counted as a refusal
+  fourth.readyState = 3;
+  fourth.onclose?.({ code: 1006 });
+  await turns();
+  ib.poke();
+  const fifth = FakeWS.last!;
+  check('pace: back in front: connects at once', fifth !== fourth);
+  await refuseWs(fifth);
+  clearTimeout((ib as unknown as { timer: ReturnType<typeof setTimeout> }).timer); // the backoff's own try is not what is tested here
+  (ib as unknown as { timer: null }).timer = null;
+  for (let i = 0; i < 20; i++) ib.poke();
+  await turns();
+  check('pace: twenty more "visible" within 30 s: no further connect', FakeWS.last === fifth && !ib.refused);
+  ahead += 31_000;
+  ib.poke();
+  check('pace: after 30 s the next one connects', FakeWS.last !== fifth);
+  check('pace: failures without a network are never refusals', !ib.refused);
+
+  // Online, but nothing gets to the server (a network that blocks it): said after five minutes, not for a short drop.
+  for (let i = 0; i < 6; i++) {
+    await refuseWs(FakeWS.last!);
+    fire(ib);
+  }
+  check('unreachable: many failed connects within a minute are a short drop: nothing said', blocked.length === 0);
+  ahead += 5 * 60_000;
+  await refuseWs(FakeWS.last!);
+  check('unreachable: still failing five minutes on: said once', blocked.join() === 'true');
+  fire(ib);
+  await refuseWs(FakeWS.last!);
+  check('unreachable: ...and not again', blocked.join() === 'true' && !ib.refused);
+  serverBehind = HOUR;
+  fire(ib);
+  FakeWS.last!.open();
+  check('unreachable: a connect that opens ends it', blocked.join() === 'true,false');
+  ib.stop();
+  Date.now = realNow;
+  g.fetch = realFetch;
 }
 
 if (failures) {

@@ -3,6 +3,7 @@
 // server's accept/block list in sync.
 
 import {
+  clockOffText,
   DELETE_WINDOW_MS,
   EDIT_WINDOW_MS,
   MAX_FUTURE_MS,
@@ -102,6 +103,7 @@ import { Inbox, SendError, type Incoming, type Outgoing, type Status, type Taken
 import { KeyRing, kvKeys } from './keys.ts';
 import { RANK, batchNeeds, blankContact, chatLine, displayName, lastLine, pinnable, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
 import { diag } from './diag.ts';
+import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, onClock, resumeSigned, signedRefusals, syncClock } from './clock.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import {
   acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberColour, memberCopy, memberName, otherMembers, ownName, sysPreview, sysRow,
@@ -122,6 +124,8 @@ import { Calls, callSupported } from './call.svelte.ts';
 
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
 const PENDING_RECEIPTS_KEY = 'pendingReceipts';
+/** kv: what is added to this device's clock to get the server's time (ms; lib/clock.ts). */
+const CLOCK_KEY = 'clockOffset';
 /** Shared uploads of forwarded files this device finished (ids on the server), newest last. */
 const SHARED_UPLOADS_KEY = 'sharedUploads';
 const SHARED_UPLOADS_KEPT = 100;
@@ -245,6 +249,12 @@ export class Chats {
   error = $state('');
   /** The chat that error belongs to (null: it concerns the whole app). */
   errorPeer = $state<string | null>(null);
+  /** How far this device's clock is off, in ms, if that is worth telling (a minute or more; above 0: slow). The app corrects for it. */
+  clockOff = $state(0);
+  /** The server turned this device away five times in a row: the app stopped trying by itself (lib/clock.ts, `Inbox.refused`). */
+  refused = $state(false);
+  /** For five minutes nothing got to the server though the device is online: a network that blocks it (`Inbox.notReached`). */
+  unreachable = $state(false);
   /** Messages written but not yet taken by the server. */
   queued = $state(0);
   /** Older messages exist on this device beyond the loaded window. */
@@ -313,7 +323,7 @@ export class Chats {
   constructor(private me: Identity) {
     // A call's offer is marked as one: the other side's closed apps then show "Incoming call" (a push that says only that).
     const signal = (peer: string, payload: P2pPayload) =>
-      this.inbox.send(peer, toB64url(randomBytes(16)), Date.now(), payload, false, payload.kind === 'call');
+      this.inbox.send(peer, toB64url(randomBytes(16)), clockNow(), payload, false, payload.kind === 'call');
     const relays = (fresh: boolean) => turnServers(me, fresh);
     this.p2p = new P2p(me.pub, signal, relays);
     this.calls = new Calls(me.pub, signal, relays, () => this.p2p.relayOnly);
@@ -352,6 +362,8 @@ export class Chats {
           void this.retryDownloads();
         }
       },
+      onRefused: () => this.clockChanged(),
+      onUnreachable: (on) => (this.unreachable = on),
       onBatch: (items) => this.receiveBatch(items),
       contactsFrame: () => this.contactsFrame(),
       deviceId: () => this.deviceId,
@@ -479,7 +491,13 @@ export class Chats {
       this.status = 'removed';
       return;
     }
-    void this.checkClock();
+    // The clock correction from last time, so the first connect is signed right.
+    // Then the server's time is asked for (a plain file: no Function request).
+    clockRestore(await kvGet<number>(CLOCK_KEY).catch(() => undefined));
+    this.clockSaved = clockOffset();
+    this.offClock ??= onClock(() => this.clockChanged());
+    this.clockChanged();
+    void syncClock();
     await this.keys.load();
     // Disappearing messages that ran out while the app was closed go before anything is shown.
     await this.sweepExpired().catch(() => {});
@@ -517,26 +535,39 @@ export class Chats {
   }
   /**
    * Signed requests are only accepted within 2 minutes of the server's time.
-   * A device clock that is off makes every connect fail with no other hint.
+   * The app corrects a device clock that is off (lib/clock.ts); here is what
+   * the person is told. Called when the correction changes, and when the app
+   * stops or starts asking a server that keeps refusing it.
    */
-  private async checkClock(): Promise<void> {
-    try {
-      const t0 = Date.now();
-      const res = await fetch('/version.json', { cache: 'no-store' });
-      const server = Date.parse(res.headers.get('Date') ?? '');
-      if (!Number.isFinite(server)) return;
-      const skew = (t0 + Date.now()) / 2 - server; // Date has 1 s resolution
-      if (Math.abs(skew) > 90_000) {
-        const min = Math.round(Math.abs(skew) / 60_000);
-        this.errorPeer = null;
-        this.error = `This device's clock is about ${min} min ${skew > 0 ? 'fast' : 'slow'}. Set the right time, or cha7 can't connect.`;
-      }
-    } catch {
-      // offline: nothing to compare with
+  private clockChanged(): void {
+    this.clockOff = clockTell();
+    this.refused = this.inbox.refused || signedRefusals.stopped;
+    // Remembered: the next start signs with it at once, before any answer came.
+    if (clockOffset() !== this.clockSaved) {
+      this.clockSaved = clockOffset();
+      void kvSet(CLOCK_KEY, this.clockSaved).catch(() => {});
     }
+  }
+  private clockSaved = 0;
+  private offClock: (() => void) | null = null;
+
+  /** What the notice says while the server keeps turning this device away ('' if it doesn't). */
+  get refusedNote(): string {
+    if (!this.refused) return '';
+    // No answer ever told the time: the clock can't be corrected, and it is the usual reason.
+    if (!clockKnown()) return "Can't connect: check this device's date and time.";
+    return "Can't connect: the server keeps turning this device away. cha7 tries again every 15 minutes.";
+  }
+
+  /** What Settings › General says about a wrong clock ('' if it is right). */
+  get clockNote(): string {
+    if (!this.clockOff) return '';
+    return `This device's clock is ${clockOffText(this.clockOff)} ${this.clockOff > 0 ? 'slow' : 'fast'}. cha7 corrects for it; setting the time automatically is better.`;
   }
 
   stop(): void {
+    this.offClock?.();
+    this.offClock = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     if (this.onceTimer) clearInterval(this.onceTimer);
@@ -665,6 +696,8 @@ export class Chats {
   }
 
   poke(): void {
+    // A person is here: what the app gave up on (a server that kept refusing it) gets one more try.
+    resumeSigned('resume');
     this.inbox.poke();
     void this.flushOutbox();
   }
@@ -767,7 +800,7 @@ export class Chats {
   }
 
   private blank(pub: string, name: string, status: Contact['status']): Contact {
-    return blankContact(pub, name, status, Date.now());
+    return blankContact(pub, name, status, clockNow());
   }
 
   /** Writes a message and mirrors it in the open chat. */
@@ -826,7 +859,7 @@ export class Chats {
   private async takeBatch(items: Incoming[]): Promise<Taken[]> {
     const ctx: BatchCtx = {
       me: this.me.pub,
-      now: Date.now(),
+      now: clockNow(),
       active: this.active,
       hidden: document.hidden,
       autoOk: (media) => this.autoOk(media),
@@ -850,7 +883,7 @@ export class Chats {
    * every connect and uses space).
    */
   private mayWait(m: Incoming): boolean {
-    if (Date.now() - m.at > UNKNOWN_WAIT_MS) return false;
+    if (clockNow() - m.at > UNKNOWN_WAIT_MS) return false;
     let ids = this.unknownIds.get(m.from);
     if (!ids) this.unknownIds.set(m.from, (ids = new Set()));
     if (!ids.has(m.id) && ids.size >= MAX_UNKNOWN_PER_SENDER) return false;
@@ -987,7 +1020,7 @@ export class Chats {
   unlinkDevice(id: string): void {
     if (id === this.deviceId) return;
     // Signed with the account key: the forgotten device wipes itself only for this statement, not on the server's word.
-    const ts = Date.now();
+    const ts = clockNow();
     this.inbox.sendFrame({ t: 'unlink', id, ts, sig: this.me.sign(unlinkSigningBytes(this.me.pub, id, ts)) });
   }
 
@@ -1258,7 +1291,7 @@ export class Chats {
   async askDevices(msg: Message): Promise<void> {
     const now = await getMessage(msg.peer, msg.id);
     if (!now?.media || now.media.have || now.deleted || !this.multi || this.inbox.ended) return;
-    await this.store({ ...now, media: { ...now.media, error: undefined, asked: Date.now() } });
+    await this.store({ ...now, media: { ...now.media, error: undefined, asked: clockNow() } });
     await this.syncOut({ t: 'sync', op: 'want', peer: msg.peer, id: msg.id });
   }
 
@@ -1350,7 +1383,7 @@ export class Chats {
    * (`force`: now, the setting was just changed).
    */
   async sweepOldMedia(force = false): Promise<void> {
-    const now = Date.now();
+    const now = clockNow();
     if (!this.autoClean || this.cleaning || (!force && now - this.cleanedAt < AUTO_CLEAN_EVERY_MS)) return;
     this.cleaning = true;
     this.cleanedAt = now;
@@ -1409,7 +1442,7 @@ export class Chats {
     // nothing is pinned; a pin that is there can still be taken off this device.
     const tell = !notes && !this.inbox.ended && (c.group ? !c.group.out : c.status === 'accepted');
     if (id && !tell && !notes) throw new Error(c.group ? 'You are not in this group.' : 'Accept this contact first.');
-    const now = Date.now();
+    const now = clockNow();
     // Newer than the change this device knows of, or the others would ignore it.
     const at = Math.max(now, (c.pinMsgAt ?? 0) + 1);
     const { pinMsg: _old, ...rest } = c;
@@ -1475,7 +1508,7 @@ export class Chats {
    */
   private async putTimer(c: Contact, ttl: number, tell: boolean, first = false): Promise<void> {
     const pub = c.pub;
-    const now = Date.now();
+    const now = clockNow();
     // Newer than the change this device knows of, or the others would ignore it.
     const at = Math.max(now, (c.ttlAt ?? 0) + 1);
     const line: SysLine = { t: 'timer', by: this.me.pub, ...(ttl ? { ttl } : {}) };
@@ -1535,7 +1568,7 @@ export class Chats {
     this.sweeping = true;
     try {
       for (;;) {
-        const { rows, more } = await takeExpired(Date.now());
+        const { rows, more } = await takeExpired(clockNow());
         if (rows.length) await this.afterExpired(rows);
         if (!more) break;
       }
@@ -1720,7 +1753,7 @@ export class Chats {
     const mine = await getContact(this.me.pub);
     if (!mine || (!img && !mine.av?.img)) return;
     // Later than the one before, also when the clock was set back in between.
-    const at = Math.max(Date.now(), (mine.av?.at ?? 0) + 1);
+    const at = Math.max(clockNow(), (mine.av?.at ?? 0) + 1);
     await this.save({ ...mine, av: { at, ...(img ? { img } : {}) } });
     if (this.multi) await this.queueControl(this.me.pub, { t: 'avatar', at, img: img ?? '' }, false);
     await this.shareAvatar();
@@ -2032,7 +2065,7 @@ export class Chats {
   /** A state I signed: applied here, sent to `to` (members, and whoever was just removed) and to my other devices. */
   private async publishState(next: GroupState, to: string[], before: Contact | undefined): Promise<void> {
     const me = this.me.pub;
-    const now = Date.now();
+    const now = clockNow();
     const g = before?.group;
     const names = this.groupNames(next.members, g);
     const { contact, lines } = applyState(before, next, { me, now, out: !next.members.includes(me), names });
@@ -2139,7 +2172,7 @@ export class Chats {
     if (!c?.group?.invite) return;
     if (this.inbox.ended) throw new Error('Account removed, sorry.');
     const me = this.me.pub;
-    const now = Date.now();
+    const now = clockNow();
     const done = acceptInvite(c, { me, now });
     if (!done) return;
     const g = done.contact.group!;
@@ -2189,7 +2222,7 @@ export class Chats {
     const me = this.me.pub;
     const others = otherMembers(g, me);
     if (g.owner === me && others.length) throw new Error('You own this group. Make another member the owner first, then leave.');
-    const now = Date.now();
+    const now = clockNow();
     const line: SysLine = { t: 'leave', who: me };
     const { mentions: _mn, ...rest } = g;
     await this.save({ ...c, group: { ...rest, out: 'left' }, lastTs: Math.max(c.lastTs, now), lastText: sysPreview(line), lastOut: false });
@@ -2232,7 +2265,7 @@ export class Chats {
     await this.sweepExpired().catch(() => {});
     if (this.active !== pub) return;
     // One extra row tells us whether anything is older than this window.
-    const now0 = Date.now();
+    const now0 = clockNow();
     const page = (await listMessages(pub, HISTORY_PAGE + 1)).filter((m) => !isExpired(m, now0));
     if (this.active !== pub) return;
     this.hasOlder = page.length > HISTORY_PAGE;
@@ -2241,7 +2274,7 @@ export class Chats {
     await this.readAll(pub);
     void this.retryDownloads();
     // View-once messages past their 14 days that the daily sweep hasn't reached yet.
-    const now = Date.now();
+    const now = clockNow();
     for (const m of this.messages.filter((x) => onceExpired(x, now))) void this.expireOnce(m).catch(() => {});
   }
 
@@ -2484,11 +2517,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   canEdit(m: Message): boolean {
     // A view-once message is never edited (the other app would refuse it). A shared contact or place has no text.
-    return m.out && !m.deleted && !m.imported && !m.once && !m.card && !m.loc && Date.now() - m.ts <= EDIT_WINDOW_MS;
+    return m.out && !m.deleted && !m.imported && !m.once && !m.card && !m.loc && clockNow() - m.ts <= EDIT_WINDOW_MS;
   }
 
   canDeleteForAll(m: Message): boolean {
-    return m.out && !m.deleted && !m.imported && Date.now() - m.ts <= DELETE_WINDOW_MS;
+    return m.out && !m.deleted && !m.imported && clockNow() - m.ts <= DELETE_WINDOW_MS;
   }
 
   async edit(m: Message, text: string): Promise<void> {
@@ -2499,7 +2532,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (!t && !m.media) throw new Error('Message is empty.');
     // The stored row, not the one on screen: it may know more (a group message's per-member state).
     const cur = (await getMessage(m.peer, m.id)) ?? m;
-    const updated = { ...cur, text: t, edited: Date.now() };
+    const updated = { ...cur, text: t, edited: clockNow() };
     await this.store(updated);
     await this.refreshLast(m.peer);
     // Not sent yet: the queued message simply goes out with the new text.
@@ -2684,7 +2717,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       }
     }
     // Plain copy: payload parts may come from Svelte state (proxies cannot be cloned into IndexedDB).
-    await kvSet(`ctrl:${id}`, { payload: JSON.parse(JSON.stringify(payload)) as Payload, ts: Date.now() });
+    await kvSet(`ctrl:${id}`, { payload: JSON.parse(JSON.stringify(payload)) as Payload, ts: clockNow() });
     const drop = new Set(stale.map((x) => x.key));
     // Receipts waiting for this person ride along (a reaction, an edit, a group change: one request for both).
     if (peer !== this.me.pub) await this.queueReceipts(peer);
@@ -2819,6 +2852,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     await this.save({ ...row, ...(avSent !== undefined ? { avSent } : {}), lastTs: msg.ts, ...lastLine(row, msg), lastOut: true });
     // I am writing to them now: if they had no keys when last asked, their inbox is asked again at once.
     for (const p of c.group ? otherMembers(c.group, this.me.pub) : notes ? [] : [msg.peer]) this.inbox.askAgain('sending', p);
+    // And if the app had stopped asking a server that kept refusing it: sending is a reason to try once.
+    if (this.refused) {
+      resumeSigned('sending');
+      this.inbox.poke();
+    }
     if (flush) await this.flushOutbox();
     // View once with nobody to send it to (a group of one): nothing will ever leave, so it goes now.
     if (msg.once) await this.onceLeft(msg.peer, msg.id);
@@ -2851,7 +2889,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (once) this.onceOk(pub, fwd);
     const c = await this.ready(pub);
     const named = c.group ? validMentions(mentions, c.group.members) : [];
-    const ts = Date.now();
+    const ts = clockNow();
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text, ts, status: 'sending',
       ...this.timerOf(c, ts),
@@ -2898,7 +2936,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       ...(a.wave && a.kind === 'audio' && !a.fname ? { wave: a.wave } : {}),
       ...(a.thumb ? { thumb: a.thumb } : {}), ...(a.fname ? { fname: a.fname } : {}),
     };
-    const ts = Date.now();
+    const ts = clockNow();
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: a.kind, text: caption.trim(), media,
       ts, status: 'sending', ...this.timerOf(c, ts), ...(reply ? { reply } : {}), ...(fwd ? { fwd: true } : {}),
@@ -2953,7 +2991,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const ok = parseCard(card.pub, cleanName(card.name));
     if (!ok) throw new Error("That contact can't be shared.");
     const c = await this.ready(pub);
-    const ts = Date.now();
+    const ts = clockNow();
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text: '', card: ok, ts, status: 'sending',
       ...this.timerOf(c, ts), ...(reply ? { reply } : {}), ...(fwd ? { fwd: true } : {}),
@@ -2965,7 +3003,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const ok = parseLoc(loc.lat, loc.lon, loc.acc);
     if (!ok) throw new Error("That location can't be sent.");
     const c = await this.ready(pub);
-    const ts = Date.now();
+    const ts = clockNow();
     await this.enqueue(c, {
       peer: pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text: '', loc: ok, ts, status: 'sending',
       ...this.timerOf(c, ts), ...(reply ? { reply } : {}),
@@ -2987,7 +3025,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   async openOnce(m: Message): Promise<OnceContent> {
     let cur = await getMessage(m.peer, m.id);
     if (!cur?.once || cur.out || cur.deleted || cur.once.st !== 'closed') throw new Error('This message was already opened.');
-    if (onceExpired(cur, Date.now())) {
+    if (onceExpired(cur, clockNow())) {
       await this.expireOnce(cur);
       throw new Error('This view once message has expired.');
     }
@@ -3013,7 +3051,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const now = await getMessage(m.peer, m.id);
     if (!now?.once || now.once.st !== 'closed') throw new Error('This message was already opened.');
     const blob = now.media?.id;
-    await this.store(onceScrub(now, 'opened', Date.now()));
+    await this.store(onceScrub(now, 'opened', clockNow()));
     if (blob) {
       await deleteMedia(blob);
       this.dropUrl(blob);
@@ -3031,9 +3069,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   /** A received view-once message nobody opened in 14 days: its content goes, the row says "Expired". */
   private async expireOnce(m: Message): Promise<void> {
     const cur = await getMessage(m.peer, m.id);
-    if (!cur || !onceExpired(cur, Date.now())) return;
+    if (!cur || !onceExpired(cur, clockNow())) return;
     const media = cur.media;
-    await this.store(onceScrub(cur, 'expired', Date.now()));
+    await this.store(onceScrub(cur, 'expired', clockNow()));
     if (!media) return;
     await deleteMedia(media.id);
     // Never loaded here: this device won't ask for it any more.
@@ -3043,7 +3081,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   /** Expires unopened view-once messages in every chat. Walks the whole message store, so at most once a day. */
   private async sweepOnce(): Promise<void> {
-    const now = Date.now();
+    const now = clockNow();
     const last = await kvGet<number>(ONCE_SWEEP_KEY);
     if (typeof last === 'number' && last <= now && now - last < ONCE_SWEEP_EVERY_MS) return;
     for (const m of await listOnceClosed()) if (onceExpired(m, now)) await this.expireOnce(m);
@@ -3339,7 +3377,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (entry.type === 'receipt') {
       return {
         peer,
-        out: { id: toB64url(randomBytes(16)), ts: Date.now(), payload: { t: 'receipt', kind: entry.kind, ids: entry.ids, ...(entry.g ? { g: entry.g } : {}) } },
+        out: { id: toB64url(randomBytes(16)), ts: clockNow(), payload: { t: 'receipt', kind: entry.kind, ids: entry.ids, ...(entry.g ? { g: entry.g } : {}) } },
         done: drop,
         failed: drop, // refused for good (bad peer etc.): nothing to retry
       };

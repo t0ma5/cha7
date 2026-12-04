@@ -21,26 +21,31 @@ import {
 } from '@cha7/shared';
 import { pubFromSeed, signWith, type Identity } from './identity.ts';
 import { kvUpdate } from './db.ts';
+import { clockNow, signedFetch } from './clock.ts';
 
 /** Invites I created that weren't answered yet: proof -> expiry. Kept on this device only. */
 export type MyInvites = Record<string, number>;
 export const MY_INVITES_KEY = 'myInvites';
 
-async function post<T>(path: string, body: unknown, expectJson = true): Promise<T> {
+/**
+ * `body(ts)`: the request for that time. Every one of these carries a signed
+ * timestamp; it is the app's clock, and a refusal for a wrong clock is signed
+ * again with the server's time (lib/clock.ts).
+ */
+async function post<T>(path: string, body: (ts: number) => unknown, expectJson = true): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    res = await signedFetch((ts) => ({
+      url: path,
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(ts)) },
+    }));
   } catch {
     throw new Error('No connection. Check your internet and try again.');
   }
   if (res.ok) return (expectJson ? await res.json() : undefined) as T;
   if (res.status === 409) throw new Error((await res.text()) || 'Not allowed.');
   if (res.status === 403) throw new Error('This invite is invalid, expired or already used. Ask for a new one.');
-  if (res.status === 401) throw new Error("Your device clock looks wrong. Fix the time and try again.");
+  if (res.status === 401) throw new Error("The server refused this device's signature. Check its date and time and try again.");
   if (res.status === 429) throw new Error((await res.text()) || 'Too many open invites. Wait until some are used or expire.');
   throw new Error(`Server error (${res.status}). Try again.`);
 }
@@ -49,8 +54,7 @@ export async function join(kind: 'invite' | 'bootstrap', secretIn: string, seed:
   // Invites: the server gets a value derived from the token, never the token.
   const secret = kind === 'invite' ? await inviteRedeem(secretIn) : secretIn;
   const pub = pubFromSeed(seed);
-  const ts = Date.now();
-  const req: JoinRequest = { kind, secret, pub, ts, sig: signWith(seed, joinSigningBytes(kind, secret, pub, ts)) };
+  const req = (ts: number): JoinRequest => ({ kind, secret, pub, ts, sig: signWith(seed, joinSigningBytes(kind, secret, pub, ts)) });
   return post<JoinResponse>(kind === 'bootstrap' ? '/api/bootstrap' : '/api/join', req);
 }
 
@@ -62,19 +66,14 @@ export async function join(kind: 'invite' | 'bootstrap', secretIn: string, seed:
 export async function createInvite(me: Identity): Promise<{ link: string; exp: number }> {
   const token = toB64url(randomBytes(16));
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(await inviteRedeem(token)))));
-  const ts = Date.now();
-  const nonce = toB64url(randomBytes(16));
-  const req: InviteRequest = {
-    by: me.pub,
-    hash,
-    ts,
-    nonce,
-    sig: me.sign(adminSigningBytes('invite', [hash], ts, nonce)),
+  const req = (ts: number): InviteRequest => {
+    const nonce = toB64url(randomBytes(16));
+    return { by: me.pub, hash, ts, nonce, sig: me.sign(adminSigningBytes('invite', [hash], ts, nonce)) };
   };
   const res = await post<InviteResponse>('/api/invite', req);
   // Remember the proof so the invitee's hello is recognised and accepted.
   const proof = await inviteProof(token);
-  const now = Date.now();
+  const now = clockNow(); // `exp` is the server's time
   await kvUpdate<MyInvites>(MY_INVITES_KEY, (m) => {
     const keep: MyInvites = {};
     for (const [k, exp] of Object.entries(m ?? {})) if (exp > now) keep[k] = exp;
@@ -84,8 +83,8 @@ export async function createInvite(me: Identity): Promise<{ link: string; exp: n
   return { link: `${location.origin}/#${inviteFragment(token, me.pub, me.name)}`, exp: res.exp };
 }
 
-function signed(me: Identity, action: SignedAction, fields: string[]) {
-  const ts = Date.now();
+/** The signed part of an action, for the time `ts` (a new nonce each time: the registry takes each one once). */
+function signed(me: Identity, action: SignedAction, fields: string[], ts: number) {
   const nonce = toB64url(randomBytes(16));
   return { by: me.pub, ts, nonce, sig: me.sign(adminSigningBytes(action, fields, ts, nonce)) };
 }
@@ -107,16 +106,16 @@ const TURN_EMPTY_FOR_MS = 15 * 60_000;
  * tries STUN only.
  */
 export function turnServers(me: Identity, fresh = false): Promise<RTCIceServer[]> {
-  const hit = turnCache?.pub === me.pub && turnCache.until > Date.now() ? turnCache : null;
+  const hit = turnCache?.pub === me.pub && turnCache.until > clockNow() ? turnCache : null;
   // `fresh` (relay only): an empty answer is asked again; credentials are still reused.
   if (hit && (hit.servers.length || !fresh)) return Promise.resolve(hit.servers);
   if (turnAsking?.pub === me.pub) return turnAsking.p;
   const p = (async () => {
     let servers: RTCIceServer[] = [];
-    let until = Date.now() + TURN_EMPTY_FOR_MS;
+    let until = clockNow() + TURN_EMPTY_FOR_MS; // the app's clock: `exp` below is the server's time
     try {
-      const r = await post<{ iceServers: RTCIceServer[]; exp: number }>('/api/turn', signed(me, 'turn', []));
-      if (Array.isArray(r.iceServers) && r.iceServers.length && r.exp - TURN_REUSE_LEFT_MS > Date.now()) {
+      const r = await post<{ iceServers: RTCIceServer[]; exp: number }>('/api/turn', (ts) => signed(me, 'turn', [], ts));
+      if (Array.isArray(r.iceServers) && r.iceServers.length && r.exp - TURN_REUSE_LEFT_MS > clockNow()) {
         servers = r.iceServers;
         until = r.exp - TURN_REUSE_LEFT_MS;
       }
@@ -134,13 +133,13 @@ export function turnServers(me: Identity, fresh = false): Promise<RTCIceServer[]
 
 /** Admin: every member key, oldest first. */
 export async function listMembers(me: Identity): Promise<MembersResponse['members']> {
-  return (await post<MembersResponse>('/api/members', signed(me, 'members', []))).members;
+  return (await post<MembersResponse>('/api/members', (ts) => signed(me, 'members', [], ts))).members;
 }
 
 /** Admin: the server settings (and their defaults); with `set`, changes them first. */
 export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig }> {
   const json = set ? JSON.stringify(set) : '';
-  return post<{ config: ServerConfig; defaults: ServerConfig }>('/api/config', { ...signed(me, 'config', [json]), set: json });
+  return post<{ config: ServerConfig; defaults: ServerConfig }>('/api/config', (ts) => ({ ...signed(me, 'config', [json], ts), set: json }));
 }
 
 /**
@@ -149,25 +148,25 @@ export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): P
  */
 export async function usageToday(me: Identity, fresh = false): Promise<UsageResponse> {
   const f = fresh ? '1' : '';
-  return post<UsageResponse>('/api/usage', { ...signed(me, 'usage', [f]), fresh: f });
+  return post<UsageResponse>('/api/usage', (ts) => ({ ...signed(me, 'usage', [f], ts), fresh: f }));
 }
 
 /** Admin: open invites (not used, not expired), newest first. */
 export async function listInvites(me: Identity): Promise<InvitesResponse['invites']> {
-  return (await post<InvitesResponse>('/api/invites', signed(me, 'invites', []))).invites;
+  return (await post<InvitesResponse>('/api/invites', (ts) => signed(me, 'invites', [], ts))).invites;
 }
 
 /** Admin: deletes an open invite; its link stops working. */
 export async function deleteInvite(me: Identity, id: string): Promise<void> {
-  await post<void>('/api/uninvite', { ...signed(me, 'uninvite', [id]), id }, false);
+  await post<void>('/api/uninvite', (ts) => ({ ...signed(me, 'uninvite', [id], ts), id }), false);
 }
 
 /** Admin: removes a member. Their inbox is wiped and their messages stop. */
 export async function removeMember(me: Identity, target: string): Promise<void> {
-  await post<void>('/api/remove', { ...signed(me, 'remove', [target]), target }, false);
+  await post<void>('/api/remove', (ts) => ({ ...signed(me, 'remove', [target], ts), target }), false);
 }
 
 /** Deletes my own account on the server (inbox wiped, membership ended). */
 export async function deleteAccount(me: Identity): Promise<void> {
-  await post<void>('/api/delete', signed(me, 'delete', [me.pub]), false);
+  await post<void>('/api/delete', (ts) => signed(me, 'delete', [me.pub], ts), false);
 }

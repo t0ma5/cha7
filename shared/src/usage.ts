@@ -53,15 +53,35 @@ export interface UsageResponse {
   at: number;
   /** Whole account, the UTC day of `at`. */
   lines: UsageLine[];
-  /** Of `requests`: the part of this Worker and of all Pages Functions on the account (null: unknown). */
-  parts: { worker: number | null; pages: number | null };
+  /**
+   * Of `requests`: the part of this Worker and of all Pages Functions on the
+   * account (null: unknown). `own`: the requests of cha7's own Pages
+   * Functions, when Cloudflare's numbers tell which project is cha7's (it is
+   * the only one with Functions on the account, or the Worker variable
+   * CF_PAGES_SCRIPT names it); null otherwise. `scripts`: the three busiest
+   * projects, busiest first (empty when Cloudflare gave nothing by project):
+   * who used the requests, and the names to choose from for CF_PAGES_SCRIPT.
+   * `ownScript`: which of them is cha7's ('' if not known).
+   */
+  parts: { worker: number | null; pages: number | null; own: number | null; scripts: UsageScript[]; ownScript: string };
   own: UsageOwn;
 }
+
+/** One Pages project's Functions today, by the name Cloudflare runs them under ("pages-worker--<id>-production"). */
+export interface UsageScript {
+  name: string;
+  requests: number;
+}
+
+/** A script name as it may be set in CF_PAGES_SCRIPT. */
+export const PAGES_SCRIPT_RE = /^[A-Za-z0-9_-]{1,100}$/;
+/** The busiest projects listed on the card. */
+export const MAX_USAGE_SCRIPTS = 3;
 
 /** A Cloudflare account id: 32 hex characters. */
 export const ACCOUNT_ID_RE = /^[0-9a-f]{32}$/;
 
-export type UsageQuery = 'workers' | 'pages' | 'doRequests' | 'rows' | 'sqlStorage' | 'kvStorage';
+export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | 'rows' | 'sqlStorage' | 'kvStorage';
 
 /**
  * One GraphQL query per dataset, not one for all: a field Cloudflare doesn't
@@ -79,6 +99,8 @@ export function usageQueries(accountTag: string, now: number): Record<UsageQuery
   return {
     workers: q('workersInvocationsAdaptive', since, 'sum { requests } dimensions { scriptName }'),
     pages: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests }'),
+    // The same by project, as its own query: should the dataset not know the field, only cha7's own count is missing.
+    pagesScripts: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests } dimensions { scriptName }'),
     doRequests: q('durableObjectsInvocationsAdaptiveGroups', `date_geq: "${day}"`, 'sum { requests }'),
     rows: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsRead rowsWritten }'),
     sqlStorage: q('durableObjectsSqlStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
@@ -128,8 +150,11 @@ function largest(groups: Obj[], field: string): number | null {
 /** The GraphQL answers by query; a query that failed is null or missing. */
 export type UsageAnswers = Partial<Record<UsageQuery, unknown>>;
 
-/** Turns Cloudflare's answers into one line per limit. */
-export function parseUsage(a: UsageAnswers): { lines: UsageLine[]; parts: UsageResponse['parts'] } {
+/**
+ * Turns Cloudflare's answers into one line per limit. `ownScript`: the name
+ * cha7's Pages Functions run under, if the admin set it (CF_PAGES_SCRIPT).
+ */
+export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[]; parts: UsageResponse['parts'] } {
   const workers = usageGroups(a.workers, 'workersInvocationsAdaptive');
   const pagesGroups = usageGroups(a.pages, 'pagesFunctionsInvocationsAdaptiveGroups');
   const pages = pagesGroups && total(pagesGroups, 'requests');
@@ -139,6 +164,20 @@ export function parseUsage(a: UsageAnswers): { lines: UsageLine[]; parts: UsageR
   // answered, so nothing is counted twice.
   const plain = workers && total(pages === null ? workers : workers.filter((g) => !script(g).startsWith(PAGES_SCRIPT_PREFIX)), 'requests');
   const worker = workers && total(workers.filter((g) => script(g) === WORKER_SCRIPT), 'requests');
+
+  // Pages Functions by project. cha7's own: the one named, or the only one there is.
+  const byScript = usageGroups(a.pagesScripts, 'pagesFunctionsInvocationsAdaptiveGroups');
+  const perScript = new Map<string, number>();
+  let scriptsOk = byScript !== null;
+  for (const g of byScript ?? []) {
+    const n = isObj(g.sum) ? count(g.sum.requests) : null;
+    if (n === null || !script(g)) scriptsOk = false;
+    else perScript.set(script(g), (perScript.get(script(g)) ?? 0) + n);
+  }
+  const scripts: UsageScript[] = scriptsOk ? [...perScript].map(([name, requests]) => ({ name, requests })).sort((x, y) => y.requests - x.requests) : [];
+  const named = ownScript ? scripts.find((x) => x.name === ownScript) : undefined;
+  // (Nothing ran today at all: cha7's own count is 0 too. A name that matches nothing is not "0": it may be misspelt.)
+  const own = !scriptsOk ? null : named ? named.requests : scripts.length === 0 ? 0 : scripts.length === 1 && !ownScript ? scripts[0].requests : null;
 
   const doGroups = usageGroups(a.doRequests, 'durableObjectsInvocationsAdaptiveGroups');
   const rows = usageGroups(a.rows, 'durableObjectsPeriodicGroups');
@@ -156,8 +195,24 @@ export function parseUsage(a: UsageAnswers): { lines: UsageLine[]; parts: UsageR
   };
   return {
     lines: USAGE_KEYS.map((key) => ({ key, used: used[key], limit: FREE_LIMITS[key] })),
-    parts: { worker, pages },
+    parts: { worker, pages, own, scripts: scripts.slice(0, MAX_USAGE_SCRIPTS), ownScript: own === null ? '' : (named?.name ?? scripts[0]?.name ?? '') },
   };
+}
+
+/**
+ * Requests that cha7's Functions turned away before any inbox, when there are
+ * far too many of them: null while things look normal, or when a number is
+ * missing. Almost every request the Functions pass on is a Durable Object
+ * request too, so Function requests far above Durable Object requests mean
+ * something asks again and again and is refused each time (a device with a
+ * wrong clock did that on 4 December 2026: 19,600 of 20,900). The margin is
+ * wide (three times, plus 2,000) because the two numbers are counted apart:
+ * the Durable Object one is for the whole account and holds every WebSocket
+ * message.
+ */
+export function usageTurnedAway(ownPages: number | null, doRequests: number | null): number | null {
+  if (ownPages === null || doRequests === null) return null;
+  return ownPages > 3 * doRequests + 2_000 ? ownPages - doRequests : null;
 }
 
 /** From this share of a limit on, a line is marked. */

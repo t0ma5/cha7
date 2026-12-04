@@ -8,6 +8,8 @@
 // that changes only other things (the start page's text, the demo, pictures,
 // documents) is not an update.
 
+import { noteReply } from './clock.ts';
+
 /** This page's version, as the build wrote it into index.html (vite.config.ts: the app's content, without the start page). */
 function ownBuild(): string {
   return document.querySelector<HTMLMetaElement>('meta[name="cha7-build"]')?.content ?? '';
@@ -27,7 +29,10 @@ export const update = $state({ ready: false });
 async function check(): Promise<void> {
   if (update.ready || import.meta.env.DEV) return;
   try {
-    const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+    const sent = Date.now();
+    const res = await fetch(`/version.json?t=${sent}`, { cache: 'no-store' });
+    // The answer also tells the server's time: a wrong device clock is corrected with it (lib/clock.ts).
+    noteReply(res, sent, Date.now());
     if (!res.ok) return;
     const v = (await res.json()) as { build?: unknown };
     if (typeof v.build === 'string' && v.build !== (own ??= ownBuild())) update.ready = true;

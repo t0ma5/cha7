@@ -29,6 +29,7 @@ import { kvDel, kvGet, kvSet, type Contact, type Message } from './db.ts';
 import type { Chain } from './e2e.ts';
 import { packChain, unpackChain } from './keys.ts';
 import { carryOnce } from './once.ts';
+import { signedFetch } from './clock.ts';
 
 /** v2: carries the chain of rotating keys (e2e.ts), so the new device reads and rotates like the old one. v1 is refused. */
 const BUNDLE_VERSION = 2;
@@ -212,17 +213,19 @@ export async function createLink(
   for (let i = 0; i < n; i++) {
     const body = data.subarray(i * LINK_PART_BYTES, (i + 1) * LINK_PART_BYTES);
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
-    const ts = Date.now();
-    const res = await fetch(`/api/linkput?id=${id}&part=${i}&n=${n}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        [H_FROM]: me.pub,
-        [H_TS]: String(ts),
-        [H_SIG]: me.sign(linkPutSigningBytes(id, i, n, ts, hash)),
+    const res = await signedFetch((ts) => ({
+      url: `/api/linkput?id=${id}&part=${i}&n=${n}`,
+      init: {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          [H_FROM]: me.pub,
+          [H_TS]: String(ts),
+          [H_SIG]: me.sign(linkPutSigningBytes(id, i, n, ts, hash)),
+        },
+        body,
       },
-      body,
-    }).catch(() => null);
+    })).catch(() => null);
     if (!res || !res.ok) throw new Error(res ? `Upload failed (${res.status}).` : 'No connection.');
   }
   return { link: `${location.origin}/#link=${id}.${qrSecret}`, code, exp: Date.now() + LINK_TTL_MS, left: all.length - kept };

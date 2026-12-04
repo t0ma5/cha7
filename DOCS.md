@@ -1127,6 +1127,17 @@ signed envelopes along and deletes them once they're delivered.
   shown under the first line). Under them, what this server knows by itself
   without any setup: members, and the registry's rows read today against
   its cap.
+  - *Per project:* under the requests line, the three Pages projects with
+    the most Functions requests today (query `pagesScripts`, grouped by
+    `scriptName`), and cha7's own count. cha7's own project is known by
+    itself when it is the only one with Functions; with several, set the
+    Worker variable `CF_PAGES_SCRIPT` to its script name
+    (`pages-worker--<id>-production`, as the list shows it). A project of
+    only static files makes no Functions requests at all.
+  - *Loop warning:* when cha7's own Functions requests are more than three
+    times its Durable Object requests plus 2,000, the card says "Something
+    is retrying in a loop": that many requests were turned away before
+    reaching an inbox (`usageTurnedAway`).
   - *Setup (optional):* in the Cloudflare dashboard make an API token with
     **Account › Account Analytics › Read**, then in `worker/`:
     `npx wrangler secret put CF_ANALYTICS_TOKEN` and
@@ -2949,6 +2960,32 @@ that file). The start page's **How it works** opens it.
   reader, are fetched again then). The demo (`/demo*`) is never cached, nor
   a partial answer (206, what Safari asks for media); a cache that can't
   take a copy never fails the request.
+- <a id="device-clock"></a>**A wrong device clock:** every signed request carries the device's time,
+  and the server takes nothing more than 2 minutes off. The app learns the
+  server's time from the `Date` header of answers it gets anyway (signed
+  requests, `/version.json`), from `Cha7-Now` on a refusal for a stale
+  time, and from `now` in the inbox's `hello`; it keeps the difference
+  (kv `clockOffset`) and signs with the corrected time (`clockNow()`,
+  `signedFetch` in `web/src/lib/clock.ts`, `ClockEstimate` in
+  `shared/src/clock.ts`). A clock within 5 s is left alone; a new
+  difference counts only when two of the last three answers agree. Message
+  times, edit and delete windows, timers, view once and the rotating keys'
+  days use the corrected time; keys are still deleted only after the inbox
+  accepted a connect signed with that same clock. Settings › General says
+  "This device's clock is N min fast / slow" when it is off.
+- <a id="give-up"></a>**Giving up instead of looping:** five refused connects in a row (the
+  site answers, the socket doesn't open), or five 401s on key lookups and
+  file requests, stop automatic tries for 15 minutes; coming back to the
+  app or sending tries again at once. Coming to the front, the network
+  returning and similar moments force a reconnect at most once every
+  30 s. A device the server keeps refusing costs about 100 requests a day
+  at most (`Refusals`, `Pace` in `shared/src/clock.ts`).
+- <a id="not-reached"></a>**Can't reach the server:** five connects in a row that never reached
+  the server, over at least 5 minutes, with the device online, show "Can't
+  reach the server. Some networks block pages.dev; try another network or
+  a VPN." (on another domain, without the pages.dev part). Some countries'
+  providers block the whole `pages.dev` domain (Turkey, December 2026);
+  your own domain avoids that. A short drop shows nothing.
 - <a id="update-notice"></a>**"A new version is ready":** an open app checks `/version.json` when
   it comes back to the front, when the network returns and every 5
   minutes (`web/src/lib/update.svelte.ts`), and offers a reload; it never

@@ -13,6 +13,7 @@ import {
   usagePercent,
   usagePercentText,
   usageQueries,
+  usageTurnedAway,
   type UsageAnswers,
   type UsageKey,
 } from '../shared/src/index.ts';
@@ -27,7 +28,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 const account = '0123456789abcdef0123456789abcdef';
 const now = Date.UTC(2026, 11, 1, 15, 30, 12);
 const q = usageQueries(account, now);
-check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,doRequests,rows,sqlStorage,kvStorage');
+check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pagesScripts,doRequests,rows,sqlStorage,kvStorage');
 check('queries: every one names the account', Object.values(q).every((s) => s.includes(`accounts(filter: {accountTag: "${account}"})`)));
 check(
   'workers: today from 00:00 UTC to now, by script',
@@ -36,6 +37,10 @@ check(
   q.workers,
 );
 check('pages: its own dataset', q.pages.includes('pagesFunctionsInvocationsAdaptiveGroups(') && q.pages.includes('datetime_geq: "2026-12-01T00:00:00Z"'));
+check(
+  'pages by project: the same dataset, by script, as a query of its own',
+  q.pagesScripts.includes('pagesFunctionsInvocationsAdaptiveGroups(') && q.pagesScripts.includes('sum { requests } dimensions { scriptName }') && !q.pages.includes('scriptName'),
+);
 check('doRequests: today by date', q.doRequests.includes('durableObjectsInvocationsAdaptiveGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { requests } }'));
 check('rows: read and written', q.rows.includes('durableObjectsPeriodicGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { rowsRead rowsWritten } }'));
 check('storage: from yesterday on', q.sqlStorage.includes('durableObjectsSqlStorageGroups(limit: 1000, filter: {date_geq: "2026-11-30"}) { max { storedBytes } }'));
@@ -117,6 +122,32 @@ check('parse: Pages Functions listed in both datasets are counted once', used(tw
 check('parse: ...and no total when the Pages dataset gave nothing', used({ ...twice, pages: failed }).requests === null);
 const doReq = (v: unknown) => used({ ...full, doRequests: answer('durableObjectsInvocationsAdaptiveGroups', [{ sum: { requests: v } }]) }).doRequests;
 check('parse: negative or non-number sums -> no number', doReq(-1) === null && doReq('9') === null && doReq(null) === null);
+
+// ---------- cha7's own Pages Functions ----------
+const CHA7 = 'pages-worker--1234567-production';
+const OTHER = 'pages-worker--7654321-production';
+const byScript = (rows: [string, number][]) => answer('pagesFunctionsInvocationsAdaptiveGroups', rows.map(([scriptName, requests]) => ({ sum: { requests }, dimensions: { scriptName } })));
+const parts = (a: UsageAnswers, own = '') => parseUsage(a, own).parts;
+check('own: no answer by project -> not known, nothing listed', parts(full).own === null && parts(full).scripts.length === 0);
+check('own: the query refused -> not known, the total is still there', parts({ ...full, pagesScripts: failed }).own === null && used({ ...full, pagesScripts: failed }).requests === 65_150);
+const one = { ...full, pagesScripts: byScript([[CHA7, 20_000], [CHA7, 938]]) };
+check('own: one project with Functions on the account: that is cha7', parts(one).own === 20_938 && parts(one).ownScript === CHA7 && parts(one).scripts.length === 1, JSON.stringify(parts(one)));
+const two = { ...full, pagesScripts: byScript([[OTHER, 40_062], [CHA7, 20_938]]) };
+check('own: several projects and none named: not known', parts(two).own === null && parts(two).ownScript === '');
+check('own: ...they are listed, busiest first', parts(two).scripts.map((x) => `${x.name} ${x.requests}`).join() === `${OTHER} 40062,${CHA7} 20938`);
+check('own: named (CF_PAGES_SCRIPT): that one, marked in the list', parts(two, CHA7).own === 20_938 && parts(two, CHA7).ownScript === CHA7 && parts(two, CHA7).scripts.length === 2);
+check('own: a name that matches nothing is not "0": the list shows what there is', parts(two, 'pages-worker--1-production').own === null && parts(two, 'pages-worker--1-production').scripts.length === 2);
+check('own: nothing ran today -> 0', parts({ ...full, pagesScripts: byScript([]) }).own === 0 && parts({ ...full, pagesScripts: byScript([]) }, CHA7).own === 0);
+check('own: a group without a name or a number -> not known', parts({ ...full, pagesScripts: answer('pagesFunctionsInvocationsAdaptiveGroups', [{ sum: { requests: 5 } }]) }).own === null);
+check('own: the list is the three busiest', parts({ ...full, pagesScripts: byScript(Array.from({ length: 30 }, (_, i): [string, number] => [`pages-worker--${i}-production`, i])) }).scripts.map((x) => x.requests).join() === '29,28,27');
+check('own: the totals do not change with it', used(two).requests === u.requests && parts(two).pages === 61_000);
+
+// ---------- "something is retrying in a loop" ----------
+check('loop: the day of the wrong clock (20,938 Function requests, 1,332 inbox requests) warns', usageTurnedAway(20_938, 1_332) === 19_606);
+check('loop: a normal day does not (every passed request is an inbox request too)', usageTurnedAway(1_400, 1_332) === null && usageTurnedAway(30_000, 82_345) === null);
+check('loop: a quiet server with some junk does not', usageTurnedAway(1_900, 0) === null && usageTurnedAway(2_000, 0) === null);
+check('loop: the rule is three times the inbox requests plus 2,000', usageTurnedAway(5_000, 1_000) === null && usageTurnedAway(5_001, 1_000) === 4_001);
+check('loop: a missing number never warns', usageTurnedAway(null, 5) === null && usageTurnedAway(50_000, null) === null);
 
 // ---------- thresholds ----------
 check('percent: 0', usagePercent(0, 100_000) === 0);

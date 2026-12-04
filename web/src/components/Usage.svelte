@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings › Admin › Usage today: Cloudflare's own numbers against the Free
   // plan's limits (shared/src/usage.ts; the registry asks Cloudflare).
-  import { usageBytes, usageCount, usageLevel, usagePercentText, type UsageKey, type UsageResponse } from '@cha7/shared';
+  import { usageBytes, usageCount, usageLevel, usagePercentText, usageTurnedAway, type UsageKey, type UsageResponse } from '@cha7/shared';
   import { usageToday } from '../lib/api.ts';
   import type { Identity } from '../lib/identity.ts';
 
@@ -34,6 +34,8 @@
   void load();
 
   const noNumbers = $derived(!!usage?.setup && usage.lines.every((l) => l.used === null));
+  /** Requests cha7's Functions turned away before any inbox, when they are far too many (null: all normal, or not known). */
+  const turnedAway = $derived(usage ? usageTurnedAway(usage.parts.own, usage.lines.find((l) => l.key === 'doRequests')?.used ?? null) : null);
 </script>
 
 <section class="panel">
@@ -73,8 +75,25 @@
             {#if l.key === 'requests' && (usage.parts.worker !== null || usage.parts.pages !== null)}
               <p class="muted small note">
                 {#if usage.parts.pages !== null}Pages Functions, all projects: {usageCount(usage.parts.pages)}.{/if}
+                {#if usage.parts.own !== null}cha7's own Pages Functions: {usageCount(usage.parts.own)}.{/if}
                 {#if usage.parts.worker !== null}The Worker cha7-inbox: {usageCount(usage.parts.worker)}.{/if}
               </p>
+              {#if usage.parts.scripts.length}
+                <p class="muted small note">
+                  Busiest Pages projects:
+                  {#each usage.parts.scripts as s, i (s.name)}{i ? ', ' : ''}<code>{s.name}</code>{s.name === usage.parts.ownScript ? ' (cha7)' : ''} {usageCount(s.requests)}{/each}.
+                  {#if usage.parts.own === null}
+                    To see cha7's own count (and a warning when something retries in a loop), set the Worker variable
+                    <code>CF_PAGES_SCRIPT</code> to cha7's one.
+                  {/if}
+                </p>
+              {/if}
+              {#if turnedAway !== null}
+                <p class="error small note" role="alert">
+                  Something is retrying in a loop: {usageCount(turnedAway)} requests were turned away today before reaching an
+                  inbox.
+                </p>
+              {/if}
             {:else if l.key === 'doRequests' && l.used !== null}
               <p class="muted small note">
                 This counts every incoming WebSocket message. The limit counts 20 of them as one, so the real figure can

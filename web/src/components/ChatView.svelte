@@ -12,6 +12,7 @@
   import { accText, coordsText, currentPosition, locationSupported, mapsLink, mapsTarget } from '../lib/location.ts';
   import FormattedText from './FormattedText.svelte';
   import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, type Attachment, type Chats, type OnceContent } from '../lib/chats.svelte.ts';
+  import { clockNow } from '../lib/clock.ts';
   import { ONCE_HINT, canOpenOnce, onceIcon, onceLabel, onceState, quoteText } from '../lib/once.ts';
   import { TTL_CHOICES, isExpired, ttlLabel } from '../lib/expire.ts';
   import OnceView from './OnceView.svelte';
@@ -585,7 +586,7 @@
   /** The message whose "Delete…" was tapped: its two choices show. */
   let delAsk = $state<string | null>(null);
   /** "12 min left" on Edit (the hour counts from when it was sent). */
-  const editLeft = (m: Message) => `${Math.max(1, Math.ceil((m.ts + EDIT_WINDOW_MS - Date.now()) / 60_000))} min left`;
+  const editLeft = (m: Message) => `${Math.max(1, Math.ceil((m.ts + EDIT_WINDOW_MS - clockNow()) / 60_000))} min left`;
 
   // Attachment preview
   let pending = $state.raw<{ a: Attachment; url: string } | null>(null);
@@ -1428,7 +1429,7 @@
     error = '';
     try {
       // (Disappearing messages that are due but not swept yet are left out.)
-      const now = Date.now();
+      const now = clockNow();
       const all = (await listMessages(c.pub, 100_000)).filter((m) => !isExpired(m, now));
       const name = displayName(c);
       // A group chat: each message under its sender's name, and the lines about the group as text.
@@ -3358,16 +3359,16 @@
               {#if m.fwd}<span class="fwd"><Icon name="forward" /> Forwarded</span>{/if}
               {#if m.once}
                 <!-- View once: a closed bubble, never the content. A tap opens a received one, one time. -->
-                {@const ost = onceState(m, Date.now())}
-                {#if canOpenOnce(m, Date.now())}
+                {@const ost = onceState(m, clockNow())}
+                {#if canOpenOnce(m, clockNow())}
                   <button type="button" class="once open" disabled={onceBusy !== null} onclick={(e) => clickOnce(e, m)}>
                     <Icon name={onceIcon(m.once.k)} />
-                    <span>{onceBusy === m.id ? 'Opening…' : onceLabel(m, Date.now())}</span>
+                    <span>{onceBusy === m.id ? 'Opening…' : onceLabel(m, clockNow())}</span>
                   </button>
                 {:else}
                   <div class="once">
                     <Icon name={m.out || ost === 'none' ? onceIcon(m.once.k) : 'eye-slash'} />
-                    <span>{onceLabel(m, Date.now())}</span>
+                    <span>{onceLabel(m, clockNow())}</span>
                   </div>
                 {/if}
               {:else}

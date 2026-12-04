@@ -12,11 +12,24 @@ import { H_FROM, H_NONCE, H_READERS, H_SIG, H_TS, MAX_CHUNK_BODY, MAX_READERS_HE
 import { LINK_ID_RE, LINK_PART_BYTES, MAX_LINK_PARTS, DEVICE_RE } from './devices.ts';
 import { MEMBER_HEADER } from './membership.ts';
 import { MAX_LOCK_BODY } from './lock.ts';
+import { CLOCK_HEADER } from './clock.ts';
 import { AUTH_SKEW_MS, MAX_BATCH_BODY_BYTES, NONCE16_RE, PUBKEY_RE, SIG_RE, type ApiAction, type InboxRoute } from './protocol.ts';
 
 /** Registry JSON bodies are small (signed actions, joins). */
 const MAX_API_JSON_BYTES = 4 * 1024;
 const CERT_RE = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * The answer for a request refused here. A 401 says what time it is on the
+ * server: a device whose clock is wrong reads it and signs again with the
+ * right time, instead of being refused for ever (clock.ts).
+ */
+export function refuse(status: number, now = Date.now()): Response {
+  return new Response(null, {
+    status,
+    headers: { 'X-Content-Type-Options': 'nosniff', ...(status === 401 ? { [CLOCK_HEADER]: String(now) } : {}) },
+  });
+}
 
 /** A timestamp field: digits, and within the auth window of now. */
 function freshTs(raw: string | null, now: number): 'bad' | 'stale' | 'ok' {

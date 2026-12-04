@@ -802,7 +802,23 @@
       </div>
     {/if}
 
-    {#if chats.status === 'offline'}
+    {#if chats.refusedNote}
+      <!-- The server keeps turning this device away (a wrong clock that can't be corrected, most often):
+           the app stopped trying by itself, so it costs no requests. A tap tries once. -->
+      <p class="note warn" role="alert">
+        <span><Icon name="warn" /> {chats.refusedNote}{chats.queued ? ` ${chats.queued} waiting to send.` : ''}</span>
+        <button type="button" onclick={() => chats.poke()}>Try again</button>
+      </p>
+    {:else if chats.unreachable && chats.status !== 'online'}
+      <!-- Online, but for minutes nothing got to the server: a network that blocks it (some block all of pages.dev). -->
+      <p class="note warn" role="alert">
+        <span>
+          <Icon name="warn" /> Can't reach the server.
+          {location.hostname.endsWith('.pages.dev') ? 'Some networks block pages.dev; try another network or a VPN.' : 'This network may block it; try another network or a VPN.'}
+          {chats.queued ? ` ${chats.queued} waiting to send.` : ''}
+        </span>
+      </p>
+    {:else if chats.status === 'offline'}
       <p class="note" role="status">
         <span>Offline{chats.queued ? ` · ${chats.queued} waiting to send` : ''}</span>
       </p>
@@ -891,6 +907,12 @@
       {:else if mePanel === 'devices'}
         <Devices {chats} {me} />
       {:else if mePanel === 'settings'}
+        {#if chats.clockNote}
+          <!-- A wrong device clock: cha7 works (it signs with the server's time), but times shown here follow the server. -->
+          <p class="note warn" role="status">
+            <span><Icon name="warn" /> {chats.clockNote}</span>
+          </p>
+        {/if}
         <section class="panel">
           <h2><Icon name="contact" /> Profile photo</h2>
           <div class="myphoto">

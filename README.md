@@ -241,6 +241,16 @@ In order:
   now, the inbox holds the sealed envelope and delivers it at that time (it
   learns when, never what). At most about a week ahead: it is sealed to the
   recipient's current rotating key.
+- **Rate limit in front of the site (with your own domain).** A Pages
+  Function counts toward the free plan's 100,000 daily requests the moment
+  it starts, even when it refuses the request at once, so nothing in the
+  app's code can stop a device or a bot stuck in a loop from spending them.
+  Cloudflare's free rate-limiting rule can, but only on your own domain,
+  not on `pages.dev`: for example "more than 60 requests a minute from one
+  IP to `/inbox/*` or `/api/*`: block for 10 minutes". Your own domain also
+  helps where a whole country's providers block `pages.dev` (as in Turkey
+  in December 2026). Steps for it in the self-hosting guide, and a check in
+  `setup-instance.mjs` that says when an instance runs without one.
 
 Maybe:
 
