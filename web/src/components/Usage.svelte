@@ -79,14 +79,24 @@
                 {#if usage.parts.worker !== null}The Worker cha7-inbox: {usageCount(usage.parts.worker)}.{/if}
               </p>
               {#if usage.parts.scripts.length}
-                <p class="muted small note">
-                  Busiest Pages projects:
-                  {#each usage.parts.scripts as s, i (s.name)}{i ? ', ' : ''}<code>{s.name}</code>{s.name === usage.parts.ownScript ? ' (cha7)' : ''} {usageCount(s.requests)}{/each}.
+                <div class="busiest">
+                  <p class="muted small">Busiest Pages projects today</p>
+                  <ul>
+                    {#each usage.parts.scripts as s (s.name)}
+                      <li>
+                        <code>{s.name}</code>
+                        {#if s.name === usage.parts.ownScript}<span class="own">cha7</span>{/if}
+                        <span class="n">{usageCount(s.requests)}</span>
+                      </li>
+                    {/each}
+                  </ul>
                   {#if usage.parts.own === null}
-                    To see cha7's own count (and a warning when something retries in a loop), set the Worker variable
-                    <code>CF_PAGES_SCRIPT</code> to cha7's one.
+                    <p class="muted small">
+                      To see cha7's own count, and a warning when something retries in a loop, set the Worker variable
+                      <code>CF_PAGES_SCRIPT</code> to cha7's name from this list.
+                    </p>
                   {/if}
-                </p>
+                </div>
               {/if}
               {#if turnedAway !== null}
                 <p class="error small note" role="alert">
@@ -146,6 +156,41 @@
   }
   .note {
     margin: 0.25rem 0 0;
+  }
+  /* The busiest Pages projects: one row each, the name (long, it may wrap) and its count at the end. */
+  .busiest {
+    margin-top: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .busiest p {
+    margin: 0;
+  }
+  .busiest ul {
+    list-style: none;
+    margin: 0.35rem 0;
+    padding: 0;
+  }
+  .busiest li {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding: 0.2rem 0;
+    font-size: 0.85rem;
+  }
+  .busiest li code {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .busiest .own {
+    font-size: 0.75rem;
+    color: var(--green);
+  }
+  .busiest .n {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   /* The bar: a plain <progress>, coloured by the line's level. */
   progress {
