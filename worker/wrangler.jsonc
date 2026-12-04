@@ -18,6 +18,10 @@
     "ALLOWED_ORIGINS": "https://cha7.pages.dev",
     // "1" lets the bootstrap secret be reused. Local dev only (.dev.vars).
     "DEV_MODE": "0",
+    // This instance's Pages project as Cloudflare's analytics name it, for the
+    // admin Usage card (its own count and the loop warning). Your own instance:
+    // take it from the card's "Busiest Pages projects" list, or remove the line.
+    "CF_PAGES_SCRIPT": "pages-worker--24208041-production",
     // Web Push (VAPID) public key; the private key is the secret VAPID_PRIVATE_JWK.
     "VAPID_PUBLIC": "BG6f2XWP_0J__HL378anzZlsGZ8V5zj_UPtE9qxNzT1iNbYd3zJ7C-4-yB497xg1kS9tGS49RSaiXHhOJTX3nOA"
   },
