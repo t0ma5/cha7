@@ -15,7 +15,9 @@
   "observability": { "enabled": false },
   "vars": {
     // Comma-separated. Local dev overrides this in worker/.dev.vars.
-    "ALLOWED_ORIGINS": "https://cha7.pages.dev",
+    // cha7.boxtaiwan.com: a temporary second address for a member where
+    // pages.dev is blocked (Turkey, December 2026). Remove it when done.
+    "ALLOWED_ORIGINS": "https://cha7.pages.dev,https://cha7.boxtaiwan.com",
     // "1" lets the bootstrap secret be reused. Local dev only (.dev.vars).
     "DEV_MODE": "0",
     // This instance's Pages project as Cloudflare's analytics name it, for the
