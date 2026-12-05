@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 610" width="960" height="610" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">Under the hood</title>
+  <desc id="d">The parts of cha7: the app on each device seals and opens messages and keeps keys and chats in IndexedDB. One Cloudflare account runs the Pages site, whose Functions reach two kinds of Durable Objects: one InboxDO per account, which holds sealed envelopes until delivered and sends Web Push, and one RegistryDO for the admin, invites and members. Calls and P2P chats go device to device over WebRTC, through Cloudflare's TURN relay when a direct path fails. Push services only get an empty wake-up.</desc>
+  <defs>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#22b26a"/></marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fcd116"/></marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#5b9cf5"/></marker>
+    <marker id="ax" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#8b92a4"/></marker>
+  </defs>
+  <rect width="960" height="610" rx="14" fill="#12151c"/>
+  <text x="24" y="38" fill="#e9ebf1" font-size="20" font-weight="700">Under the hood</text>
+
+  <!-- Your device -->
+  <rect x="20" y="60" width="250" height="260" rx="10" fill="#191d26" stroke="#22b26a" stroke-width="2"/>
+  <text x="36" y="86" fill="#22b26a" font-size="15" font-weight="700">Your device</text>
+  <rect x="36" y="98" width="218" height="46" rx="8" fill="#242936"/>
+  <text x="48" y="117" fill="#e9ebf1" font-size="13" font-weight="600">The app (Svelte, in the browser)</text>
+  <text x="48" y="134" fill="#8b92a4" font-size="12">installs like an app on phone and PC</text>
+  <rect x="36" y="152" width="218" height="46" rx="8" fill="#242936"/>
+  <text x="48" y="171" fill="#e9ebf1" font-size="13" font-weight="600">Seals and opens messages</text>
+  <text x="48" y="188" fill="#8b92a4" font-size="12">X25519 + ML-KEM, Ed25519 signs</text>
+  <rect x="36" y="206" width="218" height="46" rx="8" fill="#242936"/>
+  <text x="48" y="225" fill="#e9ebf1" font-size="13" font-weight="600">IndexedDB</text>
+  <text x="48" y="242" fill="#8b92a4" font-size="12">keys, chats, photos; backup to a file</text>
+  <rect x="36" y="260" width="218" height="46" rx="8" fill="#242936"/>
+  <text x="48" y="279" fill="#e9ebf1" font-size="13" font-weight="600">Service worker</text>
+  <text x="48" y="296" fill="#8b92a4" font-size="12">shows pushes, works offline</text>
+
+  <!-- CLI -->
+  <rect x="20" y="340" width="250" height="62" rx="10" fill="#191d26" stroke="#5c6479" stroke-width="1.5"/>
+  <text x="36" y="365" fill="#e9ebf1" font-size="14" font-weight="700">cha7 CLI and bot</text>
+  <text x="36" y="386" fill="#8b92a4" font-size="12">a member key for scripts and agents</text>
+
+  <!-- Cloudflare account -->
+  <rect x="300" y="60" width="360" height="420" rx="12" fill="none" stroke="#5c6479" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <text x="316" y="84" fill="#e9ebf1" font-size="14" font-weight="700">Your Cloudflare account (Free plan)</text>
+
+  <rect x="316" y="96" width="328" height="64" rx="8" fill="#191d26" stroke="#8b92a4" stroke-width="1.2"/>
+  <text x="330" y="120" fill="#e9ebf1" font-size="14" font-weight="700">Pages: the site</text>
+  <text x="330" y="140" fill="#8b92a4" font-size="12">static app; Functions on /api/* and /inbox/* only</text>
+
+  <rect x="316" y="190" width="328" height="190" rx="8" fill="none" stroke="#8b92a4" stroke-width="1.2"/>
+  <text x="330" y="210" fill="#8b92a4" font-size="12">Worker: Durable Objects</text>
+
+  <!-- InboxDO, stacked: one per account -->
+  <rect x="340" y="230" width="172" height="136" rx="8" fill="#191d26" stroke="#5c6479"/>
+  <rect x="336" y="226" width="172" height="136" rx="8" fill="#191d26" stroke="#5c6479"/>
+  <rect x="332" y="222" width="172" height="136" rx="8" fill="#242936" stroke="#22b26a" stroke-width="1.5"/>
+  <text x="344" y="243" fill="#22b26a" font-size="13" font-weight="700">InboxDO</text>
+  <text x="404" y="243" fill="#8b92a4" font-size="12">one per account</text>
+  <text x="344" y="265" fill="#e9ebf1" font-size="12">• sockets to its devices</text>
+  <text x="344" y="284" fill="#e9ebf1" font-size="12">• envelopes until delivered</text>
+  <text x="344" y="303" fill="#e9ebf1" font-size="12">• sealed photos and files</text>
+  <text x="344" y="322" fill="#e9ebf1" font-size="12">• Web Push, rate limits</text>
+  <text x="344" y="341" fill="#e9ebf1" font-size="12">• keys of the day</text>
+
+  <!-- RegistryDO -->
+  <rect x="528" y="222" width="104" height="136" rx="8" fill="#242936" stroke="#8b92a4" stroke-width="1.2"/>
+  <text x="540" y="243" fill="#e9ebf1" font-size="13" font-weight="700">RegistryDO</text>
+  <text x="540" y="260" fill="#8b92a4" font-size="12">just one</text>
+  <text x="540" y="281" fill="#e9ebf1" font-size="12">• admin</text>
+  <text x="540" y="299" fill="#e9ebf1" font-size="12">• invites</text>
+  <text x="540" y="317" fill="#e9ebf1" font-size="12">• members</text>
+  <text x="540" y="335" fill="#e9ebf1" font-size="12">• settings</text>
+  <text x="540" y="353" fill="#e9ebf1" font-size="12">• usage</text>
+
+  <!-- TURN and analytics -->
+  <rect x="316" y="400" width="156" height="64" rx="8" fill="#191d26" stroke="#5b9cf5" stroke-width="1.5"/>
+  <text x="328" y="423" fill="#e9ebf1" font-size="13" font-weight="700">TURN relay</text>
+  <text x="328" y="442" fill="#8b92a4" font-size="12">when direct fails;</text>
+  <text x="328" y="457" fill="#8b92a4" font-size="12">1,000 GB a month free</text>
+  <rect x="488" y="400" width="156" height="64" rx="8" fill="#191d26" stroke="#8b92a4" stroke-width="1.2"/>
+  <text x="500" y="423" fill="#e9ebf1" font-size="13" font-weight="700">GraphQL analytics</text>
+  <text x="500" y="442" fill="#8b92a4" font-size="12">the admin's</text>
+  <text x="500" y="457" fill="#8b92a4" font-size="12">Usage card</text>
+
+  <!-- Their devices -->
+  <rect x="690" y="60" width="250" height="260" rx="10" fill="#191d26" stroke="#22b26a" stroke-width="2"/>
+  <text x="706" y="86" fill="#22b26a" font-size="15" font-weight="700">Their devices</text>
+  <rect x="706" y="98" width="218" height="46" rx="8" fill="#242936"/>
+  <text x="718" y="117" fill="#e9ebf1" font-size="13" font-weight="600">The same app</text>
+  <text x="718" y="134" fill="#8b92a4" font-size="12">phone, laptop: each linked device</text>
+  <rect x="706" y="152" width="218" height="46" rx="8" fill="#242936"/>
+  <text x="718" y="171" fill="#e9ebf1" font-size="13" font-weight="600">Opens with their keys</text>
+  <text x="718" y="188" fill="#8b92a4" font-size="12">which never leave the device</text>
+  <rect x="706" y="206" width="218" height="46" rx="8" fill="#242936"/>
+  <text x="718" y="225" fill="#e9ebf1" font-size="13" font-weight="600">IndexedDB</text>
+  <text x="718" y="242" fill="#8b92a4" font-size="12">their chats and media</text>
+
+  <!-- Push services -->
+  <rect x="690" y="345" width="250" height="62" rx="10" fill="#191d26" stroke="#fcd116" stroke-width="1.5"/>
+  <text x="706" y="370" fill="#e9ebf1" font-size="14" font-weight="700">Push services</text>
+  <text x="706" y="391" fill="#8b92a4" font-size="12">Apple, Google, Mozilla</text>
+
+  <!-- Sealed envelopes: devices to the site, the site to the inbox -->
+  <path d="M272 128 H314" stroke="#22b26a" stroke-width="2.5" fill="none" marker-start="url(#ag)" marker-end="url(#ag)"/>
+  <path d="M646 128 H688" stroke="#22b26a" stroke-width="2.5" fill="none" marker-start="url(#ag)" marker-end="url(#ag)"/>
+  <path d="M484 162 V220" stroke="#22b26a" stroke-width="2.5" fill="none" marker-start="url(#ag)" marker-end="url(#ag)"/>
+  <path d="M272 371 H290 V150 H314" stroke="#22b26a" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+
+  <!-- Membership and admin -->
+  <path d="M580 162 V220" stroke="#8b92a4" stroke-width="1.8" fill="none" marker-end="url(#ax)"/>
+  <path d="M506 290 H526" stroke="#8b92a4" stroke-width="1.8" fill="none" marker-end="url(#ax)"/>
+  <path d="M580 398 V360" stroke="#8b92a4" stroke-width="1.8" fill="none" stroke-dasharray="4 3" marker-end="url(#ax)"/>
+
+  <!-- Push: an empty wake-up -->
+  <path d="M480 360 V372 H688" stroke="#fcd116" stroke-width="2" fill="none" marker-end="url(#ay)"/>
+  <path d="M815 343 V322" stroke="#fcd116" stroke-width="2" fill="none" marker-end="url(#ay)"/>
+
+  <!-- WebRTC: calls and P2P chats, device to device -->
+  <path d="M282 300 V510 H676 V300 H688" stroke="#5b9cf5" stroke-width="2.5" fill="none" marker-end="url(#ab)"/>
+  <path d="M272 300 H282" stroke="#5b9cf5" stroke-width="2.5" fill="none"/>
+  <path d="M394 510 V466" stroke="#5b9cf5" stroke-width="2" fill="none" stroke-dasharray="5 4" marker-end="url(#ab)"/>
+  <text x="430" y="502" fill="#5b9cf5" font-size="12">WebRTC: calls, video, P2P chat (direct, or through TURN)</text>
+
+  <!-- Legend -->
+  <line x1="24" y1="548" x2="54" y2="548" stroke="#22b26a" stroke-width="3"/>
+  <text x="62" y="552" fill="#e9ebf1" font-size="12">sealed envelopes (HTTPS, WebSocket)</text>
+  <line x1="300" y1="548" x2="330" y2="548" stroke="#5b9cf5" stroke-width="3"/>
+  <text x="338" y="552" fill="#e9ebf1" font-size="12">calls and P2P chat</text>
+  <line x1="480" y1="548" x2="510" y2="548" stroke="#fcd116" stroke-width="3"/>
+  <text x="518" y="552" fill="#e9ebf1" font-size="12">push: an empty wake-up</text>
+  <line x1="690" y1="548" x2="720" y2="548" stroke="#8b92a4" stroke-width="3"/>
+  <text x="728" y="552" fill="#e9ebf1" font-size="12">membership and admin</text>
+  <text x="24" y="584" fill="#8b92a4" font-size="12">The server stores only sealed envelopes and deletes them once delivered. It sees who talks to whom and when, never what.</text>
+</svg>

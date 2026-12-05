@@ -1253,15 +1253,14 @@ signed envelopes along and deletes them once they're delivered.
 
 ## How it works
 
-```
- browser (Svelte PWA)                      Cloudflare
- ┌────────────────────┐   HTTPS / WS   ┌───────────────────────────────────────┐
- │ keys, contacts,    │ ─────────────▶ │ Pages: static app + Functions         │
- │ history, media     │                │   /inbox/* ─▶ InboxDO (one per member) │
- │ (IndexedDB)        │                │   /api/*   ─▶ RegistryDO (single)      │
- │ encrypt / decrypt  │                │ Worker "cha7-inbox" defines both DOs  │
- └────────────────────┘                └───────────────────────────────────────┘
-```
+![Under the hood: the app on each device, the Pages site, one InboxDO per account, one RegistryDO, the TURN relay and push services](docs/diagrams/under-the-hood.svg)
+
+The diagram's source is `docs/diagrams/under-the-hood.svg` (plain SVG, edit
+by hand). Green: sealed envelopes between the devices and their inboxes,
+through the Pages Functions. Blue: calls and P2P chats, device to device
+over WebRTC, through Cloudflare's TURN relay when no direct path works.
+Yellow: Web Push, an empty wake-up only. Grey: membership and admin (the
+registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 
 - **The client is the source of truth.** Contacts, history and media live in
   the browser's IndexedDB. Nothing readable is ever stored on the server.

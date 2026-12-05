@@ -101,6 +101,8 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - **Built for the free plan.** Live chats write nothing to the database, and malformed requests never wake a Durable Object. See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
 - **Honest about limits.** The server still sees who talks to whom and when. See [Known limits](DOCS.md#known-limits).
 
+![Under the hood: the app on each device, the Pages site, one InboxDO per account, one RegistryDO, the TURN relay and push services](docs/diagrams/under-the-hood.svg)
+
 ![A message's path: sealed on your device, an envelope on the server, opened on theirs](docs/diagrams/message-path.svg)
 
 ![Who can see what](docs/diagrams/who-sees-what.svg)
