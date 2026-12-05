@@ -42,6 +42,7 @@
     "test:video": "node --experimental-transform-types --no-warnings scripts/video-test.ts",
     "test:webpush": "node scripts/webpush-test.ts",
     "test:usage": "node scripts/usage-test.ts",
+    "test:callvideo": "node scripts/callvideo-test.ts",
     "test:clock": "node scripts/clock-test.ts",
     "test:avatar": "node scripts/avatar-test.ts"
   },

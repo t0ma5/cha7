@@ -99,6 +99,14 @@ let turnCache: { pub: string; servers: RTCIceServer[]; until: number } | null = 
 let turnAsking: { pub: string; p: Promise<RTCIceServer[]> } | null = null;
 const TURN_REUSE_LEFT_MS = 2 * 3600_000;
 const TURN_EMPTY_FOR_MS = 15 * 60_000;
+/** The server's last word on its relay allowance (it comes with the credentials). */
+let turnRelayFull = false;
+
+/**
+ * The server's free relay allowance for the month is used up: no video over
+ * a relayed path (lib/call.svelte.ts). As of the last credentials fetched.
+ */
+export const relayAllowanceGone = (): boolean => turnRelayFull;
 
 /**
  * Short-lived TURN credentials (Cloudflare Realtime) for a P2P chat. Empty
@@ -114,7 +122,8 @@ export function turnServers(me: Identity, fresh = false): Promise<RTCIceServer[]
     let servers: RTCIceServer[] = [];
     let until = clockNow() + TURN_EMPTY_FOR_MS; // the app's clock: `exp` below is the server's time
     try {
-      const r = await post<{ iceServers: RTCIceServer[]; exp: number }>('/api/turn', (ts) => signed(me, 'turn', [], ts));
+      const r = await post<{ iceServers: RTCIceServer[]; exp: number; relayFull?: boolean }>('/api/turn', (ts) => signed(me, 'turn', [], ts));
+      turnRelayFull = r.relayFull === true;
       if (Array.isArray(r.iceServers) && r.iceServers.length && r.exp - TURN_REUSE_LEFT_MS > clockNow()) {
         servers = r.iceServers;
         until = r.exp - TURN_REUSE_LEFT_MS;

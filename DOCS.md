@@ -357,7 +357,7 @@ signed envelopes along and deletes them once they're delivered.
     most 120 characters). All of it is held in memory only and freed when
     the chat ends; past 250 MB held in one chat, the oldest files are let go
     ("no longer kept").
-- <a id="voice-calls"></a>**Voice calls** (the phone button in
+- <a id="voice-calls"></a>**Voice and video calls** (the phone button in
   the chat header, left of the P2P button): a call with an accepted contact,
   audio straight between the two browsers (WebRTC, Opus), set up and
   connected exactly like a P2P chat (same signaling, STUN, TURN relay and
@@ -395,6 +395,24 @@ signed envelopes along and deletes them once they're delivered.
     through them) and **End**. The back arrow (or Esc) folds the call to a
     green bar above the app (name, time, Mute, End), so chats, a P2P chat
     included, can be used meanwhile.
+  - <a id="video-calls"></a>*Video:* every call starts as a voice call (no
+    separate video button). Once connected, either side can press
+    **Camera** in the call screen to send video, and press it again to stop
+    (the camera light goes off; the other side sees the name and picture
+    again). The other side's video fills the screen, my own sits small in
+    a corner (mirrored); with more than one camera a switch button flips
+    front / back (on a computer it steps through the cameras). If the
+    camera is blocked the screen says so and the call goes on as voice.
+    The green bar of a folded call shows no video.
+    - *Quality, to keep the relay free:* at most 640×480 (640×360 from a
+      wide camera), 700 kbps, 24 fps on a direct path; over the TURN relay
+      (or while the path isn't known yet) 360p at 400 kbps. Checked every
+      5 s while the camera is on. About 0.65 GB per relayed hour at 480p,
+      against Cloudflare's 1,000 GB free TURN data a month.
+    - *When the month's relay allowance is used up* (see Usage today):
+      video is not sent over a relayed path ("Video is off: this server's
+      relay allowance for the month is used up"); voice goes on, and direct
+      calls keep video. The camera is not even asked for then.
   - *It ends* when either side presses End, closes or reloads the app,
     blocks or deletes the contact, or the connection is lost for more than
     20 seconds. Unlike a P2P chat it does not end because the app is in
@@ -1147,6 +1165,18 @@ signed envelopes along and deletes them once they're delivered.
     Worker variable `CF_PAGES_SCRIPT` to its script name
     (`pages-worker--<id>-production`, as the list shows it). A project of
     only static files makes no Functions requests at all.
+  - *TURN data this month:* the relay's data sent out since the 1st of the
+    month (UTC), against the **1,000 GB** Cloudflare gives free each month
+    (shared by TURN and SFU; then $0.05 per GB). Query
+    `callsTurnUsageAdaptiveGroups`, `sum { egressBytes }`, `date_geq` /
+    `date_leq`; Cloudflare samples it, so the card calls it approximate.
+    The registry keeps the number (`turnmonth`) and asks again at most once
+    an hour, in the background, when a member fetches TURN credentials (or
+    when the card is opened). At 100% the `/api/turn` answer carries
+    `relayFull: true` and the apps send no video over the relay (see
+    [Video](#video-calls)). Without the analytics secrets it is never
+    full. The flag can lag up to an hour on the server, plus up to 2 hours
+    of the app's cached TURN credentials.
   - *Loop warning:* when cha7's own Functions requests are more than three
     times its Durable Object requests plus 2,000, the card says "Something
     is retrying in a loop": that many requests were turned away before
@@ -1797,7 +1827,19 @@ signed envelopes along and deletes them once they're delivered.
   the middle or read the audio: it is end-to-end encrypted as it is, and
   cha7 adds no second layer inside it. A small data channel in the same
   connection carries `{t: 'end'}`, so hanging up arrives at once even when
-  the server can't be reached. States: caller `calling` (75 s) →
+  the server can't be reached. It also carries video
+  (`web/src/lib/callvideo.ts`): `{t: 'cam', on}` (my camera on or off,
+  shown at once, no renegotiation) and `{t: 'sdp', type, sdp}` (offer /
+  answer). Only the first camera turned on renegotiates (`addTrack`);
+  later on / off and camera switches use `replaceTrack`. Renegotiation SDP
+  goes without candidates and with addresses blanked, so it tells nothing
+  new about the network ("relay only" stays true). Both at once: perfect
+  negotiation, the higher public key's offer stands and the other side
+  rolls its own back and answers; both cameras share the one video line.
+  Caps via `RTCRtpSender.setParameters` (`maxBitrate`, `maxFramerate`,
+  `scaleResolutionDownBy`); the path counts as relayed when `getStats`'
+  selected candidate pair has a `relay` candidate on either side, or isn't
+  known. States: caller `calling` (75 s) →
   `connecting` (20 s) → `connected` ⇄ `reconnecting` (20 s); the called side
   `ringing` (until the offer is 60 s old) → `connecting` → the same. If both call at once, the
   call of the lower public key stands and the other side answers it. The

@@ -97,7 +97,7 @@ import {
   type Message,
   type SysLine,
 } from './db.ts';
-import { MY_INVITES_KEY, turnServers } from './api.ts';
+import { MY_INVITES_KEY, relayAllowanceGone, turnServers } from './api.ts';
 import { verify, type Identity, type StoredIdentity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
@@ -330,7 +330,7 @@ export class Chats {
       this.inbox.send(peer, toB64url(randomBytes(16)), clockNow(), payload, false, payload.kind === 'call');
     const relays = (fresh: boolean) => turnServers(me, fresh);
     this.p2p = new P2p(me.pub, signal, relays);
-    this.calls = new Calls(me.pub, signal, relays, () => this.p2p.relayOnly);
+    this.calls = new Calls(me.pub, signal, relays, () => this.p2p.relayOnly, relayAllowanceGone);
     this.calls.onRing = (peer) => {
       const c = this.contacts.find((x) => x.pub === peer);
       if (c && typeof document !== 'undefined' && document.hidden) this.onCallNotify?.(displayName(c), peer);

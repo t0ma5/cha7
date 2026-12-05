@@ -5,7 +5,12 @@
 
 import {
   FREE_LIMITS,
+  TURN_FREE_BYTES,
+  parseTurnMonth,
   parseUsage,
+  relayAllowanceUsed,
+  sameUtcMonth,
+  turnMonthQuery,
   usageBytes,
   usageCount,
   usageGroups,
@@ -28,7 +33,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 const account = '0123456789abcdef0123456789abcdef';
 const now = Date.UTC(2026, 11, 1, 15, 30, 12);
 const q = usageQueries(account, now);
-check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pagesScripts,doRequests,rows,sqlStorage,kvStorage');
+check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pagesScripts,doRequests,rows,sqlStorage,kvStorage,turn');
 check('queries: every one names the account', Object.values(q).every((s) => s.includes(`accounts(filter: {accountTag: "${account}"})`)));
 check(
   'workers: today from 00:00 UTC to now, by script',
@@ -149,6 +154,39 @@ check('loop: a quiet server with some junk does not', usageTurnedAway(1_900, 0) 
 check('loop: the rule is three times the inbox requests plus 2,000', usageTurnedAway(5_000, 1_000) === null && usageTurnedAway(5_001, 1_000) === 4_001);
 check('loop: a missing number never warns', usageTurnedAway(null, 5) === null && usageTurnedAway(50_000, null) === null);
 
+// ---------- TURN data this month ----------
+const mid = Date.UTC(2026, 11, 17, 9, 5, 3);
+check(
+  'turn: since the 1st of the month 00:00 UTC, egress bytes, whole account',
+  turnMonthQuery(account, mid).includes('callsTurnUsageAdaptiveGroups(limit: 1000, filter: {date_geq: "2026-12-01", date_leq: "2026-12-17"}) { sum { egressBytes } }') &&
+    turnMonthQuery(account, mid).includes(`accounts(filter: {accountTag: "${account}"})`),
+  turnMonthQuery(account, mid),
+);
+check('turn: the same query is among the card\'s', usageQueries(account, mid).turn === turnMonthQuery(account, mid));
+check('turn: the month is UTC just before it ends', turnMonthQuery(account, Date.UTC(2026, 11, 31, 23, 59, 59)).includes('date_geq: "2026-12-01", date_leq: "2026-12-31"'));
+check('turn: and just after', turnMonthQuery(account, Date.UTC(2027, 0, 1, 0, 0, 1)).includes('date_geq: "2027-01-01", date_leq: "2027-01-01"'));
+let turnThrew = false;
+try {
+  turnMonthQuery('abc', mid);
+} catch {
+  turnThrew = true;
+}
+check('turn: a bad account id is refused', turnThrew);
+const turnAnswer = (groups: unknown[]) => answer('callsTurnUsageAdaptiveGroups', groups);
+check('turn: groups are added up', parseTurnMonth(turnAnswer([{ sum: { egressBytes: 40_000_000_000 } }, { sum: { egressBytes: 1_300_000_000 } }])) === 41_300_000_000);
+check('turn: nothing relayed this month -> 0', parseTurnMonth(turnAnswer([])) === 0);
+check('turn: query refused or missing -> no number', parseTurnMonth(failed) === null && parseTurnMonth(undefined) === null && parseTurnMonth(turnAnswer([{ sum: { ingressBytes: 5 } }])) === null);
+const withTurn = parseUsage({ ...full, turn: turnAnswer([{ sum: { egressBytes: 812_000_000_000 } }]) });
+check('turn: on the card against 1,000 GB', withTurn.turn.used === 812_000_000_000 && withTurn.turn.limit === TURN_FREE_BYTES && TURN_FREE_BYTES === 1_000_000_000_000);
+check('turn: no answer -> no number, the day\'s lines are still there', parseUsage(full).turn.used === null && parseUsage(full).lines.length === 5);
+check('turn: the other lines do not change with it', JSON.stringify(withTurn.lines) === JSON.stringify(parseUsage(full).lines));
+check('turn: 80% warns, 100% is full', usageLevel(799_999_999_999, TURN_FREE_BYTES) === 'ok' && usageLevel(800_000_000_000, TURN_FREE_BYTES) === 'attn' && usageLevel(TURN_FREE_BYTES, TURN_FREE_BYTES) === 'full');
+check('relay guard: below the allowance video may be relayed', !relayAllowanceUsed(0) && !relayAllowanceUsed(999_999_999_999));
+check('relay guard: at or over it, not', relayAllowanceUsed(TURN_FREE_BYTES) && relayAllowanceUsed(1_200_000_000_000));
+check('relay guard: no number is not "used up"', !relayAllowanceUsed(null));
+check('month: the same UTC month', sameUtcMonth(Date.UTC(2026, 11, 1, 0, 0, 0), Date.UTC(2026, 11, 31, 23, 59, 59)));
+check('month: the next month, and the same month a year on, are not', !sameUtcMonth(Date.UTC(2026, 11, 31, 23, 59, 59), Date.UTC(2027, 0, 1, 0, 0, 0)) && !sameUtcMonth(Date.UTC(2026, 11, 5), Date.UTC(2027, 11, 5)));
+
 // ---------- thresholds ----------
 check('percent: 0', usagePercent(0, 100_000) === 0);
 check('percent: half', usagePercent(50_000, 100_000) === 50);
@@ -171,6 +209,7 @@ check('level: rows read at 4,000,000 of 5,000,000 attn', usageLevel(4_000_000, F
 check('count: thousands', usageCount(0) === '0' && usageCount(999) === '999' && usageCount(1000) === '1,000' && usageCount(5_000_000) === '5,000,000' && usageCount(82_345) === '82,345');
 const bytes = [0, 1_500_000, 812_000_000, 1_250_000_000, FREE_LIMITS.storedBytes].map(usageBytes).join(' | ');
 check('bytes: MB and GB', bytes === '0.0 MB | 1.5 MB | 812 MB | 1.25 GB | 5 GB', bytes);
+check('bytes: the relay allowance', usageBytes(TURN_FREE_BYTES) === '1,000 GB' && usageBytes(41_300_000_000) === '41.30 GB', usageBytes(TURN_FREE_BYTES));
 
 if (failures) {
   console.error(`\n${failures} check(s) failed`);

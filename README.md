@@ -39,7 +39,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
 
 **P2P Calls & Chats**
-- [Voice calls](DOCS.md#voice-calls); a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
+- [Voice calls](DOCS.md#voice-calls), with [video](DOCS.md#video-calls) switched on during the call (480p at most, 360p over the relay); a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
 - [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos, videos, voice notes and files.
 - STUN tries a direct path first; an optional Cloudflare TURN relay steps in when there is none.
 
@@ -297,10 +297,6 @@ Maybe:
   search, received files saved to a folder. The app's `batch.ts` on a file
   store instead of IndexedDB, so the logic is shared, not copied. The
   linked-device part is also the base for any later desktop client.
-- **Voice calls, phase 3: video.** A camera track in the same connection
-  (new call kinds, so older apps refuse it cleanly), camera on/off and
-  front/back (`camera=(self)` is already in the Permissions-Policy, for
-  scanning a safety number).
 - **Deploy to Cloudflare button** in the repo. Cloudflare's button deploys
   Workers only (not Pages) and doesn't fully support monorepos (the
   subfolder must build on its own, but `web/` and `worker/` share

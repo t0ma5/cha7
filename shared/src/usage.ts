@@ -22,6 +22,12 @@ export const FREE_LIMITS = {
   storedBytes: 5_000_000_000,
 } as const;
 
+/**
+ * Cloudflare Realtime's free allowance: 1,000 GB of data sent out a calendar
+ * month (UTC), shared by TURN (the relay of calls and P2P chats) and the SFU.
+ */
+export const TURN_FREE_BYTES = 1_000_000_000_000;
+
 export type UsageKey = keyof typeof FREE_LIMITS;
 export const USAGE_KEYS = Object.keys(FREE_LIMITS) as UsageKey[];
 
@@ -64,6 +70,11 @@ export interface UsageResponse {
    * `ownScript`: which of them is cha7's ('' if not known).
    */
   parts: { worker: number | null; pages: number | null; own: number | null; scripts: UsageScript[]; ownScript: string };
+  /**
+   * TURN data sent out this calendar month (UTC), whole account, against
+   * TURN_FREE_BYTES. Cloudflare samples these numbers: approximate.
+   */
+  turn: { used: number | null; limit: number };
   own: UsageOwn;
 }
 
@@ -81,7 +92,7 @@ export const MAX_USAGE_SCRIPTS = 3;
 /** A Cloudflare account id: 32 hex characters. */
 export const ACCOUNT_ID_RE = /^[0-9a-f]{32}$/;
 
-export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | 'rows' | 'sqlStorage' | 'kvStorage';
+export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | 'rows' | 'sqlStorage' | 'kvStorage' | 'turn';
 
 /**
  * One GraphQL query per dataset, not one for all: a field Cloudflare doesn't
@@ -94,8 +105,7 @@ export function usageQueries(accountTag: string, now: number): Record<UsageQuery
   const day = new Date(now).toISOString().slice(0, 10);
   const yesterday = new Date(now - 86_400_000).toISOString().slice(0, 10);
   const since = `datetime_geq: "${day}T00:00:00Z", datetime_leq: "${new Date(now).toISOString()}"`;
-  const q = (dataset: string, filter: string, fields: string) =>
-    `{ viewer { accounts(filter: {accountTag: "${accountTag}"}) { ${dataset}(limit: 1000, filter: {${filter}}) { ${fields} } } } }`;
+  const q = (dataset: string, filter: string, fields: string) => usageQuery(accountTag, dataset, filter, fields);
   return {
     workers: q('workersInvocationsAdaptive', since, 'sum { requests } dimensions { scriptName }'),
     pages: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests }'),
@@ -105,7 +115,42 @@ export function usageQueries(accountTag: string, now: number): Record<UsageQuery
     rows: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsRead rowsWritten }'),
     sqlStorage: q('durableObjectsSqlStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
     kvStorage: q('durableObjectsStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
+    turn: turnMonthQuery(accountTag, now),
   };
+}
+
+const usageQuery = (accountTag: string, dataset: string, filter: string, fields: string) =>
+  `{ viewer { accounts(filter: {accountTag: "${accountTag}"}) { ${dataset}(limit: 1000, filter: {${filter}}) { ${fields} } } } }`;
+
+const TURN_DATASET = 'callsTurnUsageAdaptiveGroups';
+
+/**
+ * TURN data sent out since the 1st of this month, 00:00 UTC (whole account).
+ * A query of its own too: the registry asks it alone now and then, to know
+ * whether the month's allowance is used up (see relayAllowanceUsed).
+ */
+export function turnMonthQuery(accountTag: string, now: number): string {
+  if (!ACCOUNT_ID_RE.test(accountTag)) throw new Error('bad account id');
+  // Whole days, as Cloudflare's own TURN examples filter (date_geq / date_leq).
+  const today = new Date(now).toISOString().slice(0, 10);
+  return usageQuery(accountTag, TURN_DATASET, `date_geq: "${today.slice(0, 7)}-01", date_leq: "${today}"`, 'sum { egressBytes }');
+}
+
+/** This month's TURN bytes from the answer to turnMonthQuery; null if Cloudflare gave no number. */
+export function parseTurnMonth(answer: unknown): number | null {
+  const groups = usageGroups(answer, TURN_DATASET);
+  return groups && total(groups, 'egressBytes');
+}
+
+/** Both times are in the same calendar month (UTC). */
+export const sameUtcMonth = (a: number, b: number): boolean => new Date(a).toISOString().slice(0, 7) === new Date(b).toISOString().slice(0, 7);
+
+/**
+ * The month's relay allowance is used up: video must not go over a relayed
+ * path any more (voice and direct calls go on). A missing number is "no".
+ */
+export function relayAllowanceUsed(used: number | null, limit: number = TURN_FREE_BYTES): boolean {
+  return used !== null && used >= limit;
 }
 
 type Obj = Record<string, unknown>;
@@ -154,7 +199,7 @@ export type UsageAnswers = Partial<Record<UsageQuery, unknown>>;
  * Turns Cloudflare's answers into one line per limit. `ownScript`: the name
  * cha7's Pages Functions run under, if the admin set it (CF_PAGES_SCRIPT).
  */
-export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[]; parts: UsageResponse['parts'] } {
+export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[]; parts: UsageResponse['parts']; turn: UsageResponse['turn'] } {
   const workers = usageGroups(a.workers, 'workersInvocationsAdaptive');
   const pagesGroups = usageGroups(a.pages, 'pagesFunctionsInvocationsAdaptiveGroups');
   const pages = pagesGroups && total(pagesGroups, 'requests');
@@ -196,6 +241,7 @@ export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[
   return {
     lines: USAGE_KEYS.map((key) => ({ key, used: used[key], limit: FREE_LIMITS[key] })),
     parts: { worker, pages, own, scripts: scripts.slice(0, MAX_USAGE_SCRIPTS), ownScript: own === null ? '' : (named?.name ?? scripts[0]?.name ?? '') },
+    turn: { used: parseTurnMonth(a.turn), limit: TURN_FREE_BYTES },
   };
 }
 
@@ -250,5 +296,6 @@ export function usageCount(n: number): string {
 /** Bytes as MB below 1 GB, else GB (decimal, like Cloudflare's 5 GB). */
 export function usageBytes(n: number): string {
   if (n < 1_000_000_000) return `${n < 10_000_000 ? (n / 1_000_000).toFixed(1) : Math.round(n / 1_000_000)} MB`;
-  return `${(n / 1_000_000_000).toFixed(n % 1_000_000_000 === 0 ? 0 : 2)} GB`;
+  if (n % 1_000_000_000 === 0) return `${usageCount(n / 1_000_000_000)} GB`;
+  return `${(n / 1_000_000_000).toFixed(2)} GB`;
 }

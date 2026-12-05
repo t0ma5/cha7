@@ -2,8 +2,10 @@
   // The voice call on screen (see lib/call.svelte.ts). Lives at the top of the
   // app, not in a chat: a call rings, and goes on, whatever page is open.
   //   ringing        full screen: "NAME is calling", Accept / Decline
-  //   calling … on   full screen: name, state or timer, Mute, Speaker, End;
-  //                  the back arrow folds it to a bar above the app
+  //   calling … on   full screen: name, state or timer, Mute, Camera, Speaker,
+  //                  End; the back arrow folds it to a bar above the app
+  // Once connected, each side can turn its camera on: their video is shown
+  // large, mine small in a corner. The folded bar shows no video.
   // It also holds the <audio> element the other side is heard through.
   import type { Chats } from '../lib/chats.svelte.ts';
   import { displayName } from '../lib/chats.svelte.ts';
@@ -35,6 +37,22 @@
     // Starting or accepting the call was the tap browsers want before they play sound.
     if (calls.remote) void audio.play().catch(() => {});
   });
+
+  // ---------- Video (their camera large, mine small; both silent: the sound is the <audio> element) ----------
+
+  let theirs: HTMLVideoElement | undefined = $state();
+  let mine: HTMLVideoElement | undefined = $state();
+  $effect(() => {
+    if (!theirs) return;
+    theirs.srcObject = calls.video;
+    if (calls.video) void theirs.play().catch(() => {});
+  });
+  $effect(() => {
+    if (!mine) return;
+    mine.srcObject = calls.preview;
+    if (calls.preview) void mine.play().catch(() => {});
+  });
+  const hasVideo = $derived(!!calls.video || !!calls.preview);
 
   // ---------- Timer ----------
 
@@ -149,17 +167,39 @@
   </div>
 {:else if call}
   <div class="callscreen" role="dialog" aria-modal="true" aria-label="Call with {name}" use:trapFocus>
-    <div class="card">
+    <div class="card" class:vid={hasVideo}>
       <button type="button" class="icon-btn fold" aria-label="Back to the chats (the call goes on)" title="Back to the chats (the call goes on)" onclick={() => (calls.small = true)}><Icon name="back" /></button>
-      <span class="avatar" aria-hidden="true"><Icon name="phone" /></span>
+      {#if hasVideo}
+        <div class="stage">
+          {#if calls.video}
+            <video bind:this={theirs} class="theirs" autoplay playsinline muted aria-label="{name}'s camera"></video>
+          {:else}
+            <span class="avatar" aria-hidden="true"><Icon name="phone" /></span>
+          {/if}
+          {#if calls.preview}
+            <video bind:this={mine} class="mine" class:mirror={calls.mirror} autoplay playsinline muted aria-label="Your camera"></video>
+            {#if calls.cams > 1}
+              <button type="button" class="icon-btn flip" aria-label="Switch camera" title="Switch camera" disabled={calls.camBusy} onclick={() => void calls.flipCam()}><Icon name="retry" /></button>
+            {/if}
+          {/if}
+        </div>
+      {:else}
+        <span class="avatar" aria-hidden="true"><Icon name="phone" /></span>
+      {/if}
       <div class="who">{call.state === 'calling' ? `Calling ${name}…` : name}</div>
       <div class="what" role="status">{call.state === 'calling' ? 'Waiting for an answer' : status}</div>
-      <p class="small muted">{ipLine}</p>
+      {#if !hasVideo}<p class="small muted">{ipLine}</p>{/if}
       {#if calls.error}<p class="error" role="alert">{calls.error}</p>{/if}
+      {#if calls.camNote}<p class="small muted" role="status">{calls.camNote}</p>{/if}
       <div class="ctl">
         <button type="button" class="round" aria-pressed={call.muted} onclick={() => calls.toggleMute()}>
           <span class="disc"><Icon name={call.muted ? 'mic-off' : 'mic'} /></span>{call.muted ? 'Unmute' : 'Mute'}
         </button>
+        {#if calls.canVideo && (call.state === 'connected' || call.state === 'reconnecting')}
+          <button type="button" class="round" aria-pressed={!!calls.preview} disabled={calls.camBusy} onclick={() => void calls.toggleCam()}>
+            <span class="disc"><Icon name="video" /></span>{calls.preview ? 'Camera off' : 'Camera'}
+          </button>
+        {/if}
         {#if outs.length > 1}
           <button type="button" class="round" title={outs[outAt]?.label || undefined} onclick={nextOut}>
             <span class="disc"><Icon name="speaker" /></span>Speaker
@@ -187,6 +227,7 @@
     place-items: center;
     padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
     background: color-mix(in srgb, var(--bg) 94%, transparent);
+    overflow-y: auto;
   }
   .card {
     position: relative;
@@ -212,6 +253,58 @@
     position: absolute;
     top: 8px;
     left: 8px;
+  }
+  /* With a camera on: a wider card, the video on top (below the back arrow). */
+  .card.vid {
+    width: min(720px, 100%);
+    padding-top: 52px;
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    max-height: 58vh;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 12px;
+    background: #000;
+  }
+  /* A phone held upright: their camera is upright too. */
+  @media (max-width: 600px) and (orientation: portrait) {
+    .stage {
+      aspect-ratio: 3 / 4;
+    }
+  }
+  .theirs {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  /* My own camera: small, in the corner, turned like a mirror (not the back camera). */
+  .mine {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    width: 26%;
+    max-width: 150px;
+    max-height: 42%;
+    object-fit: cover;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #000;
+  }
+  .mine.mirror {
+    transform: scaleX(-1);
+  }
+  .flip {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    color: #fff;
+    background: rgb(0 0 0 / 0.5);
   }
   .avatar {
     width: 72px;
@@ -275,9 +368,13 @@
   }
   .ctl {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
-    gap: 22px;
+    gap: 12px clamp(10px, 4vw, 22px);
     margin-top: 16px;
+  }
+  .round:disabled {
+    opacity: 0.6;
   }
   .round {
     display: flex;

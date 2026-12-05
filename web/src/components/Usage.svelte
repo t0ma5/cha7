@@ -113,6 +113,35 @@
           </li>
         {/each}
       </ul>
+      {@const t = usage.turn}
+      {@const turnLevel = t.used === null ? 'ok' : usageLevel(t.used, t.limit)}
+      <ul class="lines">
+        <li class={turnLevel}>
+          <div class="head">
+            <span>TURN data this month</span>
+            <span class="nums">
+              {#if t.used === null}
+                no number / {usageBytes(t.limit)}
+              {:else}
+                {usageBytes(t.used)} / {usageBytes(t.limit)} ({usagePercentText(t.used, t.limit)}%)
+              {/if}
+            </span>
+          </div>
+          {#if t.used !== null}
+            <progress max={t.limit} value={Math.min(t.used, t.limit)} aria-label="TURN data this month"></progress>
+          {/if}
+          <p class="muted small note">
+            Calls and P2P chats that go through the relay, since the 1st of the month (UTC), against Cloudflare's free
+            1,000 GB a month (shared with its SFU). Cloudflare samples this: the number is approximate.
+          </p>
+          {#if turnLevel === 'full'}
+            <p class="error small note" role="alert">
+              The allowance is used up: video in calls is off on relayed paths until next month. Voice, and video on
+              direct calls, go on.
+            </p>
+          {/if}
+        </li>
+      </ul>
     {/if}
     <p class="muted small">
       This server: {usageCount(usage.own.members)}

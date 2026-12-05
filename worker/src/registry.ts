@@ -38,8 +38,13 @@ import {
   type SignedAction,
   ACCOUNT_ID_RE,
   parseUsage,
+  parseTurnMonth,
+  relayAllowanceUsed,
+  sameUtcMonth,
+  turnMonthQuery,
   usageQueries,
   PAGES_SCRIPT_RE,
+  TURN_FREE_BYTES,
   type UsageAnswers,
   type UsageQuery,
   type UsageResponse,
@@ -66,6 +71,8 @@ const TURN_PER_MEMBER_PER_DAY = 30;
 const USAGE_REUSE_MS = 5 * 60_000;
 /** ...or, when the admin presses Refresh, this often. */
 const USAGE_FRESH_MS = 30_000;
+/** This month's TURN data (is the relay allowance used up?) is asked again at most this often, when someone fetches credentials. */
+const TURN_MONTH_REUSE_MS = 3600_000;
 const GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
 
 /** Optional Worker secrets (not in wrangler's `secrets.required`, so not in the generated Env). */
@@ -417,7 +424,9 @@ export class RegistryDO extends DurableObject<Env> {
     const by = await this.checkSigned(b, 'turn', [], this.memberGate);
     if (by instanceof Response) return by;
     const env = this.env as OptionalEnv;
-    if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return json(200, { iceServers: [], exp: 0 });
+    if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return json(200, { iceServers: [], exp: 0, relayFull: false });
+    // The answer below uses the number there is; a newer one is fetched behind it.
+    this.ctx.waitUntil(this.refreshTurnMonth());
     const day = Math.floor(Date.now() / DAY_MS);
     const key = `turn:${by}`;
     const used = this.kv.get<{ day: number; n: number }>(key);
@@ -443,7 +452,50 @@ export class RegistryDO extends DurableObject<Env> {
       return text(502);
     }
     const data = (await res.json().catch(() => null)) as { iceServers?: unknown } | null;
-    return json(200, { iceServers: cleanIceServers(data?.iceServers), exp: Date.now() + TURN_TTL_S * 1000 });
+    return json(200, { iceServers: cleanIceServers(data?.iceServers), exp: Date.now() + TURN_TTL_S * 1000, relayFull: this.relayFull() });
+  }
+
+  // ---------- TURN data this month ----------
+
+  /** This month's TURN data as last heard from Cloudflare (`used` null: no number), and when. */
+  private turnMonthCache: { at: number; used: number | null } | undefined;
+  private turnMonthAsking = false;
+
+  private turnMonth(): { at: number; used: number | null } | undefined {
+    return (this.turnMonthCache ??= this.kv.get<{ at: number; used: number | null }>('turnmonth'));
+  }
+
+  private setTurnMonth(used: number | null, now: number): void {
+    const old = this.turnMonth();
+    // A failed query keeps this month's last number (the time still moves on, so it isn't asked again at once).
+    if (used === null && old && sameUtcMonth(old.at, now)) used = old.used;
+    this.turnMonthCache = { at: now, used };
+    this.kv.put('turnmonth', this.turnMonthCache);
+  }
+
+  /**
+   * The month's free relay allowance is used up (from the kept number, never
+   * a query per call): the apps then send no video over a relayed path.
+   */
+  private relayFull(): boolean {
+    const m = this.turnMonth();
+    return !!m && sameUtcMonth(m.at, Date.now()) && relayAllowanceUsed(m.used);
+  }
+
+  /** Asks Cloudflare for this month's TURN data if the kept number is over an hour old (needs the "Usage today" secrets). */
+  private async refreshTurnMonth(): Promise<void> {
+    const env = this.env as OptionalEnv;
+    const account = (env.CF_ACCOUNT_ID ?? '').trim().toLowerCase();
+    const token = (env.CF_ANALYTICS_TOKEN ?? '').trim();
+    const now = Date.now();
+    const m = this.turnMonth();
+    if (this.turnMonthAsking || !ACCOUNT_ID_RE.test(account) || !token || (m && now - m.at < TURN_MONTH_REUSE_MS && sameUtcMonth(m.at, now))) return;
+    this.turnMonthAsking = true;
+    try {
+      this.setTurnMonth(parseTurnMonth(await this.askOne('turn', turnMonthQuery(account, now), token)), now);
+    } finally {
+      this.turnMonthAsking = false;
+    }
   }
 
   // ---------- Admin: usage today ----------
@@ -474,6 +526,7 @@ export class RegistryDO extends DurableObject<Env> {
       cached &&
       cached.setup === setup &&
       Array.isArray(cached.parts?.scripts) &&
+      !!cached.turn &&
       now - cached.at < (fresh ? USAGE_FRESH_MS : USAGE_REUSE_MS) &&
       Math.floor(cached.at / DAY_MS) === Math.floor(now / DAY_MS)
     )
@@ -485,7 +538,7 @@ export class RegistryDO extends DurableObject<Env> {
       at: now,
       ...(setup
         ? parseUsage(await this.askCloudflare(account, token, now), PAGES_SCRIPT_RE.test(pagesScript) ? pagesScript : '')
-        : { lines: [], parts: { worker: null, pages: null, own: null, scripts: [], ownScript: '' } }),
+        : { lines: [], parts: { worker: null, pages: null, own: null, scripts: [], ownScript: '' }, turn: { used: null, limit: TURN_FREE_BYTES } }),
       own: {
         members: this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM members').one().n,
         registryReads: this.readsToday().n,
@@ -495,32 +548,40 @@ export class RegistryDO extends DurableObject<Env> {
     };
     this.usageCache = res;
     this.kv.put('usage', res);
+    if (setup) this.setTurnMonth(res.turn.used, now); // the relay guard hears the new number too
     return json(200, res);
   }
 
-  /** One GraphQL query per dataset, all at once (7 subrequests); a failed one is left out. */
+  /** One GraphQL query per dataset, all at once (8 subrequests); a failed one is left out. */
   private async askCloudflare(account: string, token: string, now: number): Promise<UsageAnswers> {
     const answers: UsageAnswers = {};
     await Promise.all(
       (Object.entries(usageQueries(account, now)) as [UsageQuery, string][]).map(async ([name, query]) => {
-        try {
-          const r = await fetch(GRAPHQL_URL, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ query }),
-            signal: AbortSignal.timeout(8000),
-          });
-          const data = (await r.json().catch(() => null)) as { errors?: { message?: unknown }[] | null } | null;
-          // A wrong token, account id or field name shows here (wrangler tail).
-          const why = data?.errors?.[0]?.message;
-          if (!r.ok || why) console.warn(`usage: ${name}: Cloudflare answered ${r.status}${typeof why === 'string' ? ` (${why.slice(0, 200)})` : ''}`);
-          answers[name] = data;
-        } catch {
-          console.warn(`usage: ${name}: no answer from Cloudflare`);
-        }
+        const data = await this.askOne(name, query, token);
+        if (data !== undefined) answers[name] = data;
       }),
     );
     return answers;
+  }
+
+  /** One GraphQL query; undefined when Cloudflare didn't answer. */
+  private async askOne(name: UsageQuery, query: string, token: string): Promise<unknown> {
+    try {
+      const r = await fetch(GRAPHQL_URL, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query }),
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = (await r.json().catch(() => null)) as { errors?: { message?: unknown }[] | null } | null;
+      // A wrong token, account id or field name shows here (wrangler tail).
+      const why = data?.errors?.[0]?.message;
+      if (!r.ok || why) console.warn(`usage: ${name}: Cloudflare answered ${r.status}${typeof why === 'string' ? ` (${why.slice(0, 200)})` : ''}`);
+      return data;
+    } catch {
+      console.warn(`usage: ${name}: no answer from Cloudflare`);
+      return undefined;
+    }
   }
 
   private async tombstone(pub: string): Promise<void> {
