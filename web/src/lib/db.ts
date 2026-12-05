@@ -1356,6 +1356,7 @@ export async function wipeLocal(): Promise<void> {
   diagClear(); // the connection log goes too
   try {
     localStorage.removeItem('cha7-text-size'); // the text size (lib/textsize.ts): back to the default
+    localStorage.removeItem('cha7-ring-light'); // the call light's brightness and warmth (lib/ringlight.ts)
   } catch {
     // storage blocked: nothing was kept there
   }

@@ -1,7 +1,9 @@
 // Unit test for web/src/lib/callvideo.ts: the frames on a call's data channel,
 // the SDP that changes a running call, the video caps and reading the path
 // (direct or relayed) from the browser's statistics. The statistics are made
-// up from the documented shape of RTCStatsReport. Run: node scripts/callvideo-test.ts
+// up from the documented shape of RTCStatsReport. Also web/src/lib/ringlight.ts:
+// the call light's colour and settings, and the "too dark?" measure.
+// Run: node scripts/callvideo-test.ts
 
 import {
   CALL_MAX_SDP_CHARS,
@@ -16,6 +18,26 @@ import {
   videoCap,
   videoEncoding,
 } from '../web/src/lib/callvideo.ts';
+import {
+  DARK_BELOW,
+  DARK_H,
+  DARK_LOOKS,
+  DARK_W,
+  LIGHT_DEFAULT_K,
+  LIGHT_DEFAULT_PX,
+  LIGHT_MAX_K,
+  LIGHT_MAX_PX,
+  LIGHT_MIN_K,
+  LIGHT_MIN_PX,
+  clampLightK,
+  clampLightPx,
+  darkStreak,
+  kelvinToCss,
+  kelvinToRgb,
+  meanLuma,
+  parseLightPrefs,
+  tooDark,
+} from '../web/src/lib/ringlight.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -117,6 +139,34 @@ check('allowed: allowance left: always', videoAllowed(false, false) && videoAllo
 check('allowed: allowance used up, direct: yes', videoAllowed(false, true));
 check('allowed: allowance used up, relayed: no', !videoAllowed(true, true));
 check('allowed: allowance used up, path not known: no', !videoAllowed(null, true));
+
+// ---------- the light (lib/ringlight.ts): colour, saved settings, "too dark?" ----------
+check('light: 6500 K is pure white', same(kelvinToRgb(6500), [255, 255, 255]) && kelvinToCss(6500) === 'rgb(255 255 255)');
+check('light: 2700 K is amber-white', same(kelvinToRgb(2700), [255, 167, 87]));
+const mid = kelvinToRgb(LIGHT_DEFAULT_K);
+check('light: 4000 K is in between, red full, green over blue', mid[0] === 255 && mid[1] > 167 && mid[1] < 255 && mid[2] > 87 && mid[2] < mid[1], String(mid));
+let warmer = true;
+for (let k = LIGHT_MIN_K; k < LIGHT_MAX_K; k += 100) {
+  const [a, b] = [kelvinToRgb(k), kelvinToRgb(k + 100)];
+  if (a[0] !== 255 || b[1] < a[1] || b[2] <= a[2]) warmer = false;
+}
+check('light: every step up in kelvin is whiter, never the other way', warmer);
+check('light: kelvin outside the range is held at its ends', same(kelvinToRgb(1000), kelvinToRgb(2700)) && same(kelvinToRgb(9000), [255, 255, 255]) && same(kelvinToRgb(NaN), mid));
+check('light: width is held to 8..40 px', clampLightPx(0) === LIGHT_MIN_PX && clampLightPx(500) === LIGHT_MAX_PX && clampLightPx(22.4) === 22 && clampLightPx('30') === LIGHT_DEFAULT_PX && LIGHT_MIN_PX === 8 && LIGHT_MAX_PX === 40);
+check('light: warmth is held to 2700..6500 K', clampLightK(100) === 2700 && clampLightK(1e9) === 6500 && clampLightK(undefined) === LIGHT_DEFAULT_K);
+check('light: saved settings are read back', same(parseLightPrefs('{"px":30,"k":5000}'), { px: 30, k: 5000 }));
+check('light: nothing saved, junk or half -> defaults', same(parseLightPrefs(null), { px: LIGHT_DEFAULT_PX, k: LIGHT_DEFAULT_K }) && same(parseLightPrefs('{{'), parseLightPrefs(null)) && same(parseLightPrefs('[1]'), parseLightPrefs(null)) && same(parseLightPrefs('{"px":12,"on":true}'), { px: 12, k: LIGHT_DEFAULT_K }));
+const px = (r: number, g: number, b: number, n = 1) => new Uint8ClampedArray(Array.from({ length: n }, () => [r, g, b, 255]).flat());
+const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+check('luma: black 0, white 1', meanLuma(px(0, 0, 0, 4)) === 0 && near(meanLuma(px(255, 255, 255, 4)), 1));
+check('luma: green counts most, blue least', near(meanLuma(px(255, 0, 0)), 0.2126) && near(meanLuma(px(0, 255, 0)), 0.7152) && near(meanLuma(px(0, 0, 255)), 0.0722));
+check('luma: the mean of all pixels', near(meanLuma(new Uint8ClampedArray([...px(0, 0, 0), ...px(255, 255, 255)])), 0.5));
+check('luma: alpha is not counted', near(meanLuma([255, 255, 255, 0]), 1));
+check('luma: a 32x18 picture', near(meanLuma(px(51, 51, 51, DARK_W * DARK_H)), 0.2) && DARK_W === 32 && DARK_H === 18);
+check('luma: no pixels is not dark', meanLuma([]) === 1 && meanLuma([1, 2, 3]) === 1);
+check('dark: under 0.18 counts, 0.18 does not', darkStreak(0, 0.17) === 1 && darkStreak(0, DARK_BELOW) === 0 && DARK_BELOW === 0.18);
+check('dark: one dark look is no hint, two in a row are', !tooDark(darkStreak(0, 0.05)) && tooDark(darkStreak(darkStreak(0, 0.05), 0.1)) && DARK_LOOKS === 2);
+check('dark: a bright look starts the count again', darkStreak(5, 0.5) === 0 && !tooDark(darkStreak(darkStreak(darkStreak(0, 0.05), 0.5), 0.05)));
 
 if (failures) {
   console.error(`\n${failures} check(s) failed`);

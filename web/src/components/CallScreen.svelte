@@ -11,6 +11,23 @@
   import { displayName } from '../lib/chats.svelte.ts';
   import { fmtDur } from '../lib/media.ts';
   import { trapFocus } from '../lib/focus.ts';
+  import {
+    DARK_EVERY_MS,
+    DARK_H,
+    DARK_W,
+    LIGHT_MAX_K,
+    LIGHT_MAX_PX,
+    LIGHT_MIN_K,
+    LIGHT_MIN_PX,
+    clampLightK,
+    clampLightPx,
+    darkStreak,
+    kelvinToCss,
+    loadLightPrefs,
+    meanLuma,
+    saveLightPrefs,
+    tooDark,
+  } from '../lib/ringlight.ts';
   import Icon from './Icon.svelte';
 
   let { chats }: { chats: Chats } = $props();
@@ -128,12 +145,128 @@
     return () => document.documentElement.style.removeProperty('--callbar');
   });
 
-  // Esc folds the call screen (never ends a call), and doesn't reach the chat underneath.
+  // ---------- Light: a frame of plain colour around the call screen that lights my face (lib/ringlight.ts) ----------
+  // Only on this screen, nothing is sent. It starts off in every call; brightness and warmth are kept on this device.
+
+  const saved = loadLightPrefs();
+  let light = $state(false);
+  let lightPx = $state(saved.px);
+  let lightK = $state(saved.k);
+  let panel = $state(false);
+  let moreBtn: HTMLButtonElement | undefined = $state();
+  let panelEl: HTMLDivElement | undefined = $state();
+  let lightCtl: HTMLSpanElement | undefined = $state();
+  let frame: HTMLDivElement | undefined = $state();
+
+  /** The light is offered only while my camera is on in a running call. */
+  const lightOk = $derived(!!calls.preview && (call?.state === 'connected' || call?.state === 'reconnecting'));
+  const lit = $derived(light && lightOk);
+
+  // Camera off or call over: the light goes off and stays off. Folded to the bar: the settings close.
+  $effect(() => {
+    if (!lightOk) light = false;
+    if (!lightOk || folded) panel = false;
+  });
+
+  function openPanel() {
+    light = true; // the sliders are set by looking at the light
+    panel = true;
+  }
+  function closePanel(refocus = false) {
+    panel = false;
+    if (refocus) moreBtn?.focus();
+  }
+  // Opened: the first slider has the focus (keyboard). A tap anywhere else closes it.
+  $effect(() => {
+    if (!panel || !panelEl) return;
+    panelEl.querySelector('input')?.focus();
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node | null;
+      if (t && (panelEl?.contains(t) || lightCtl?.contains(t))) return;
+      panel = false;
+    };
+    addEventListener('pointerdown', onDown, true);
+    return () => removeEventListener('pointerdown', onDown, true);
+  });
+
+  // A long press on the Light button (touch, pen) opens the settings; the tap that ends it doesn't toggle.
+  const HOLD_MS = 500;
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  let held = false;
+  function holdStart(e: PointerEvent) {
+    held = false;
+    clearTimeout(holdTimer);
+    if (e.pointerType === 'mouse') return;
+    holdTimer = setTimeout(() => {
+      held = true;
+      openPanel();
+    }, HOLD_MS);
+  }
+  const holdEnd = () => clearTimeout(holdTimer);
+  function lightTap() {
+    if (held) return void (held = false);
+    light = !light;
+  }
+  $effect(() => () => clearTimeout(holdTimer));
+
+  // A mouse: the light is dimmed around the pointer, so what is under it doesn't blind.
+  $effect(() => {
+    const el = frame;
+    if (!el) return;
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      el.style.setProperty('--mx', `${e.clientX}px`);
+      el.style.setProperty('--my', `${e.clientY}px`);
+      el.classList.add('recede');
+    };
+    const onLeave = () => el.classList.remove('recede');
+    addEventListener('pointermove', onMove, { passive: true });
+    document.documentElement.addEventListener('pointerleave', onLeave);
+    return () => {
+      removeEventListener('pointermove', onMove);
+      document.documentElement.removeEventListener('pointerleave', onLeave);
+    };
+  });
+
+  // "Too dark?": with my camera on and the light off, my own picture is measured
+  // every 2 s on a tiny canvas. Two dark looks in a row show the hint; it never
+  // turns the light on. Not while the light is on, the camera is off or the
+  // call is folded to the bar (no picture on screen then).
+  let dark = $state(false);
+  $effect(() => {
+    const v = mine;
+    if (!v || !lightOk || light || folded) return;
+    const cv = document.createElement('canvas');
+    cv.width = DARK_W;
+    cv.height = DARK_H;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    let streak = 0;
+    const t = setInterval(() => {
+      if (document.hidden || v.readyState < 2 || !v.videoWidth) return;
+      try {
+        ctx.drawImage(v, 0, 0, DARK_W, DARK_H);
+        streak = darkStreak(streak, meanLuma(ctx.getImageData(0, 0, DARK_W, DARK_H).data));
+      } catch {
+        streak = 0; // a picture that can't be read is not called dark
+      }
+      dark = tooDark(streak);
+    }, DARK_EVERY_MS);
+    return () => {
+      clearInterval(t);
+      cv.width = cv.height = 0; // gives the canvas' memory back
+      dark = false;
+    };
+  });
+
+  // Esc closes the light settings if they are open; else it folds the call screen
+  // (never ends a call). It doesn't reach the chat underneath.
   $effect(() => {
     if (!call || folded) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.stopImmediatePropagation();
+      if (panel) return closePanel(true);
       if (!ringing) calls.small = true;
     };
     addEventListener('keydown', onEsc, true);
@@ -166,9 +299,30 @@
     <button type="button" class="end" onclick={() => calls.end()}>End</button>
   </div>
 {:else if call}
-  <div class="callscreen" role="dialog" aria-modal="true" aria-label="Call with {name}" use:trapFocus>
+  <div class="callscreen" class:lit role="dialog" aria-modal="true" aria-label="Call with {name}" style:--light-px={lit ? `${lightPx}px` : undefined} use:trapFocus>
+    {#if lit}<div bind:this={frame} class="lightframe" style:border-width="{lightPx}px" style:border-color={kelvinToCss(lightK)} aria-hidden="true"></div>{/if}
     <div class="card" class:vid={hasVideo}>
       <button type="button" class="icon-btn fold" aria-label="Back to the chats (the call goes on)" title="Back to the chats (the call goes on)" onclick={() => (calls.small = true)}><Icon name="back" /></button>
+      {#if lightOk}
+        <!-- The light: a small button in the top corner (the row below keeps Mute, Camera, End). With it on, its settings sit beside it. -->
+        <span bind:this={lightCtl} class="lightctl">
+          {#if light}
+            <button bind:this={moreBtn} type="button" class="icon-btn" aria-label="Light settings" title="Brightness and warmth" aria-expanded={panel} onclick={() => (panel ? closePanel() : openPanel())}><Icon name="sliders" /></button>
+          {/if}
+          <button
+            type="button"
+            class="icon-btn lightbtn"
+            aria-label="Light"
+            aria-pressed={light}
+            title="Light: a bright frame around this screen lights your face. Hold for brightness and warmth."
+            onclick={lightTap}
+            onpointerdown={holdStart}
+            onpointerup={holdEnd}
+            onpointercancel={holdEnd}
+            onpointerleave={holdEnd}
+            oncontextmenu={(e) => e.preventDefault()}><Icon name="light" /></button>
+        </span>
+      {/if}
       {#if hasVideo}
         <div class="stage">
           {#if calls.video}
@@ -191,6 +345,9 @@
       {#if !hasVideo}<p class="small muted">{ipLine}</p>{/if}
       {#if calls.error}<p class="error" role="alert">{calls.error}</p>{/if}
       {#if calls.camNote}<p class="small muted" role="status">{calls.camNote}</p>{/if}
+      {#if dark && lightOk && !light}
+        <div role="status"><button type="button" class="darkhint" onclick={() => (light = true)}><Icon name="light" /> Too dark? Turn on Light</button></div>
+      {/if}
       <div class="ctl">
         <button type="button" class="round" aria-pressed={call.muted} onclick={() => calls.toggleMute()}>
           <span class="disc"><Icon name={call.muted ? 'mic-off' : 'mic'} /></span>{call.muted ? 'Unmute' : 'Mute'}
@@ -209,6 +366,36 @@
           <span class="disc"><Icon name="phone-off" /></span>End
         </button>
       </div>
+      {#if panel && lightOk}
+        <div bind:this={panelEl} class="lightpanel" role="group" aria-label="Light settings">
+          <button type="button" class="icon-btn lightclose" aria-label="Close the light settings" title="Close" onclick={() => closePanel(true)}><Icon name="close" /></button>
+          <label>
+            <span class="lbl">Brightness <span class="val">{lightPx} px</span></span>
+            <input
+              type="range"
+              min={LIGHT_MIN_PX}
+              max={LIGHT_MAX_PX}
+              step="1"
+              value={lightPx}
+              aria-valuetext="{lightPx} pixels"
+              oninput={(e) => (lightPx = clampLightPx(Number(e.currentTarget.value)))}
+              onchange={() => saveLightPrefs({ px: lightPx, k: lightK })} />
+          </label>
+          <label>
+            <span class="lbl">Warmth <span class="val">{lightK} K</span></span>
+            <input
+              type="range"
+              min={LIGHT_MIN_K}
+              max={LIGHT_MAX_K}
+              step="100"
+              value={lightK}
+              aria-valuetext="{lightK} kelvin"
+              oninput={(e) => (lightK = clampLightK(Number(e.currentTarget.value)))}
+              onchange={() => saveLightPrefs({ px: lightPx, k: lightK })} />
+          </label>
+          <p class="small muted">Left is warm, right is white.</p>
+        </div>
+      {/if}
       {#if outs.length > 1 && outs[outAt]?.label}<p class="small muted out">{outs[outAt].label}</p>{/if}
     </div>
   </div>
@@ -225,9 +412,94 @@
     z-index: 60;
     display: grid;
     place-items: center;
-    padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+    /* --light-px: the width of the light's frame (0 with the light off); everything sits inside it. */
+    padding: calc(max(16px, env(safe-area-inset-top)) + var(--light-px, 0px)) calc(16px + var(--light-px, 0px)) calc(max(16px, env(safe-area-inset-bottom)) + var(--light-px, 0px));
     background: color-mix(in srgb, var(--bg) 94%, transparent);
     overflow-y: auto;
+  }
+  /* With the light on, nothing of the chat behind shows inside the frame. */
+  .callscreen.lit {
+    background: var(--bg);
+  }
+  /* The light: a frame of one plain colour on all four sides of the screen. Width and colour come from the sliders. */
+  .lightframe {
+    position: fixed;
+    inset: 0;
+    border-style: solid;
+    pointer-events: none;
+  }
+  /* A mouse on the screen: the frame fades out around the pointer (--mx, --my are set while it moves). */
+  .lightframe:global(.recede) {
+    -webkit-mask-image: radial-gradient(circle 120px at var(--mx) var(--my), rgb(0 0 0 / 0.08) 35%, #000 100%);
+    mask-image: radial-gradient(circle 120px at var(--mx) var(--my), rgb(0 0 0 / 0.08) 35%, #000 100%);
+  }
+  /* The light's buttons: top right of the card, across from the back arrow. */
+  .lightctl {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    gap: 4px;
+  }
+  .lightbtn {
+    touch-action: manipulation;
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+  .lightctl [aria-pressed='true'],
+  .lightctl [aria-expanded='true'] {
+    background: var(--text);
+    color: var(--bg);
+  }
+  .lightpanel {
+    position: relative;
+    width: min(320px, 100%);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 10px;
+    padding: 12px 44px 12px 14px;
+    text-align: left;
+    border-radius: var(--radius-card);
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+  }
+  .lightpanel label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.9rem;
+  }
+  .lightpanel .lbl {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .lightpanel .val {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .lightpanel input {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  .lightclose {
+    position: absolute;
+    top: 0;
+    right: 0;
+  }
+  .darkhint {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+    padding: 6px 12px;
+    font-size: 0.9rem;
+    border-radius: 999px;
+    border: 1px solid var(--attn);
+    background: color-mix(in srgb, var(--attn) 14%, var(--panel));
+    color: var(--text);
   }
   .card {
     position: relative;
@@ -263,7 +535,10 @@
     position: relative;
     width: 100%;
     aspect-ratio: 4 / 3;
-    max-height: 58vh;
+    /* The light's frame takes its width off the top and bottom: the buttons stay on screen. */
+    /* On a short screen the video gives way first (name, time and two rows of buttons need about 360 px). */
+    max-height: calc(min(58vh, 100dvh - 360px) - 2 * var(--light-px, 0px));
+    min-height: 120px;
     display: grid;
     place-items: center;
     overflow: hidden;

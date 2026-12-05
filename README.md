@@ -39,7 +39,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
 
 **P2P Calls & Chats**
-- [Voice calls](DOCS.md#voice-calls), with [video](DOCS.md#video-calls) switched on during the call (720p direct, 360p over the relay); a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
+- [Voice calls](DOCS.md#voice-calls), with [video](DOCS.md#video-calls) switched on during the call (720p direct, 360p over the relay) and a [ring light](DOCS.md#ring-light) for dark rooms; a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
 - [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos (and the photo editor), videos, voice notes and files, replies, reactions and a delivered tick.
 - STUN tries a direct path first; an optional Cloudflare TURN relay steps in when there is none.
 

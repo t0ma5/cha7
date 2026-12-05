@@ -414,6 +414,26 @@ signed envelopes along and deletes them once they're delivered.
       video is not sent over a relayed path ("Video is off: this server's
       relay allowance for the month is used up"); voice goes on, and direct
       calls keep video. The camera is not even asked for then.
+    - <a id="ring-light"></a>*Light (a ring light, like Edge Light on a Mac):* while my camera is
+      on, a small **Light** button (a bulb) sits in the top right corner of
+      the call card, across from the back arrow (the row below keeps Mute,
+      Camera, End). On: the call screen gets a frame of plain light colour
+      all round (the call is inset inside it, nothing covered, the video
+      gets smaller on a short screen) that lights my face in a dark room.
+      With it on, a sliders button appears beside it (a long press on the
+      bulb on a phone does the same; opening it turns the light on):
+      **Brightness** (the frame's width, 8–40 px) and **Warmth** (2700 K
+      amber-white to 6500 K white, in even mired steps). On a computer the light dims in a small circle around
+      the mouse pointer. Brightness and warmth are remembered on this device
+      (localStorage `cha7-ring-light`); the light itself starts off in every
+      call and goes off with the camera or the call. *Too dark?* While the
+      camera is on and the light off, the app looks at my own camera
+      picture every 2 s (drawn 32×18, mean luma); under 0.18 twice in a row
+      it offers "Too dark? Turn on Light". It never turns on by itself. All
+      on the device: nothing is sent, the other side just sees a better lit
+      face. A web page can't raise the screen's brightness: turn it up
+      yourself. On a computer it lights the browser window only (full
+      screen is better). Code: `lib/ringlight.ts`, `CallScreen.svelte`.
   - *It ends* when either side presses End, closes or reloads the app,
     blocks or deletes the contact, or the connection is lost for more than
     20 seconds. Unlike a P2P chat it does not end because the app is in
