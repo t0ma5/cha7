@@ -32,6 +32,27 @@ let own: string | null = null;
 const CHECK_EVERY_MS = 5 * 60 * 1000;
 /** The version this tab last reloaded itself for (sessionStorage): once per version, so a cached old page can't loop. */
 const RELOADED_KEY = 'cha7-auto-reload';
+/** The chat that was open when this tab reloaded itself (sessionStorage, this tab only, read once). */
+const REOPEN_KEY = 'cha7-reopen';
+/** Which chat is open now (set by Home); null: none. */
+let openNow: (() => string | null) | null = null;
+
+/** Home tells which chat is open, so an automatic reload can bring it back. */
+export function keepOpenChat(f: () => string | null): void {
+  openNow = f;
+}
+
+/** The chat to open again after an automatic reload, once; null if there is none. */
+export function takeReopen(): string | null {
+  try {
+    const pub = sessionStorage.getItem(REOPEN_KEY);
+    sessionStorage.removeItem(REOPEN_KEY);
+    return pub;
+  } catch {
+    return null;
+  }
+}
+
 /** In the background, the reload waits this long: what the app does on its way there (receipts, locking) goes first. */
 const HIDDEN_WAIT_MS = 1000;
 
@@ -83,6 +104,9 @@ function autoReload(): void {
   try {
     if (sessionStorage.getItem(RELOADED_KEY) === next) return; // tried already: the button is left
     sessionStorage.setItem(RELOADED_KEY, next);
+    // The chat that is open comes back after the reload (its scroll position is kept anyway).
+    const open = openNow?.();
+    if (open) sessionStorage.setItem(REOPEN_KEY, open);
   } catch {
     return; // no storage, no guard against a loop: the button only
   }

@@ -404,11 +404,12 @@ signed envelopes along and deletes them once they're delivered.
     front / back (on a computer it steps through the cameras). If the
     camera is blocked the screen says so and the call goes on as voice.
     The green bar of a folded call shows no video.
-    - *Quality, to keep the relay free:* at most 640×480 (640×360 from a
-      wide camera), 700 kbps, 24 fps on a direct path; over the TURN relay
-      (or while the path isn't known yet) 360p at 400 kbps. Checked every
-      5 s while the camera is on. About 0.65 GB per relayed hour at 480p,
-      against Cloudflare's 1,000 GB free TURN data a month.
+    - *Quality, to keep the relay free:* a direct path costs nothing, so
+      it gets up to 1280×720, 1.5 Mbps, 30 fps (sharp on a computer
+      screen too). Over the TURN relay (or while the path isn't known yet)
+      360p at 400 kbps, 24 fps: about 0.4 GB per relayed hour, against
+      Cloudflare's 1,000 GB free TURN data a month. Checked every 5 s while
+      the camera is on; the browser goes lower by itself on a weak line.
     - *When the month's relay allowance is used up* (see Usage today):
       video is not sent over a relayed path ("Video is off: this server's
       relay allowance for the month is used up"); voice goes on, and direct
@@ -3082,8 +3083,11 @@ that file). The start page's **How it works** opens it.
   - **App lock on:** never by itself (a reload would ask for the PIN).
     The next lock loads the new version, or tap Reload.
   - **At most once per version per tab** (`sessionStorage`
-    `cha7-auto-reload`), so a cached old page can't loop. The app opens
-    on the chat list after the reload.
+    `cha7-auto-reload`), so a cached old page can't loop.
+  - **The open chat comes back:** just before the reload the app notes
+    which chat is open (`sessionStorage` `cha7-reopen`, this tab only,
+    read once) and opens it again afterwards, at its saved scroll
+    position, so the new version doesn't look like a reset.
 
   The version is a hash the build works out
   (`versionFile` in `web/vite.config.ts`) over the code and styles of every

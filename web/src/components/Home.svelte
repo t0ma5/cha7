@@ -30,7 +30,7 @@
   import { watchCover } from '../lib/cover.ts';
   import { TTL_CHOICES } from '../lib/expire.ts';
   import { TEXT_SIZES, loadTextSize, setTextSize, type TextSize } from '../lib/textsize.ts';
-  import { applyUpdate, holdReload, update } from '../lib/update.svelte.ts';
+  import { applyUpdate, holdReload, keepOpenChat, takeReopen, update } from '../lib/update.svelte.ts';
   import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
   import {
     loadNotifySettings,
@@ -664,6 +664,19 @@
     await chats.open(pub);
     view = 'chat';
   }
+
+  // An automatic update reload (lib/update.svelte.ts) brings back the chat that
+  // was open, so the new version doesn't look like a reset; the chat keeps its
+  // own scroll position. Opened once the chat list knows it.
+  keepOpenChat(() => (view === 'chat' ? chats.active : null));
+  let reopen = takeReopen();
+  $effect(() => {
+    const pub = reopen;
+    if (pub && view === 'list' && chats.contacts.some((c) => c.pub === pub)) {
+      reopen = null;
+      void openChat(pub);
+    }
+  });
 
   /** Switch screens. Leaving a chat by any route closes it, so new messages
    *  are not marked read while the user looks at something else. */

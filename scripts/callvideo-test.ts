@@ -61,16 +61,17 @@ check('change: lines ending in LF only are read too', changeSdp('v=0\na=candidat
 check('change: doing it twice changes nothing more', changeSdp(changed) === changed);
 
 // ---------- caps ----------
-check('cap: direct is 480p, 700 kbps, 24 a second', same(videoCap(false), CAP_DIRECT) && CAP_DIRECT.short === 480 && CAP_DIRECT.long === 640 && CAP_DIRECT.maxBitrate === 700_000 && CAP_DIRECT.maxFramerate === 24);
+check('cap: direct is 720p, 1.5 Mbps, 30 a second', same(videoCap(false), CAP_DIRECT) && CAP_DIRECT.short === 720 && CAP_DIRECT.long === 1280 && CAP_DIRECT.maxBitrate === 1_500_000 && CAP_DIRECT.maxFramerate === 30);
 check('cap: relayed is 360p, 400 kbps', same(videoCap(true), CAP_RELAYED) && CAP_RELAYED.short === 360 && CAP_RELAYED.maxBitrate === 400_000 && CAP_RELAYED.maxFramerate === 24);
 check('cap: a path not known gets the lower cap', same(videoCap(null), CAP_RELAYED));
 check('scale: 640x480 direct is sent as it is', scaleDown(640, 480, CAP_DIRECT) === 1);
 check('scale: 480x640 (a phone upright) too', scaleDown(480, 640, CAP_DIRECT) === 1);
 check('scale: 640x360 direct too', scaleDown(640, 360, CAP_DIRECT) === 1);
 check('scale: a smaller camera is never blown up', scaleDown(320, 240, CAP_DIRECT) === 1 && scaleDown(320, 240, CAP_RELAYED) === 1);
-check('scale: 1280x720 direct -> 640x360', scaleDown(1280, 720, CAP_DIRECT) === 2);
-check('scale: 1920x1080 direct -> 640x360', scaleDown(1920, 1080, CAP_DIRECT) === 3);
-check('scale: 960x720 (4:3) direct -> 640x480', scaleDown(960, 720, CAP_DIRECT) === 1.5);
+check('scale: 1280x720 direct stays', scaleDown(1280, 720, CAP_DIRECT) === 1);
+check('scale: 1920x1080 direct -> 1280x720', scaleDown(1920, 1080, CAP_DIRECT) === 1.5);
+check('scale: 960x720 (4:3) direct stays', scaleDown(960, 720, CAP_DIRECT) === 1);
+check('scale: 720x1280 (phone upright) direct stays', scaleDown(720, 1280, CAP_DIRECT) === 1);
 const r = scaleDown(640, 480, CAP_RELAYED);
 check('scale: 640x480 relayed -> 480x360', Math.round(640 / r) === 480 && Math.round(480 / r) === 360, String(r));
 check('scale: 480x640 relayed -> 360x480', Math.round(480 / scaleDown(480, 640, CAP_RELAYED)) === 360);
@@ -83,7 +84,7 @@ for (const [w, h] of [[640, 480], [480, 640], [1280, 720], [720, 1280], [1920, 1
   }
 }
 check('scale: a camera that says no size -> 1', scaleDown(undefined, undefined, CAP_DIRECT) === 1 && scaleDown(0, 480, CAP_DIRECT) === 1 && scaleDown(640, NaN, CAP_DIRECT) === 1);
-check('encoding: direct', same(videoEncoding(640, 480, false), { maxBitrate: 700_000, maxFramerate: 24, scaleResolutionDownBy: 1 }));
+check('encoding: direct', same(videoEncoding(640, 480, false), { maxBitrate: 1_500_000, maxFramerate: 30, scaleResolutionDownBy: 1 }));
 check('encoding: relayed', same(videoEncoding(1280, 720, true), { maxBitrate: 400_000, maxFramerate: 24, scaleResolutionDownBy: 2 }));
 check('encoding: path not known is the relayed one', same(videoEncoding(640, 480, null), videoEncoding(640, 480, true)));
 

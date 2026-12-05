@@ -67,13 +67,13 @@ export interface VideoCap {
   maxFramerate: number;
 }
 
-/** A direct path: 480p (640x480, or 640x360 from a wide camera). Never more. */
-export const CAP_DIRECT: VideoCap = { short: 480, long: 640, maxBitrate: 700_000, maxFramerate: 24 };
+/** A direct path costs nothing: up to 720p (1280x720) at 1.5 Mbps. Never more. */
+export const CAP_DIRECT: VideoCap = { short: 720, long: 1280, maxBitrate: 1_500_000, maxFramerate: 30 };
 /** Through the relay (it is billed by the GB): 360p. */
 export const CAP_RELAYED: VideoCap = { short: 360, long: 640, maxBitrate: 400_000, maxFramerate: 24 };
 
-/** What the camera is asked for: 640x480 at 24 pictures a second (a phone held upright gives 480x640). */
-export const CAMERA_WANTED = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 24 } } as const;
+/** What the camera is asked for: 1280x720 at up to 30 pictures a second (a phone held upright gives 720x1280); the relay's cap scales it down. */
+export const CAMERA_WANTED = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } as const;
 
 /** `relayed` null (the browser doesn't say which path is used): the lower cap. */
 export function videoCap(relayed: boolean | null): VideoCap {
