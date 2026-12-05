@@ -22,7 +22,8 @@
   import PhotoEditor from './PhotoEditor.svelte';
   import ShareTo from './ShareTo.svelte';
   import { takeShared, type SharedIn } from '../lib/sharein.ts';
-  import { isImageFile } from '../lib/media.ts';
+  import { fmtDur, isImageFile } from '../lib/media.ts';
+  import { cancelVoiceRec, voiceRec } from '../lib/voicerec.svelte.ts';
   import Devices from './Devices.svelte';
   import LockSettings from './LockSettings.svelte';
   import Usage from './Usage.svelte';
@@ -678,6 +679,23 @@
     }
   });
 
+  // A voice message is being recorded for a chat that is not the one on screen
+  // (lib/voicerec.svelte.ts): a red bar says so on every screen, so the open
+  // microphone is never hidden. A tap opens that chat.
+  const recAway = $derived(voiceRec.live && voiceRec.pub !== null && !(view === 'chat' && chats.active === voiceRec.pub) ? voiceRec.pub : null);
+  const recName = $derived.by(() => {
+    const c = recAway ? chats.contacts.find((x) => x.pub === recAway) : undefined;
+    return c ? displayName(c) : '';
+  });
+  // Its chat was deleted or blocked, I am out of that group, or the account
+  // was removed: the recording is thrown away and the microphone goes off.
+  $effect(() => {
+    const pub = voiceRec.pub;
+    if (!pub) return;
+    const c = chats.contacts.find((x) => x.pub === pub);
+    if (!c || c.status === 'blocked' || c.group?.out || chats.status === 'removed' || chats.status === 'unproven') cancelVoiceRec();
+  });
+
   /** Switch screens. Leaving a chat by any route closes it, so new messages
    *  are not marked read while the user looks at something else. */
   function show(v: 'list' | 'add' | 'group' | 'me') {
@@ -744,6 +762,15 @@
   <PhotoEditor src={avatarFile} avatar onAvatar={(img) => void saveAvatar(img)} onCancel={() => (avatarFile = null)} />
 {/if}
 
+{#snippet recBar(pub: string)}
+  <button type="button" class="recbar" aria-label="Recording a voice message{recName ? ` for ${recName}` : ''}. Open the chat" onclick={() => void openChat(pub)}>
+    <span class="dot-rec" aria-hidden="true"></span>
+    <span class="recbar-text">Recording{recName ? ` · ${recName}` : ''}</span>
+    <span class="recbar-time">{fmtDur(voiceRec.seconds)}</span>
+    <Icon name="mic" />
+  </button>
+{/snippet}
+
 <div class="shell" class:pane-open={view !== 'list'} class:in-chat={view === 'chat'}>
   <aside class="side">
     <header class="top">
@@ -758,6 +785,8 @@
         <button type="button" class="icon-btn" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="gear" /></button>
       </div>
     </header>
+
+    {#if recAway}{@render recBar(recAway)}{/if}
 
     {#if backupDue && view !== 'me' && chats.status !== 'removed'}
       <!-- One device and no (recent) backup: a short reminder that can be put away for 30 days. -->
@@ -873,6 +902,8 @@
   </aside>
 
   <main class="pane">
+  <!-- Phones show one screen at a time: the bar is here too (another chat, Add, Settings). Wide screens have it above the chat list. -->
+  {#if recAway}<div class="recbar-pane">{@render recBar(recAway)}</div>{/if}
   {#if view === 'list'}
     <div class="welcome-pane">
       <span class="logo big" aria-hidden="true"></span>
@@ -1465,8 +1496,55 @@
     right: 2px;
   }
 
+  /* A voice message is being recorded for a chat that is not on screen: tap to open it. */
+  .recbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 12px;
+    border-radius: var(--radius-ctl);
+    border: 1px solid color-mix(in srgb, var(--danger) 55%, transparent);
+    background: color-mix(in srgb, var(--danger) 12%, var(--panel));
+    color: var(--danger);
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-align: left;
+  }
+  .recbar-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .recbar-time {
+    font-variant-numeric: tabular-nums;
+  }
+  .recbar-pane {
+    display: flex;
+    flex: none;
+  }
+  .dot-rec {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--danger);
+    animation: recblink 1s infinite;
+  }
+  @keyframes recblink {
+    50% {
+      opacity: 0.2;
+    }
+  }
+
   /* Wide screens: chat list on the left, the open chat (or Add / Me) on the right. */
   @media (min-width: 880px) {
+    .recbar-pane {
+      display: none;
+    }
     .shell {
       display: grid;
       grid-template-columns: minmax(300px, 360px) 1fr;

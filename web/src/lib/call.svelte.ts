@@ -26,6 +26,7 @@ import { CALL_ANSWER_GRACE_MS, CALL_MIN_RING_MS, CALL_RING_MS, MAX_SDP_CHARS, ra
 import { CAMERA_WANTED, changeSdp, encodeCallFrame, parseCallFrame, pathRelayed, videoAllowed, videoEncoding, type CallFrame } from './callvideo.ts';
 import { CONNECT_MS, gathered, newPeer, outgoingSdp, rtcSupported, waitRelays } from './rtc.ts';
 import { startRing } from './ring.ts';
+import { parkVoiceRec } from './voicerec.svelte.ts';
 
 /**
  * calling: my call is out, nobody answered yet. ringing: they are calling me.
@@ -227,6 +228,8 @@ export class Calls {
     if (!callSupported()) return void (this.notes[peer] = { kind: 'nomic', secs: 0 });
     const s = this.begin(peer, toB64url(randomBytes(16)), true, 'calling');
     try {
+      // A voice message being recorded stops and is kept in its chat: the call takes the microphone.
+      await parkVoiceRec();
       const mic = await openMic();
       if (this.gone(s)) return stopMic(mic); // ended (or their call won) while the prompt was open
       s.mic = mic;
@@ -292,6 +295,8 @@ export class Calls {
     s.stopRing = null;
     if (this.call) this.call.state = 'connecting';
     try {
+      // As when calling: a voice message being recorded stops and is kept in its chat.
+      await parkVoiceRec();
       const mic = await openMic();
       if (this.gone(s)) return stopMic(mic); // they hung up while the prompt was open
       s.mic = mic;

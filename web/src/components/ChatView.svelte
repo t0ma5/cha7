@@ -36,8 +36,9 @@
   import PhotoEditor from './PhotoEditor.svelte';
   import { convertVideo, shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VideoError, looksLikeVideo } from '../lib/videoplan.ts';
-  import { VoiceRecorder, recordingSupported, waveOf } from '../lib/recorder.ts';
+  import { recordingSupported, waveOf } from '../lib/recorder.ts';
   import { keepVoiceDraft, takeVoiceDraft } from '../lib/voicedraft.ts';
+  import { cancelVoiceRec, startVoiceRec, takeVoiceRec, voiceRec, watchVoiceRec, type VoiceEnd, type VoiceOut } from '../lib/voicerec.svelte.ts';
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, textAtPoint, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
   import MsgMenu from './MsgMenu.svelte';
@@ -661,10 +662,15 @@
   let dragging = $state(false);
 
   // Voice recording
-  let rec: VoiceRecorder | null = null;
-  let recording = $state(false);
-  let recSeconds = $state(0);
-  let recTimer: ReturnType<typeof setInterval> | null = null;
+  // The running recording lives in lib/voicerec.svelte.ts, so it goes on when
+  // this chat is left; here is only how it looks while this chat is open.
+  /** This chat's recording runs. */
+  const recording = $derived(voiceRec.live && !!c && voiceRec.pub === c.pub);
+  const recSeconds = $derived(voiceRec.seconds);
+  /** A recording runs (or waits for the microphone) for another chat: none can start here. */
+  const recElsewhere = $derived(voiceRec.pub !== null && voiceRec.pub !== c?.pub);
+  /** This view is closed: what is still being worked out goes to the chat's voice draft, not to the screen. */
+  let gone = false;
   /** A recording that was stopped to listen to it first: it waits here for Send or Delete (only in memory). */
   let voice = $state.raw<{ data: Blob; mime: string; dur: number; url: string; wave?: string } | null>(null);
   let voiceEl: HTMLAudioElement | undefined = $state();
@@ -1294,7 +1300,7 @@
     }
     // A voice message left here when the chat was closed: back in the small player.
     void takeVoiceDraft(pub)?.then((v) => {
-      if (!v || draftPub !== pub || recording || rec) return;
+      if (!v || gone || draftPub !== pub || voiceRec.pub === pub) return;
       dropVoice();
       voicePos = 0;
       voice = { ...v, url: URL.createObjectURL(v.data) };
@@ -1343,26 +1349,11 @@
     if (floatFrame) cancelAnimationFrame(floatFrame);
     // Leaving the chat stops a video that is being prepared for it.
     videoAbort?.abort();
-    // Leaving the chat stops a running recording (mic off, nothing sent) and
-    // keeps it as this chat's voice draft (lib/voicedraft.ts): reopening the
-    // chat shows it in the small player. Still waiting for the microphone: nothing to keep.
-    if (recTimer) clearInterval(recTimer);
-    recTimer = null;
-    if (rec) {
-      const r = rec;
-      rec = null;
-      r.onAutoStop = r.onInterrupted = null;
-      if (recording && draftPub) {
-        keepVoiceDraft(
-          draftPub,
-          r.stop().then(async (out) => {
-            if (!out || out.dur < 1) return null;
-            const wave = await waveOf(out.data);
-            return { ...out, ...(wave ? { wave } : {}) };
-          }),
-        );
-      } else r.cancel();
-    }
+    // A running recording goes on without this view (lib/voicerec.svelte.ts):
+    // the microphone stays open, and reopening the chat shows it again.
+    // Still waiting for the microphone: nothing to keep, the question ends here.
+    gone = true;
+    if (draftPub && voiceRec.pub === draftPub && !voiceRec.live) cancelVoiceRec();
     if (draftTimer) clearTimeout(draftTimer);
     if (undoTimer) clearTimeout(undoTimer);
     if (deepTimer) clearTimeout(deepTimer);
@@ -1370,7 +1361,8 @@
     // A file picked but never sent: its preview URL would keep the whole file in memory.
     if (pending) URL.revokeObjectURL(pending.url);
     // A recording kept to listen to, never sent: this chat's voice draft (the player lets go of it). A position still being found: dropped.
-    if (voice && draftPub) keepVoiceDraft(draftPub, Promise.resolve({ data: voice.data, mime: voice.mime, dur: voice.dur, ...(voice.wave ? { wave: voice.wave } : {}) }));
+    // Not for a chat that was deleted: nothing would ever take that draft.
+    if (voice && draftPub && chats.contacts.some((x) => x.pub === draftPub)) keepVoiceDraft(draftPub, Promise.resolve({ data: voice.data, mime: voice.mime, dur: voice.dur, ...(voice.wave ? { wave: voice.wave } : {}) }));
     dropVoice();
     locSeq++;
     // Leaving mid-read: remember where, so reopening resumes there.
@@ -2463,34 +2455,32 @@
   // ---------- Voice notes ----------
 
   async function startRecording() {
-    // One at a time: a second tap while the browser still asks for the microphone starts nothing.
-    if (rec) return;
+    // One at a time, in all chats: a second tap while the browser still asks for the microphone starts nothing.
+    if (!c || voiceRec.pub) return;
     error = '';
     dropVoice();
-    const r = new VoiceRecorder(chats.maxFile);
-    rec = r;
-    r.onAutoStop = () => void stopRecording('send');
-    // The browser took the microphone away (a phone call, the app put aside):
-    // what was recorded waits in the small player, nothing is sent by itself.
-    r.onInterrupted = () => {
-      if (rec !== r) return;
-      void stopRecording('keep').then(() => {
-        if (voice) say('The recording was interrupted. Listen to it, then send or delete it.', 6000);
-      });
-    };
     try {
-      // false: the chat was left while the browser was still asking.
-      if (!(await r.start())) return;
+      await startVoiceRec(c.pub, chats.maxFile);
     } catch (err) {
-      if (rec === r) rec = null;
       fail(err, 'Recording failed.');
-      return;
     }
-    if (rec !== r) return r.cancel();
-    recording = true;
-    recSeconds = 0;
-    recTimer = setInterval(() => (recSeconds = rec?.seconds ?? 0), 250);
   }
+
+  // While this chat is open, its recording ending by itself is handled here.
+  // The time or size limit: it is sent. The browser took the microphone away
+  // (a phone call, the app put aside), or a call in cha7 needs it: what was
+  // recorded waits in the small player, nothing is sent by itself.
+  // With the chat closed it becomes the chat's voice draft (lib/voicerec.svelte.ts).
+  $effect(() => {
+    const pub = c?.pub;
+    if (!pub) return;
+    return watchVoiceRec(pub, (why: VoiceEnd, out) => {
+      if (why === 'auto') return void finishRecording('send', pub, out);
+      void finishRecording('keep', pub, out).then(() => {
+        if (why === 'interrupted' && voice && !gone) say('The recording was interrupted. Listen to it, then send or delete it.', 6000);
+      });
+    });
+  });
 
   /**
    * Ends the recording. 'send': it goes out at once. 'cancel': it is thrown
@@ -2498,33 +2488,32 @@
    * before Send or Delete.
    */
   async function stopRecording(how: 'send' | 'cancel' | 'keep') {
-    if (recTimer) clearInterval(recTimer);
-    recTimer = null;
-    recording = false;
-    const r = rec;
-    rec = null;
-    if (!r) return;
-    if (how === 'cancel') {
-      r.cancel();
-      return;
-    }
-    // Decide the chat now: the open chat may change while the recorder stops.
+    // Only this chat's recording: one for another chat is not touched from here.
     const to = c?.pub;
-    const out = await r.stop();
-    if (!out || !to) {
-      error = 'Nothing was recorded.';
-      return;
-    }
-    if (out.dur < 1) return; // accidental tap
-    // The waveform is worked out here, on this device, and travels sealed in the message.
-    const wave = await waveOf(out.data);
-    if (how === 'keep') {
+    if (!to || voiceRec.pub !== to) return;
+    if (how === 'cancel') return cancelVoiceRec();
+    await finishRecording(how, to, takeVoiceRec());
+  }
+
+  /** What becomes of a recording of the chat `to` once its recorder has stopped. An update reload waits meanwhile. */
+  async function finishRecording(how: 'send' | 'keep', to: string, taken: Promise<VoiceOut | null>) {
+    await holding('voice', async () => {
+      const out = await taken;
+      if (!out) {
+        if (!gone) error = 'Nothing was recorded.';
+        return;
+      }
+      if (out.dur < 1) return; // accidental tap
+      // The waveform is worked out here, on this device, and travels sealed in the message.
+      const wave = await waveOf(out.data);
+      const v = { ...out, ...(wave ? { wave } : {}) };
+      if (how === 'send') return sendVoice(to, v);
+      // The chat was closed meanwhile: its voice draft, in the player when it is opened again.
+      if (gone) return keepVoiceDraft(to, Promise.resolve(v));
       dropVoice();
       voicePos = 0;
-      voice = { ...out, url: URL.createObjectURL(out.data), ...(wave ? { wave } : {}) };
-      return;
-    }
-    await sendVoice(to, { ...out, ...(wave ? { wave } : {}) });
+      voice = { ...v, url: URL.createObjectURL(out.data) };
+    });
   }
 
   /** Lets go of the kept recording: the player stops and forgets it, its object URL is revoked. */
@@ -3828,7 +3817,7 @@
         {/if}
         </span>
         {#if !editing && !draft.trim() && recordingSupported()}
-          <button type="button" class="icon-btn solid" aria-label="Record voice message" disabled={c.status === 'blocked'} onclick={startRecording}><Icon name="mic" /></button>
+          <button type="button" class="icon-btn solid" aria-label="Record voice message" title={recElsewhere ? 'A recording is running in another chat' : undefined} disabled={c.status === 'blocked' || recElsewhere} onclick={startRecording}><Icon name="mic" /></button>
         {:else}
           <!-- Tapping Send must not take the focus from the message box: on a
                phone that would close the keyboard after every message. -->

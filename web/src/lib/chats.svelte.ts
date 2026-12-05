@@ -120,6 +120,7 @@ import { plainText } from './markdown.ts';
 import { cleanLinks } from './text.ts';
 import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
+import { cancelVoiceRec } from './voicerec.svelte.ts';
 import { Calls, callSupported } from './call.svelte.ts';
 import { holding } from './update.svelte.ts';
 
@@ -583,6 +584,7 @@ export class Chats {
     this.flushTimer = null;
     this.p2p.dispose();
     this.calls.dispose();
+    cancelVoiceRec(); // a voice message being recorded: the microphone goes off
     this.inbox.stop();
     for (const pub of [...this.avUrls.keys()]) this.dropAvatarUrl(pub);
   }
