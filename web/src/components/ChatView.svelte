@@ -201,7 +201,7 @@
   }
 
   // ---------- View once (lib/once.ts) ----------
-  /** The toggle next to the attach button: the next message sent (text, photo, voice note, file) is view once. */
+  /** The toggle next to the send button: the next message sent (text, photo, voice note, file) is view once. */
   // The view-once toggle belongs to the chat it was switched on in: a writable
   // derived, set by the toggle, back to off when another chat opens.
   let onceOn = $derived.by(() => {
@@ -567,6 +567,7 @@
   let log: HTMLOListElement | undefined = $state();
   let box: HTMLTextAreaElement | undefined = $state();
   let fileInput: HTMLInputElement | undefined = $state();
+  let photoInput: HTMLInputElement | undefined = $state();
   /** Only follow new messages if the user is already near the bottom. */
   let stick = $state(true);
 
@@ -3810,6 +3811,20 @@
               if (files.length) void takeFiles(files);
             }}
           />
+          <!-- The photo button's own picker: photos and videos only, so Android
+               opens its photo grid at once instead of asking "where from". -->
+          <input
+            bind:this={photoInput}
+            type="file"
+            accept="image/*,video/*"
+            multiple
+            hidden
+            onchange={(e) => {
+              const files = [...(e.currentTarget.files ?? [])];
+              e.currentTarget.value = '';
+              if (files.length) void takeFiles(files);
+            }}
+          />
           <span class="attwrap">
             <button
               type="button"
@@ -3832,13 +3847,12 @@
               </div>
             {/if}
           </span>
-          {@render onceToggle()}
         {/if}
         <textarea
           bind:this={box}
           bind:value={draft}
           rows="1"
-          placeholder={c.status === 'blocked' ? 'Unblock to send messages' : editing ? 'Edit message' : onceOn && canOnce ? 'View once message' : 'Message'}
+          placeholder={c.status === 'blocked' ? 'Unblock to send messages' : editing ? 'Edit message' : onceOn && canOnce ? 'View once' : 'Message'}
           onkeydown={onKey}
           onpaste={onPaste}
           oninput={trackMention}
@@ -3850,6 +3864,20 @@
           aria-label="Message"
           disabled={c.status === 'blocked'}
         ></textarea>
+        {#if !editing}
+          <!-- Photo shortcut: only while the box is empty, and on the box's side
+               of View once, so typing makes the box wider and moves no button. -->
+          {#if !draft.trim()}
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="Photo or video"
+              title="Photo or video"
+              disabled={c.status === 'blocked' || preparing}
+              onclick={() => ((attOpen = false), photoInput?.click())}><Icon name="photos" /></button>
+          {/if}
+          {@render onceToggle()}
+        {/if}
         {#if !editing && !draft.trim() && recordingSupported()}
           <button type="button" class="icon-btn solid" aria-label="Record voice message" disabled={c.status === 'blocked'} onclick={startRecording}><Icon name="mic" /></button>
         {:else}

@@ -2678,13 +2678,21 @@ signed envelopes along and deletes them once they're delivered.
   panel with the photos as small pictures (see [albums](#albums)). The
   message box hides meanwhile. Contact opens a list of my contacts with
   Send; Location shows the position found, then Send.
+- **Photo button** (right of the message box, only while it is empty): opens
+  a picker for photos and videos only (`accept="image/*,video/*"`), so
+  Android 13 and later shows its photo grid at once, without asking where
+  from: two taps to a photo instead of four. On an iPhone Safari still asks
+  (Photo Library / Take Photo / Choose File); a page can't skip that. The
+  picked files go the same way as Media or File. It hides on the first
+  typed character, so the box grows and no other button moves.
 - **Chat list:** a search field, the All / Unread / Groups tabs (from 6
   chats on, see [Chat list tabs](#chat-filters)), Requests, the chats,
   Archived.
 - **Pinned message:** a bar between the header and the messages (see
   [Pinned message](#pinned-message)).
-- **View once button** (the eye, right of Attach; not in Saved Messages, not
-  while editing): see Features › View once.
+- **View once button** (the eye, between the photo button and Send; not in
+  Saved Messages, not while editing): when on, the message box says "View
+  once". See Features › View once.
 - **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
   palette matching the logo. Exactly **one green**, `#22b26a` (`--green` in
   `web/src/app.css`), is the app's action colour: buttons (with dark text),
