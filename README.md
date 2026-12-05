@@ -12,7 +12,7 @@ End-to-end encrypted · invite only · no phone number · free on Cloudflare</p>
 <p align="center"><img src="docs/screenshot.png" width="720" alt="The cha7 start page, with the app in a phone frame"></p>
 
 cha7 is an invite-only messenger: 1:1 chats and small groups, photos, voice,
-video, files, P2P chats and calls, all end-to-end encrypted in the browser.
+video, files, P2P chats, voice and video calls, all end-to-end encrypted in the browser.
 No phone number, no email: an account is a key that lives on your device. The
 server only passes sealed envelopes along and deletes them once they're
 delivered. It installs as an app on phones and computers, and runs on
@@ -40,7 +40,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 **P2P Calls & Chats**
 - [Voice calls](DOCS.md#voice-calls), with [video](DOCS.md#video-calls) switched on during the call (480p at most, 360p over the relay); a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
-- [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos, videos, voice notes and files.
+- [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos (and the photo editor), videos, voice notes and files, replies, reactions and a delivered tick.
 - STUN tries a direct path first; an optional Cloudflare TURN relay steps in when there is none.
 
 **Devices & backup**

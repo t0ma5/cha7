@@ -474,7 +474,7 @@
         A small, end-to-end encrypted, invite-only messenger. No phone number, no email: your account is a key that
         lives on your device. It runs in the browser and installs like an app on phones and computers. Messages are
         encrypted on your device before they leave it: the server only passes sealed envelopes along and deletes
-        them once they're delivered. P2P calls and chats connect two devices directly (or through a relay). Anyone
+        them once they're delivered. P2P voice and video calls and chats connect two devices directly (or through a relay). Anyone
         can run their own instance on Cloudflare's free plan.
       </p>
 
@@ -536,8 +536,8 @@
         </li>
         <li>
           <span class="fi"><Icon name="phone" /></span>
-          <h3>Calls and P2P chat</h3>
-          <p>Voice calls that ring even when the app is closed, and a device-to-device chat where nothing is saved anywhere.</p>
+          <h3>Voice and video calls, P2P chat</h3>
+          <p>Calls that ring even when the app is closed; turn the camera on once you're talking. And a device-to-device chat with replies and reactions, where nothing is saved anywhere.</p>
         </li>
         <li>
           <span class="fi"><Icon name="link" /></span>
