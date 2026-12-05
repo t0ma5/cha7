@@ -9,11 +9,16 @@
   import LinkCard from './LinkCard.svelte';
   import { diagClear, diagLines } from '../lib/diag.ts';
   import Icon from './Icon.svelte';
+  import { holdReload } from '../lib/update.svelte.ts';
 
   let { chats, me }: { chats: Chats; me: Identity } = $props();
 
   let link = $state<{ link: string; code: string; exp: number; left: number } | null>(null);
   let busy = $state(false);
+  // A link for a new device is on screen, or being made: no automatic update reload.
+  $effect(() => {
+    if (busy || link) return holdReload('device link');
+  });
   let error = $state('');
   let left = $state(0);
   let confirmForget = $state<string | null>(null);

@@ -46,6 +46,7 @@
   import MediaGallery from './MediaGallery.svelte';
   import DatePicker from './DatePicker.svelte';
   import P2PChat from './P2PChat.svelte';
+  import { holdReload, holding } from '../lib/update.svelte.ts';
   import P2PInfo from './P2PInfo.svelte';
   import { menuKeys, trapFocus } from '../lib/focus.ts';
   import { readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
@@ -358,10 +359,12 @@
 
   async function runImport() {
     if (!importing || !c) return;
+    const pub = c.pub;
+    const picked = importing.picked;
     importBusy = true;
     importDone = 0;
     try {
-      const r = await chats.importHistory(c.pub, importing.picked, importMe, (d) => (importDone = d));
+      const r = await holding('import', () => chats.importHistory(pub, picked, importMe, (d) => (importDone = d)));
       importing = null;
       menu = false;
       say(r.skipped ? `Imported ${r.added} messages (${r.skipped} were already here).` : `Imported ${r.added} messages.`);
@@ -414,7 +417,7 @@
     error = '';
     fwdBusy = true;
     try {
-      const r = await chats.forwardMany(ms, to.map((t) => t.pub));
+      const r = await holding('forward', () => chats.forwardMany(ms, to.map((t) => t.pub)));
       forwarding = null;
       if (selecting) endSelect();
       if (!r.sent) {
@@ -1311,6 +1314,17 @@
       if (text) void kvSet('draft:' + pub, text);
       else void kvDel('draft:' + pub);
     }, 400);
+  });
+
+  // Something typed, picked, recorded or being prepared here: an automatic
+  // update reload would lose it, so it waits (lib/update.svelte.ts).
+  $effect(() => {
+    const busy =
+      draft.trim() !== '' || !!editing || !!replyTo ||
+      !!pending || !!album || !!photoInEdit || preparing || !!prepProgress || shrinking !== null || videoProgress !== null || !!videoOffer ||
+      recording || !!voice || !!locDraft ||
+      !!importing || importBusy || !!forwarding || fwdBusy || sharing || shareBusy || cardBusy || gBusy || selecting || qrScan;
+    if (busy) return holdReload('chat');
   });
 
   onDestroy(() => {

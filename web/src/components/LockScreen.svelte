@@ -4,6 +4,7 @@
   import { onMount } from 'svelte';
   import { LOCK_MAX_TRIES } from '@cha7/shared';
   import Icon from './Icon.svelte';
+  import { holdReload } from '../lib/update.svelte.ts';
   import { finishMigration, unlockWithBio, unlockWithPin, wipeDevice, type LockRecord } from '../lib/lock.svelte.ts';
 
   let { rec, onOpen }: { rec: LockRecord; onOpen: () => void } = $props();
@@ -24,6 +25,11 @@
   let wipeOpen = $state(false);
   let wipeText = $state('');
   let wiping = $state(false);
+
+  // Mid-unlock (a PIN typed or being checked, a change being finished): no automatic update reload.
+  $effect(() => {
+    if (busy || pin || progress !== null || wipeOpen || wiping) return holdReload('unlock');
+  });
 
   onMount(() => {
     const on = () => (online = navigator.onLine);

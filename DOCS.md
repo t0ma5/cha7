@@ -2988,8 +2988,24 @@ that file). The start page's **How it works** opens it.
   your own domain avoids that. A short drop shows nothing.
 - <a id="update-notice"></a>**"A new version is ready":** an open app checks `/version.json` when
   it comes back to the front, when the network returns and every 5
-  minutes (`web/src/lib/update.svelte.ts`), and offers a reload; it never
-  reloads by itself. The version is a hash the build works out
+  minutes (`web/src/lib/update.svelte.ts`).
+  - **It reloads by itself when nothing is lost:** when the app goes to
+    the background (after 1 s), or right when it comes to the front or
+    starts. Found while you use it, it only shows the Reload button; the
+    next time you leave the app it reloads.
+  - **Never during:** a call or P2P chat; a recording or a recorded voice
+    note; the photo editor; a draft, reply, edit or picked file in the
+    message box; a file upload, import or forward; the lock screen
+    mid-unlock; account creation, restore or device link; backup and lock
+    settings being changed. Each of these calls `holdReload()`; when the
+    last one ends while the app is in the background, it reloads then.
+  - **App lock on:** never by itself (a reload would ask for the PIN).
+    The next lock loads the new version, or tap Reload.
+  - **At most once per version per tab** (`sessionStorage`
+    `cha7-auto-reload`), so a cached old page can't loop. The app opens
+    on the chat list after the reload.
+
+  The version is a hash the build works out
   (`versionFile` in `web/vite.config.ts`) over the code and styles of every
   file the app loads, now or later, with the hashes inside file names taken
   out; the build writes it into `version.json` and into `index.html`

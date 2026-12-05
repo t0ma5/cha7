@@ -30,7 +30,7 @@
   import { watchCover } from '../lib/cover.ts';
   import { TTL_CHOICES } from '../lib/expire.ts';
   import { TEXT_SIZES, loadTextSize, setTextSize, type TextSize } from '../lib/textsize.ts';
-  import { applyUpdate, update } from '../lib/update.svelte.ts';
+  import { applyUpdate, holdReload, update } from '../lib/update.svelte.ts';
   import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
   import {
     loadNotifySettings,
@@ -460,6 +460,15 @@
   let inviteLink = $state<{ link: string; exp: number } | null>(null);
   let inviteBusy = $state(false);
   let inviteError = $state('');
+
+  // No automatic update reload (lib/update.svelte.ts) during a call or a P2P chat,
+  // nor while a form is open, something shared waits for its chat, or a new invite link is on screen.
+  $effect(() => {
+    if (chats.calls.call !== null || chats.p2p.session !== null) return holdReload('call');
+  });
+  $effect(() => {
+    if (view === 'add' || view === 'group' || shared || avatarFile || inviteBusy || (inviteLink && view === 'me' && mePanel === 'invite')) return holdReload('home');
+  });
 
   const myLink = $derived(`${location.origin}/#${contactFragment(me.pub, me.name)}`);
 

@@ -9,6 +9,7 @@ import { MY_INVITES_KEY, type MyInvites } from './api.ts';
 import type { StoredIdentity } from './identity.ts';
 import { loadChain } from './keys.ts';
 import { holdAutoLock } from './lock.svelte.ts';
+import { holdReload } from './update.svelte.ts';
 
 type Perm = 'granted' | 'denied' | 'prompt';
 /** The parts of a folder handle that are used (TypeScript's DOM types don't have all of them yet). */
@@ -131,6 +132,8 @@ let running = false;
 export async function runAutoBackup(o: { force?: boolean } = {}): Promise<AutoResult> {
   if (running) return { st: 'busy' };
   running = true;
+  // No automatic update reload while a backup file is being written.
+  const done = holdReload('auto backup');
   try {
     const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
     if (!locks) return await runOnce(!!o.force);
@@ -139,6 +142,7 @@ export async function runAutoBackup(o: { force?: boolean } = {}): Promise<AutoRe
     return { st: 'busy' };
   } finally {
     running = false;
+    done();
   }
 }
 

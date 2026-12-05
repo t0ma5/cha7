@@ -5,6 +5,7 @@
   import { forgetLink, forgetStaleLink } from './lib/link.ts';
   import { dropOldLocks, followOtherTabs, readLock, watchAutoLock, type LockRecord } from './lib/lock.svelte.ts';
   import { claimTab, tab, takeTab } from './lib/tab.svelte.ts';
+  import { holdReload } from './lib/update.svelte.ts';
   import { dropStaleShare, openedByShare } from './lib/sharein.ts';
   import LockScreen from './components/LockScreen.svelte';
   import Home from './components/Home.svelte';
@@ -50,6 +51,12 @@
   const deviceLink = $derived(action?.kind === 'link' ? { id: action.id, key: action.key } : null);
   /** Set only when this session created the account from an invite that names its sender. */
   let joinedVia = $state<{ pub: string; name: string; token: string } | null>(null);
+
+  // A link that waits for its account (an invite, a device link): it is gone from the
+  // address bar, so an automatic update reload would lose it.
+  $effect(() => {
+    if (action && !me) return holdReload('link');
+  });
 
   /** Reads the account (after the lock, if there is one, was opened). */
   async function boot() {

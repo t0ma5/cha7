@@ -14,6 +14,7 @@
   import Icon from './Icon.svelte';
   import { FORGOTTEN_FLAG } from '../lib/chats.svelte.ts';
   import { trapFocus } from '../lib/focus.ts';
+  import { holdReload } from '../lib/update.svelte.ts';
 
   let {
     invite,
@@ -193,6 +194,11 @@
   let passphrase = $state('');
 
   const cleaned = $derived(cleanName(name));
+
+  // An account being made, restored or linked, or anything typed for it: no automatic update reload.
+  $effect(() => {
+    if (busy || sheet || name || passphrase || file || linkCode || pasted) return holdReload('start');
+  });
 
   async function doJoin(e: SubmitEvent) {
     e.preventDefault();

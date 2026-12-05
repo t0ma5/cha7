@@ -4,6 +4,7 @@
   // last one was written, what went wrong, "Back up now" and "Stop".
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import { holdReload } from '../lib/update.svelte.ts';
   import { passphraseProblem } from '../lib/backup.ts';
   import { AUTO_KEEP, agoText, type AutoBackup, type AutoEvery } from '../lib/autobackup.ts';
   import {
@@ -39,6 +40,10 @@
   let p2 = $state('');
   let every = $state<AutoEvery>('week');
   let withHistory = $state(false);
+  // Being set up, or at work: no automatic update reload.
+  $effect(() => {
+    if (busy || setup || p1 || p2) return holdReload('auto backup');
+  });
   const problem = $derived(p1 ? passphraseProblem(p1, name) : null);
   const mismatch = $derived(p2.length > 0 && p1 !== p2);
 

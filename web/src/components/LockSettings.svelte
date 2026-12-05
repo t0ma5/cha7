@@ -6,6 +6,7 @@
   import type { Identity } from '../lib/identity.ts';
   import type { Chats } from '../lib/chats.svelte.ts';
   import Icon from './Icon.svelte';
+  import { holdReload } from '../lib/update.svelte.ts';
   import {
     LOCK_AFTER,
     bioConfirm,
@@ -26,6 +27,11 @@
   } from '../lib/lock.svelte.ts';
 
   let { me, chats }: { me: Identity; chats: Chats } = $props();
+
+  // A PIN typed, or the lock being turned on or off: no automatic update reload.
+  $effect(() => {
+    if (busy || form || pin1 || pin2 || progress !== null || pending) return holdReload('lock settings');
+  });
 
   let pin1 = $state('');
   let pin2 = $state('');

@@ -5,12 +5,17 @@
   import { kvGet, listAllMessages, listContacts } from '../lib/db.ts';
   import { MY_INVITES_KEY, type MyInvites } from '../lib/api.ts';
   import { loadChain } from '../lib/keys.ts';
+  import { holdReload } from '../lib/update.svelte.ts';
 
   let { me, onDone, onCancel }: { me: Identity; onDone: (id: Identity) => void; onCancel?: () => void } = $props();
 
   let p1 = $state('');
   let p2 = $state('');
   let busy = $state(false);
+  // A passphrase typed or a backup being made: no automatic update reload.
+  $effect(() => {
+    if (busy || p1 || p2) return holdReload('backup');
+  });
   /** File name of the backup just offered for download, waiting for "it's saved". */
   let saved = $state<string | null>(null);
 

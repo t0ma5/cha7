@@ -8,6 +8,7 @@
   import { onDestroy, onMount } from 'svelte';
   import Icon from './Icon.svelte';
   import { trapFocus } from '../lib/focus.ts';
+  import { holdReload } from '../lib/update.svelte.ts';
   import { decodeToCanvas, encodeAvatar, encodeCanvas, freeCanvas, type PreparedImage } from '../lib/media.ts';
   import {
     MIN_CROP, MIN_HIDE, applyStep, cropOk, dragRect, inRect, moveRect, renderSteps, startCrop,
@@ -79,6 +80,8 @@
       error = e instanceof Error ? e.message : "Can't read that image.";
     }
   });
+  // An edit in the making: no automatic update reload while the editor is open.
+  onDestroy(holdReload('photo editor'));
   onDestroy(() => {
     if (base) freeCanvas(base);
     base = null;

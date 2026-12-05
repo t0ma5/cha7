@@ -121,6 +121,10 @@ import { cleanLinks } from './text.ts';
 import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
 import { Calls, callSupported } from './call.svelte.ts';
+import { holding } from './update.svelte.ts';
+
+/** A file on its way to the server: no automatic update reload in the middle of it (lib/update.svelte.ts). */
+const upload: typeof uploadChunks = (...a) => holding('upload', () => uploadChunks(...a));
 
 /** Receipts wait a little: a burst of messages gets one receipt, and a quick reply carries it. */
 const PENDING_RECEIPTS_KEY = 'pendingReceipts';
@@ -1305,7 +1309,7 @@ export class Chats {
     const bytes = new Uint8Array(await data.arrayBuffer());
     if (bytes.length !== m.media.size) return; // not the file the message names
     try {
-      await uploadChunks(this.me, this.me.pub, m.media, encryptChunks(m.media, bytes));
+      await upload(this.me, this.me.pub, m.media, encryptChunks(m.media, bytes));
     } catch {
       return; // server full or busy: the asking device can ask again
     }
@@ -2740,7 +2744,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (ref.at === this.me.pub) return;
     const data = await getMedia(ref.id);
     if (!data || this.inbox.ended) return;
-    await uploadChunks(this.me, this.me.pub, ref, encryptChunks(ref, new Uint8Array(await data.arrayBuffer())));
+    await upload(this.me, this.me.pub, ref, encryptChunks(ref, new Uint8Array(await data.arrayBuffer())));
     // This device already has the file: count it as done, or the copy would wait
     // 30 days for an ack this device never sends (it doesn't receive its own sync).
     this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
@@ -3262,11 +3266,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         const chunks = encryptChunks(ref, new Uint8Array(await data.arrayBuffer()));
         if (m.at === this.me.pub) {
           // Group media, or a forward to several chats: once, to my own inbox, readable by everyone the message(s) go to.
-          await uploadChunks(this.me, this.me.pub, ref, chunks, m.rd ?? (msg.mem ? Object.keys(msg.mem) : [msg.peer]));
+          await upload(this.me, this.me.pub, ref, chunks, m.rd ?? (msg.mem ? Object.keys(msg.mem) : [msg.peer]));
           // This device has the file: only my other devices and the readers hold the server copy.
           this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
           if (m.src) await this.noteSharedUpload(m.src);
-        } else await uploadChunks(this.me, msg.peer, ref, chunks);
+        } else await upload(this.me, msg.peer, ref, chunks);
       }
       // In one transaction: a receipt or reaction that arrives meanwhile is not written over.
       const now = await updateMessage(msg.peer, msg.id, (cur) => {
