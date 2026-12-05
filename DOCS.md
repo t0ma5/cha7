@@ -2641,7 +2641,14 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   The setting says so, with the real number of days. Applies to copies from my other devices too.
 - **In the chat:** photos as they are, or blurred until opened with *Blur
   photos* on (the full-screen viewer can save them). Audio plays in the app's own compact player (play/pause, grey
-  seek bar, or a [waveform](#voice-waveform) for a recorded voice note, time, 1× / 1.5× / 2×), with no download, menu or file details. A video is its first frame
+  seek bar, or a [waveform](#voice-waveform) for a recorded voice note, time, 1× / 1.5× / 2×), with no download, menu or file details.
+  *Safari and voice notes from Chrome:* Chrome's recorder writes WebM with
+  no length in the file, and Safari could sit on Play until the bar was
+  dragged. The player (`AudioPlayer.svelte`) now seeks far past the end
+  once when such a file loads, so the browser reads it and finds the length
+  (back to the start right after, or after 1.5 s at the latest), and if a
+  Play hasn't moved after 0.6 s it makes that seek itself. A refused first
+  play() is still loaded and tried again in the same tap. A video is its first frame
   (blurred with *Blur photos* on) with a play button, its length and size; a tap opens the browser's
   player in the same box, which starts playing. None of this stops a
   screenshot or a screen recording. A file is a row: file icon, name, size

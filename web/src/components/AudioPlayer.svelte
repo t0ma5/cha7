@@ -51,11 +51,62 @@
     // second tap then works). Show "playing" at once, and if it's refused,
     // load and try again within the same tap.
     playing = true;
+    // Still finding the length (see onMeta): it plays from the start, not from the far end.
+    if (measuring) el.currentTime = 0;
+    nudgeIfStuck(el);
     el.play().catch(() => {
       if (el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) el.load();
       el.play().catch(() => (playing = false));
     });
   }
+
+  // Safari can sit on a play() that never starts: a voice note from Chrome's
+  // recorder (WebM) has no length in its file, and Safari waits until a seek
+  // (dragging the bar back by hand got it going). If the sound hasn't moved
+  // a moment after Play, the player makes that seek itself.
+  const NUDGE_MS = 600;
+  let nudge: ReturnType<typeof setTimeout> | undefined;
+  function nudgeIfStuck(el: HTMLAudioElement) {
+    clearTimeout(nudge);
+    const at = el.currentTime;
+    nudge = setTimeout(() => {
+      if (audioEl === el && !el.paused && el.currentTime === at) el.currentTime = at;
+    }, NUDGE_MS);
+  }
+
+  // No length in the file (Chrome's recorder): a seek far past the end makes
+  // the browser read through it and find the length, then back to the start.
+  // Afterwards the first Play starts at once, in Safari too. If the browser
+  // doesn't answer, back to the start after a moment anyway.
+  let measured: HTMLAudioElement | null = null;
+  let measuring = false;
+  function onMeta() {
+    const el = audioEl;
+    if (!el) return;
+    if (Number.isFinite(el.duration)) {
+      length = el.duration;
+      return;
+    }
+    length = dur;
+    if (measured === el) return;
+    measured = el;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const back = () => {
+      clearTimeout(timer);
+      measuring = false;
+      el.removeEventListener('durationchange', found);
+      if (Number.isFinite(el.duration)) length = el.duration;
+      if (el.paused) el.currentTime = 0;
+    };
+    const found = () => {
+      if (Number.isFinite(el.duration)) back();
+    };
+    el.addEventListener('durationchange', found);
+    timer = setTimeout(back, 1500);
+    measuring = true;
+    el.currentTime = 1e101;
+  }
+  $effect(() => () => clearTimeout(nudge));
 
   function seek(t: number) {
     if (!audioEl) return;
@@ -94,8 +145,9 @@
     use:leave
     preload="auto"
     src={url}
-    onloadedmetadata={() => (length = Number.isFinite(audioEl?.duration) ? audioEl!.duration : dur)}
-    ontimeupdate={() => (pos = audioEl?.currentTime ?? 0)}
+    onloadedmetadata={onMeta}
+    ontimeupdate={() => (pos = Math.min(audioEl?.currentTime ?? 0, length || dur || 0))}
+    onplaying={() => clearTimeout(nudge)}
     onplay={() => (playing = true)}
     onpause={() => (playing = false)}
     onended={() => ((playing = false), (pos = 0))}></audio>
