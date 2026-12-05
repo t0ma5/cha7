@@ -10,7 +10,7 @@
 // is none, Cloudflare TURN relays the (DTLS-encrypted) traffic. Nothing falls
 // back to the cha7 server.
 
-import { MAX_SDP_CHARS, MSG_ID_RE, P2P_SIGNAL_TTL_MS, randomBytes, toB64url, type P2pPayload } from '@cha7/shared';
+import { MAX_SDP_CHARS, MAX_SNIPPET_CHARS, MSG_ID_RE, P2P_SIGNAL_TTL_MS, randomBytes, toB64url, type P2pPayload, type Reaction } from '@cha7/shared';
 import {
   FileAssembler,
   P2P_CHUNK_BYTES,
@@ -36,6 +36,8 @@ export interface P2pFile {
   w?: number;
   h?: number;
   dur?: number;
+  /** A recorded voice note's waveform (see waveOf in lib/recorder.ts). */
+  wave?: string;
   /** Bytes sent or received so far. */
   done: number;
   /** The whole file (mine: at once; theirs: when the last byte is in). */
@@ -46,6 +48,20 @@ export interface P2pFile {
   gone?: true;
 }
 
+/**
+ * The message a reply quotes. Only its id travels: each side makes the quote
+ * from its own copy of that message, and keeps it, so it still shows when the
+ * message itself has fallen off the list.
+ */
+export interface P2pQuote {
+  id: string;
+  /** I wrote the quoted message. */
+  out: boolean;
+  kind: 'text' | P2pFileKind;
+  /** First characters of the text; a file: its name. */
+  snippet: string;
+}
+
 export interface P2pMessage {
   id: string;
   out: boolean;
@@ -53,6 +69,19 @@ export interface P2pMessage {
   text: string;
   ts: number;
   file?: P2pFile;
+  reply?: P2pQuote;
+  /** Mine: the other side said it arrived (a file: all of it). */
+  acked?: true;
+  /** One reaction each, as in the normal chat. */
+  reactMe?: Reaction;
+  reactThem?: Reaction;
+}
+
+/** The quote of a message, as a reply to it shows it. */
+export function p2pQuote(m: P2pMessage): P2pQuote {
+  const f = m.file;
+  const snippet = f ? (f.kind === 'image' ? 'Photo' : f.kind === 'video' ? 'Video' : f.name) : m.text;
+  return { id: m.id, out: m.out, kind: f?.kind ?? 'text', snippet: snippet.slice(0, MAX_SNIPPET_CHARS) };
 }
 
 /** calling: my offer is out, nobody joined yet. connecting: both sides are finding a path. */
@@ -110,7 +139,7 @@ function drained(dc: RTCDataChannel): Promise<void> {
  * ever saved, never shown: a picture the browser can't read, and a video
  * this browser can't re-encode (as videos always did here before).
  */
-async function prepareFile(file: Blob, name: string, dur?: number): Promise<{ head: Omit<P2pFileHead, 't' | 'id'>; data: Blob }> {
+async function prepareFile(file: Blob, name: string, dur?: number): Promise<{ head: Omit<P2pFileHead, 't' | 'id' | 're'>; data: Blob }> {
   if (file.size === 0) throw new Error('That file is empty.');
   // An animated GIF goes as it is (it would lose its movement re-encoded); see lib/media.ts.
   const gif = await prepareGif(file, P2P_MAX_FILE_BYTES);
@@ -378,22 +407,73 @@ export class P2p {
     const f = parseFrame(data);
     if (!f) return;
     if (f.t === 'end') return this.finish(s, 'ended');
+    if (f.t === 'ack') {
+      // Only a message of mine can be acked.
+      const m = this.byId(f.id);
+      if (m?.out) m.acked = true;
+      return;
+    }
+    if (f.t === 'react') {
+      // Their one reaction to a message that is still here (mine or theirs); '' takes it back.
+      const m = this.byId(f.id);
+      if (!m) return;
+      if (f.e) m.reactThem = f.e;
+      else delete m.reactThem;
+      return;
+    }
     if (s.ids.has(f.id)) return;
     s.ids.add(f.id);
     if (f.t === 'file') return this.onFileHead(s, f);
+    const reply = this.quoteOf(f.re);
     // My clock for the time shown: theirs is only a claim.
-    this.push({ id: f.id, out: false, text: f.text, ts: Date.now() });
+    if (this.push({ id: f.id, out: false, text: f.text, ts: Date.now(), ...(reply ? { reply } : {}) })) this.ack(s, f.id);
   }
 
-  /** Sends one text message. Throws with a reason the user can read. */
-  send(text: string): void {
+  private byId(id: string): P2pMessage | undefined {
+    return this.messages.find((m) => m.id === id);
+  }
+
+  /** The quote of the message with this id, from my own copy of it. undefined: no such message here (then there is no quote). */
+  private quoteOf(id: string | undefined): P2pQuote | undefined {
+    const m = id === undefined ? undefined : this.byId(id);
+    return m && p2pQuote(m);
+  }
+
+  /** Tells the other side that a message arrived (it shows one tick there). */
+  private ack(s: Live, id: string): void {
+    const frame = encodeFrame({ t: 'ack', id });
+    if (!frame || this.cur !== s || s.dc?.readyState !== 'open') return;
+    try {
+      s.dc.send(frame);
+    } catch {
+      // the channel just went: no tick there
+    }
+  }
+
+  /** Sends one text message. `re`: the id of the message it replies to. Throws with a reason the user can read. */
+  send(text: string, re?: string): void {
     const s = this.cur;
     if (!s || s.dc?.readyState !== 'open') throw new Error('Not connected.');
-    const m: P2pMessage = { id: toB64url(randomBytes(16)), out: true, text, ts: Date.now() };
-    const frame = encodeFrame({ t: 'msg', id: m.id, text, ts: m.ts });
+    const reply = this.quoteOf(re);
+    const m: P2pMessage = { id: toB64url(randomBytes(16)), out: true, text, ts: Date.now(), ...(reply ? { reply } : {}) };
+    const frame = encodeFrame({ t: 'msg', id: m.id, text, ts: m.ts, ...(reply ? { re: reply.id } : {}) });
     if (!frame) throw new Error('Message is over 10 KB.');
     s.dc.send(frame);
     this.push(m);
+  }
+
+  /** My reaction to a message, mine or theirs: one per message; the same one again takes it back. */
+  react(id: string, e: Reaction): void {
+    const s = this.cur;
+    const m = this.byId(id);
+    if (!m) return;
+    if (!s || s.dc?.readyState !== 'open') throw new Error('Not connected.');
+    const next: Reaction | '' = m.reactMe === e ? '' : e;
+    const frame = encodeFrame({ t: 'react', id, e: next });
+    if (!frame) return;
+    s.dc.send(frame);
+    if (next) m.reactMe = next;
+    else delete m.reactMe;
   }
 
   /** Adds a message and hands back the one in the list (reactive: later changes to it show). */
@@ -412,20 +492,35 @@ export class P2p {
    * Sends a photo, an audio file or any other file (see `prepareFile`). It
    * shows at once and goes out after the files already on their way. Throws
    * with a reason the user can read. `dur`: seconds, for a voice note.
+   * `wave`: a recorded voice note's waveform. `re`: the id of the message it
+   * replies to.
    */
-  async sendFile(file: Blob, name = '', dur?: number): Promise<void> {
+  async sendFile(file: Blob, name = '', dur?: number, extra: { wave?: string; re?: string } = {}): Promise<void> {
     const s = this.cur;
-    const open = () => this.cur === s && s?.dc?.readyState === 'open';
-    if (!s || !open()) throw new Error('Not connected.');
+    if (!s || s.dc?.readyState !== 'open') throw new Error('Not connected.');
     const { head, data } = await prepareFile(file, name || (file instanceof File ? file.name : ''), dur);
-    if (!open()) throw new Error('Not connected.');
+    this.sendPrepared(s, { ...head, ...(extra.wave && head.kind === 'audio' ? { wave: extra.wave } : {}) }, data, extra.re);
+  }
+
+  /** Sends a photo that is already shrunk and encoded (it was shown, and maybe edited, before sending). */
+  sendPhoto(img: { data: Blob; mime: string; w: number; h: number }, re?: string): void {
+    const s = this.cur;
+    if (!s) throw new Error('Not connected.');
+    const ext = img.mime === 'image/jpeg' ? 'jpg' : img.mime.slice(6);
+    this.sendPrepared(s, { kind: 'image', mime: img.mime, size: img.data.size, name: `photo.${ext}`, w: img.w, h: img.h }, img.data, re);
+  }
+
+  /** Shows a ready file as my message and queues its bytes. */
+  private sendPrepared(s: Live, head: Omit<P2pFileHead, 't' | 'id' | 're'>, data: Blob, re?: string): void {
+    if (this.cur !== s || s.dc?.readyState !== 'open') throw new Error('Not connected.');
+    const reply = this.quoteOf(re);
     const id = toB64url(randomBytes(16));
-    const frame = encodeFrame({ t: 'file', id, ...head });
+    const frame = encodeFrame({ t: 'file', id, ...head, ...(reply ? { re: reply.id } : {}) });
     if (!frame) throw new Error("That file can't be sent.");
     this.makeRoom(head.size);
     // Mine shows from my own copy; the type is one of the fixed ones, never the file's own claim.
     const url = URL.createObjectURL(new Blob([data], { type: head.mime }));
-    const m = this.push({ id, out: true, text: '', ts: Date.now(), file: { ...head, done: 0, url } });
+    const m = this.push({ id, out: true, text: '', ts: Date.now(), file: { ...head, done: 0, url }, ...(reply ? { reply } : {}) });
     if (!m?.file) return URL.revokeObjectURL(url);
     const f = m.file;
     s.sending = s.sending
@@ -462,8 +557,9 @@ export class P2p {
     } catch {
       return; // no memory for it: its bytes are ignored
     }
-    const { t: _t, id, ...meta } = head;
-    const msg = this.push({ id, out: false, text: '', ts: Date.now(), file: { ...meta, done: 0, url: null } });
+    const { t: _t, id, re, ...meta } = head;
+    const reply = this.quoteOf(re);
+    const msg = this.push({ id, out: false, text: '', ts: Date.now(), file: { ...meta, done: 0, url: null }, ...(reply ? { reply } : {}) });
     if (msg) s.incoming = { asm, msg };
   }
 
@@ -478,6 +574,7 @@ export class P2p {
     s.incoming = null;
     // The checked type from the header (a fixed list), never one sniffed from the bytes.
     if (!f.gone) f.url = URL.createObjectURL(new Blob([inc.asm.bytes], { type: f.mime }));
+    this.ack(s, inc.msg.id);
   }
 
   private failIncoming(s: Live): void {

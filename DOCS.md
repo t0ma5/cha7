@@ -312,6 +312,19 @@ signed envelopes along and deletes them once they're delivered.
     saved", with the state (waiting, connecting, connected) and an End
     button. The back arrow (or Esc) shows the normal chat while the P2P chat
     stays connected ("P2P chat is open · Open · End").
+  - *Like the normal chat:* the same message bar (+ opens the file picker
+    directly, the photo icon inside the empty box opens photos and videos
+    only, mic / Send). The same message menu (right-click, long-press,
+    the ⋮ button): the six reactions, **Reply** and **Copy text**;
+    double-click on a message or its row, or swipe right on theirs,
+    replies; double-tap gives ❤️. Replies show the same quote, reactions
+    the same pill (one each, tap again to take it back). My messages get
+    **one tick** when the other side has them (a file: all of it); there
+    are no read ticks. One photo picked shows a preview with **Edit** (the
+    same photo editor) before Send; several files, or a video, go at once.
+    Voice notes and audio play in the same player (waveform for recorded
+    voice notes, speed button). No edit, delete, albums, location, contact
+    cards, view once or forwarding: the chat is gone when it ends anyway.
   - *It ends* when either side presses End, closes or reloads the app,
     loses the connection, keeps the app in the background for more than a
     minute, or blocks / deletes the contact. Both sides then see "P2P chat
@@ -1729,12 +1742,24 @@ signed envelopes along and deletes them once they're delivered.
   copy; the receiving app takes them only from accepted contacts, ignores
   any older than 60 s (by the server's stamp; the sender's clock gets the
   usual 2 minutes on top), and writes nothing for them (no message, no seen
-  marker). On the channel: JSON frames `{t: 'msg', id, text, ts}` (text up
-  to 10 KB, as in normal messages) and `{t: 'end'}`, at most 32 KB each;
-  anything malformed is ignored (`web/src/lib/p2pwire.ts`). The session
+  marker). On the channel: JSON frames, at most 32 KB each; anything
+  malformed or unknown is ignored (`web/src/lib/p2pwire.ts`). The session
   itself is `web/src/lib/p2p.svelte.ts`.
+  - `{t: 'msg', id, text, ts, re?}`: text up to 10 KB, as in normal
+    messages. `re` is the id of the message it replies to (never its own
+    id). Only the id travels: each side builds the quote from its own copy
+    of that message, so a quote can't be faked; an unknown id shows the
+    message without a quote.
+  - `{t: 'ack', id}`: that message arrived (a file: its last byte). It
+    only marks one of my own messages.
+  - `{t: 'react', id, e}`: `e` is one of the six reactions of the normal
+    chat, or `''` to take mine back. One per person per message; an id
+    no longer in the list is ignored.
+  - `{t: 'end'}`: the other side closed the chat.
 - **P2P files.** A file is a header frame `{t: 'file', id, kind: 'image' |
-  'audio' | 'video' | 'file', mime, size, name, w?, h?, dur?}` followed by its bytes
+  'audio' | 'video' | 'file', mime, size, name, w?, h?, dur?, wave?, re?}`
+  (`wave`: a recorded voice note's 48-bar waveform, audio only, checked like
+  the normal chat's; `re` as for text) followed by its bytes
   as binary frames of up to 16 KB. Each side sends one file at a time, so
   binary frames always belong to the last header (text frames may come in
   between). The sender keeps at most about 1 MB waiting in the channel

@@ -234,6 +234,20 @@ check('payload over 14 KB after escaping refused by seal', threw);
   check('p2p frame: empty or over-long text not sent', encodeFrame({ t: 'msg', id, text: '', ts: 1 }) === null && encodeFrame({ t: 'msg', id, text: 'x'.repeat(10 * 1024 + 1), ts: 1 }) === null);
   check('p2p frame: 10 KB text sent', encodeFrame({ t: 'msg', id, text: 'x'.repeat(10 * 1024), ts: 1 }) !== null);
   check('p2p frame: text that escapes past the frame cap not sent', encodeFrame({ t: 'msg', id, text: String.fromCharCode(1).repeat(8000), ts: 1 }) === null);
+  // Replies, acks, reactions and voice-note waveforms.
+  const other = 'N'.repeat(22);
+  const rf = parseFrame(encodeFrame({ t: 'msg', id, text: 'yes', ts: 5, re: other }));
+  check('p2p reply carries the quoted id', rf?.t === 'msg' && rf.re === other);
+  check('p2p reply to itself or to a bad id refused', parseFrame(JSON.stringify({ t: 'msg', id, text: 'x', ts: 1, re: id })) === null && parseFrame(JSON.stringify({ t: 'msg', id, text: 'x', ts: 1, re: 'bad' })) === null);
+  const ack = parseFrame(encodeFrame({ t: 'ack', id }));
+  check('p2p ack round-trips; bad id refused', ack?.t === 'ack' && ack.id === id && parseFrame(JSON.stringify({ t: 'ack', id: 'x' })) === null);
+  const rx = parseFrame(encodeFrame({ t: 'react', id, e: '👍' }));
+  check('p2p reaction round-trips, and "" takes it back', rx?.t === 'react' && rx.e === '👍' && (parseFrame(JSON.stringify({ t: 'react', id, e: '' })) as { e?: string })?.e === '');
+  check('p2p reaction outside the set refused', parseFrame(JSON.stringify({ t: 'react', id, e: '🍕' })) === null && parseFrame(JSON.stringify({ t: 'react', id, e: 'x'.repeat(50) })) === null);
+  const wave = '0123456789abcdefghijklmnopqrstuv0123456789abcdef';
+  const vh = parseFrame(encodeFrame({ t: 'file', id, kind: 'audio', mime: 'audio/webm', size: 9, name: 'Voice message', dur: 3, wave }));
+  check('p2p voice note carries its waveform', vh?.t === 'file' && vh.wave === wave);
+  check('p2p waveform: wrong length, or on a photo, refused', parseFrame(JSON.stringify({ t: 'file', id, kind: 'audio', mime: 'audio/webm', size: 9, name: 'v', wave: wave.slice(1) })) === null && parseFrame(JSON.stringify({ t: 'file', id, kind: 'image', mime: 'image/webp', size: 9, name: 'p', wave })) === null);
   const bad: unknown[] = [
     'not json', '[]', 'null', '{}', '{"t":"file"}', new ArrayBuffer(4), 7,
     JSON.stringify({ t: 'msg', id: 'x', text: 'a', ts: 1 }),

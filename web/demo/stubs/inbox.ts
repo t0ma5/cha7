@@ -43,6 +43,11 @@ export class Inbox {
   setAway(_away: boolean): void {}
   poke(): void {}
   sendFrame(_frame: unknown): void {}
+  /** Nobody in the demo waits for keys. */
+  waits(_to: string): boolean {
+    return false;
+  }
+  askAgain(_why: string, _to?: string): void {}
 
   async send(to: string, id: string, ts: number, payload: Payload, push = false, ring = false): Promise<void> {
     const [r] = await this.sendMany(to, [{ id, ts, payload, push, ring }]);

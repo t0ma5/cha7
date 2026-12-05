@@ -3,7 +3,6 @@
   import {
     EDIT_WINDOW_MS,
     MAX_ALBUM,
-    REACTIONS,
     type CardInfo,
     type LocInfo,
     type Reaction,
@@ -40,6 +39,9 @@
   import { VoiceRecorder, recordingSupported, waveOf } from '../lib/recorder.ts';
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, textAtPoint, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
+  import MsgMenu from './MsgMenu.svelte';
+  import QuoteBox from './QuoteBox.svelte';
+  import Reacts from './Reacts.svelte';
   import Icon from './Icon.svelte';
   import Avatar from './Avatar.svelte';
   import ImageViewer from './ImageViewer.svelte';
@@ -49,6 +51,7 @@
   import { holdReload, holding } from '../lib/update.svelte.ts';
   import P2PInfo from './P2PInfo.svelte';
   import { menuKeys, trapFocus } from '../lib/focus.ts';
+  import { watchMenu } from '../lib/msgmenu.ts';
   import { readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
   import type { Quote } from '@cha7/shared';
 
@@ -1585,72 +1588,25 @@
   // ---------- Message menu ----------
   // Open (right-click, the "Message options" button or a long-press): it
   // closes on a tap or click anywhere outside it, on Esc, and when the message
-  // list is scrolled. The click that closes it does nothing else (it doesn't
-  // open the photo under it or start a swipe), except in the message box,
-  // where it also puts the cursor.
+  // list is scrolled (lib/msgmenu.ts: the same in the P2P chat).
 
   /** When the menu opened: the list may scroll by itself right then (to show the whole menu). */
   let menuOpenedAt = 0;
-
-  /** Swallows the click that belongs to the press that just closed the menu. */
-  function eatClick() {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const eat = (e: MouseEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      done();
-    };
-    // The click comes right after the release; no click at all after a scroll or a drag.
-    const released = () => (timer = setTimeout(done, 120));
-    const done = () => {
-      clearTimeout(timer);
-      removeEventListener('click', eat, true);
-      removeEventListener('pointerup', released, true);
-      removeEventListener('pointercancel', done, true);
-    };
-    addEventListener('click', eat, true);
-    addEventListener('pointerup', released, true);
-    addEventListener('pointercancel', done, true);
-  }
 
   $effect(() => {
     if (!menuFor) return;
     menuOpenedAt = Date.now();
     // The menu sits under its bubble, in the list: bring all of it into view.
     void tick().then(() => log?.querySelector('.menu')?.scrollIntoView({ block: 'nearest' }));
-    const away = (e: PointerEvent) => {
-      const t = e.target as Element | null;
-      if (t?.closest('.menu')) return;
-      menuFor = null;
-      confirmAll = null;
-      delAsk = null;
-      // The message box: the press goes through, so the cursor lands in it.
-      if (t === box) return;
-      // A right-click may open another message's menu (its contextmenu event follows).
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      e.stopPropagation(); // no swipe, long-press or double-tap starts from this press
-      eatClick();
-    };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation(); // only the menu closes, nothing under it
-      menuFor = null;
-      confirmAll = null;
-      delAsk = null;
-    };
-    // Focus moved into the message box (Tab, or a tap on it).
-    const focused = (e: FocusEvent) => {
-      if (e.target === box) menuFor = null;
-    };
-    addEventListener('pointerdown', away, true);
-    addEventListener('keydown', esc, true);
-    addEventListener('focusin', focused, true);
-    return () => {
-      removeEventListener('pointerdown', away, true);
-      removeEventListener('keydown', esc, true);
-      removeEventListener('focusin', focused, true);
-    };
+    return watchMenu(
+      (why) => {
+        menuFor = null;
+        if (why === 'focus') return;
+        confirmAll = null;
+        delAsk = null;
+      },
+      () => box,
+    );
   });
 
   function startReply(m: Message) {
@@ -3076,20 +3032,7 @@
 
     <!-- A message's menu (under its bubble; for a photo of an album, under the album). -->
     {#snippet msgMenu(m: Message)}
-              <div class="menu" role="menu" use:menuKeys>
-                {#if !m.deleted && !m.imported && !frozen}
-                  <div class="reactrow" role="group" aria-label="React">
-                    {#each REACTIONS as e (e)}
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        class="emo"
-                        aria-checked={m.reactMe === e}
-                        aria-label={m.reactMe === e ? `Remove ${e}` : `React ${e}`}
-                        onclick={() => reactTo(m, e)}>{e}</button>
-                    {/each}
-                  </div>
-                {/if}
+              <MsgMenu reactions={!m.deleted && !m.imported && !frozen} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
                 <!-- Most used first: Reply, Copy, Forward, Edit, Select, Pin; Delete last, apart. -->
                 {#if !m.deleted && !frozen}
                   <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
@@ -3151,18 +3094,12 @@
                 {:else}
                   <button type="button" role="menuitem" class="danger" onclick={() => (delAsk = m.id)}><Icon name="trash" /> Delete…</button>
                 {/if}
-              </div>
+              </MsgMenu>
     {/snippet}
 
     <!-- The quote above a reply: a tap goes to the quoted message. -->
     {#snippet quoteOf(q: Quote)}
-                <button type="button" class="quote" onclick={() => reveal(q.id)}>
-                  <span class="qname">{authorName(q)}</span>
-                  <span class="qtext">
-                    {#if q.kind === 'image'}<Icon name="image" />{:else if q.kind === 'audio'}<Icon name="music" />{:else if q.kind === 'video'}<Icon name="video" />{:else if q.kind === 'file'}<Icon name="file" />{/if}
-                    <span>{quoteText(q, onceIds.has(q.id))}</span>
-                  </span>
-                </button>
+                <QuoteBox name={authorName(q)} kind={q.kind} text={quoteText(q, onceIds.has(q.id))} onclick={() => reveal(q.id)} />
     {/snippet}
 
     <ol class="log" bind:this={log} onscroll={onScroll}>
@@ -3441,14 +3378,7 @@
           {#if !m.deleted && (m.reactMe || m.reactThem || m.reacts)}
             {@const rs = reactSummary(m)}
             {#if rs.length}
-            <button
-              type="button"
-              class="reacts"
-              aria-label={`Reactions: ${rs.map((r) => (r.n > 1 ? `${r.e} ${r.n}` : r.e)).join(' ')}${m.reactMe ? '. Tap to remove yours' : ''}`}
-              disabled={!m.reactMe || frozen}
-              onclick={() => m.reactMe && reactTo(m, m.reactMe as Reaction)}>
-              {#each rs as r (r.e)}{r.e}{#if r.n > 1}<span class="rn">{r.n}</span>{/if}{/each}
-            </button>
+            <Reacts items={rs} mine={!!m.reactMe} {frozen} onRemove={() => m.reactMe && reactTo(m, m.reactMe as Reaction)} />
             {/if}
           {/if}
           {#if showMeta}
@@ -3700,21 +3630,12 @@
 
     {#if replyTo}
       <div class="bar">
-        <div class="quote static">
-          <span class="qname">Replying to {authorName(replyTo)}</span>
-          <span class="qtext">
-            {#if replyTo.kind === 'image'}<Icon name="image" />{:else if replyTo.kind === 'audio'}<Icon name="music" />{:else if replyTo.kind === 'video'}<Icon name="video" />{:else if replyTo.kind === 'file'}<Icon name="file" />{/if}
-            <span>{quoteText(replyTo)}</span>
-          </span>
-        </div>
+        <QuoteBox name={`Replying to ${authorName(replyTo)}`} kind={replyTo.kind} text={quoteText(replyTo)} />
         <button type="button" class="icon-btn" aria-label="Cancel reply" onclick={() => (replyTo = null)}><Icon name="close" /></button>
       </div>
     {:else if editing}
       <div class="bar">
-        <div class="quote static">
-          <span class="qname">Editing</span>
-          <span class="qtext">{preview(editing)}</span>
-        </div>
+        <QuoteBox name="Editing" text={preview(editing)} wrap />
         <button type="button" class="icon-btn" aria-label="Cancel edit" onclick={cancelEdit}><Icon name="close" /></button>
       </div>
     {/if}
@@ -4412,45 +4333,6 @@
     color: var(--muted);
   }
 
-  .quote {
-    display: flex;
-    flex-direction: column;
-    text-align: left;
-    gap: 1px;
-    background: rgba(0, 0, 0, 0.22);
-    border-left: 3px solid var(--accent);
-    border-radius: 6px;
-    padding: 4px 8px;
-    color: var(--text);
-    font-weight: 400;
-    min-width: 0;
-    width: 100%;
-  }
-  .quote.static {
-    background: var(--panel-2);
-  }
-  /* A quote inside my bubble looks like their bubble. */
-  .out .quote {
-    background: var(--in);
-  }
-  .qname {
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--text); /* the dark chat blue would not read on grey */
-  }
-  .qtext {
-    font-size: 0.85rem;
-    color: var(--muted);
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-  }
-  .qtext > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   /* Under the bubble: time, "edited", ticks (left-aligned with the bubble). */
   .time {
     font-size: 0.7rem;
@@ -4570,55 +4452,6 @@
   }
   .bubble.pic .text {
     overflow-wrap: anywhere;
-  }
-  /* Reactions: a small pill just under the bubble, overlapping its edge. */
-  .reacts {
-    align-self: flex-start;
-    margin: -8px 0 0 8px;
-    position: relative;
-    z-index: 2;
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 1px 6px;
-    font-size: 0.85rem;
-    line-height: 1.3;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    color: var(--text);
-  }
-  .out .reacts {
-    align-self: flex-end;
-    margin: -8px 8px 0 0;
-  }
-  .reacts:disabled {
-    opacity: 1;
-    cursor: default;
-  }
-  .reacts .rn {
-    font-size: 0.7rem;
-    color: var(--muted);
-    margin-left: 2px;
-  }
-  /* The six reactions, a row at the top of the message menu. */
-  .reactrow {
-    display: flex;
-    justify-content: space-between;
-    gap: 2px;
-    padding: 2px 2px 6px;
-    margin-bottom: 2px;
-    border-bottom: 1px solid var(--border);
-  }
-  .menu .reactrow .emo {
-    font-size: 1.25rem;
-    line-height: 1;
-    padding: 6px;
-    border-radius: 999px;
-    justify-content: center;
-  }
-  .menu .reactrow .emo[aria-checked='true'] {
-    background: color-mix(in srgb, var(--green) 30%, var(--bg));
   }
   /* (Message text itself, with its formatting, is drawn by FormattedText.) */
 
@@ -4949,11 +4782,6 @@
   .tick {
     display: inline-flex;
   }
-  .menu button {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
   .tick.read {
     color: var(--green);
   }
@@ -4969,34 +4797,8 @@
     font-size: 0.9rem;
     line-height: 1;
   }
-  .menu {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 2px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 4px;
-    margin-top: 2px;
-  }
-  .menu button {
-    background: none;
-    color: var(--text);
-    text-align: left;
-    font-weight: 500;
-    font-size: 0.9rem;
-    padding: 6px 8px;
-  }
-  /* Phones and tablets: 44 px rows, an easy tap. A mouse keeps them compact. */
+  /* (The message menu itself is drawn by MsgMenu, the quote by QuoteBox, the reactions under a bubble by Reacts.) */
   @media (pointer: coarse) {
-    .menu button {
-      min-height: 44px;
-    }
-    .reactrow .emo {
-      min-width: 40px;
-      min-height: 44px;
-    }
     /* A long press opens the message menu (Copy is in it). iPhone and iPad have no
        contextmenu event to cancel, so without this Safari's own long press runs next
        to the menu: a word selected under the finger, the sheet of a photo or a link.
@@ -5007,22 +4809,11 @@
       -webkit-user-select: none;
     }
   }
-  /* "12 min left" on Edit, at the row's end. */
-  .menu .left {
-    margin-left: auto;
-    padding-left: 12px;
-    color: var(--muted);
-    font-size: 0.75rem;
-    font-weight: 400;
-  }
   .menusep {
     border: 0;
     border-top: 1px solid var(--border);
     margin: 4px 6px;
     width: auto;
-  }
-  .menu button:hover {
-    background: var(--panel-2);
   }
   .hint {
     padding: 2px 8px 4px;

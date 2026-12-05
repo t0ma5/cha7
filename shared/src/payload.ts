@@ -96,6 +96,8 @@ export const WAVE_BARS = 48;
 export const WAVE_LEVELS = 32;
 const WAVE_DIGITS = '0123456789abcdefghijklmnopqrstuv';
 const WAVE_RE = new RegExp(`^[0-9a-v]{${WAVE_BARS}}$`);
+/** A well-formed `wave` string: exactly WAVE_BARS level characters. */
+export const isWave = (x: unknown): x is string => typeof x === 'string' && WAVE_RE.test(x);
 /** Levels (0-31) as the `wave` string. */
 export const encodeWave = (levels: number[]): string => levels.map((l) => WAVE_DIGITS[Math.max(0, Math.min(WAVE_LEVELS - 1, Math.round(l)))]).join('');
 /** The `wave` string as heights from 0 to 1. */
