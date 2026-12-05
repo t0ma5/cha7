@@ -3600,7 +3600,7 @@
         {:else if pending.a.kind === 'video'}
           <!-- The clip as it will be sent (already re-encoded): the browser's own player. -->
           <!-- svelte-ignore a11y_media_has_caption -->
-          <div class="pframe"><video use:unloadMedia src={pending.url} controls playsinline preload="metadata"></video></div>
+          <div class="pframe"><video data-solo use:unloadMedia src={pending.url} controls playsinline preload="metadata"></video></div>
         {:else if pending.a.kind === 'file'}
           <!-- A file is never shown, only named. -->
           <div class="paudio">
@@ -3612,7 +3612,7 @@
             <Icon name="music" />
             <span class="pname">{pending.a.fname ?? 'Voice message'}</span>
           </div>
-          <audio controls src={pending.url}></audio>
+          <audio data-solo controls src={pending.url}></audio>
         {/if}
         <span class="pinfo">{previewInfo(pending.a)}</span>
         <!-- Caption with Cancel and Send at its right end; Enter sends, Esc cancels. -->
@@ -3697,7 +3697,7 @@
     {:else if voice}
       <!-- A recording that was stopped: play it, then Send or Delete. It is only in memory until it is sent. -->
       <div class="composer rec" role="group" aria-label="Recorded voice message">
-        <audio
+        <audio data-solo
           bind:this={voiceEl}
           src={voice.url}
           preload="auto"

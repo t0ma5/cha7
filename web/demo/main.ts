@@ -8,6 +8,7 @@ import '../src/app.css';
 import './demo.css';
 import { trackViewport } from '../src/lib/viewport.ts';
 import { applyTextSize } from '../src/lib/textsize.ts';
+import { soloPlayback } from '../src/lib/solo.ts';
 import DemoApp from './DemoApp.svelte';
 
 const target = document.getElementById('app')!;
@@ -18,5 +19,6 @@ if (!lockedDown()) {
   document.documentElement.dataset.demo = LOCKDOWN;
   applyTextSize();
   trackViewport();
+  soloPlayback();
   mount(DemoApp, { target });
 }

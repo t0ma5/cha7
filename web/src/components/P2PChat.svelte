@@ -603,7 +603,7 @@
                 </button>
               {:else if f.kind === 'video' && f.url}
                 <!-- svelte-ignore a11y_media_has_caption -->
-                <video
+                <video data-solo
                   class="clip"
                   use:unloadMedia
                   style:aspect-ratio={f.w && f.h ? `${f.w} / ${f.h}` : undefined}

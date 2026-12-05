@@ -142,7 +142,7 @@
       <img src={url} alt="" draggable="false" />
     {:else if isAudio && url}
       <!-- No controls, so no menu with "download"; it closes by itself when it ends. -->
-      <audio
+      <audio data-solo
         bind:this={audioEl}
         preload="auto"
         src={url}
@@ -159,7 +159,7 @@
     {:else if isVideo && url}
       <!-- No controls: no menu with "download", no winding back; it closes by itself when it ends. -->
       <!-- svelte-ignore a11y_media_has_caption -->
-      <video
+      <video data-solo
         bind:this={audioEl}
         class:done={played}
         src={url}

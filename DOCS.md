@@ -2642,6 +2642,10 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 - **In the chat:** photos as they are, or blurred until opened with *Blur
   photos* on (the full-screen viewer can save them). Audio plays in the app's own compact player (play/pause, grey
   seek bar, or a [waveform](#voice-waveform) for a recorded voice note, time, 1× / 1.5× / 2×), with no download, menu or file details.
+  *One at a time:* a voice note, audio file or video that starts playing
+  pauses any other one that is playing (`lib/solo.ts`: the chat's players
+  carry `data-solo`; a call's sound and the QR scanner don't, so they are
+  never paused by it).
   *Safari and voice notes from Chrome:* Chrome's recorder writes WebM with
   no length in the file, and Safari could sit on Play until the bar was
   dragged. The player (`AudioPlayer.svelte`) now seeks far past the end

@@ -140,7 +140,7 @@
 </script>
 
 {#if url}
-  <audio
+  <audio data-solo
     bind:this={audioEl}
     use:leave
     preload="auto"

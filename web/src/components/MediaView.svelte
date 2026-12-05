@@ -202,7 +202,7 @@
     {#if videoOn}
       <!-- There from the tap on (see tapVideo), its file a moment later: until then it shows the poster. -->
       <!-- svelte-ignore a11y_media_has_caption -->
-      <video
+      <video data-solo
         bind:this={videoEl}
         use:unload
         src={url ?? undefined}

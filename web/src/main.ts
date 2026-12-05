@@ -6,6 +6,7 @@ import { initPwa } from './lib/pwa.ts';
 import { trackViewport } from './lib/viewport.ts';
 import { watchForUpdates } from './lib/update.svelte.ts';
 import { applyTextSize } from './lib/textsize.ts';
+import { soloPlayback } from './lib/solo.ts';
 
 // Before anything is drawn: the chosen text size (no jump after the first frame).
 applyTextSize();
@@ -13,6 +14,7 @@ applyTextSize();
 initPwa();
 trackViewport();
 watchForUpdates();
+soloPlayback();
 
 // Opening an invite/contact link while the app is already loaded only changes
 // the hash; reload so App reads it like a fresh visit.
