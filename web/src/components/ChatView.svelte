@@ -37,6 +37,7 @@
   import { convertVideo, shrinkAudio, wantsShrink } from '../lib/transcode.ts';
   import { VideoError, looksLikeVideo } from '../lib/videoplan.ts';
   import { VoiceRecorder, recordingSupported, waveOf } from '../lib/recorder.ts';
+  import { keepVoiceDraft, takeVoiceDraft } from '../lib/voicedraft.ts';
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, textAtPoint, swipeAction, swipeArmed, swipeAxis, swipeClamp, type SwipeAction, type SwipeAllowed } from '../lib/swipe.ts';
   import MediaView from './MediaView.svelte';
   import MsgMenu from './MsgMenu.svelte';
@@ -1291,6 +1292,13 @@
       // After this effect: preparing a file reads and sets state of its own.
       if (s.files.length) void tick().then(() => takeFiles(s.files));
     }
+    // A voice message left here when the chat was closed: back in the small player.
+    void takeVoiceDraft(pub)?.then((v) => {
+      if (!v || draftPub !== pub || recording || rec) return;
+      dropVoice();
+      voicePos = 0;
+      voice = { ...v, url: URL.createObjectURL(v.data) };
+    });
     void kvGet<string>('draft:' + pub)
       .then((saved) => {
         if (draftPub !== pub) return;
@@ -1335,13 +1343,25 @@
     if (floatFrame) cancelAnimationFrame(floatFrame);
     // Leaving the chat stops a video that is being prepared for it.
     videoAbort?.abort();
-    // Leaving the chat stops a running recording: mic off, nothing sent anywhere.
+    // Leaving the chat stops a running recording (mic off, nothing sent) and
+    // keeps it as this chat's voice draft (lib/voicedraft.ts): reopening the
+    // chat shows it in the small player. Still waiting for the microphone: nothing to keep.
     if (recTimer) clearInterval(recTimer);
     recTimer = null;
     if (rec) {
-      rec.onAutoStop = null;
-      rec.cancel();
+      const r = rec;
       rec = null;
+      r.onAutoStop = r.onInterrupted = null;
+      if (recording && draftPub) {
+        keepVoiceDraft(
+          draftPub,
+          r.stop().then(async (out) => {
+            if (!out || out.dur < 1) return null;
+            const wave = await waveOf(out.data);
+            return { ...out, ...(wave ? { wave } : {}) };
+          }),
+        );
+      } else r.cancel();
     }
     if (draftTimer) clearTimeout(draftTimer);
     if (undoTimer) clearTimeout(undoTimer);
@@ -1349,7 +1369,8 @@
     clearHold();
     // A file picked but never sent: its preview URL would keep the whole file in memory.
     if (pending) URL.revokeObjectURL(pending.url);
-    // A recording kept to listen to, never sent: gone with the chat view. A position still being found: dropped.
+    // A recording kept to listen to, never sent: this chat's voice draft (the player lets go of it). A position still being found: dropped.
+    if (voice && draftPub) keepVoiceDraft(draftPub, Promise.resolve({ data: voice.data, mime: voice.mime, dur: voice.dur, ...(voice.wave ? { wave: voice.wave } : {}) }));
     dropVoice();
     locSeq++;
     // Leaving mid-read: remember where, so reopening resumes there.

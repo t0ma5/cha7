@@ -713,8 +713,18 @@ signed envelopes along and deletes them once they're delivered.
   works as before (stop and send in one tap). **Stop** ends the recording
   and puts it in a small player where the message box was: Play / Pause,
   "0:04 / 0:23", then **Send** or **Delete**. The stopped recording is only
-  in memory; Delete, sending it, starting a new recording or leaving the
-  chat lets go of it (the player is emptied and its object URL revoked).
+  in memory; Delete, sending it or starting a new recording lets go of it
+  (the player is emptied and its object URL revoked).
+  <a id="voice-draft"></a>**Voice draft:** leaving the chat (back to the
+  list, another chat) while recording stops the recording (microphone off,
+  nothing sent) and keeps it as that chat's voice draft; a recording waiting
+  in the player is kept the same way. Opening the chat again puts it back in
+  the player, to Send or Delete. One per chat, in memory only
+  (`lib/voicedraft.ts`): closing the app, a reload or the app lock lets go
+  of it, and an automatic update reload waits while one is kept. Under 1
+  second: nothing is kept (an accidental tap). The view-once toggle is not
+  kept with it. P2P chat: leaving ends the session, so a recording there is
+  still thrown away.
   The view-once toggle works on it as on any voice note. If the device
   takes the microphone away while recording (iPhone: a phone call, Siri,
   the app put aside), what was recorded until then lands in the same player
@@ -4175,8 +4185,9 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     leaves the rest out and says so. Photos are decoded one at a time.
   - **A file that can't be used in a multi-pick is skipped** (the app says
     how many); the rest still go.
-  - **A voice note stopped to listen to it is lost if the chat is left or
-    the app reloads:** it is in memory only, never written to the device.
+  - **A voice note not sent yet is lost if the app reloads or locks:** it
+    is in memory only, never written to the device. Leaving the chat keeps
+    it ([voice draft](#voice-draft)).
     The small player has no seek bar (a fresh recording has no length in
     its file, so seeking is unreliable); it plays from the start.
   - **A contact card is not an introduction the app vouches for.** The
