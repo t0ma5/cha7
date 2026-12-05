@@ -27,15 +27,15 @@ export async function serverConfig(_me: Identity, set?: Partial<ServerConfig>): 
   if (set) config = { ...config, ...set };
   return { config, defaults: DEFAULT_CONFIG };
 }
-/** Made-up numbers, one of them close to its limit. */
+/** Made-up numbers in line with a real small instance's day (a handful of people chatting): all at 2% or less. */
 export async function usageToday(me: Identity, _fresh = false): Promise<UsageResponse> {
-  const share = { requests: 0.31, doRequests: 0.38, rowsRead: 0.12, rowsWritten: 0.84, storedBytes: 0.06 };
+  const share = { requests: 0.013, doRequests: 0.02, rowsRead: 0.007, rowsWritten: 0.018, storedBytes: 0.014 };
   return {
     setup: true,
     at: Date.now(),
     lines: USAGE_KEYS.map((key) => ({ key, used: Math.round(FREE_LIMITS[key] * share[key]), limit: FREE_LIMITS[key] })),
-    parts: { worker: 0, pages: Math.round(FREE_LIMITS.requests * share.requests), own: 27_400, scripts: [{ name: 'pages-worker--1234567-production', requests: 27_400 }, { name: 'pages-worker--7654321-production', requests: 3_600 }], ownScript: 'pages-worker--1234567-production' },
-    turn: { used: 41_300_000_000, limit: TURN_FREE_BYTES },
+    parts: { worker: 0, pages: Math.round(FREE_LIMITS.requests * share.requests), own: 1_210, scripts: [{ name: 'pages-worker--1234567-production', requests: 1_210 }, { name: 'pages-worker--7654321-production', requests: 90 }], ownScript: 'pages-worker--1234567-production' },
+    turn: { used: 1_200_000_000, limit: TURN_FREE_BYTES },
     own: { members: demoMembers(me.pub).length, registryReads: 412, registryReadLimit: config.registryDailyReads, inboxReadLimit: config.inboxDailyReads },
   };
 }
