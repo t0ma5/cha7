@@ -167,10 +167,10 @@ signed envelopes along and deletes them once they're delivered.
   side can open **one time** (a video plays once, without the browser's
   controls: nothing to save it with or wind it back). In 1:1 chats and group chats; not in Saved
   Messages, not in a P2P chat, and never for a forward.
-  - *Sending:* the eye button next to Attach switches it on for the **next**
-    message (it turns green with a small "1", and the message box says
-    "View once message"); it also sits in the photo / file preview and in
-    the recording bar. It switches itself off after that one message, and
+  - *Sending:* the **View once** switch at the bottom of the + menu turns
+    it on for the **next** message (the + button gets a small green dot,
+    and the message box says "View once"); the eye button in the photo /
+    file preview and in the recording bar does the same there. It switches itself off after that one message, and
     when you change chats.
   - *Receiving:* the message is a closed bubble that says what it is and
     nothing else: "Message · view once", "Photo · view once", "Voice message
@@ -2668,8 +2668,9 @@ signed envelopes along and deletes them once they're delivered.
   General (notifications, photos, audio and files, delete account); Admin for the
   admin (server settings, members).
 - **Attach** (plus button left of the message box): a small menu
-  that opens upwards: **Media or File**, **Contact** (when there is a
-  contact to share), **Location** (when the browser can tell it). Media /
+  that opens upwards, only as wide as its rows: **File**, **Contact** (when
+  there is a contact to share), **Location** (when the browser can tell
+  it), and under a thin line **View once** with a switch (see below).
   File opens the file picker, where up to 10 can be picked at once; drag
   and drop and paste take files directly. One file: the preview shows the
   photo with **Edit** on it (or the video in a player, the audio's name and player, or a file's icon and name)
@@ -2678,21 +2679,25 @@ signed envelopes along and deletes them once they're delivered.
   panel with the photos as small pictures (see [albums](#albums)). The
   message box hides meanwhile. Contact opens a list of my contacts with
   Send; Location shows the position found, then Send.
-- **Photo button** (right of the message box, only while it is empty): opens
+- **Photo button** (a small icon inside the message box at its right edge,
+  only while the box is empty; the text is kept clear of it): opens
   a picker for photos and videos only (`accept="image/*,video/*"`), so
   Android 13 and later shows its photo grid at once, without asking where
   from: two taps to a photo instead of four. On an iPhone Safari still asks
   (Photo Library / Take Photo / Choose File); a page can't skip that. The
-  picked files go the same way as Media or File. It hides on the first
-  typed character, so the box grows and no other button moves.
+  picked files go the same way as File. It hides on the first typed
+  character and the text gets the whole box. On a phone the row is only
+  +, the message box and the mic / Send button.
 - **Chat list:** a search field, the All / Unread / Groups tabs (from 6
   chats on, see [Chat list tabs](#chat-filters)), Requests, the chats,
   Archived.
 - **Pinned message:** a bar between the header and the messages (see
   [Pinned message](#pinned-message)).
-- **View once button** (the eye, between the photo button and Send; not in
-  Saved Messages, not while editing): when on, the message box says "View
-  once". See Features › View once.
+- **View once switch** (last row of the + menu; not in Saved Messages, not
+  while editing): the menu stays open when it is toggled. While it is on,
+  the + button has a small green dot and the message box says "View
+  once". A picked photo, an album and a voice note being recorded or kept
+  still have their own eye button. See Features › View once.
 - **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
   palette matching the logo. Exactly **one green**, `#22b26a` (`--green` in
   `web/src/app.css`), is the app's action colour: buttons (with dark text),

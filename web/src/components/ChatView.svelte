@@ -3829,25 +3829,36 @@
             <button
               type="button"
               class="icon-btn"
-              aria-label="Attach"
+              aria-label={onceOn && canOnce ? 'Attach, view once on' : 'Attach'}
               title="Attach"
               aria-haspopup="menu"
               aria-expanded={attOpen}
               disabled={c.status === 'blocked' || preparing}
               onclick={() => (attOpen = !attOpen)}>{#if preparing}<span class="prep">{prepProgress ? `${prepProgress.done}/${prepProgress.of}` : '…'}</span>{:else}<Icon name="attach" />{/if}</button>
+            <!-- View once is switched on inside the menu: the dot keeps it in sight. -->
+            {#if onceOn && canOnce}<span class="oncedot" aria-hidden="true"></span>{/if}
             {#if attOpen}
               <div class="attmenu" role="menu" use:menuKeys>
-                <button type="button" role="menuitem" onclick={() => ((attOpen = false), fileInput?.click())}><Icon name="photos" /> Media or File</button>
+                <button type="button" role="menuitem" onclick={() => ((attOpen = false), fileInput?.click())}><Icon name="file" /> File</button>
                 {#if shareable.length}
                   <button type="button" role="menuitem" onclick={openShare}><Icon name="contact" /> Contact</button>
                 {/if}
                 {#if canLocate}
                   <button type="button" role="menuitem" onclick={askLocation}><Icon name="location" /> Location</button>
                 {/if}
+                {#if canOnce}
+                  <!-- The menu stays open, so the switch is seen to move. -->
+                  <button type="button" role="menuitemcheckbox" aria-checked={onceOn} class="oncerow" onclick={toggleOnce}
+                    ><Icon name="eye" /> View once <span class="switch" class:on={onceOn} aria-hidden="true"></span></button
+                  >
+                {/if}
               </div>
             {/if}
           </span>
         {/if}
+        <!-- The photo shortcut sits inside the message box, at its right edge,
+             only while the box is empty; the text is kept clear of it. -->
+        <span class="boxwrap" class:hasphoto={!editing && !draft.trim()}>
         <textarea
           bind:this={box}
           bind:value={draft}
@@ -3864,20 +3875,16 @@
           aria-label="Message"
           disabled={c.status === 'blocked'}
         ></textarea>
-        {#if !editing}
-          <!-- Photo shortcut: only while the box is empty, and on the box's side
-               of View once, so typing makes the box wider and moves no button. -->
-          {#if !draft.trim()}
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label="Photo or video"
-              title="Photo or video"
-              disabled={c.status === 'blocked' || preparing}
-              onclick={() => ((attOpen = false), photoInput?.click())}><Icon name="photos" /></button>
-          {/if}
-          {@render onceToggle()}
+        {#if !editing && !draft.trim()}
+          <button
+            type="button"
+            class="photobtn"
+            aria-label="Photo or video"
+            title="Photo or video"
+            disabled={c.status === 'blocked' || preparing}
+            onclick={() => ((attOpen = false), photoInput?.click())}><Icon name="photos" /></button>
         {/if}
+        </span>
         {#if !editing && !draft.trim() && recordingSupported()}
           <button type="button" class="icon-btn solid" aria-label="Record voice message" disabled={c.status === 'blocked'} onclick={startRecording}><Icon name="mic" /></button>
         {:else}
@@ -4827,6 +4834,52 @@
   .attmenu button:focus-visible {
     background: var(--panel-2);
   }
+  /* View once: the last row, under a thin line, with a switch that is green when on. */
+  .attmenu .oncerow {
+    margin-top: 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    border-radius: 0 0 var(--radius-ctl) var(--radius-ctl);
+  }
+  .switch {
+    position: relative;
+    flex-shrink: 0;
+    width: 34px;
+    height: 20px;
+    margin-left: auto;
+    border-radius: 10px;
+    background: var(--field-border);
+    transition: background 0.15s ease;
+  }
+  .switch::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--panel);
+    transition: transform 0.15s ease;
+  }
+  .switch.on {
+    background: var(--green);
+  }
+  .switch.on::after {
+    transform: translateX(14px);
+  }
+  /* The green dot on the attach button while view once is on. */
+  .oncedot {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 0 2px var(--bg);
+    pointer-events: none;
+  }
   /* "3/10" on the attach button while several picked files are prepared. */
   .prep {
     font-size: 0.7rem;
@@ -5369,6 +5422,36 @@
   .composer textarea {
     border-radius: var(--radius-ctl);
     padding: 8px 12px;
+  }
+  /* The message box and the photo button laid over its right edge. */
+  .boxwrap {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+  }
+  .boxwrap.hasphoto textarea {
+    padding-right: 40px;
+  }
+  /* Bottom right: level with the one line of an empty box, and with the last line if it has grown. */
+  .photobtn {
+    position: absolute;
+    right: 5px;
+    bottom: 5px;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--muted);
+    font-size: 1.05rem;
+    line-height: 1;
+  }
+  .photobtn:not(:disabled):hover {
+    color: var(--text);
   }
   .composer.rec {
     align-items: center;
