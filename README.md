@@ -254,6 +254,40 @@ In order:
 
 Maybe:
 
+- **Federation: talk to friends on their own cha7 servers.** The cheapest
+  form: every server keeps a short list of trusted friend servers. No
+  server-to-server protocol (as in Matrix), no new servers, no new costs:
+  each friend runs their own instance on their own free Cloudflare account.
+  cha7 is close to it already: an account is its own key (not a name on a
+  server), every inbox takes envelopes over plain HTTP and checks the
+  sender's signature, and everything is end-to-end encrypted, so a foreign
+  server sees no content either.
+  - **What blocks it today:** the membership certificate is an HMAC with the
+    server's secret `CERT_KEY` (`worker/src/util.ts`), which only the own
+    server can check. A friend's server would refuse my messages.
+  - **1. Certificates become signatures.** Each server gets an Ed25519
+    signing key and publishes the public half (`/api/instance`). Members
+    get new certificates once (no old format kept).
+  - **2. Trusted servers** (Settings › Admin): the admin adds
+    `https://friend.pages.dev`; the server fetches and pins that server's
+    public key. The inbox then accepts envelopes from its own members and
+    from members of the listed servers only: the protection against spam
+    from strangers' servers.
+  - **3. Home server in contact links:** a contact link carries the
+    person's server (`#c=…&h=friend.pages.dev`). The app sends that
+    contact's messages, key requests and files to that server.
+  - **4. CORS:** each server lets the apps of its trusted servers call
+    `/inbox/*`.
+  - **Works as before:** 1:1 chats, groups (already one envelope per
+    member, so each goes to that member's server), photos and files, push,
+    receipts, calls and P2P chat (their signalling goes through the inboxes).
+  - **Stays per server:** linking my own devices, admin, invites for new
+    accounts.
+  - **Limits:** a member removed on the friend's server is not known to
+    mine; they can still write to me until I block them or take the server
+    off the list. What friends send me counts on my free plan (and mine on
+    theirs), so the cost is shared fairly.
+  - **Effort:** about 8–12 agent hours, plus tests with two local servers.
 - **`cha7 tui`: chat from the terminal.** A full chat client for people, in
   the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
   inbox login, sending, groups, keyring). Unlike the bot it is a **linked
