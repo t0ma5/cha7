@@ -27,9 +27,9 @@
   <text x="48" y="296" fill="#8b92a4" font-size="12">shows pushes, works offline</text>
 
   <!-- CLI -->
-  <rect x="20" y="340" width="250" height="62" rx="10" fill="#191d26" stroke="#5c6479" stroke-width="1.5"/>
-  <text x="36" y="365" fill="#e9ebf1" font-size="14" font-weight="700">cha7 CLI and bot</text>
-  <text x="36" y="386" fill="#8b92a4" font-size="12">a member key for scripts and agents</text>
+  <rect x="20" y="440" width="250" height="62" rx="10" fill="#191d26" stroke="#5c6479" stroke-width="1.5"/>
+  <text x="36" y="465" fill="#e9ebf1" font-size="14" font-weight="700">cha7 CLI and bot</text>
+  <text x="36" y="486" fill="#8b92a4" font-size="12">a member key for scripts and agents</text>
 
   <!-- ===== Their devices ===== -->
   <rect x="690" y="60" width="250" height="260" rx="10" fill="#191d26" stroke="#22b26a" stroke-width="2"/>
@@ -48,9 +48,9 @@
   <text x="718" y="296" fill="#8b92a4" font-size="12">woken by a push, then fetches</text>
 
   <!-- Push services -->
-  <rect x="690" y="345" width="250" height="62" rx="10" fill="#191d26" stroke="#fcd116" stroke-width="1.5"/>
-  <text x="706" y="370" fill="#e9ebf1" font-size="14" font-weight="700">Push services</text>
-  <text x="706" y="391" fill="#8b92a4" font-size="12">Apple, Google, Mozilla: no content</text>
+  <rect x="690" y="440" width="250" height="62" rx="10" fill="#191d26" stroke="#fcd116" stroke-width="1.5"/>
+  <text x="706" y="465" fill="#e9ebf1" font-size="14" font-weight="700">Push services</text>
+  <text x="706" y="486" fill="#8b92a4" font-size="12">Apple, Google, Mozilla: no content</text>
 
   <!-- ===== Your Cloudflare account ===== -->
   <rect x="300" y="60" width="360" height="510" rx="12" fill="none" stroke="#5c6479" stroke-width="1.5" stroke-dasharray="6 5"/>
@@ -102,7 +102,7 @@
   <path d="M272 128 H314" stroke="#22b26a" stroke-width="2.5" fill="none" marker-start="url(#ag)" marker-end="url(#ag)"/>
   <path d="M646 128 H688" stroke="#22b26a" stroke-width="2.5" fill="none" marker-start="url(#ag)" marker-end="url(#ag)"/>
   <path d="M484 162 V220" stroke="#22b26a" stroke-width="2.5" fill="none" marker-start="url(#ag)" marker-end="url(#ag)"/>
-  <path d="M272 371 H282 V150 H314" stroke="#22b26a" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+  <path d="M272 471 H282 V150 H314" stroke="#22b26a" stroke-width="2" fill="none" marker-end="url(#ag)"/>
 
   <!-- Membership and admin -->
   <path d="M580 162 V220" stroke="#8b92a4" stroke-width="1.8" fill="none" marker-end="url(#ax)"/>
@@ -110,8 +110,8 @@
   <path d="M580 402 V360" stroke="#8b92a4" stroke-width="1.8" fill="none" stroke-dasharray="4 3" marker-end="url(#ax)"/>
 
   <!-- Push: an empty wake-up -->
-  <path d="M470 360 V376 H688" stroke="#fcd116" stroke-width="2" fill="none" marker-end="url(#ay)"/>
-  <path d="M815 343 V322" stroke="#fcd116" stroke-width="2" fill="none" marker-end="url(#ay)"/>
+  <path d="M470 360 V471 H688" stroke="#fcd116" stroke-width="2" fill="none" marker-end="url(#ay)"/>
+  <path d="M815 438 V322" stroke="#fcd116" stroke-width="2" fill="none" marker-end="url(#ay)"/>
 
   <!-- WebRTC lanes, with a gap where they cross other lines -->
   <path d="M292 300 V604 H668 V300" stroke="#12151c" stroke-width="8" fill="none"/>
