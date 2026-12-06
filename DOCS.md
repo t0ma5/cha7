@@ -115,7 +115,8 @@ signed envelopes along and deletes them once they're delivered.
     (your name for a contact, else the name they gave themselves), each
     member in their own colour. Lines in the chat say who created the group,
     who joined, left or was removed, a new name, a new owner. Header tools:
-    Search, Media, Calendar (no P2P chat or calls in a group). Tap the name
+    Search, Media, [Group call](#group-calls) (voice, groups of up to 4),
+    Calendar (no P2P chat in a group). Tap the name
     for the group info page: name, members (owner marked), Add members /
     Remove / Make owner (owner only, with a confirm), Message or Add contact
     per member, the disappearing-messages timer, mute, pin, archive, export,
@@ -357,6 +358,42 @@ signed envelopes along and deletes them once they're delivered.
     most 120 characters). All of it is held in memory only and freed when
     the chat ends; past 250 MB held in one chat, the oldest files are let go
     ("no longer kept").
+  - <a id="nearby"></a>*Nearby (no internet):* a P2P chat with no server at
+    all, for two contacts who are together on one wifi or one phone's
+    hotspot while the internet is down. On the P2P Cha7 page, under "No
+    internet?": **Nearby (no internet)**. One taps **Show my code**, the
+    other **Scan their code** and scans it; the scanning phone then shows a
+    code of its own, the first one scans that, and the usual P2P chat opens
+    on both, marked "Nearby · no server". Steps on screen; **Start over**
+    begins again. **No camera?** passes the codes as text instead (two
+    browsers on one computer, for example).
+    - *No server:* the codes carry what the two browsers need to find each
+      other (local addresses, the ICE password, the DTLS fingerprint), so
+      nothing goes to cha7 and no STUN or TURN server is asked. It works
+      with the app loaded offline from the service worker (the QR decoder
+      is cached with the app, see below).
+    - *Contacts only:* each code is sealed with a key that only my account
+      and the contact's can make. A code from anyone else is refused
+      ("Refused: that code wasn't made by NAME for you…"), and so is one a
+      different contact made ("That code is from OTHER, not from NAME"). A
+      copied code is useless to a third person: they don't hold the DTLS
+      certificate behind its fingerprint.
+    - *Addresses:* "Show my code" asks for the camera at once. With the
+      camera allowed, browsers give real local addresses instead of hidden
+      `.local` names, which some networks can't resolve; one side with a
+      real address is enough. If it is refused (or not answered within 8 s)
+      the code still comes, with `.local` names. The contact sees my
+      address on this network, even with "Relay only" on (the page says
+      so).
+    - *Waiting:* the answering phone's connection gives up after roughly
+      15–30 s if its code isn't scanned; it then makes a fresh answer to
+      the same code and swaps the QR on screen, for up to 5 minutes.
+    - *What can't work:* a guest wifi that keeps its devices apart ("Couldn't
+      connect… use a phone's hotspot" after 20 s), and a hotspot with no
+      address at all ("No local network found…").
+    - *First use offline:* each device must have loaded the current version
+      online once, so the QR decoder is in its cache (iPhone, Firefox and
+      Chrome on Windows have no built-in QR reader).
 - <a id="voice-calls"></a>**Voice and video calls** (the phone button in
   the chat header, left of the P2P button): a call with an accepted contact,
   audio straight between the two browsers (WebRTC, Opus), set up and
@@ -434,6 +471,20 @@ signed envelopes along and deletes them once they're delivered.
       face. A web page can't raise the screen's brightness: turn it up
       yourself. On a computer it lights the browser window only (full
       screen is better). Code: `lib/ringlight.ts`, `CallScreen.svelte`.
+    - <a id="screen-share"></a>*Share my screen* (computers only: phones and
+      iPads have no screen sharing in the browser, so the button isn't
+      there): a small screen button in the top right corner of the call
+      card, beside Light. The browser asks which screen, window or tab;
+      then it goes in place of my camera ("You are sharing your screen").
+      The other side, on any device, sees it whole (fitted, not cropped)
+      with a small **Screen** label. Stop with the same button or the
+      browser's own "Stop sharing": the camera comes back if it was on.
+      Closing the picker without a choice changes nothing. No sound from
+      the computer, only the microphone. Quality favours sharp text over
+      motion: direct up to 1080p at 15 fps (within the camera's 1.5 Mbps),
+      relayed 720p at 5 fps within 400 kbps; with the month's relay
+      allowance used up, no sharing over a relayed path (as for video).
+      Light is hidden while sharing.
   - *It ends* when either side presses End, closes or reloads the app,
     blocks or deletes the contact, or the connection is lost for more than
     20 seconds. Unlike a P2P chat it does not end because the app is in
@@ -446,6 +497,34 @@ signed envelopes along and deletes them once they're delivered.
   - While the tab is hidden, an incoming call also shows a pop-up
     (the name and "Incoming call") if pop-ups are on in Settings. It and
     the push's notification replace each other, so there is one.
+- <a id="group-calls"></a>**Group voice calls** (the phone button in a group's
+  header): voice only, for groups of up to 4 people, me included. Above
+  that the button is dimmed and a tap says why: every two people in a call
+  have their own connection (6 for 4 people), and each phone sends its
+  voice once per other person.
+  - *Starting:* every member's devices ring, with the app closed too
+    ("Incoming call", as for 1:1 calls): "Ann is calling the group",
+    **Accept** / **Decline**. Declining only stops the ringing on that
+    device; the call goes on for the others, and the group's chat shows "A
+    group call is on · **Join**". Anyone can join while it is on; a late
+    joiner connects to everyone already in it. Nobody joins within 75 s:
+    "Nobody joined", and the others see "Missed group call".
+  - *In the call:* the group's name and the running time, one row per
+    person (name, connecting / connected, muted, a green edge on whoever
+    is speaking), **Mute**, **Speaker** (as for 1:1 calls) and **Leave**.
+    The back arrow folds it to the green bar. No camera, no screen sharing
+    and no Light in a group call.
+  - *Ends:* leaving drops my connections and the others go on; the call
+    ends when one person is left. Afterwards every member's chat shows
+    "Group call, 4 min" (on screen only, not a message).
+  - *One call at a time:* a 1:1 call that comes during a group call is
+    noted as missed; a voice recording in progress is parked when I join.
+  - *Direct:* everyone in it sees everyone's IP address, unless "Relay
+    only" is on (then all connections go through TURN). Over TURN each
+    relayed connection counts on its own, still far below the free 1,000 GB
+    a month for voice.
+  - Code: `lib/groupcall.svelte.ts` (the mesh), `lib/groupcall.ts`,
+    `GroupCallScreen.svelte`.
 - Message requests: strangers can send up to 10 messages until accepted;
   block and unblock.
 - Offline queue: messages, receipts and edits wait on the device and go out
@@ -1898,7 +1977,8 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     takes the mark only when all of this holds: one envelope alone (not a
     batch), not from the owner, the envelope had to be stored (some device
     of the owner isn't open and in front), the sender is an **accepted**
-    contact of the owner, and the sender has made fewer than 4 such rings
+    contact of the owner or a member of a group the owner is in (a group
+    call rings every member), and the sender has made fewer than 4 such rings
     this minute. Then every device of the owner that isn't open and in
     front, and has push set up, gets a push whose payload is the 12 bytes
     `{"t":"call"}`, encrypted for that device (see [Web Push](#web-push)).
@@ -1929,6 +2009,42 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     answered, the caller's app has let go of the connection by then. The
     envelope itself stays on the server like any other until a device
     takes it (that is what makes the late "Missed call" possible).
+- **Group calls.** One payload, `{t: 'gcall', g, kind, sid}` with `kind`
+  `ring | join | leave | end`, and `{t: 'gcall', g, kind: 'offer' |
+  'answer', sid, sdp}` (`g`: the group id; `sid`: the call; the SDP must be
+  audio only). Sent like a group message, one sealed envelope per member,
+  at once and never through the outbox, no receipt; taken only from
+  members of that group (contact or not) and from my own other devices,
+  and nothing is written for them. `ring` goes to every member, marked as
+  a call (`Cha7-Push: call`). `join` goes to every member and to my own
+  devices (so they stop ringing). Whoever is already in the call answers a
+  `ring` or `join` with an `offer`; the newcomer `answer`s each: a full
+  mesh, one `RTCPeerConnection` per pair, whole SDP, no trickle ICE, the
+  same TURN credentials and "relay only" filtering as 1:1. Two people
+  offer to each other only if they came in at the same moment; then the
+  lower public key's offer stands. Hang-up and mute go over each link's
+  data channel (`{t: 'end'}`, `{t: 'mute', on}`); a `leave` envelope only
+  where that channel isn't open; `end` from the last person. A full call
+  of 4 is about 24 envelopes to set up. Speaking: others from
+  `getSynchronizationSources` (stats as a fallback), mine from
+  `media-source` stats. One device per account in a call: a second one of
+  mine joining takes over.
+- **Nearby codes** (`web/src/lib/nearwire.ts`). The SDP is cut to what
+  matters: ICE ufrag and password (6 bits a character), the 32-byte
+  SHA-256 DTLS fingerprint, the setup role and at most 4 host candidates
+  (IPv4, IPv6, or a `.local` name as its 16-byte UUID); the other side
+  rebuilds a full SDP from it. A 16-byte tag follows: HMAC-SHA256 under a
+  key from X25519 between the two account keys (the same Ed25519 →
+  X25519 conversion as `e2e.ts`, then HKDF-SHA256), over sender, receiver
+  and the description; an answer's tag also covers the exact offer bytes.
+  Base45 behind `CHA7N:`, a QR in alphanumeric mode at level M: about 90
+  bytes (version 6, 41×41) for one candidate, at most about 160 (version 9).
+  Checked before any WebRTC call: a wrong tag, the wrong pair of accounts,
+  my own offer shown back or an answer to another offer are refused.
+  ICE gathering waits at most 2 s, with no ICE servers. The QR decoder
+  (jsQR, otherwise loaded when first used) is named in `index.html`
+  (`<meta name="cha7-offline">`), so the service worker caches it with the
+  app: 47 KB gzipped more per version.
 - <a id="rotating-keys"></a>**Rotating keys (forward secrecy, light version).** Code:
   `shared/src/rkey.ts` (epochs and rules), `web/src/lib/e2e.ts` (chain and
   message key), `web/src/lib/keys.ts` (what a device keeps and does),
@@ -4003,7 +4119,8 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     as a message request). Block stops both.
   - **Blocking a member** drops their messages for you, in the group too;
     they still get yours (they are a member, and you write to the group).
-  - **No history for new members**, no group calls, no P2P chat in a group,
+  - **No history for new members**, no group video calls (voice only, up to
+    4 people), no P2P chat in a group,
     no admins besides the one owner, no invite links for groups.
   - **Cost grows with the group** (see the Free plan section): the reason
     for the admin's limit.
@@ -4388,7 +4505,8 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     sends them with different `Topic` and `TTL` headers). The payload
     itself is encrypted for the device.
   - **Who can make my phone say "Incoming call":** only an accepted
-    contact, at most 4 times a minute each. The server can't check that
+    contact or a member of one of my groups (a group call rings every
+    member, contact or not), at most 4 times a minute each. The server can't check that
     the envelope really is a call (it can't read it), so a contact with a
     modified app can show "Incoming call" for something that isn't one.
     Blocking them ends it.
@@ -4424,7 +4542,16 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     knows the `p2p` type but not the kind): nothing rings there and the
     caller sees "No answer". One from before P2P chat shows "A message came
     from a newer cha7. Reload…", as for a P2P chat.
-  - No video, no group calls, no call history.
+  - No call history.
+  - **Group calls:** after a reload a device forgets that a call is on, so
+    its button rings the group again (people already in the call just
+    connect). If the last people drop without hanging up, Join waits 20 s
+    and then says "The group call is over." A member I blocked is not
+    connected to me, though the others hear them. Members who haven't
+    joined the group yet aren't rung, and a member removed during a call
+    keeps their connections until they leave. Firefox can't show when I
+    myself am speaking. The 1:1 call screen doesn't show the other side's
+    mute.
 - **File sharing needs both apps updated.** An app from before file sharing
   drops a `media` message of kind `file` without a word (it knows the type
   but not the kind, so it isn't kept on the server for an update): the sender

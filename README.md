@@ -12,7 +12,7 @@ End-to-end encrypted · invite only · no phone number · free on Cloudflare</p>
 <p align="center"><img src="docs/screenshot.png" width="720" alt="The cha7 start page, with the app in a phone frame"></p>
 
 cha7 is an invite-only messenger: 1:1 chats and small groups, photos, voice,
-video, files, P2P chats, voice and video calls, all end-to-end encrypted in the browser.
+video, files, P2P chats, voice and video calls, group voice calls, all end-to-end encrypted in the browser.
 No phone number, no email: an account is a key that lives on your device. The
 server only passes sealed envelopes along and deletes them once they're
 delivered. It installs as an app on phones and computers, and runs on
@@ -39,8 +39,10 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
 
 **P2P Calls & Chats**
-- [Voice calls](DOCS.md#voice-calls), with [video](DOCS.md#video-calls) switched on during the call (720p direct, 360p over the relay) and a [ring light](DOCS.md#ring-light) for dark rooms; a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
+- [Voice calls](DOCS.md#voice-calls), with [video](DOCS.md#video-calls) switched on during the call (720p direct, 360p over the relay) and a [ring light](DOCS.md#ring-light) for dark rooms, and [screen sharing](DOCS.md#screen-share) from a computer; a closed app shows "Incoming call" (a push that says only that) and rings once it is opened.
+- [Group voice calls](DOCS.md#group-calls) for groups of up to 4: every phone talks straight to every other, no media server; anyone can join while it is on.
 - [P2P chat](DOCS.md#p2p-chat): an optional device-to-device chat where nothing is saved, with photos (and the photo editor), videos, voice notes and files, replies, reactions and a delivered tick.
+- [Nearby](DOCS.md#nearby): the same P2P chat with no internet and no server at all, for two contacts on one wifi or hotspot: set up by scanning each other's QR code.
 - STUN tries a direct path first; an optional Cloudflare TURN relay steps in when there is none.
 
 **Devices & backup**
@@ -322,19 +324,6 @@ Maybe:
     devices sign in to both, senders try the second when the first fails,
     and the inbox drops duplicates by message id. About 6–8 agent hours
     more, most of the groundwork shared with federation.
-- **Group voice calls (3–4 people), no video.** Every phone connects to
-  every other (a mesh, no media server); signalling through the inboxes as
-  for 1:1 calls. Voice only: video to three others at once is too much for
-  a phone's upload. Over TURN the traffic grows with the number of people,
-  still far below the free 1,000 GB a month. About 6–10 agent hours.
-- **Screen sharing in calls.** `getDisplayMedia` in place of the camera
-  track. Desktop browsers only (Safari on iPhone and iPad can't share the
-  screen); a phone can still watch. About 1–2 agent hours.
-- **Chat without any server, on the same network.** When the internet is cut
-  but the local wifi works: two phones swap the WebRTC offer and answer as
-  QR codes, then talk directly (the P2P chat, its signalling by camera
-  instead of the inbox). Both must already be contacts, so the keys are
-  known and checked. About 4 agent hours.
 - **`cha7 tui`: chat from the terminal.** A full chat client for people, in
   the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
   inbox login, sending, groups, keyring). Unlike the bot it is a **linked
