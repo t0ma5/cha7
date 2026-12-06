@@ -120,6 +120,7 @@ import { plainText } from './markdown.ts';
 import { cleanLinks } from './text.ts';
 import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
+import { nearKey, openNear } from './nearwire.ts';
 import { cancelVoiceRec } from './voicerec.svelte.ts';
 import { Calls, callSupported } from './call.svelte.ts';
 import { holding } from './update.svelte.ts';
@@ -330,7 +331,7 @@ export class Chats {
     const signal = (peer: string, payload: P2pPayload) =>
       this.inbox.send(peer, toB64url(randomBytes(16)), clockNow(), payload, false, payload.kind === 'call');
     const relays = (fresh: boolean) => turnServers(me, fresh);
-    this.p2p = new P2p(me.pub, signal, relays);
+    this.p2p = new P2p(me.pub, signal, relays, (peer) => this.nearKeyFor(peer));
     this.calls = new Calls(me.pub, signal, relays, () => this.p2p.relayOnly, relayAllowanceGone);
     this.calls.onRing = (peer) => {
       const c = this.contacts.find((x) => x.pub === peer);
@@ -1874,6 +1875,24 @@ export class Chats {
   /** May a P2P chat be started with this contact? Accepted contacts only, never my notes. */
   canP2p(c: Contact | undefined): boolean {
     return !!c && c.status === 'accepted' && !this.isNotes(c.pub) && this.status !== 'removed' && p2pSupported();
+  }
+
+  /**
+   * The key a Nearby chat's codes are checked with (lib/nearwire.ts): made
+   * from my account key and this contact's. Accepted contacts only, so a
+   * code from anyone else is never taken.
+   */
+  private nearKeyFor(pub: string): Uint8Array | null {
+    const c = this.contacts.find((x) => x.pub === pub && !x.group);
+    return this.canP2p(c) ? nearKey(this.me.xSecret(), pub) : null;
+  }
+
+  /** A scanned Nearby offer that isn't from the chat it was scanned in: the contact who did make it for me, if any (to say whose it is). */
+  nearSender(text: string): Contact | undefined {
+    return this.contacts.find((c) => {
+      const key = c.group ? null : this.nearKeyFor(c.pub);
+      return !!key && openNear(text, key, c.pub, this.me.pub).ok;
+    });
   }
 
   /** May this contact be called? As for a P2P chat, and the browser must have a microphone API. */

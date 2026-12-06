@@ -9,6 +9,11 @@
 // needs no encryption layer of its own. STUN finds a direct path; where there
 // is none, Cloudflare TURN relays the (DTLS-encrypted) traffic. Nothing falls
 // back to the cha7 server.
+//
+// Nearby (the near* methods): the same chat with no server at all, for a wifi
+// or hotspot without internet. Offer and answer go as QR codes from screen to
+// camera (lib/nearwire.ts), with no STUN and no TURN, and nothing is sent to
+// the cha7 server at any point.
 
 import { MAX_SDP_CHARS, MAX_SNIPPET_CHARS, MSG_ID_RE, P2P_SIGNAL_TTL_MS, randomBytes, toB64url, type P2pPayload, type Reaction } from '@cha7/shared';
 import {
@@ -23,6 +28,8 @@ import {
   type P2pFileKind,
 } from './p2pwire.ts';
 import { CONNECT_MS, gathered, newPeer, outgoingSdp, rtcSupported, waitRelays } from './rtc.ts';
+import { nearKind, nearToSdp, openNear, sdpToNear, sealNear, type NearDesc } from './nearwire.ts';
+import { warmCamera } from './qrscan.ts';
 import { audioDuration, isImageFile, normalizeAudioMime, prepareGif, prepareImage } from './media.ts';
 import { convertVideo } from './transcode.ts';
 import { looksLikeVideo } from './videoplan.ts';
@@ -87,7 +94,9 @@ export function p2pQuote(m: P2pMessage): P2pQuote {
 /** calling: my offer is out, nobody joined yet. connecting: both sides are finding a path. */
 export type P2pState = 'calling' | 'connecting' | 'connected';
 /** Why the last P2P chat with someone ended (shown once in the normal chat, never stored). */
-export type P2pNote = 'ended' | 'declined' | 'noanswer' | 'failed' | 'nosend' | 'norelay';
+export type P2pNote = 'ended' | 'declined' | 'noanswer' | 'failed' | 'nosend' | 'norelay' | 'nearfailed';
+/** What a scanned code is, for the chat with one contact (see `P2p.nearCheck`). */
+export type NearScan = 'offer' | 'answer' | 'other' | 'forged' | 'stale';
 
 /** Hidden for longer than this ends the chat (phones freeze background pages anyway). */
 const HIDDEN_MS = 60_000;
@@ -98,11 +107,22 @@ const MAX_HELD_BYTES = 250 * 1024 * 1024;
 /** Sending a file: stop handing bytes to the channel above this much waiting, go on below the low mark. */
 const SEND_HIGH_BYTES = 1024 * 1024;
 const SEND_LOW_BYTES = 256 * 1024;
+/** Nearby: a code on screen waits this long to be scanned. */
+const NEAR_WAIT_MS = 5 * 60_000;
+/** Nearby: there are only local addresses to find, which takes no time. */
+const NEAR_GATHER_MS = 2_000;
+const NEAR_NO_NETWORK = 'No local network found. Join the same wifi or hotspot as the other device, then try again.';
 
 interface Live {
   peer: string;
   sid: string;
   offerer: boolean;
+  /**
+   * Nearby: set up by QR codes, and nothing ever goes to the server. `mine`:
+   * my offer's code as bytes (the answer must be the answer to it). `offer`
+   * and `from`: their offer, which I answer, and its code as bytes.
+   */
+  near?: { mine?: Uint8Array; offer?: NearDesc; from?: Uint8Array };
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
   timer: ReturnType<typeof setTimeout> | null;
@@ -172,7 +192,13 @@ async function prepareFile(file: Blob, name: string, dur?: number): Promise<{ he
 
 export class P2p {
   /** The one open (or opening) P2P chat, or null. */
-  session = $state<{ peer: string; sid: string; state: P2pState } | null>(null);
+  session = $state<{
+    peer: string;
+    sid: string;
+    state: P2pState;
+    /** Nearby. `code`: what my QR code holds now; '' while there is none to show (being made, or already scanned). */
+    near?: { code: string };
+  } | null>(null);
   messages = $state<P2pMessage[]>([]);
   /**
    * Relay only: connect through TURN even when a direct path exists, so my
@@ -202,6 +228,8 @@ export class P2p {
     private signal: (peer: string, p: P2pPayload) => Promise<void>,
     /** TURN servers for this chat (short-lived credentials from the server), or [] for STUN only. `fresh`: don't trust a cached empty answer. */
     private relays: (fresh: boolean) => Promise<RTCIceServer[]> = async () => [],
+    /** Nearby: the key my account shares with this contact's (lib/nearwire.ts), or null. */
+    private nearKey: (peer: string) => Uint8Array | null = () => null,
   ) {
     if (typeof document === 'undefined') return;
     document.addEventListener('visibilitychange', this.onVisibility);
@@ -309,18 +337,28 @@ export class P2p {
     void this.signal(peer, { t: 'p2p', kind: 'decline', sid: offer.sid }).catch(() => {});
   }
 
-  private open(peer: string, sid: string, offerer: boolean, relays: RTCIceServer[]): Live {
-    const pc = newPeer(this.relayOnly, relays);
-    const s: Live = { peer, sid, offerer, pc, dc: null, timer: null, ids: new Set(), incoming: null, sending: Promise.resolve() };
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed') this.finish(s, this.session?.state === 'connected' ? 'ended' : 'failed');
-    };
+  /** `near`: a Nearby chat, which uses no server of any kind (so only addresses on this network are found). */
+  private open(peer: string, sid: string, offerer: boolean, relays: RTCIceServer[], near = false): Live {
+    const pc = near ? new RTCPeerConnection({ iceServers: [] }) : newPeer(this.relayOnly, relays);
+    const s: Live = { peer, sid, offerer, pc, dc: null, timer: null, ids: new Set(), incoming: null, sending: Promise.resolve(), ...(near ? { near: {} } : {}) };
+    this.watch(s);
     this.cur = s;
     this.seen.add(sid);
     this.clearMessages();
     delete this.notes[peer];
-    this.session = { peer, sid, state: offerer ? 'calling' : 'connecting' };
+    this.session = { peer, sid, state: offerer ? 'calling' : 'connecting', ...(near ? { near: { code: '' } } : {}) };
     return s;
+  }
+
+  private watch(s: Live): void {
+    const pc = s.pc;
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState !== 'failed' || s.pc !== pc) return;
+      if (this.session?.state === 'connected') return this.finish(s, 'ended');
+      // Nearby, my answer is still waiting to be scanned: see nearAnswer.
+      if (s.near?.offer) return void this.nearAnswer(s, true);
+      this.finish(s, s.near ? 'nearfailed' : 'failed');
+    };
   }
 
   private wire(s: Live, dc: RTCDataChannel): void {
@@ -334,9 +372,157 @@ export class P2p {
       this.session.state = 'connected';
     };
     dc.onopen = opened;
-    dc.onclose = () => this.finish(s, this.session?.state === 'connected' ? 'ended' : 'failed');
+    dc.onclose = () => this.finish(s, this.session?.state === 'connected' ? 'ended' : s.near ? 'nearfailed' : 'failed');
     dc.onmessage = (ev) => this.onFrame(s, ev.data);
     if (dc.readyState === 'open') opened();
+  }
+
+  // ---------- Nearby: set up by QR codes, no server ----------
+  //
+  // One device shows its offer as a code, the other scans it and shows its
+  // answer, the first scans that: then both browsers have what they need and
+  // connect over the network they share. Each code carries a tag only this
+  // contact's account could have made (lib/nearwire.ts), so a code from
+  // anyone else is refused before anything is done with it.
+
+  /**
+   * What a scanned code is, for the chat with `peer`: their `offer` (join
+   * it), their `answer` to the code I am showing (accept it), a Nearby code
+   * that isn't theirs for me (`forged`), an answer to some other code than
+   * the one I am showing (`stale`), or no Nearby code at all (`other`).
+   */
+  nearCheck(peer: string, text: string): NearScan {
+    const kind = nearKind(text);
+    if (!kind) return 'other';
+    const key = this.nearKey(peer);
+    if (!key) return 'forged';
+    if (kind === 'offer') return openNear(text, key, peer, this.myPub).ok ? 'offer' : 'forged';
+    const s = this.cur;
+    const mine = s && s.peer === peer && s.offerer && this.session?.state === 'calling' ? s.near?.mine : undefined;
+    return mine && openNear(text, key, peer, this.myPub, mine).ok ? 'answer' : 'stale';
+  }
+
+  /** My local SDP for a Nearby chat, with the camera held open while the addresses are found (see `warmCamera`). */
+  private async nearGather(s: Live, pc: RTCPeerConnection, answer: boolean): Promise<NearDesc> {
+    const cool = await warmCamera();
+    try {
+      await pc.setLocalDescription(answer ? await pc.createAnswer() : await pc.createOffer());
+      const desc = sdpToNear(await gathered(pc, NEAR_GATHER_MS), answer);
+      // No address at all: the other side would have nothing to connect to, and I nothing to connect from.
+      if (!desc.cands.length && this.cur === s) throw new Error(NEAR_NO_NETWORK);
+      return desc;
+    } finally {
+      cool();
+    }
+  }
+
+  /**
+   * Nearby, the device that shows first: makes my offer. Its code is then in
+   * `session.near.code`. Throws with a reason the user can read.
+   */
+  async nearOffer(peer: string): Promise<void> {
+    const key = this.nearKey(peer);
+    if (!key) throw new Error("Nearby isn't possible with this contact.");
+    this.end();
+    this.dropOffer(peer); // a request over the server is beside the point now
+    const s = this.open(peer, toB64url(randomBytes(16)), true, [], true);
+    try {
+      this.wire(s, s.pc.createDataChannel('cha7'));
+      const desc = await this.nearGather(s, s.pc, false);
+      if (this.cur !== s || !this.session?.near) return;
+      const code = sealNear(desc, key, this.myPub, peer);
+      s.near = { mine: code.bytes };
+      this.session.near.code = code.text;
+      s.timer = setTimeout(() => this.finish(s, null), NEAR_WAIT_MS);
+    } catch (e) {
+      this.finish(s, null);
+      throw e instanceof Error && e.message === NEAR_NO_NETWORK ? e : new Error("This browser couldn't make a code for a nearby chat.");
+    }
+  }
+
+  /**
+   * Nearby, the device that scans first: answers their scanned offer. My
+   * answer's code is then in `session.near.code`. Throws with a reason the
+   * user can read.
+   */
+  async nearJoin(peer: string, text: string): Promise<void> {
+    const key = this.nearKey(peer);
+    const r = key ? openNear(text, key, peer, this.myPub) : null;
+    if (!r?.ok) throw new Error("That code isn't from this contact.");
+    this.end();
+    this.dropOffer(peer);
+    const s = this.open(peer, toB64url(randomBytes(16)), false, [], true);
+    s.near = { offer: r.desc, from: r.bytes };
+    s.timer = setTimeout(() => this.finish(s, null), NEAR_WAIT_MS);
+    await this.nearAnswer(s, false);
+    if (this.cur === s && !this.session?.near?.code && this.session?.state !== 'connected') {
+      this.finish(s, null);
+      throw new Error(this.nearProblem || "This browser couldn't make a code for a nearby chat.");
+    }
+  }
+
+  /** Why the last answer couldn't be made, when there is a better line than the general one. */
+  private nearProblem = '';
+
+  /**
+   * Makes my answer to their offer and shows its code. `again`: the
+   * connection made for the last answer has given up before the other side
+   * scanned it (browsers stop trying after 15 to 30 seconds of silence, and
+   * some never start again). Their offer is still good, so a new connection
+   * answers it and a new code replaces the old one on screen.
+   */
+  private async nearAnswer(s: Live, again: boolean): Promise<void> {
+    const key = this.nearKey(s.peer);
+    const { offer, from } = s.near ?? {};
+    if (this.cur !== s || !key || !offer || !from) return;
+    this.nearProblem = '';
+    if (again) {
+      const old = s.pc;
+      old.onconnectionstatechange = null;
+      old.ondatachannel = null;
+      old.close();
+      if (s.dc) s.dc.onopen = s.dc.onclose = s.dc.onmessage = null;
+      s.dc = null;
+      if (this.session?.near) this.session.near.code = '';
+      s.pc = new RTCPeerConnection({ iceServers: [] });
+      this.watch(s);
+    }
+    const pc = s.pc;
+    pc.ondatachannel = (ev) => this.wire(s, ev.channel);
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp: nearToSdp(offer) });
+      const desc = await this.nearGather(s, pc, true);
+      if (this.cur !== s || s.pc !== pc || !this.session?.near || this.session.state === 'connected') return;
+      this.session.near.code = sealNear(desc, key, this.myPub, s.peer, from).text;
+    } catch (e) {
+      if (this.cur !== s || s.pc !== pc) return;
+      if (e instanceof Error && e.message === NEAR_NO_NETWORK) this.nearProblem = e.message;
+      // The first answer: nearJoin says why. A later one: the chat just ends, with a line in the normal chat.
+      if (again) this.finish(s, 'nearfailed');
+    }
+  }
+
+  /**
+   * Nearby, the device that showed first: their scanned answer to my offer.
+   * From here the two browsers connect by themselves. Throws with a reason
+   * the user can read.
+   */
+  nearAccept(text: string): void {
+    const s = this.cur;
+    const key = s ? this.nearKey(s.peer) : null;
+    const mine = s?.offerer && this.session?.state === 'calling' ? s.near?.mine : undefined;
+    const r = s && key && mine ? openNear(text, key, s.peer, this.myPub, mine) : null;
+    if (!s || !r?.ok || !this.session?.near) throw new Error("That code isn't the answer to the one on this device.");
+    if (s.timer) clearTimeout(s.timer);
+    s.timer = setTimeout(() => this.finish(s, 'nearfailed'), CONNECT_MS);
+    this.session.state = 'connecting';
+    this.session.near.code = '';
+    s.pc.setRemoteDescription({ type: 'answer', sdp: nearToSdp(r.desc) }).catch(() => this.finish(s, 'nearfailed'));
+  }
+
+  /** Nearby: gives up before the chat is open (Start over, or the page was left). Nothing to tell anyone. */
+  nearCancel(): void {
+    if (this.cur?.near && this.session?.state !== 'connected') this.finish(this.cur, null);
   }
 
   // ---------- Signaling from the other side ----------
@@ -626,8 +812,9 @@ export class P2p {
         // channel just went: signaling below
       }
     }
-    if (!told) void this.signal(s.peer, { t: 'p2p', kind: 'end', sid: s.sid }).catch(() => {});
-    this.finish(s, 'ended');
+    // Nearby: nothing goes to the server, and before the channel is up there is nobody to tell.
+    if (!told && !s.near) void this.signal(s.peer, { t: 'p2p', kind: 'end', sid: s.sid }).catch(() => {});
+    this.finish(s, s.near && this.session?.state !== 'connected' ? null : 'ended');
   }
 
   /** Tears the session down and drops its messages. `note`: what the normal chat says about it. */

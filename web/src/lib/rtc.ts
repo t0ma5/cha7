@@ -33,8 +33,8 @@ export function newPeer(relayOnly: boolean, relays: RTCIceServer[]): RTCPeerConn
   return new RTCPeerConnection(relayOnly ? { iceServers: relays, iceTransportPolicy: 'relay' } : { iceServers: [STUN, ...relays] });
 }
 
-/** The local SDP once ICE gathering is done (or after a few seconds, with the candidates found so far). */
-export function gathered(pc: RTCPeerConnection): Promise<string> {
+/** The local SDP once ICE gathering is done (or after a few seconds, with the candidates found so far). `ms`: how long to wait at most. */
+export function gathered(pc: RTCPeerConnection, ms = GATHER_MS): Promise<string> {
   return new Promise((resolve, reject) => {
     const done = () => {
       clearTimeout(timer);
@@ -46,7 +46,7 @@ export function gathered(pc: RTCPeerConnection): Promise<string> {
     const check = () => {
       if (pc.iceGatheringState === 'complete') done();
     };
-    const timer = setTimeout(done, GATHER_MS);
+    const timer = setTimeout(done, ms);
     pc.addEventListener('icegatheringstatechange', check);
     check();
   });

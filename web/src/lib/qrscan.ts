@@ -36,12 +36,42 @@ async function nativeDetector(): Promise<Detector | null> {
   }
 }
 
-export function cameraError(e: unknown): Error {
+/** `alt`: what to do without a camera, as the end of a sentence. */
+export function cameraError(e: unknown, alt = 'compare the digits'): Error {
   const n = e instanceof DOMException ? e.name : '';
-  if (n === 'NotAllowedError' || n === 'SecurityError') return new Error("cha7 isn't allowed to use the camera. Allow it in the browser's site settings, or compare the digits.");
-  if (n === 'NotFoundError' || n === 'OverconstrainedError') return new Error('No camera found. Compare the digits instead.');
+  if (n === 'NotAllowedError' || n === 'SecurityError') return new Error(`cha7 isn't allowed to use the camera. Allow it in the browser's site settings, or ${alt}.`);
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return new Error(`No camera found. ${alt[0]!.toUpperCase()}${alt.slice(1)} instead.`);
   if (n === 'NotReadableError' || n === 'AbortError') return new Error('The camera is in use by something else.');
   return new Error("Can't open the camera.");
+}
+
+/**
+ * Holds the camera open for a moment, showing nothing: while a page uses
+ * the camera (Chrome: once it may), a WebRTC connection made then gets the
+ * device's real local addresses, where it otherwise gets a made-up ".local"
+ * name, or nothing at all on a network without a default route (a hotspot
+ * with no internet). Nearby needs those (lib/p2p.svelte.ts). Hands back what
+ * closes it again. Never fails and never waits long: no camera, a refusal or
+ * an unanswered question just means nothing was opened.
+ */
+export async function warmCamera(waitMs = 8000): Promise<() => void> {
+  if (!(await hasCamera())) return () => {};
+  let stream: MediaStream | null = null;
+  let over = false;
+  const stop = () => {
+    over = true;
+    for (const t of stream?.getTracks() ?? []) t.stop();
+    stream = null;
+  };
+  const opening = navigator.mediaDevices
+    .getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 320 }, height: { ideal: 240 } } })
+    .then((s) => {
+      stream = s;
+      if (over) stop(); // answered after the wait was over
+    })
+    .catch(() => {});
+  await Promise.race([opening, new Promise((r) => setTimeout(r, waitMs))]);
+  return stop;
 }
 
 /** One scan: the camera is on from `start` until `stop` (or the first code `onText` accepts). */
@@ -51,6 +81,9 @@ export class QrScanner {
   private canvas: HTMLCanvasElement | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+
+  /** `alt`: what the error messages offer in place of scanning. */
+  constructor(private alt = 'compare the digits') {}
 
   /**
    * Opens the camera (the back one on a phone) into `video` and looks for a
@@ -62,7 +95,7 @@ export class QrScanner {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
     } catch (e) {
-      throw cameraError(e);
+      throw cameraError(e, this.alt);
     }
     if (this.stopped) {
       // Cancelled while the permission prompt was open.
@@ -87,7 +120,7 @@ export class QrScanner {
         decode = (await import('jsqr')).default;
       } catch {
         this.stop();
-        throw new Error("The scanner couldn't be loaded. Check the connection and try again, or compare the digits.");
+        throw new Error(`The scanner couldn't be loaded. Check the connection and try again, or ${this.alt}.`);
       }
     }
     if (this.stopped) return;

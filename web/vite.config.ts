@@ -56,8 +56,45 @@ function versionFile(): Plugin {
   };
 }
 
+/** Code that loads on first use, but has to be there with no network too: the QR decoder a Nearby chat scans with (lib/qrscan.ts). */
+const OFFLINE_PARTS = ['/node_modules/jsqr/'];
+
+/**
+ * Names the files of those parts in index.html (`<meta name="cha7-offline">`).
+ * The service worker keeps every /assets/ file the page names (public/sw.js),
+ * so they are cached with the app itself, and again after each update,
+ * without the page loading them before they are needed.
+ */
+function offlineParts(): Plugin {
+  return {
+    name: 'cha7-offline-parts',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_opts, bundle) {
+      const files = new Set<string>();
+      const add = (file: string) => {
+        const out = bundle[file];
+        if (!out || files.has(file)) return;
+        files.add(file);
+        if (out.type === 'chunk') for (const f of out.imports) add(f);
+      };
+      let found = 0;
+      for (const out of Object.values(bundle)) {
+        if (out.type !== 'chunk' || !out.moduleIds.some((id) => OFFLINE_PARTS.some((p) => id.replaceAll('\\', '/').includes(p)))) continue;
+        found++;
+        add(out.fileName);
+      }
+      // A part that is gone from the build would silently be missing offline.
+      if (found < OFFLINE_PARTS.length) throw new Error('offline parts: not in the build');
+      const html = bundle['index.html'];
+      if (!html || html.type !== 'asset' || typeof html.source !== 'string' || !html.source.includes('</head>')) throw new Error('offline parts: no index.html to mark');
+      html.source = html.source.replace('</head>', `  <meta name="cha7-offline" content="${[...files].map((f) => `/${f}`).join(' ')}" />\n  </head>`);
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [svelte(), versionFile()],
+  plugins: [svelte(), versionFile(), offlineParts()],
   server: {
     port: 5173,
     strictPort: true,

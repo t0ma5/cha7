@@ -1,7 +1,8 @@
 <script lang="ts">
   // "P2P Cha7" page for one contact (header button, arrow-right-arrow-left icon): start
   // or join a P2P chat, how it works, and the relay-only privacy option. A full
-  // page over the chat, like "Shared in this chat".
+  // page over the chat, like "Shared in this chat". Also the way to "Nearby":
+  // the same chat with no internet, set up by QR codes (P2PNear).
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Contact } from '../lib/db.ts';
   import Icon from './Icon.svelte';
@@ -13,7 +14,8 @@
     name,
     onClose,
     onOpenChat,
-  }: { chats: Chats; c: Contact; name: string; onClose: () => void; onOpenChat: () => void } = $props();
+    onNear,
+  }: { chats: Chats; c: Contact; name: string; onClose: () => void; onOpenChat: () => void; onNear: () => void } = $props();
 
   const p2p = $derived(chats.p2p);
   const here = $derived(p2p.session?.peer === c.pub);
@@ -79,6 +81,16 @@
         <p class="muted">{why}</p>
       {/if}
     </section>
+
+    {#if can && !here}
+      <section class="panel">
+        <h2>No internet?</h2>
+        <p class="small">
+          {chats.status === 'online' ? '' : "You're offline. "}When you and {name} are together on the same wifi or hotspot, a P2P chat can start without any server: you scan each other's code.
+        </p>
+        <button type="button" class="go" onclick={onNear}><Icon name="qr" /> Nearby (no internet)</button>
+      </section>
+    {/if}
 
     <section class="panel">
       <h2>Privacy</h2>
