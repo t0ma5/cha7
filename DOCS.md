@@ -1120,6 +1120,19 @@ signed envelopes along and deletes them once they're delivered.
   the cover. See [Known limits](#limits-app-switcher).
 - Push notifications carry no content: "New message" or, for a call,
   "Incoming call"; no name, no text.
+- <a id="popups"></a>**Pop-ups while the app is open in the background**
+  (Settings › General › Notifications, off by default): the app itself,
+  still running (minimized, in a background tab, or a phone with cha7
+  just switched away from), shows a notification with the **contact's or
+  group's name** and "New message" ("New message request" for a stranger;
+  "Incoming call" for a call). **Show message text in notifications** puts
+  the first 140 characters of the text there instead (off by default:
+  notifications show on the lock screen). This comes from the app on the
+  device, which has the keys; nothing about it goes through a push
+  service. Once the app is fully closed (or the phone has frozen it), only
+  a push can wake the device, and that one says just "New message" with
+  the title "cha7". Brave on Android has no push at all: there, only these
+  pop-ups.
 - <a id="app-lock"></a>**App lock** (Settings › General › Privacy, off by default): cha7 asks
   for a PIN, or Face ID / a fingerprint, when it is opened, and what it
   keeps on the device is encrypted. How it is built:
