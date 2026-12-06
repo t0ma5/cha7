@@ -53,6 +53,7 @@
   import P2PChat from './P2PChat.svelte';
   import { holdReload, holding } from '../lib/update.svelte.ts';
   import P2PInfo from './P2PInfo.svelte';
+  import P2PNear from './P2PNear.svelte';
   import { menuKeys, trapFocus } from '../lib/focus.ts';
   import { watchMenu } from '../lib/msgmenu.ts';
   import { readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
@@ -487,6 +488,7 @@
     if (n === 'noanswer') return `${displayName(c)} didn't join the P2P chat.`;
     if (n === 'nosend') return "Couldn't start the P2P chat. Check your connection.";
     if (n === 'norelay') return "Relay only is on, but the relay isn't available right now, so the P2P chat didn't start.";
+    if (n === 'nearfailed') return "Couldn't connect the nearby chat. Both devices must be on the same wifi or hotspot.";
     return 'P2P chat ended.';
   });
   // ---------- Voice calls (see lib/call.svelte.ts; the call itself is on screen in CallScreen) ----------
@@ -518,6 +520,10 @@
   let gcallWhy = $state(false);
   /** The "P2P Cha7" page (header button): start/join, how it works, relay only. */
   let p2pInfo = $state(false);
+  /** The "Nearby" page: a P2P chat set up by QR codes, with no internet (P2PNear). */
+  let p2pNear = $state(false);
+  /** A nearby chat is being set up: its page shows the codes, and the P2P panel waits until it is connected. */
+  const nearSetup = $derived(p2pHere && !!chats.p2p.session?.near && chats.p2p.session.state !== 'connected');
   /** The P2P panel covers the chat; "back" shows the normal chat while it stays connected. */
   let p2pOpen = $state(true);
   $effect(() => {
@@ -1433,9 +1439,9 @@
   });
 
   function onKeyWindow(e: KeyboardEvent) {
-    const p2pShown = p2pHere && p2pOpen;
+    const p2pShown = p2pHere && p2pOpen && !nearSetup;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-      if (viewer || onceShown || p2pShown || menu || p2pInfo || gallery) return; // a full page is open: no search underneath
+      if (viewer || onceShown || p2pShown || menu || p2pInfo || p2pNear || gallery) return; // a full page is open: no search underneath
       e.preventDefault();
       openSearch();
       return;
@@ -1448,6 +1454,7 @@
     else if (locDraft) cancelLocation();
     else if (picker !== null) picker = null;
     else if (gallery) gallery = false;
+    else if (p2pNear) p2pNear = false; // a code that was showing is dropped with the page
     else if (p2pInfo) p2pInfo = false;
     else if (menu) menu = false;
     else if (searching) closeSearch();
@@ -2594,9 +2601,12 @@
       <DatePicker start={picker} onClose={() => (picker = null)} onPick={(d) => ((picker = null), void jumpToDay(d))} />
     {/if}
     {#if p2pInfo && c}
-      <P2PInfo {chats} {c} name={displayName(c)} onClose={() => (p2pInfo = false)} onOpenChat={() => (p2pOpen = true)} />
+      <P2PInfo {chats} {c} name={displayName(c)} onClose={() => (p2pInfo = false)} onOpenChat={() => (p2pOpen = true)} onNear={() => ((p2pInfo = false), (p2pNear = true))} />
     {/if}
-    {#if p2pHere && p2pOpen}
+    {#if p2pNear && c}
+      <P2PNear {chats} {c} name={displayName(c)} onClose={() => (p2pNear = false)} />
+    {/if}
+    {#if p2pHere && p2pOpen && !nearSetup}
       <P2PChat {chats} name={displayName(c)} onHide={() => (p2pOpen = false)} />
     {/if}
     {#if gallery}

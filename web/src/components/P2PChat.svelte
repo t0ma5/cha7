@@ -540,7 +540,7 @@
     <div class="title">
       <div class="name">{name}</div>
       <div class="sub">
-        <span class="badge"><Icon name="p2p" /> P2P · not saved</span>
+        <span class="badge"><Icon name="p2p" /> {p2p.session?.near ? 'Nearby · no server' : 'P2P'} · not saved</span>
         <span role="status">{st === 'connected' ? 'Connected' : st === 'calling' ? `Waiting for ${name}…` : 'Connecting…'}</span>
       </div>
     </div>
@@ -668,7 +668,7 @@
     {:else}
       <li class="empty">
         {st === 'connected'
-          ? `${p2p.relayOnly ? 'Connected through the relay' : 'Connected'}. Messages, photos and files here are not saved and are gone when the chat ends.`
+          ? `${p2p.session?.near ? 'Connected over this network, with no server' : p2p.relayOnly ? 'Connected through the relay' : 'Connected'}. Messages, photos and files here are not saved and are gone when the chat ends.`
           : st === 'calling'
             ? `Waiting for ${name} to join…`
             : 'Connecting…'}

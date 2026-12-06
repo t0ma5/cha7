@@ -57,7 +57,12 @@ async function takeShare(req) {
   return Response.redirect('/?share=1', 303);
 }
 
-/** The app's own files a page names (content-hashed, under /assets/). */
+/**
+ * The app's own files a page names (content-hashed, under /assets/): what it
+ * loads at once, and the parts it loads on first use that must work with no
+ * network too (`<meta name="cha7-offline">`, see vite.config.ts: the QR
+ * scanner of a Nearby chat).
+ */
 const assetsOf = (html) => [...new Set(html.match(/\/assets\/[A-Za-z0-9._-]+/g) ?? [])];
 
 /** A complete answer: not an error, and not a part of a file (206, what Safari asks of video and audio), which a cache can't take. */

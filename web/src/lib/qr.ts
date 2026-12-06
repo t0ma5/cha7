@@ -1,9 +1,12 @@
 import qrcode from 'qrcode-generator';
 
-/** SVG path data for a QR code (1 unit per module), plus its size. Rendered without innerHTML. */
-export function qrPath(text: string): { d: string; size: number } {
+/**
+ * SVG path data for a QR code (1 unit per module), plus its size. Rendered without innerHTML.
+ * `mode`: 'Alphanumeric' packs text of digits, capitals and " $%*+-./:" tighter (a Nearby code, lib/nearwire.ts).
+ */
+export function qrPath(text: string, mode: 'Byte' | 'Alphanumeric' = 'Byte'): { d: string; size: number } {
   const qr = qrcode(0, 'M');
-  qr.addData(text, 'Byte');
+  qr.addData(text, mode);
   qr.make();
   const n = qr.getModuleCount();
   let d = '';
