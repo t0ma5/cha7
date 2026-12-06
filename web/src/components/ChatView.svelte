@@ -31,6 +31,7 @@
   } from '../lib/groups.ts';
   import type { MemberState } from '../lib/db.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
+  import { groupCallLine } from '../lib/groupcall.ts';
   import { fileAttachment, fmtDur, isGifFile, isImageFile, normalizeAudioMime, prepareAudio, prepareGif, prepareImage, stripId3, thumbUrl, type PreparedImage } from '../lib/media.ts';
   import type { EditStep } from '../lib/photoedit.ts';
   import PhotoEditor from './PhotoEditor.svelte';
@@ -495,6 +496,8 @@
   const callNote = $derived.by(() => {
     const n = c ? chats.calls.notes[c.pub] : undefined;
     if (!n) return '';
+    // A group chat's line is its own: "Group call, 4 min".
+    if (grp) return groupCallLine(n.kind, n.secs);
     if (n.kind === 'missed') return 'Missed call';
     if (n.kind === 'declined') return 'Call declined';
     if (n.kind === 'noanswer') return 'No answer';
@@ -505,6 +508,14 @@
     if (n.kind === 'norelay') return "Relay only is on, but the relay isn't available right now, so the call didn't start.";
     return 'No microphone, or it is blocked. Allow it for this site in the browser settings.';
   });
+  // ---------- Group voice calls (see lib/groupcall.svelte.ts; on screen in GroupCallScreen) ----------
+  /** This group's call is ringing, being set up or running on this device. */
+  const gcallHere = $derived(!!c && chats.gcalls.call?.g === c.pub);
+  /** A call is on in this group (as far as this device heard) and I am not in it: it can be joined. */
+  const gcallLive = $derived(!!c && !!grp && !gOut && !gcallHere && chats.gcalls.isLive(c.pub));
+  /** Why this group can't be called ('' : it can), and whether the reason is on screen (the call button was tapped). */
+  const gcallBlock = $derived(grp && c ? chats.groupCallBlock(c) : '');
+  let gcallWhy = $state(false);
   /** The "P2P Cha7" page (header button): start/join, how it works, relay only. */
   let p2pInfo = $state(false);
   /** The P2P panel covers the chat; "back" shows the normal chat while it stays connected. */
@@ -532,13 +543,23 @@
   let toolsOpen = $state(false);
   /** The header tools, in this order on every screen: Search, Media, P2P Chat, P2P Call, Calendar. */
   const tools = $derived.by(() => {
-    const list: { id: string; label: string; icon: 'search' | 'image' | 'p2p' | 'phone' | 'calendar'; on?: boolean; pressed?: boolean; run: () => void }[] = [
+    const list: { id: string; label: string; icon: 'search' | 'image' | 'p2p' | 'phone' | 'calendar'; on?: boolean; pressed?: boolean; off?: boolean; run: () => void }[] = [
       { id: 'search', label: 'Search', icon: 'search', pressed: searching, run: () => (searching ? closeSearch() : openSearch()) },
       { id: 'media', label: 'Media', icon: 'image', run: () => ((galleryClean = false), (gallery = true), (menu = false)) },
     ];
-    // A group chat has Search, Media and Calendar only (P2P chat and calls are between two people).
+    // A group chat has no P2P chat (that is between two people). Its call is a voice call for small groups:
+    // in a bigger one the button is dimmed, and a tap says why.
     if (c && !notes && !grp) list.push({ id: 'p2p', label: 'P2P Chat', icon: 'p2p', on: p2pHere || p2pInvite, run: () => ((p2pInfo = true), (menu = false)) });
-    if (c && !notes && !grp && chats.canCall(c)) list.push({ id: 'call', label: 'P2P Call', icon: 'phone', on: callHere, run: () => ((menu = false), void chats.calls.start(c.pub)) });
+    if (c && !notes && !grp && chats.canCall(c)) list.push({ id: 'call', label: 'P2P Call', icon: 'phone', on: callHere, run: () => ((menu = false), chats.startCall(c.pub)) });
+    if (c && grp && chats.canGroupCall(c))
+      list.push({
+        id: 'gcall',
+        label: gcallBlock ? 'Group call (not for this group)' : gcallLive ? 'Join the group call' : 'Group call',
+        icon: 'phone',
+        on: gcallHere || gcallLive,
+        off: !!gcallBlock,
+        run: () => ((menu = false), gcallBlock ? (gcallWhy = true) : chats.startGroupCall(c.pub)),
+      });
     list.push({ id: 'date', label: 'Calendar', icon: 'calendar', pressed: picker !== null, run: () => pickDate() });
     return list;
   });
@@ -2626,7 +2647,7 @@
         <!-- Wide screens: the tools side by side. Phones: one ⋯ button with a list (too many icons for the width). -->
         <div class="tools">
           {#each tools as t (t.id)}
-            <button type="button" class="icon-btn" class:p2pon={t.on} aria-label={t.label} title={t.label} aria-pressed={t.pressed} onclick={t.run}><Icon name={t.icon} /></button>
+            <button type="button" class="icon-btn" class:p2pon={t.on} class:tooloff={t.off} aria-label={t.label} title={t.label} aria-pressed={t.pressed} onclick={t.run}><Icon name={t.icon} /></button>
           {/each}
         </div>
         <div class="toolsmore">
@@ -2642,7 +2663,7 @@
           {#if toolsOpen}
             <div class="toolsmenu" role="menu" use:menuKeys>
               {#each tools as t (t.id)}
-                <button type="button" role="menuitem" class:p2pon={t.on} onclick={() => ((toolsOpen = false), t.run())}>
+                <button type="button" role="menuitem" class:p2pon={t.on} class:tooloff={t.off} onclick={() => ((toolsOpen = false), t.run())}>
                   <Icon name={t.icon} /> {t.label}
                 </button>
               {/each}
@@ -3017,6 +3038,19 @@
       <div class="note" role="status">
         <span>{p2pNote}</span>
         <button type="button" class="x" aria-label="Dismiss" onclick={() => delete chats.p2p.notes[c.pub]}><Icon name="close" /></button>
+      </div>
+    {/if}
+    {#if gcallLive && !gcallBlock && chats.canGroupCall(c)}
+      <!-- A call is on in this group and I am not in it (I declined, missed it, or left): one tap joins. -->
+      <div class="note" role="status">
+        <span><Icon name="phone" /> A group call is on</span>
+        <button type="button" onclick={() => chats.startGroupCall(c.pub)}>Join</button>
+      </div>
+    {/if}
+    {#if gcallWhy && gcallBlock}
+      <div class="note" role="status">
+        <span><Icon name="phone" /> {gcallBlock}</span>
+        <button type="button" class="x" aria-label="Dismiss" onclick={() => (gcallWhy = false)}><Icon name="close" /></button>
       </div>
     {/if}
     {#if callNote}
@@ -3990,6 +4024,10 @@
   /* The P2P button lights up while a P2P chat is open or asked for; the phone while a call is on. */
   .p2pon {
     color: var(--green);
+  }
+  /* A tool that can't be used here (a call in a group that is too big): dimmed; a tap says why. */
+  .tooloff {
+    opacity: 0.45;
   }
   /* An incoming P2P request: stands out, green like the P2P button. */
   .p2preq {

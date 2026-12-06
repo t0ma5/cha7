@@ -31,6 +31,7 @@ import {
   MAX_CONTACTS,
   MAX_GROUP_MEMBERS,
   MIN_GROUP_CREATE,
+  GROUP_CALL_MAX,
   MAX_ALBUM,
   parseCard,
   parseLoc,
@@ -122,6 +123,8 @@ import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.t
 import { P2p, p2pSupported } from './p2p.svelte.ts';
 import { cancelVoiceRec } from './voicerec.svelte.ts';
 import { Calls, callSupported } from './call.svelte.ts';
+import { GroupCalls } from './groupcall.svelte.ts';
+import { groupCallBlock } from './groupcall.ts';
 import { holding } from './update.svelte.ts';
 
 /** A file on its way to the server: no automatic update reload in the middle of it (lib/update.svelte.ts). */
@@ -296,6 +299,8 @@ export class Chats {
   readonly p2p: P2p;
   /** Voice calls: set up over the same signaling as P2P chats, same rules (see lib/call.svelte.ts). */
   readonly calls: Calls;
+  /** Voice calls in group chats: a connection to every other person in the call (see lib/groupcall.svelte.ts). */
+  readonly gcalls: GroupCalls;
   /**
    * Receipts waiting to be sent, batched per peer ("<peer>", or "<peer> <group>"
    * for a group message). `due`: when the batch leaves by itself (3 s; a
@@ -331,10 +336,29 @@ export class Chats {
       this.inbox.send(peer, toB64url(randomBytes(16)), clockNow(), payload, false, payload.kind === 'call');
     const relays = (fresh: boolean) => turnServers(me, fresh);
     this.p2p = new P2p(me.pub, signal, relays);
-    this.calls = new Calls(me.pub, signal, relays, () => this.p2p.relayOnly, relayAllowanceGone);
+    this.calls = new Calls(me.pub, signal, relays, () => this.p2p.relayOnly, relayAllowanceGone, () => this.gcalls.call !== null);
     this.calls.onRing = (peer) => {
       const c = this.contacts.find((x) => x.pub === peer);
       if (c && typeof document !== 'undefined' && document.hidden) this.onCallNotify?.(displayName(c), peer);
+    };
+    this.gcalls = new GroupCalls(
+      me.pub,
+      // To my own key: only my other devices care (a call rings there too), so nothing goes with one device.
+      (to, payload, ring) =>
+        to === me.pub && !this.multi ? Promise.resolve() : this.inbox.send(to, toB64url(randomBytes(16)), clockNow(), payload, false, ring),
+      relays,
+      () => this.p2p.relayOnly,
+      (g) => this.groupCallMembers(g),
+      // How a group call ended is a line in the group's chat, kept where the 1:1 ones are (a group's id is never a contact's key).
+      (g, n) => {
+        if (n) this.calls.notes[g] = n;
+        else delete this.calls.notes[g];
+      },
+      () => this.calls.call !== null,
+    );
+    this.gcalls.onRing = (g) => {
+      const c = this.contacts.find((x) => x.pub === g);
+      if (c && typeof document !== 'undefined' && document.hidden) this.onCallNotify?.(displayName(c), g);
     };
     this.keys = new KeyRing(me, kvKeys);
     // Rotating keys that didn't come with a backup or a link: every backup
@@ -360,6 +384,7 @@ export class Chats {
         if (s === 'removed' || s === 'forgotten' || s === 'unproven') {
           this.p2p.end();
           this.calls.end();
+          this.gcalls.end();
         }
         if (s === 'forgotten') void this.wipeForgotten();
         if (s === 'online') {
@@ -584,6 +609,7 @@ export class Chats {
     this.flushTimer = null;
     this.p2p.dispose();
     this.calls.dispose();
+    this.gcalls.dispose();
     cancelVoiceRec(); // a voice message being recorded: the microphone goes off
     this.inbox.stop();
     for (const pub of [...this.avUrls.keys()]) this.dropAvatarUrl(pub);
@@ -926,6 +952,7 @@ export class Chats {
           if (!e.late) this.p2p.onSignal(e.from, e.payload);
           this.calls.onSignal(e.from, e.payload, e.age, e.late);
         }
+        else if (e.t === 'gcall') this.gcalls.onSignal(e.from, e.payload, e.age, e.late);
         else if (e.t === 'share') this.later(() => this.shareFile(e.peer, e.id));
         else if (e.t === 'gtimer') this.later(() => this.tellTimer(e.g, e.who));
         else if (e.t === 'started') this.later(() => this.startTimer(e.pub, true));
@@ -1056,7 +1083,10 @@ export class Chats {
     // An open (or opening) P2P chat was set up the old way: turning it on ends it.
     if (on && !this.p2p.relayOnly && this.p2p.session) this.p2p.end();
     // A call too: it may be running straight between the two devices.
-    if (on && !this.p2p.relayOnly) this.calls.end();
+    if (on && !this.p2p.relayOnly) {
+      this.calls.end();
+      this.gcalls.end();
+    }
     this.p2p.relayOnly = on;
     await kvSet(P2P_RELAY_ONLY_KEY, on);
   }
@@ -1881,6 +1911,45 @@ export class Chats {
     return this.canP2p(c) && callSupported();
   }
 
+  /** A call (1:1 or group) is ringing, being set up or running on this device. */
+  get inCall(): boolean {
+    return this.calls.call !== null || this.gcalls.call !== null;
+  }
+
+  /** Calls this contact. One call at a time: with a group call on, that one is shown and says so. */
+  startCall(pub: string): void {
+    if (this.gcalls.call) {
+      this.gcalls.small = false;
+      this.gcalls.error = "You're already in a call. End it first.";
+    } else void this.calls.start(pub);
+  }
+
+  /** The members a call in this group goes to: in it, said yes, not blocked by me. null: not my group, or too many people. */
+  private groupCallMembers(gid: string): string[] | null {
+    const g = this.contacts.find((x) => x.pub === gid)?.group;
+    if (!g || g.out || this.status === 'removed' || listedMembers(g).length > GROUP_CALL_MAX) return null;
+    return otherMembers(g, this.me.pub).filter((p) => this.contacts.find((x) => x.pub === p && !x.group)?.status !== 'blocked');
+  }
+
+  /** Can this group be called from this device at all (it has a microphone API, the account is there)? */
+  canGroupCall(c: Contact | undefined): boolean {
+    return !!c?.group && !c.group.out && !c.group.invite && this.status !== 'removed' && p2pSupported() && callSupported();
+  }
+
+  /** Why this group can't be called right now, in words for the user ('' : it can). */
+  groupCallBlock(c: Contact | undefined): string {
+    if (!c?.group) return '';
+    return groupCallBlock(listedMembers(c.group).length, this.groupCallMembers(c.pub)?.length ?? otherMembers(c.group, this.me.pub).length);
+  }
+
+  /** The call button of a group chat: joins the call that is on, else starts one. */
+  startGroupCall(gid: string): void {
+    if (this.calls.call) {
+      this.calls.small = false;
+      this.calls.error = "You're already in a call. End it first.";
+    } else void this.gcalls.start(gid);
+  }
+
   /** Blocked or removed: an open P2P chat or call with them ends, a waiting request goes. */
   private dropP2p(pub: string): void {
     if (this.p2p.session?.peer === pub) this.p2p.end();
@@ -2228,6 +2297,7 @@ export class Chats {
     const me = this.me.pub;
     const others = otherMembers(g, me);
     if (g.owner === me && others.length) throw new Error('You own this group. Make another member the owner first, then leave.');
+    this.gcalls.forget(gid); // a call in it ends here
     const now = clockNow();
     const line: SysLine = { t: 'leave', who: me };
     const { mentions: _mn, ...rest } = g;
@@ -2246,6 +2316,8 @@ export class Chats {
     const c = await getContact(gid);
     if (!c?.group) return;
     if (!c.group.out) await this.leaveGroup(gid);
+    this.gcalls.forget(gid);
+    delete this.calls.notes[gid];
     for (const f of await listMediaRefs(gid)) {
       await deleteMedia(f.id);
       this.dropUrl(f.id);

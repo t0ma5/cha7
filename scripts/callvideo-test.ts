@@ -9,6 +9,9 @@ import {
   CALL_MAX_SDP_CHARS,
   CAP_DIRECT,
   CAP_RELAYED,
+  SCREEN_CAP_DIRECT,
+  SCREEN_CAP_RELAYED,
+  SCREEN_WANTED,
   changeSdp,
   encodeCallFrame,
   parseCallFrame,
@@ -51,6 +54,12 @@ check('frame: end', same(parseCallFrame(encodeCallFrame({ t: 'end' })), { t: 'en
 check('frame: end is what a P2P chat sends too', encodeCallFrame({ t: 'end' }) === '{"t":"end"}');
 check('frame: camera on / off', same(parseCallFrame(encodeCallFrame({ t: 'cam', on: true })), { t: 'cam', on: true }) && same(parseCallFrame('{"t":"cam","on":false}'), { t: 'cam', on: false }));
 check('frame: camera without yes or no -> ignored', parseCallFrame('{"t":"cam"}') === null && parseCallFrame('{"t":"cam","on":1}') === null);
+check('frame: a shared screen says so', same(parseCallFrame(encodeCallFrame({ t: 'cam', on: true, screen: true })), { t: 'cam', on: true, screen: true }));
+check('frame: a camera frame has no screen mark', encodeCallFrame({ t: 'cam', on: true }) === '{"t":"cam","on":true}' && !('screen' in (parseCallFrame('{"t":"cam","on":true}') ?? {})));
+check('frame: a screen that is off is just off', same(parseCallFrame('{"t":"cam","on":false,"screen":true}'), { t: 'cam', on: false }));
+check('frame: a screen mark that is not "true" -> ignored', parseCallFrame('{"t":"cam","on":true,"screen":false}') === null && parseCallFrame('{"t":"cam","on":true,"screen":1}') === null);
+check('frame: muted / unmuted', same(parseCallFrame(encodeCallFrame({ t: 'mute', on: true })), { t: 'mute', on: true }) && same(parseCallFrame('{"t":"mute","on":false}'), { t: 'mute', on: false }));
+check('frame: mute without yes or no -> ignored', parseCallFrame('{"t":"mute"}') === null && parseCallFrame('{"t":"mute","on":"yes"}') === null);
 const offer = { t: 'sdp', type: 'offer', sdp: 'v=0\r\n' } as const;
 check('frame: offer and answer', same(parseCallFrame(encodeCallFrame(offer)), offer) && parseCallFrame('{"t":"sdp","type":"answer","sdp":"v=0"}')?.t === 'sdp');
 check('frame: other SDP types -> ignored', parseCallFrame('{"t":"sdp","type":"rollback","sdp":"v=0"}') === null && parseCallFrame('{"t":"sdp","type":"pranswer","sdp":"v=0"}') === null);
@@ -106,6 +115,16 @@ for (const [w, h] of [[640, 480], [480, 640], [1280, 720], [720, 1280], [1920, 1
   }
 }
 check('scale: a camera that says no size -> 1', scaleDown(undefined, undefined, CAP_DIRECT) === 1 && scaleDown(0, 480, CAP_DIRECT) === 1 && scaleDown(640, NaN, CAP_DIRECT) === 1);
+// A shared screen: more pixels, fewer pictures a second, never more bits a second than a camera.
+check('screen cap: direct is 1080p at 15 a second, in the camera\'s 1.5 Mbps', same(videoCap(false, true), SCREEN_CAP_DIRECT) && SCREEN_CAP_DIRECT.short === 1080 && SCREEN_CAP_DIRECT.long === 1920 && SCREEN_CAP_DIRECT.maxFramerate === 15 && SCREEN_CAP_DIRECT.maxBitrate === CAP_DIRECT.maxBitrate);
+check('screen cap: relayed is 720p at 5 a second, in the camera\'s 400 kbps', same(videoCap(true, true), SCREEN_CAP_RELAYED) && SCREEN_CAP_RELAYED.short === 720 && SCREEN_CAP_RELAYED.long === 1280 && SCREEN_CAP_RELAYED.maxFramerate === 5 && SCREEN_CAP_RELAYED.maxBitrate === CAP_RELAYED.maxBitrate);
+check('screen cap: a path not known gets the lower cap', same(videoCap(null, true), SCREEN_CAP_RELAYED));
+check('screen cap: a camera is not touched by it', same(videoCap(false, false), CAP_DIRECT) && same(videoCap(true), CAP_RELAYED));
+check('screen encoding: a 1920x1080 screen goes whole on a direct path', same(videoEncoding(1920, 1080, false, true), { maxBitrate: 1_500_000, maxFramerate: 15, scaleResolutionDownBy: 1 }));
+check('screen encoding: a 2560x1440 screen direct -> 1920x1080', Math.abs(videoEncoding(2560, 1440, false, true).scaleResolutionDownBy - 4 / 3) < 1e-9);
+check('screen encoding: a 1920x1080 screen through the relay -> 1280x720', same(videoEncoding(1920, 1080, true, true), { maxBitrate: 400_000, maxFramerate: 5, scaleResolutionDownBy: 1.5 }));
+check('screen encoding: an upright window (1080x1920) is scaled by its long side', videoEncoding(1080, 1920, true, true).scaleResolutionDownBy === 1.5);
+check('screen: the browser is asked for video only, at no more than is sent', SCREEN_WANTED.audio === false && SCREEN_WANTED.video.frameRate.max === SCREEN_CAP_DIRECT.maxFramerate && SCREEN_WANTED.video.width.max === SCREEN_CAP_DIRECT.long);
 check('encoding: direct', same(videoEncoding(640, 480, false), { maxBitrate: 1_500_000, maxFramerate: 30, scaleResolutionDownBy: 1 }));
 check('encoding: relayed', same(videoEncoding(1280, 720, true), { maxBitrate: 400_000, maxFramerate: 24, scaleResolutionDownBy: 2 }));
 check('encoding: path not known is the relayed one', same(videoEncoding(640, 480, null), videoEncoding(640, 480, true)));

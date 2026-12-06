@@ -15,6 +15,7 @@
   import ChatList from './ChatList.svelte';
   import ChatView from './ChatView.svelte';
   import CallScreen from './CallScreen.svelte';
+  import GroupCallScreen from './GroupCallScreen.svelte';
   import AddContact from './AddContact.svelte';
   import NewGroup from './NewGroup.svelte';
   import Icon from './Icon.svelte';
@@ -465,7 +466,7 @@
   // No automatic update reload (lib/update.svelte.ts) during a call or a P2P chat,
   // nor while a form is open, something shared waits for its chat, or a new invite link is on screen.
   $effect(() => {
-    if (chats.calls.call !== null || chats.p2p.session !== null) return holdReload('call');
+    if (chats.inCall || chats.p2p.session !== null) return holdReload('call');
   });
   $effect(() => {
     if (view === 'add' || view === 'group' || shared || avatarFile || inviteBusy || (inviteLink && view === 'me' && mePanel === 'invite')) return holdReload('home');
@@ -602,7 +603,7 @@
   onMount(() => {
     addEventListener('popstate', onPop);
     // The app lock never cuts off a call or a P2P chat that runs in the background.
-    setLockBusy(() => chats.calls.call !== null || chats.p2p.session !== null);
+    setLockBusy(() => chats.inCall || chats.p2p.session !== null);
     chats.start();
     // Something shared into cha7 from another app waits for a chat to be picked. (Home is only
     // there once the app lock is open and this tab is the app: nothing of it shows before.)
@@ -755,6 +756,7 @@
 </script>
 
 <CallScreen {chats} />
+<GroupCallScreen {chats} myPub={me.pub} />
 {#if shared}
   <ShareTo {chats} {shared} onPick={(pub) => void sendSharedTo(pub)} onCancel={() => (shared = null)} />
 {/if}

@@ -407,6 +407,40 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   check('other late signaling is dropped, and so is a late offer from someone who is no contact', e.length === 3);
 }
 {
+  // Group calls: signaling from a member of a group I am in (a contact or not), and from my own other devices.
+  const GID = 'grp'.padEnd(22, 'c');
+  const EVE = 'eve'.padEnd(43, 'E');
+  const group = { members: [ME, ANN, BOB], owner: ANN, ver: 1, sig: 's' };
+  const d = fresh(contact(ANN, 'accepted'), contact(GID, 'accepted', { group }));
+  const gc = (kind: 'ring' | 'join' | 'leave' | 'end', sid: string): Payload => ({ t: 'gcall', g: GID, kind, sid });
+  const items = [
+    env(ANN, gc('ring', 'r1'), { ts: NOW - 40_000, at: NOW - 40_000 }),
+    env(BOB, gc('join', 'j1'), { ts: NOW, at: NOW }),
+    env(EVE, gc('ring', 'r2'), { ts: NOW, at: NOW }),
+    env(ME, gc('join', 'j2'), { ts: NOW, at: NOW }),
+    env(ANN, gc('ring', 'r3'), { ts: NOW - 90_000, at: NOW - 90_000 }),
+    env(ANN, gc('end', 'e1'), { ts: NOW - 80_000, at: NOW - 80_000 }),
+    env(BOB, gc('join', 'j3'), { ts: NOW - 90_000, at: NOW - 90_000 }),
+    env(ANN, { t: 'gcall', g: 'other'.padEnd(22, 'x'), kind: 'ring', sid: 'r4' }, { ts: NOW, at: NOW }),
+  ];
+  const needs = batchNeeds(items, d.ctx);
+  const before = d.dump();
+  const p = d.run(items);
+  const e = eff(p, 'gcall');
+  check('group call signaling opens no write transaction and writes nothing', needs.write === false && d.dump() === before && p.effects.length === e.length);
+  check('a ring 40 s old from a member still rings, with its age', e[0]?.from === ANN && e[0].late === false && e[0].age === 40_000 && e[0].payload.kind === 'ring');
+  check('a member who is no contact of mine counts too', e[1]?.from === BOB && e[1].payload.kind === 'join' && e[1].late === false);
+  check('someone who is not in the group is dropped', !e.some((x) => x.from === EVE));
+  check('my own other device is heard (it answered: this one stops ringing)', e[2]?.from === ME && e[2].payload.sid === 'j2');
+  check('a ring 90 s old and a late "end" are passed on as late', e[3]?.late === true && e[3].payload.sid === 'r3' && e[4]?.late === true && e[4].payload.kind === 'end');
+  check('other late signaling, and a ring for a group I am not in, are dropped', e.length === 5);
+  d.contacts.set(GID, { ...d.contacts.get(GID)!, group: { ...group, out: 'left' } });
+  check('out of the group: its calls are not heard', eff(d.run([env(ANN, gc('ring', 'r5'), { ts: NOW, at: NOW })]), 'gcall').length === 0);
+  d.contacts.set(GID, { ...d.contacts.get(GID)!, group });
+  d.contacts.set(BOB, contact(BOB, 'blocked'));
+  check('someone I blocked can not ring me through a group', eff(d.run([env(BOB, gc('ring', 'r6'), { ts: NOW, at: NOW })]), 'gcall').length === 0);
+}
+{
   const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'request'));
   const p = d.run([env(ANN, null), env(BOB, null), env(ME, null), text(ANN, 'known')]);
   check('an unknown type may wait only from a contact or my own device', p.unknown.join() === 'true,false,true,false');

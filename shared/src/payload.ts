@@ -389,6 +389,27 @@ export type P2pPayload =
   | { t: 'p2p'; kind: 'decline' | 'end' | 'taken'; sid: string };
 
 /**
+ * A voice call in a group chat (at most GROUP_CALL_MAX people in the group).
+ * No media server: every two people in the call have their own WebRTC
+ * connection, set up with one offer and one answer, each a sealed, signed
+ * envelope like a 1:1 call's (audio only, the whole SDP, no trickle ICE).
+ *   ring     I started a call: sent to every member, whose devices ring
+ *   join     I am in the call now (I answered, or came later): to every member
+ *   offer    from someone in the call to someone who just said ring / join.
+ *            `sid` names this connection
+ *   answer   to an offer, with its `sid`
+ *   leave    I am out (to a member the connection's own channel can't reach),
+ *            or, to my own devices, "I declined": they stop ringing
+ *   end      I was the last one in it: the call is over
+ * `sid` of ring / join / leave / end: random, one per time someone enters
+ * (it stops a repeated ring from ringing twice). Never stored as a message,
+ * never receipted.
+ */
+export type GroupCallPayload =
+  | { t: 'gcall'; g: string; kind: 'ring' | 'join' | 'leave' | 'end'; sid: string }
+  | { t: 'gcall'; g: string; kind: 'offer' | 'answer'; sid: string; sdp: string };
+
+/**
  * A device of mine that holds the account key but not the chain of rotating
  * keys (it was in use before they existed) asks my other devices for it.
  *   ask   `hx`, `hm`: a one-time X25519 key and a one-time ML-KEM-768 key,
@@ -417,10 +438,10 @@ export interface AvatarPayload {
 export type Payload =
   | TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload
   | KeysPayload | GroupStatePayload | GroupLeavePayload | GroupJoinPayload | TimerPayload | ContactCardPayload | LocationPayload | PinPayload
-  | AvatarPayload;
+  | AvatarPayload | GroupCallPayload;
 
 /** Every payload type this app knows (anything else decrypts as "from a newer cha7"). */
-export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin', 'timer', 'contact', 'loc', 'pin', 'avatar'];
+export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin', 'timer', 'contact', 'loc', 'pin', 'avatar', 'gcall'];
 
 /** A data-channel SDP with a dozen candidates is about 2 KB, a call's (Opus only) about 3 KB; this leaves room and still fits one envelope. */
 export const MAX_SDP_CHARS = 8000;
@@ -732,6 +753,16 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     // A call is audio only: one without an audio line, or with video, is not one this app made.
     if ((o.kind === 'call' || o.kind === 'callanswer') && (!SDP_AUDIO_RE.test(o.sdp) || SDP_VIDEO_RE.test(o.sdp))) return null;
     return { t: 'p2p', kind: o.kind, sid: o.sid, sdp: o.sdp };
+  }
+  if (o.t === 'gcall') {
+    if (typeof o.g !== 'string' || !GROUP_ID_RE.test(o.g)) return null;
+    if (typeof o.sid !== 'string' || !MSG_ID_RE.test(o.sid)) return null;
+    if (o.kind === 'ring' || o.kind === 'join' || o.kind === 'leave' || o.kind === 'end') return { t: 'gcall', g: o.g, kind: o.kind, sid: o.sid };
+    if (o.kind !== 'offer' && o.kind !== 'answer') return null;
+    if (typeof o.sdp !== 'string' || o.sdp.length > MAX_SDP_CHARS || !SDP_RE.test(o.sdp)) return null;
+    // Voice only, like a 1:1 call's first offer.
+    if (!SDP_AUDIO_RE.test(o.sdp) || SDP_VIDEO_RE.test(o.sdp)) return null;
+    return { t: 'gcall', g: o.g, kind: o.kind, sid: o.sid, sdp: o.sdp };
   }
   if (o.t === 'keys') {
     if (o.op === 'ask') {

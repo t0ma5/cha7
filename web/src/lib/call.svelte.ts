@@ -20,10 +20,14 @@
 // relay (lib/callvideo.ts); with the server's relay allowance for the month
 // used up, video only goes over a direct path.
 //
-// One call at a time. A P2P chat can be open next to it (its own connection).
+// Screen sharing (computers only) uses the same video line: the screen is
+// sent in place of the camera, which is off meanwhile and comes back after.
+// The other side is told it is a screen, and shows it whole.
+//
+// One call at a time (a group call counts, see groupcall.svelte.ts). A P2P chat can be open next to it (its own connection).
 
 import { CALL_ANSWER_GRACE_MS, CALL_MIN_RING_MS, CALL_RING_MS, MAX_SDP_CHARS, randomBytes, toB64url, type P2pPayload } from '@cha7/shared';
-import { CAMERA_WANTED, changeSdp, encodeCallFrame, parseCallFrame, pathRelayed, videoAllowed, videoEncoding, type CallFrame } from './callvideo.ts';
+import { CAMERA_WANTED, SCREEN_WANTED, changeSdp, encodeCallFrame, parseCallFrame, pathRelayed, videoAllowed, videoEncoding, type CallFrame } from './callvideo.ts';
 import { CONNECT_MS, gathered, newPeer, outgoingSdp, rtcSupported, waitRelays } from './rtc.ts';
 import { startRing } from './ring.ts';
 import { parkVoiceRec } from './voicerec.svelte.ts';
@@ -35,7 +39,7 @@ import { parkVoiceRec } from './voicerec.svelte.ts';
  */
 export type CallState = 'calling' | 'ringing' | 'connecting' | 'connected' | 'reconnecting';
 /** Why the last call with someone ended (shown once in the normal chat, never stored). */
-export type CallNoteKind = 'missed' | 'declined' | 'noanswer' | 'ended' | 'failed' | 'lost' | 'nosend' | 'norelay' | 'nomic';
+export type CallNoteKind = 'missed' | 'declined' | 'noanswer' | 'ended' | 'failed' | 'lost' | 'nosend' | 'norelay' | 'nomic' | /** group calls only: I came to a call that had ended */ 'over';
 export interface CallNote {
   kind: CallNoteKind;
   /** Seconds talked (0 if it never connected). */
@@ -76,12 +80,18 @@ interface Live {
   stopRing: (() => void) | null;
   /** When the audio first connected (0: never). */
   connectedAt: number;
-  /** My camera (null: off). */
+  /** My camera, or my screen while it is shared (null: no video from me). */
   cam: MediaStream | null;
+  /** `cam` is my screen. */
+  screen: boolean;
+  /** The camera that was on when the screen was shared: it comes back when sharing stops (null: none). */
+  camBack: MediaTrackConstraints | null;
   /** The line my camera goes out on, once there has been one (kept while the camera is off). */
   camSender: RTCRtpSender | null;
   /** They said their camera is on. */
   peerCam: boolean;
+  /** They said it is their screen. */
+  peerScreen: boolean;
   /** Changing the running connection: my offer is being made / their answer is being set (see onSdp). */
   makingOffer: boolean;
   answerPending: boolean;
@@ -92,8 +102,20 @@ interface Live {
 
 export const callSupported = (): boolean => rtcSupported() && typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
 
+/**
+ * Can this device share its screen? Only where the browser has
+ * getDisplayMedia, and never on a phone or tablet: some of their browsers
+ * have the function but can't do it. (An iPad says it is a Mac: the touch
+ * points tell.)
+ */
+export function screenSupported(): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.mediaDevices?.getDisplayMedia !== 'function') return false;
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return false;
+  return !(/Mac/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+}
+
 /** The microphone, cleaned up by the browser (echo, noise, level); the browser asks the first time. Throws with a reason the user can read. */
-async function openMic(): Promise<MediaStream> {
+export async function openMic(): Promise<MediaStream> {
   try {
     return await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -110,7 +132,7 @@ async function openMic(): Promise<MediaStream> {
   }
 }
 
-const stopMic = (m: MediaStream | null) =>
+export const stopMic = (m: MediaStream | null) =>
   m?.getTracks().forEach((t) => {
     t.onmute = t.onunmute = t.onended = null;
     t.stop();
@@ -134,7 +156,13 @@ async function openCam(which: MediaTrackConstraints): Promise<MediaStream> {
   }
 }
 
+/** The same camera again (after a shared screen). */
+const sameCam = (was: MediaTrackSettings): MediaTrackConstraints =>
+  was.deviceId ? { deviceId: { exact: was.deviceId } } : { facingMode: was.facingMode === 'environment' ? 'environment' : 'user' };
+
 const CAM_GONE = 'Your camera was turned off by this device.';
+const CAM_NOT_BACK = "Screen sharing stopped. The camera didn't come back on.";
+const NO_SCREEN = "Couldn't share the screen.";
 const CAM_NO_SWITCH = "Couldn't switch the camera.";
 const RELAY_FULL = "Video is off: this server's relay allowance for the month is used up.";
 
@@ -142,7 +170,7 @@ const MIC_PAUSED = "Your microphone is paused by this device: they can't hear yo
 const MIC_GONE = "Your microphone was turned off by this device: they can't hear you. End the call and call again.";
 
 /** Opus only: every browser has it, and the SDP stays small enough for one envelope. */
-function preferOpus(pc: RTCPeerConnection): void {
+export function preferOpus(pc: RTCPeerConnection): void {
   try {
     const opus = RTCRtpReceiver.getCapabilities('audio')?.codecs.filter((c) => c.mimeType.toLowerCase() === 'audio/opus') ?? [];
     if (!opus.length) return;
@@ -164,8 +192,12 @@ export class Calls {
   small = $state(false);
   /** Their camera, for the call screen's <video> (null: off, show the avatar). */
   video = $state.raw<MediaStream | null>(null);
-  /** My camera, for the small preview (null: off). */
+  /** What they send is their screen, not a camera. */
+  videoScreen = $state(false);
+  /** My camera or my shared screen, for the small preview (null: off). */
   preview = $state.raw<MediaStream | null>(null);
+  /** I am sharing my screen (`preview` shows it). */
+  sharing = $state(false);
   /** The preview is shown mirrored (not the back camera). */
   mirror = $state(true);
   /** Cameras on this device (known once the camera was allowed): two or more show the switch button. */
@@ -197,6 +229,8 @@ export class Calls {
     private relayOnly: () => boolean,
     /** The server's relay allowance for the month is used up (it says so with the TURN credentials). */
     private relayFull: () => boolean = () => false,
+    /** A group call is on (or ringing) on this device: one call at a time. */
+    private busy: () => boolean = () => false,
   ) {
     // Closing or reloading the app ends the call. Being hidden does not: a
     // call goes on in the background for as long as the browser lets it.
@@ -225,6 +259,7 @@ export class Calls {
       else if (!this.cur.out && !this.cur.accepted) return this.accept(); // they are ringing me: answer
       return;
     }
+    if (this.busy()) return;
     if (!callSupported()) return void (this.notes[peer] = { kind: 'nomic', secs: 0 });
     const s = this.begin(peer, toB64url(randomBytes(16)), true, 'calling');
     try {
@@ -367,7 +402,7 @@ export class Calls {
   private begin(peer: string, sid: string, out: boolean, state: CallState): Live {
     const s: Live = {
       peer, sid, out, pc: null, dc: null, mic: null, offer: '', accepted: false, timer: null, stopRing: null, connectedAt: 0,
-      cam: null, camSender: null, peerCam: false, makingOffer: false, answerPending: false, relayed: null, pathTimer: null,
+      cam: null, screen: false, camBack: null, camSender: null, peerCam: false, peerScreen: false, makingOffer: false, answerPending: false, relayed: null, pathTimer: null,
     };
     this.cur = s;
     this.seen.add(sid);
@@ -421,6 +456,7 @@ export class Calls {
       if (f?.t === 'end') this.finish(s, 'ended');
       else if (f?.t === 'cam') {
         s.peerCam = f.on;
+        s.peerScreen = f.on && !!f.screen;
         this.showVideo(s);
       } else if (f?.t === 'sdp') void this.onSdp(s, f.type, f.sdp);
     };
@@ -461,7 +497,8 @@ export class Calls {
     const s = this.cur;
     if (!s?.pc || !this.canVideo || this.camBusy) return;
     this.camNote = '';
-    if (s.cam) return this.camOff(s, '');
+    // While my screen is shared, the button turns the camera on in its place.
+    if (s.cam && !s.screen) return this.camOff(s, '');
     this.camBusy = true;
     try {
       // The path first: no camera prompt for video that may not be sent.
@@ -478,38 +515,110 @@ export class Calls {
     }
   }
 
-  /** Sends this camera: on the video line there is, or (the first time) on a new one, which changes the connection. */
-  private async useCam(s: Live, cam: MediaStream): Promise<void> {
+  /**
+   * Shares my screen, or stops sharing. The browser asks what to share (a
+   * screen, a window, a tab); closing that prompt changes nothing. A camera
+   * that is on goes off while the screen is shared and comes back after.
+   */
+  async toggleScreen(): Promise<void> {
+    const s = this.cur;
+    if (!s?.pc || !this.canVideo || this.camBusy || !screenSupported()) return;
+    this.camNote = '';
+    if (s.cam && s.screen) return this.stopScreen(s);
+    this.camBusy = true;
+    try {
+      await this.checkPath(s);
+      if (this.gone(s)) return;
+      if (!videoAllowed(s.relayed, this.relayFull())) return void (this.camNote = RELAY_FULL);
+      let scr: MediaStream;
+      try {
+        scr = await navigator.mediaDevices.getDisplayMedia(SCREEN_WANTED);
+      } catch (e) {
+        // The prompt was closed (browsers say NotAllowedError for that too): not an error to show.
+        const name = (e as DOMException)?.name;
+        if (!this.gone(s) && name !== 'NotAllowedError' && name !== 'AbortError') this.camNote = NO_SCREEN;
+        return;
+      }
+      if (this.gone(s)) return stopCam(scr);
+      const track = scr.getVideoTracks()[0];
+      // Sharp text over smooth movement: the browser keeps the size and drops pictures first.
+      if (track && 'contentHint' in track) track.contentHint = 'detail';
+      const was = s.cam && !s.screen ? s.cam.getVideoTracks()[0]?.getSettings() : undefined;
+      await this.useCam(s, scr, true);
+      if (!this.gone(s) && s.cam === scr && was) s.camBack = sameCam(was);
+    } finally {
+      this.camBusy = false;
+    }
+  }
+
+  /** Sharing stops (my button, or the browser's own "Stop sharing"): back to the camera if it was on, else no video. */
+  private async stopScreen(s: Live): Promise<void> {
+    const scr = s.cam;
+    const back = s.camBack;
+    if (this.gone(s) || !scr || !s.screen) return;
+    if (!back) return this.camOff(s, '');
+    // The screen stops being captured at once; the camera takes a moment to open.
+    for (const t of scr.getTracks()) {
+      t.onended = null;
+      t.stop();
+    }
+    this.camBusy = true;
+    try {
+      const cam = await openCam(back).catch(() => null);
+      if (this.gone(s) || s.cam !== scr) return stopCam(cam); // the call ended, or the camera button was faster
+      if (!cam) return this.camOff(s, CAM_NOT_BACK);
+      await this.useCam(s, cam);
+    } finally {
+      this.camBusy = false;
+    }
+  }
+
+  /**
+   * Sends this camera (or, with `screen`, this shared screen): on the video
+   * line there is, or (the first time) on a new one, which changes the
+   * connection. What was sent before (the other of the two) is stopped.
+   */
+  private async useCam(s: Live, cam: MediaStream, screen = false): Promise<void> {
     const track = cam.getVideoTracks()[0];
     const pc = s.pc;
     if (!track || !pc) return stopCam(cam);
+    const old = s.cam;
     s.cam = cam;
+    s.screen = screen;
+    s.camBack = null;
+    if (old && old !== cam) stopCam(old);
     track.onended = () => {
-      if (s.cam === cam) this.camOff(s, CAM_GONE);
+      if (s.cam !== cam) return;
+      if (screen) void this.stopScreen(s);
+      else this.camOff(s, CAM_GONE);
     };
     try {
       if (s.camSender) await s.camSender.replaceTrack(track);
       // Their camera came first: this goes into the video line they opened (the browser picks it).
       else s.camSender = pc.addTrack(track, cam);
     } catch {
-      if (s.cam === cam) this.camOff(s, 'The camera could not be added to the call.');
+      if (s.cam === cam) this.camOff(s, screen ? NO_SCREEN : 'The camera could not be added to the call.');
       return;
     }
     if (this.gone(s) || s.cam !== cam) return;
     await this.applyCap(s);
     if (this.gone(s) || s.cam !== cam) return;
-    this.mirror = track.getSettings().facingMode !== 'environment';
+    this.mirror = !screen && track.getSettings().facingMode !== 'environment';
     this.preview = cam;
-    this.say(s, { t: 'cam', on: true });
+    this.sharing = screen;
+    this.say(s, screen ? { t: 'cam', on: true, screen: true } : { t: 'cam', on: true });
     s.pathTimer ??= setInterval(() => void this.watchPath(s), PATH_CHECK_MS);
     void this.countCams(s);
   }
 
-  /** Camera off: its light goes out, and the other side shows the avatar again. The video line stays for the next time. */
+  /** Camera (or shared screen) off: its light goes out, and the other side shows the avatar again. The video line stays for the next time. */
   private camOff(s: Live, note: string): void {
     if (this.gone(s)) return;
     const cam = s.cam;
     s.cam = null;
+    s.screen = false;
+    s.camBack = null;
+    this.sharing = false;
     if (s.pathTimer) clearInterval(s.pathTimer);
     s.pathTimer = null;
     stopCam(cam);
@@ -524,7 +633,7 @@ export class Calls {
   async flipCam(): Promise<void> {
     const s = this.cur;
     const old = s?.cam?.getVideoTracks()[0];
-    if (!s || !old || this.camBusy) return;
+    if (!s || !old || s.screen || this.camBusy) return;
     this.camBusy = true;
     this.camNote = '';
     try {
@@ -597,7 +706,7 @@ export class Calls {
     const sender = s.camSender;
     if (!track || !sender) return;
     const { width, height } = track.getSettings();
-    const want = videoEncoding(width, height, s.relayed);
+    const want = videoEncoding(width, height, s.relayed, s.screen);
     try {
       const p = sender.getParameters();
       if (!p.encodings?.length) p.encodings = [{}];
@@ -616,6 +725,7 @@ export class Calls {
     const track = (lines.find((t) => t.currentDirection?.includes('recv')) ?? lines[0])?.receiver.track;
     if (!track) this.video = null;
     else if (this.video?.getVideoTracks()[0] !== track) this.video = new MediaStream([track]);
+    this.videoScreen = !!track && s.peerScreen;
   }
 
   // ---------- Changing the running connection ----------
@@ -704,10 +814,10 @@ export class Calls {
         void this.accept();
         return;
       }
-      if (s) {
+      if (s || this.busy()) {
         // Already in a call (or one is ringing): this one is missed.
         this.tell(from, 'decline', p.sid);
-        if (s.peer !== from) this.notes[from] = { kind: 'missed', secs: 0 };
+        if (s?.peer !== from) this.notes[from] = { kind: 'missed', secs: 0 };
         return;
       }
       this.ring(from, p.sid, p.sdp, true, left);
@@ -791,7 +901,9 @@ export class Calls {
     }
     this.remote = null;
     this.video = null;
+    this.videoScreen = false;
     this.preview = null;
+    this.sharing = false;
     this.canVideo = false;
     this.camNote = '';
     this.call = null;

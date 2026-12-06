@@ -5,11 +5,13 @@
 //
 // Frames on the call's data channel:
 //   {t:'end'}                 the other side hung up
-//   {t:'cam', on}             their camera went on or off (off: show the avatar again)
+//   {t:'cam', on, screen?}    their camera went on or off (off: show the avatar again);
+//                             `screen`: what they send is their screen, not a camera
+//   {t:'mute', on}            their microphone was muted or unmuted (group calls show it)
 //   {t:'sdp', type, sdp}      an offer or answer that changes the running
 //                             connection (the first camera adds a video line)
 
-export type CallFrame = { t: 'end' } | { t: 'cam'; on: boolean } | { t: 'sdp'; type: 'offer' | 'answer'; sdp: string };
+export type CallFrame = { t: 'end' } | { t: 'cam'; on: boolean; screen?: true } | { t: 'mute'; on: boolean } | { t: 'sdp'; type: 'offer' | 'answer'; sdp: string };
 
 /** An SDP with audio, video and the channel is a few KB; far under what one data-channel message carries. */
 export const CALL_MAX_SDP_CHARS = 60_000;
@@ -32,7 +34,12 @@ export function parseCallFrame(data: unknown): CallFrame | null {
   if (typeof x !== 'object' || x === null) return null;
   const o = x as Record<string, unknown>;
   if (o.t === 'end') return { t: 'end' };
-  if (o.t === 'cam') return typeof o.on === 'boolean' ? { t: 'cam', on: o.on } : null;
+  if (o.t === 'cam') {
+    if (typeof o.on !== 'boolean' || (o.screen !== undefined && o.screen !== true)) return null;
+    // A screen that is off is just "off".
+    return o.screen && o.on ? { t: 'cam', on: true, screen: true } : { t: 'cam', on: o.on };
+  }
+  if (o.t === 'mute') return typeof o.on === 'boolean' ? { t: 'mute', on: o.on } : null;
   if (o.t !== 'sdp') return null;
   if (o.type !== 'offer' && o.type !== 'answer') return null;
   if (typeof o.sdp !== 'string' || o.sdp.length === 0 || o.sdp.length > CALL_MAX_SDP_CHARS) return null;
@@ -75,8 +82,24 @@ export const CAP_RELAYED: VideoCap = { short: 360, long: 640, maxBitrate: 400_00
 /** What the camera is asked for: 1280x720 at up to 30 pictures a second (a phone held upright gives 720x1280); the relay's cap scales it down. */
 export const CAMERA_WANTED = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } as const;
 
-/** `relayed` null (the browser doesn't say which path is used): the lower cap. */
-export function videoCap(relayed: boolean | null): VideoCap {
+/**
+ * A shared screen: text has to stay readable, so more pixels and fewer
+ * pictures a second than a camera, within the same bits a second (a screen
+ * that stands still needs few). Direct: up to 1080p at 15 a second.
+ */
+export const SCREEN_CAP_DIRECT: VideoCap = { short: 1080, long: 1920, maxBitrate: CAP_DIRECT.maxBitrate, maxFramerate: 15 };
+/** Through the relay: 720p at 5 a second, in the camera's relay budget. */
+export const SCREEN_CAP_RELAYED: VideoCap = { short: 720, long: 1280, maxBitrate: CAP_RELAYED.maxBitrate, maxFramerate: 5 };
+
+/** What the browser is asked for when a screen is shared: no more than the direct cap sends. No sound. */
+export const SCREEN_WANTED = {
+  video: { width: { max: SCREEN_CAP_DIRECT.long }, height: { max: SCREEN_CAP_DIRECT.long }, frameRate: { ideal: SCREEN_CAP_DIRECT.maxFramerate, max: SCREEN_CAP_DIRECT.maxFramerate } },
+  audio: false,
+} as const;
+
+/** `relayed` null (the browser doesn't say which path is used): the lower cap. `screen`: a shared screen, not a camera. */
+export function videoCap(relayed: boolean | null, screen = false): VideoCap {
+  if (screen) return relayed === false ? SCREEN_CAP_DIRECT : SCREEN_CAP_RELAYED;
   return relayed === false ? CAP_DIRECT : CAP_RELAYED;
 }
 
@@ -92,9 +115,11 @@ export function scaleDown(width: number | undefined, height: number | undefined,
   return Math.max(1, short / cap.short, long / cap.long);
 }
 
-/** The sender settings for a camera of this size on this path. */
-export function videoEncoding(width: number | undefined, height: number | undefined, relayed: boolean | null): { maxBitrate: number; maxFramerate: number; scaleResolutionDownBy: number } {
-  const cap = videoCap(relayed);
+/** The sender settings for a camera (or a shared screen) of this size on this path. */
+export function videoEncoding(
+  width: number | undefined, height: number | undefined, relayed: boolean | null, screen = false,
+): { maxBitrate: number; maxFramerate: number; scaleResolutionDownBy: number } {
+  const cap = videoCap(relayed, screen);
   return { maxBitrate: cap.maxBitrate, maxFramerate: cap.maxFramerate, scaleResolutionDownBy: scaleDown(width, height, cap) };
 }
 

@@ -6,11 +6,14 @@
   //                  End; the back arrow folds it to a bar above the app
   // Once connected, each side can turn its camera on: their video is shown
   // large, mine small in a corner. The folded bar shows no video.
+  // On a computer a small button in the top corner shares the screen in
+  // place of the camera; the other side sees it whole, marked "Screen".
   // It also holds the <audio> element the other side is heard through.
   import type { Chats } from '../lib/chats.svelte.ts';
   import { displayName } from '../lib/chats.svelte.ts';
   import { fmtDur } from '../lib/media.ts';
   import { trapFocus } from '../lib/focus.ts';
+  import { screenSupported } from '../lib/call.svelte.ts';
   import {
     DARK_EVERY_MS,
     DARK_H,
@@ -70,6 +73,9 @@
     if (calls.preview) void mine.play().catch(() => {});
   });
   const hasVideo = $derived(!!calls.video || !!calls.preview);
+  /** Sharing a screen is offered on computers only, once the call can carry video. */
+  const canShare = screenSupported();
+  const shareOk = $derived(canShare && calls.canVideo && (call?.state === 'connected' || call?.state === 'reconnecting'));
 
   // ---------- Timer ----------
 
@@ -158,8 +164,8 @@
   let lightCtl: HTMLSpanElement | undefined = $state();
   let frame: HTMLDivElement | undefined = $state();
 
-  /** The light is offered only while my camera is on in a running call. */
-  const lightOk = $derived(!!calls.preview && (call?.state === 'connected' || call?.state === 'reconnecting'));
+  /** The light is offered only while my camera is on in a running call (not for a shared screen: there is no face to light). */
+  const lightOk = $derived(!!calls.preview && !calls.sharing && (call?.state === 'connected' || call?.state === 'reconnecting'));
   const lit = $derived(light && lightOk);
 
   // Camera off or call over: the light goes off and stays off. Folded to the bar: the settings close.
@@ -303,36 +309,49 @@
     {#if lit}<div bind:this={frame} class="lightframe" style:border-width="{lightPx}px" style:border-color={kelvinToCss(lightK)} aria-hidden="true"></div>{/if}
     <div class="card" class:vid={hasVideo}>
       <button type="button" class="icon-btn fold" aria-label="Back to the chats (the call goes on)" title="Back to the chats (the call goes on)" onclick={() => (calls.small = true)}><Icon name="back" /></button>
-      {#if lightOk}
-        <!-- The light: a small button in the top corner (the row below keeps Mute, Camera, End). With it on, its settings sit beside it. -->
+      {#if lightOk || shareOk}
+        <!-- Small buttons in the top corner (the row below keeps Mute, Camera, End): share my screen, and the light. With the light on, its settings sit beside it. -->
         <span bind:this={lightCtl} class="lightctl">
-          {#if light}
+          {#if lightOk && light}
             <button bind:this={moreBtn} type="button" class="icon-btn" aria-label="Light settings" title="Brightness and warmth" aria-expanded={panel} onclick={() => (panel ? closePanel() : openPanel())}><Icon name="sliders" /></button>
           {/if}
-          <button
-            type="button"
-            class="icon-btn lightbtn"
-            aria-label="Light"
-            aria-pressed={light}
-            title="Light: a bright frame around this screen lights your face. Hold for brightness and warmth."
-            onclick={lightTap}
-            onpointerdown={holdStart}
-            onpointerup={holdEnd}
-            onpointercancel={holdEnd}
-            onpointerleave={holdEnd}
-            oncontextmenu={(e) => e.preventDefault()}><Icon name="light" /></button>
+          {#if lightOk}
+            <button
+              type="button"
+              class="icon-btn lightbtn"
+              aria-label="Light"
+              aria-pressed={light}
+              title="Light: a bright frame around this screen lights your face. Hold for brightness and warmth."
+              onclick={lightTap}
+              onpointerdown={holdStart}
+              onpointerup={holdEnd}
+              onpointercancel={holdEnd}
+              onpointerleave={holdEnd}
+              oncontextmenu={(e) => e.preventDefault()}><Icon name="light" /></button>
+          {/if}
+          {#if shareOk}
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label={calls.sharing ? 'Stop sharing your screen' : 'Share your screen'}
+              aria-pressed={calls.sharing}
+              title={calls.sharing ? 'Stop sharing your screen' : 'Share your screen (your camera is off meanwhile)'}
+              disabled={calls.camBusy}
+              onclick={() => void calls.toggleScreen()}><Icon name="screen" /></button>
+          {/if}
         </span>
       {/if}
       {#if hasVideo}
-        <div class="stage">
+        <div class="stage" class:screen={calls.videoScreen}>
           {#if calls.video}
-            <video bind:this={theirs} class="theirs" autoplay playsinline muted aria-label="{name}'s camera"></video>
+            <video bind:this={theirs} class="theirs" autoplay playsinline muted aria-label={calls.videoScreen ? `${name}'s screen` : `${name}'s camera`}></video>
+            {#if calls.videoScreen}<span class="tag"><Icon name="screen" /> Screen</span>{/if}
           {:else}
             <span class="avatar" aria-hidden="true"><Icon name="phone" /></span>
           {/if}
           {#if calls.preview}
-            <video bind:this={mine} class="mine" class:mirror={calls.mirror} autoplay playsinline muted aria-label="Your camera"></video>
-            {#if calls.cams > 1}
+            <video bind:this={mine} class="mine" class:mirror={calls.mirror} class:shared={calls.sharing} autoplay playsinline muted aria-label={calls.sharing ? 'Your screen, as it is shared' : 'Your camera'}></video>
+            {#if calls.cams > 1 && !calls.sharing}
               <button type="button" class="icon-btn flip" aria-label="Switch camera" title="Switch camera" disabled={calls.camBusy} onclick={() => void calls.flipCam()}><Icon name="retry" /></button>
             {/if}
           {/if}
@@ -344,6 +363,7 @@
       <div class="what" role="status">{call.state === 'calling' ? 'Waiting for an answer' : status}</div>
       {#if !hasVideo}<p class="small muted">{ipLine}</p>{/if}
       {#if calls.error}<p class="error" role="alert">{calls.error}</p>{/if}
+      {#if calls.sharing}<p class="small muted" role="status">You are sharing your screen.</p>{/if}
       {#if calls.camNote}<p class="small muted" role="status">{calls.camNote}</p>{/if}
       {#if dark && lightOk && !light}
         <div role="status"><button type="button" class="darkhint" onclick={() => (light = true)}><Icon name="light" /> Too dark? Turn on Light</button></div>
@@ -353,8 +373,8 @@
           <span class="disc"><Icon name={call.muted ? 'mic-off' : 'mic'} /></span>{call.muted ? 'Unmute' : 'Mute'}
         </button>
         {#if calls.canVideo && (call.state === 'connected' || call.state === 'reconnecting')}
-          <button type="button" class="round" aria-pressed={!!calls.preview} disabled={calls.camBusy} onclick={() => void calls.toggleCam()}>
-            <span class="disc"><Icon name="video" /></span>{calls.preview ? 'Camera off' : 'Camera'}
+          <button type="button" class="round" aria-pressed={!!calls.preview && !calls.sharing} disabled={calls.camBusy} onclick={() => void calls.toggleCam()}>
+            <span class="disc"><Icon name="video" /></span>{calls.preview && !calls.sharing ? 'Camera off' : 'Camera'}
           </button>
         {/if}
         {#if outs.length > 1}
@@ -433,7 +453,7 @@
     -webkit-mask-image: radial-gradient(circle 120px at var(--mx) var(--my), rgb(0 0 0 / 0.08) 35%, #000 100%);
     mask-image: radial-gradient(circle 120px at var(--mx) var(--my), rgb(0 0 0 / 0.08) 35%, #000 100%);
   }
-  /* The light's buttons: top right of the card, across from the back arrow. */
+  /* The small buttons (light, share screen): top right of the card, across from the back arrow. */
   .lightctl {
     position: absolute;
     top: 8px;
@@ -450,6 +470,9 @@
   .lightctl [aria-expanded='true'] {
     background: var(--text);
     color: var(--bg);
+  }
+  .lightctl :disabled {
+    opacity: 0.6;
   }
   .lightpanel {
     position: relative;
@@ -551,6 +574,23 @@
       aspect-ratio: 3 / 4;
     }
   }
+  /* Their screen: as wide as a screen on every device (a phone held upright too), shown whole. */
+  .stage.screen {
+    aspect-ratio: 16 / 9;
+  }
+  .tag {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    font-size: 0.75rem;
+    border-radius: 999px;
+    color: #fff;
+    background: rgb(0 0 0 / 0.6);
+  }
   .theirs {
     position: absolute;
     inset: 0;
@@ -573,6 +613,10 @@
   }
   .mine.mirror {
     transform: scaleX(-1);
+  }
+  /* My shared screen: whole, never cut. */
+  .mine.shared {
+    object-fit: contain;
   }
   .flip {
     position: absolute;

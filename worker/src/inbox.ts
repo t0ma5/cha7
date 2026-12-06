@@ -1922,11 +1922,12 @@ export class InboxDO extends DurableObject<Env> {
     const out = await Promise.all(started);
     // A call's offer (the sender's app says so; the envelope can't be read
     // here): the devices that aren't open show "Incoming call" instead of
-    // "New message". Only for one envelope alone, from an accepted contact,
+    // "New message". Only for one envelope alone, from an accepted contact or
+    // a member of a group the owner is in (a group call rings every member),
     // and a few times a minute; anything else marked so is pushed as a message.
     const ring =
       push && stored && mark === PUSH_RING && !batch &&
-      this.as(who, () => this.contactState(from)) === 'accepted' &&
+      ['accepted', 'group'].includes(this.as(who, () => this.contactState(from)) ?? '') &&
       this.rateOk(`ring:${from}`, RINGS_PER_MINUTE);
     // Wake apps for real messages that had to be stored: closed or hidden
     // devices, and connected ones that didn't ack in time (frozen phones). The

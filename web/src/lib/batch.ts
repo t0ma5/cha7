@@ -37,6 +37,7 @@ import {
   validMentions,
   type AvatarPayload,
   type ClientFrame,
+  type GroupCallPayload,
   type GroupJoinPayload,
   type GroupState,
   type GroupStatePayload,
@@ -243,7 +244,14 @@ export type Effect =
    * device was away shows as missed (`call`), unless it was answered on
    * another device of mine (`taken`).
    */
-  | { t: 'p2p'; from: string; payload: P2pPayload; age: number; late: boolean };
+  | { t: 'p2p'; from: string; payload: P2pPayload; age: number; late: boolean }
+  /**
+   * Signaling of a group call, from a member of a group I am in, or from
+   * another device of mine (it answered or declined: this one stops ringing).
+   * `late`: too old to act on; passed on for `ring` (a missed call, which may
+   * still be on) and `end` (it is not).
+   */
+  | { t: 'gcall'; from: string; payload: GroupCallPayload; age: number; late: boolean };
 
 export interface BatchPlan {
   writes: BatchWrites;
@@ -283,7 +291,7 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       continue;
     }
     seen.set(rowKey(m.from, m.id), [m.from, m.id]);
-    if (p.t === 'p2p' && m.from !== ctx.me) continue; // signaling writes nothing
+    if ((p.t === 'p2p' && m.from !== ctx.me) || p.t === 'gcall') continue; // signaling writes nothing
     write = true;
     if (p.t === 'sync') {
       if (m.from !== ctx.me) continue;
@@ -453,6 +461,18 @@ class Planner {
       const fresh = age <= ttl && now - m.ts <= ttl + AUTH_SKEW_MS;
       const late = !fresh && (p.kind === 'call' || p.kind === 'taken');
       if ((fresh || late) && this.s.contacts.get(m.from)?.status === 'accepted') this.effects.push({ t: 'p2p', from: m.from, payload: p, age, late });
+      return false;
+    }
+    if (p.t === 'gcall') {
+      // Setting up a group call: like the signaling above, nothing is written.
+      // From a member of the group (a contact or not), or from my own key:
+      // what another device of mine did about a call that rings here too.
+      const ttl = p.kind === 'ring' ? CALL_RING_MS - CALL_MIN_RING_MS : P2P_SIGNAL_TTL_MS;
+      const age = Math.max(0, now - m.at);
+      const fresh = age <= ttl && now - m.ts <= ttl + AUTH_SKEW_MS;
+      const late = !fresh && (p.kind === 'ring' || p.kind === 'end');
+      if ((fresh || late) && (m.from === me ? !!this.s.contacts.get(p.g)?.group : !!this.member(p.g, m.from)))
+        this.effects.push({ t: 'gcall', from: m.from, payload: p, age, late });
       return false;
     }
     if (p.t === 'avatar') {

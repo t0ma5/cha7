@@ -15,6 +15,12 @@ export const CTX_GROUP = 'cha7-group-v1';
 export const GROUP_ID_RE = MSG_ID_RE;
 /** Most members a group can ever have, owner included (the admin's "Max group size" is at most this). */
 export const MAX_GROUP_MEMBERS = 10;
+/**
+ * Most people a group can have, me included, for a voice call in it: every
+ * two people in a call have their own connection (6 of them for 4 people),
+ * and each device sends its voice once per other person.
+ */
+export const GROUP_CALL_MAX = 4;
 /** People needed to create a group: the creator and two contacts. */
 export const MIN_GROUP_CREATE = 3;
 /** Most people one message can mention. */

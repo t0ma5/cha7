@@ -27,8 +27,9 @@ export const RETRY_HEADER = 'Cha7-Retry';
 /**
  * A voice call's offer: the callee's devices that aren't open get a push with
  * a payload (RING_PAYLOAD, encrypted for the device, RFC 8291) and show
- * "Incoming call". Only for a single envelope from an accepted contact, and
- * at most RINGS_PER_MINUTE from one sender.
+ * "Incoming call". Only for a single envelope from an accepted contact (or,
+ * for a group call, a member of a group the owner is in), and at most
+ * RINGS_PER_MINUTE from one sender.
  */
 export const PUSH_RING = 'call';
 /** All a ring push says. No caller, no key: the app learns the rest from the envelope once it is open. */

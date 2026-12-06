@@ -94,6 +94,7 @@ ICONS = {
     'pixelate': ('solid', 'table-cells'),
     'video': ('solid', 'video'),
     'light': ('solid', 'lightbulb'),
+    'screen': ('solid', 'display'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')

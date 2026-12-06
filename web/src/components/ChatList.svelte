@@ -76,6 +76,8 @@
                 Blocked
               {:else if chats.calls.call?.peer === c.pub}
                 <span class="you">{chats.calls.call.state === 'ringing' ? 'Is calling' : 'Call'}</span>
+              {:else if chats.gcalls.call?.g === c.pub}
+                <span class="you">{chats.gcalls.call.state === 'ringing' ? 'Group call is ringing' : 'Group call'}</span>
               {:else if chats.calls.notes[c.pub]?.kind === 'missed'}
                 <span class="you">Missed call</span>
               {:else if chats.p2p.invites[c.pub]}
