@@ -124,6 +124,7 @@ import { P2p, p2pSupported } from './p2p.svelte.ts';
 import { nearKey, openNear } from './nearwire.ts';
 import { cancelVoiceRec } from './voicerec.svelte.ts';
 import { Calls, callSupported } from './call.svelte.ts';
+import { inDemo } from './demoflag.ts';
 import { GroupCalls } from './groupcall.svelte.ts';
 import { groupCallBlock } from './groupcall.ts';
 import { holding } from './update.svelte.ts';
@@ -1927,7 +1928,12 @@ export class Chats {
 
   /** May this contact be called? As for a P2P chat, and the browser must have a microphone API. */
   canCall(c: Contact | undefined): boolean {
-    return this.canP2p(c) && callSupported();
+    return (this.canP2p(c) && callSupported()) || this.demoP2p(c);
+  }
+
+  /** The demo (/demo): an accepted contact gets the P2P page and the call button as in the app, though nothing connects there (see Calls.pretend). */
+  demoP2p(c: Contact | undefined): boolean {
+    return inDemo() && !!c && !c.group && c.status === 'accepted' && !this.isNotes(c.pub);
   }
 
   /** A call (1:1 or group) is ringing, being set up or running on this device. */
@@ -1940,7 +1946,8 @@ export class Chats {
     if (this.gcalls.call) {
       this.gcalls.small = false;
       this.gcalls.error = "You're already in a call. End it first.";
-    } else void this.calls.start(pub);
+    } else if (inDemo()) this.calls.pretend(pub);
+    else void this.calls.start(pub);
   }
 
   /** The members a call in this group goes to: in it, said yes, not blocked by me. null: not my group, or too many people. */
@@ -1952,7 +1959,7 @@ export class Chats {
 
   /** Can this group be called from this device at all (it has a microphone API, the account is there)? */
   canGroupCall(c: Contact | undefined): boolean {
-    return !!c?.group && !c.group.out && !c.group.invite && this.status !== 'removed' && p2pSupported() && callSupported();
+    return !!c?.group && !c.group.out && !c.group.invite && this.status !== 'removed' && (inDemo() || (p2pSupported() && callSupported()));
   }
 
   /** Why this group can't be called right now, in words for the user ('' : it can). */
@@ -1966,7 +1973,8 @@ export class Chats {
     if (this.calls.call) {
       this.calls.small = false;
       this.calls.error = "You're already in a call. End it first.";
-    } else void this.gcalls.start(gid);
+    } else if (inDemo()) this.gcalls.pretend(gid);
+    else void this.gcalls.start(gid);
   }
 
   /** Blocked or removed: an open P2P chat or call with them ends, a waiting request goes. */

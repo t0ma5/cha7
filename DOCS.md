@@ -2987,10 +2987,18 @@ reload: everything starts over).
   forwarding, editing, deleting. The made-up people answer: delivered, then
   read ticks after a moment, a heart on a photo, then a scripted reply (a
   few lines each, then general ones). In a group the first member answers.
-  Calls and P2P chats are not in the demo: WebRTC is switched off there
-  (it would ask a public STUN server for the visitor's address): the call
-  button doesn't show, and P2P Chat only shows its info page ("Not in the
-  demo: P2P chat and calls need a real account").
+  Calls and P2P chats only look the part in the demo: WebRTC is switched
+  off there (it would ask a public STUN server for the visitor's address),
+  but the buttons and screens are the app's own (`lib/demoflag.ts`).
+  - *P2P Chat* shows the same page as the app, with the "Start P2P chat"
+    and "No internet? · Nearby" cards; their buttons do nothing.
+  - *P2P Call* (1:1) shows "Calling NAME…" for 3 s, then a running timer as
+    if they had answered (`Calls.pretend`). Mute works on the screen;
+    Camera and screen sharing are there and do nothing. End leaves the
+    usual "Call ended · 0:12" line. No microphone, no sound, nothing sent.
+  - *Group call* (Saturday hike) rings for 2.5 s, then the members come in
+    one by one and take turns "speaking" (the green edge, no sound;
+    `GroupCalls.pretend`). Leave leaves "Group call, 13 s".
 - **The lock screen:** the lock icon at the top shows the real lock screen;
   any PIN of 6 digits or more opens it. Turning the lock on or off, a panic
   PIN and biometrics say "Not in the demo" (they keep half a key on a
@@ -3016,10 +3024,9 @@ reload: everything starts over).
   lock's "reload the other tabs" channel), Web Locks, the service worker
   and its caches (Cache Storage), push, notifications, `navigator.storage`
   and the folder pickers. If any swap doesn't take (every one is checked),
-  the demo refuses to start. Not removed: WebRTC. Starting a P2P chat or a
-  call in the demo asks the public STUN server for this browser's address,
-  as the app does (nothing of cha7 is in that request), before the made-up
-  person declines. It registers no service worker
+  the demo refuses to start. With WebRTC gone, no STUN server is ever asked
+  for this browser's address: the calls and P2P buttons there only look the
+  part (see above). It registers no service worker
   and links no manifest. `web/demo/check.mjs` (run by `npm run build`) fails
   the build when `lockdown.ts` isn't the first import of the demo's entry,
   stops swapping one of these, or when the built demo registers a service

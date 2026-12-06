@@ -61,6 +61,9 @@ const RECONNECT_MS = 20_000;
 const SETUP_MS = 30_000;
 /** With my camera on, the path is looked at this often (direct or relayed: the cap follows it). */
 const PATH_CHECK_MS = 5_000;
+/** The demo's pretend call (see `pretend`): its session id (never a real one: those are random base64url), and how long it "rings". */
+const PRETEND_SID = 'demo';
+const PRETEND_ANSWER_MS = 3_000;
 
 interface Live {
   peer: string;
@@ -387,7 +390,51 @@ export class Calls {
     this.finish(s, null);
   }
 
+  // ---------- The demo's pretend call ----------
+
+  /** The pretend call's "answer" (null: none waiting). */
+  private fake: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * The demo (/demo) has no WebRTC: a call there only looks like one.
+   * "Calling NAME…" for a moment, then a running timer, as if they had
+   * answered. No microphone, no sound, nothing sent. Mute and End work on
+   * the screen; ending leaves the usual line in the chat.
+   */
+  pretend(peer: string): void {
+    this.error = '';
+    if (this.call) {
+      this.small = false;
+      if (this.call.peer !== peer) this.error = "You're already in a call. End it first.";
+      return;
+    }
+    delete this.notes[peer];
+    this.small = false;
+    this.call = { peer, sid: PRETEND_SID, out: true, state: 'calling', since: 0, muted: false };
+    this.fake = setTimeout(() => {
+      this.fake = null;
+      if (this.call?.sid !== PRETEND_SID) return;
+      this.call.state = 'connected';
+      this.call.since = Date.now();
+      // Camera (and on a computer screen sharing) show as in a real call; with no connection they do nothing.
+      this.canVideo = true;
+    }, PRETEND_ANSWER_MS);
+  }
+
+  /** Ends the pretend call (the demo's End). */
+  private endPretend(): void {
+    const c = this.call;
+    if (this.fake) clearTimeout(this.fake);
+    this.fake = null;
+    this.call = null;
+    this.canVideo = false;
+    this.small = false;
+    this.error = '';
+    if (c?.since) this.notes[c.peer] = { kind: 'ended', secs: Math.round((Date.now() - c.since) / 1000) };
+  }
+
   toggleMute(): void {
+    if (this.call?.sid === PRETEND_SID) return void (this.call.muted = !this.call.muted);
     const s = this.cur;
     if (!s?.mic || !this.call) return;
     this.call.muted = !this.call.muted;
@@ -865,6 +912,7 @@ export class Calls {
 
   /** Ends the call for both sides (or declines one that is ringing). */
   end(): void {
+    if (this.call?.sid === PRETEND_SID) return this.endPretend();
     const s = this.cur;
     if (!s) return;
     if (!s.out && !s.pc && !s.accepted) return this.decline();

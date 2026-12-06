@@ -59,6 +59,10 @@ const LINK_ANSWER_MS = 30_000;
 const RECONNECT_MS = 20_000;
 /** How often the voices are measured (who is speaking). */
 const METER_MS = 250;
+/** The demo's pretend call (see `pretend`): the first member "answers" after this, each next one this much later, and who speaks changes this often. */
+const PRETEND_FIRST_MS = 2_500;
+const PRETEND_NEXT_MS = 1_500;
+const PRETEND_TALK_MS = 1_800;
 
 const ALREADY = "You're already in a call. End it first.";
 const MIC_PAUSED = "Your microphone is paused by this device: they can't hear you right now.";
@@ -291,7 +295,73 @@ export class GroupCalls {
     this.finish(s, s.tried ? 'failed' : 'over');
   }
 
+  // ---------- The demo's pretend call ----------
+
+  /** The pretend call's timers (empty: none). */
+  private fakes: ReturnType<typeof setTimeout>[] = [];
+  private fakeTalk: ReturnType<typeof setInterval> | null = null;
+  /** The group of the pretend call ('': none). */
+  private fakeG = '';
+
+  /**
+   * The demo (/demo) has no WebRTC: a group call there only looks like one.
+   * It rings for a moment, then the members come in one by one and take
+   * turns "speaking" (a green edge, no sound). No microphone, nothing sent.
+   * Mute and Leave work on the screen; leaving leaves the usual line.
+   */
+  pretend(g: string): void {
+    this.error = '';
+    if (this.call) {
+      this.small = false;
+      if (this.call.g !== g) this.error = ALREADY;
+      return;
+    }
+    const who = this.members(g);
+    if (!who?.length) return;
+    this.note(g, null);
+    this.small = false;
+    this.fakeG = g;
+    this.peers = [];
+    this.call = { g, state: 'calling', since: 0, muted: false, by: this.myPub };
+    who.forEach((pub, i) => {
+      this.fakes.push(
+        setTimeout(() => {
+          if (this.fakeG !== g || !this.call) return;
+          this.peers = [...this.peers, { pub, state: 'connected', muted: false, speaking: false }];
+          if (this.call.state !== 'connected') {
+            this.call.state = 'connected';
+            this.call.since = Date.now();
+          }
+        }, PRETEND_FIRST_MS + i * PRETEND_NEXT_MS),
+      );
+    });
+    // One of them speaks at a time, now and then a pause.
+    this.fakeTalk = setInterval(() => {
+      if (this.fakeG !== g || !this.peers.length) return;
+      const n = Math.floor(Math.random() * (this.peers.length + 1));
+      this.peers = this.peers.map((p, i) => ({ ...p, speaking: i === n }));
+    }, PRETEND_TALK_MS);
+  }
+
+  /** Ends the pretend call (the demo's Leave). */
+  private endPretend(): void {
+    const g = this.fakeG;
+    const since = this.call?.since ?? 0;
+    for (const t of this.fakes) clearTimeout(t);
+    this.fakes = [];
+    if (this.fakeTalk) clearInterval(this.fakeTalk);
+    this.fakeTalk = null;
+    this.fakeG = '';
+    this.call = null;
+    this.peers = [];
+    this.speaking = false;
+    this.small = false;
+    this.error = '';
+    this.note(g, since ? { kind: 'ended', secs: Math.round((Date.now() - since) / 1000) } : null);
+  }
+
   toggleMute(): void {
+    if (this.fakeG && this.call) return void (this.call.muted = !this.call.muted);
     const s = this.cur;
     if (!s?.mic || !this.call) return;
     const on = (this.call.muted = !this.call.muted);
@@ -632,6 +702,7 @@ export class GroupCalls {
 
   /** Leaves the call (or stops one that rings here). It goes on for the others while two of them are left. */
   end(): void {
+    if (this.fakeG) return this.endPretend();
     const s = this.cur;
     if (!s) return;
     if (this.call?.state === 'ringing' && !s.accepted) return this.decline();

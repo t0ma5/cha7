@@ -21,14 +21,14 @@
   const here = $derived(p2p.session?.peer === c.pub);
   const invite = $derived(!!p2p.invites[c.pub]);
   const can = $derived(chats.canP2p(c));
+  /** The demo: the page looks as in the app, its two buttons do nothing (no WebRTC there). */
+  const pretend = $derived(!can && chats.demoP2p(c));
   const ipLine = $derived(
     p2p.relayOnly
       ? 'Relay only is on: your IP address stays hidden from them (theirs may not).'
       : "You'll both see each other's IP address.",
   );
   /** Why a P2P chat can't be started with this contact. */
-  /** The demo at /demo (demo/main.ts marks the page): WebRTC is off there on purpose, the browser is not to blame. */
-  const demo = typeof document !== 'undefined' && !!document.documentElement.dataset.demo;
   const why = $derived(
     chats.isNotes(c.pub)
       ? 'Not for Saved Messages: there is nobody on the other side.'
@@ -38,9 +38,7 @@
           ? 'Accept this contact first.'
           : chats.status === 'removed'
             ? 'Account removed.'
-            : demo
-              ? 'Not in the demo: P2P chat and calls need a real account.'
-              : "This browser can't make P2P connections.",
+            : "This browser can't make P2P connections.",
   );
 
   function start() {
@@ -73,22 +71,22 @@
           <button type="button" onclick={join}>Join</button>
           <button type="button" onclick={() => p2p.decline(c.pub)}>Decline</button>
         </div>
-      {:else if can}
+      {:else if can || pretend}
         <p>Peer to peer chat with {name} when you are both online. Not saved anywhere.</p>
         <p class="small">{ipLine} It ends when either of you closes it.</p>
-        <button type="button" class="go" onclick={start}><Icon name="p2p" /> Start P2P chat</button>
+        <button type="button" class="go" onclick={() => !pretend && start()}><Icon name="p2p" /> Start P2P chat</button>
       {:else}
         <p class="muted">{why}</p>
       {/if}
     </section>
 
-    {#if can && !here}
+    {#if (can || pretend) && !here}
       <section class="panel">
         <h2>No internet?</h2>
         <p class="small">
-          {chats.status === 'online' ? '' : "You're offline. "}When you and {name} are together on the same wifi or hotspot, a P2P chat can start without any server: you scan each other's code.
+          {chats.status === 'online' || pretend ? '' : "You're offline. "}When you and {name} are together on the same wifi or hotspot, a P2P chat can start without any server: you scan each other's code.
         </p>
-        <button type="button" class="go" onclick={onNear}><Icon name="qr" /> Nearby (no internet)</button>
+        <button type="button" class="go" onclick={() => !pretend && onNear()}><Icon name="qr" /> Nearby (no internet)</button>
       </section>
     {/if}
 
