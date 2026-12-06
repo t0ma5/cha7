@@ -230,19 +230,6 @@ In order:
 
 - **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
   Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
-- **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
-  Saved Messages. The text stays on my devices (synced between them,
-  encrypted); the inbox only learns "wake device X at time T" (a Durable
-  Object alarm, then the usual empty push), and the service worker shows the
-  reminder from local storage ("Reminder" only, while the app lock is on).
-  Brave on Android: shown only when cha7 is opened.
-- **Follow-up.** On a message I sent: "remind me if no reply in 2 days".
-  Built on Remind me; my device checks for a reply first and stays quiet if
-  there is one.
-- **Send later.** Write now, pick a time: the app seals and signs the message
-  now, the inbox holds the sealed envelope and delivers it at that time (it
-  learns when, never what). At most about a week ahead: it is sealed to the
-  recipient's current rotating key.
 - **Rate limit in front of the site (with your own domain).** A Pages
   Function counts toward the free plan's 100,000 daily requests the moment
   it starts, even when it refuses the request at once, so nothing in the
@@ -264,6 +251,19 @@ In order:
 
 Maybe:
 
+- **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
+  Saved Messages. The text stays on my devices (synced between them,
+  encrypted); the inbox only learns "wake device X at time T" (a Durable
+  Object alarm, then the usual empty push), and the service worker shows the
+  reminder from local storage ("Reminder" only, while the app lock is on).
+  Brave on Android: shown only when cha7 is opened.
+- **Follow-up.** On a message I sent: "remind me if no reply in 2 days".
+  Built on Remind me; my device checks for a reply first and stays quiet if
+  there is one.
+- **Send later.** Write now, pick a time: the app seals and signs the message
+  now, the inbox holds the sealed envelope and delivers it at that time (it
+  learns when, never what). At most about a week ahead: it is sealed to the
+  recipient's current rotating key.
 - **Federation: talk to friends on their own cha7 servers.** The cheapest
   form: every server keeps a short list of trusted friend servers. No
   server-to-server protocol (as in Matrix), no new servers, no new costs:
