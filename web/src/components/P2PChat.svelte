@@ -636,7 +636,7 @@
                 </div>
               {/if}
             {:else}
-              <!-- Only 1 to 3 emoji: drawn large (and with no bubble, unless a quote sits above). -->
+              <!-- Only one emoji: drawn large (and with no bubble, unless a quote sits above). -->
               <div class="text"><FormattedText text={m.text} big={bigEmoji(m.text)} /></div>
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->

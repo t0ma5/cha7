@@ -1000,7 +1000,7 @@
   const startsRun = (i: number) => runStart(chats.messages, i) || chats.messages[i]?.id === chats.unreadFrom;
   const endsRun = (i: number) => runEnd(chats.messages, i) || chats.messages[i + 1]?.id === chats.unreadFrom;
   /**
-   * A message that is only 1 to 3 emoji is drawn large: how many, else 0.
+   * A message that is only one emoji is drawn large: 1, else 0.
    * Text alone: a caption under a photo, a file, a contact or a place stays small.
    */
   const bigOf = (m: Message) => (m.text && !m.deleted && !m.once && !m.media && !m.card && !m.loc ? bigEmoji(m.text) : 0);

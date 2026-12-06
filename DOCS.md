@@ -686,7 +686,12 @@ signed envelopes along and deletes them once they're delivered.
   become the page itself, and a trailing `/amp` is dropped. The rest of a
   query stays (it's often the page: `?v=` on YouTube, `?q=` in a search),
   and a link typed without `https://` stays without it (`cleanLinks` in
-  `web/src/lib/text.ts`).
+  `web/src/lib/text.ts`). A site counts only on its real domain: a host
+  must end in the site's own domain (`youtube.com`, `x.com`…), and for
+  Google and Amazon, which have one per country, in the name plus one
+  country ending (`google.de`, `amazon.co.uk`, `google.com.br`). So
+  `google.scam.com` or `amazon.com.scam.net` are never treated as Google
+  or Amazon.
 - **Links:** full `https://…` addresses and bare ones like `cha7.pages.dev/x`
   (opened as https://) become links, in the chat and in the gallery's Links tab. A bare address must end in a common
   top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.
@@ -720,12 +725,12 @@ signed envelopes along and deletes them once they're delivered.
     longer than 48 characters after the above reads as its host, the first
     path part, `…` and the end: `example.com/news/…/some-article-name`
     (`cutLink`). The host is never cut.
-- **Big emoji:** a message of only 1 to 3 emoji (a skin tone, a family, a
-  flag or a keycap counts as one) is drawn large with no bubble behind it
-  (3, 2.6 or 2.2 times the text size), in the chat, the P2P chat and view
-  once. With a reply quote or "Forwarded" above it the bubble stays. Not
-  for captions (photo, video, file, album), contact cards and places;
-  `1`, `#`, `:)`, `©` and four emoji stay normal text. `bigEmoji` in
+- **Big emoji:** a message of only one emoji (with a skin tone, a family, a
+  flag or a keycap: still one) is drawn large with no bubble behind it (2.2
+  times the text size), in the chat, the P2P chat and view once. Two or
+  more emoji are normal text. With a reply quote or "Forwarded" above it
+  the bubble stays. Not for captions (photo, video, file, album), contact
+  cards and places; `1`, `#`, `:)` and `©` stay normal text. `bigEmoji` in
   `web/src/lib/text.ts` (Intl.Segmenter, with a pattern as fallback).
 - **Tidy whitespace:** spaces at the end of a line, and blank lines at the
   start and end of a message, are not drawn, and two or more blank lines in

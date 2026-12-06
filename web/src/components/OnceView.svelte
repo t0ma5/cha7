@@ -188,7 +188,7 @@
       </div>
     {/if}
     {#if content.text}
-      <!-- A text of only 1 to 3 emoji is drawn large; a caption under a photo stays small. -->
+      <!-- A text of only one emoji is drawn large; a caption under a photo stays small. -->
       {@const big = content.data ? 0 : bigEmoji(content.text)}
       <div class="text" class:cap={!!content.data} class:emo={big > 0}><FormattedText text={content.text} {big} /></div>
     {/if}

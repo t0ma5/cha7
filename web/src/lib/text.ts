@@ -269,7 +269,7 @@ export function siteLabel(href: string): string | null {
  */
 export const shownLink = (text: string, href: string): string => siteLabel(href) ?? cutLink(shortLink(text));
 
-// ---------- Big emoji: a message that is only 1 to 3 emoji ----------
+// ---------- Big emoji: a message that is only one emoji ----------
 
 /**
  * One emoji: a flag (two regional letters), a keycap (1️⃣ #️⃣), or a picture
@@ -292,13 +292,14 @@ const EMOJI = ((): { one: RegExp; all: RegExp; shown: RegExp } | null => {
     return null;
   }
 })();
-/** A longer text is never "only emoji" (three of the longest are far shorter). */
+/** A longer text is never "only one emoji" (the longest, a family of seven, is far shorter). */
 const EMOJI_MAX_TEXT = 120;
 let graphemes: Intl.Segmenter | null | undefined;
 
 /**
- * How many emoji a text is, when it is nothing but 1 to 3 of them (spaces and
- * line breaks between them allowed); else 0. Such a message is drawn large.
+ * 1 when a text is nothing but one emoji (spaces and line breaks around it
+ * allowed), else 0. Such a message is drawn large; two or three emoji are
+ * ordinary text (large, they read as shouting and fill the screen).
  * An emoji with a skin tone, a joined one (a family), a flag and a keycap
  * count as one each; a digit or `#` alone is text. Counted by what the
  * browser takes for one character (Intl.Segmenter); without it (`segment`
@@ -316,9 +317,9 @@ export function bigEmoji(raw: string, segment = true): number {
     parts = s.match(EMOJI.all) ?? [];
     if (parts.join('') !== s) return 0;
   }
-  if (parts.length < 1 || parts.length > 3) return 0;
+  if (parts.length !== 1) return 0;
   const { one, shown } = EMOJI;
-  return parts.every((p) => one.test(p) && shown.test(p)) ? parts.length : 0;
+  return one.test(parts[0]) && shown.test(parts[0]) ? 1 : 0;
 }
 
 // ---------- Link cleaning (trackers, AMP) ----------
@@ -334,12 +335,23 @@ const TRACKERS = new Set([
   'igshid', 'igsh', 'mc_cid', 'mc_eid', '_hsenc', '_hsmi', 'mkt_tok', 'oly_anon_id', 'oly_enc_id', 'vero_id',
   'ref_src', 'ref_url', 'amp', 'amp_js_v', 'amp_gsa', 'usqp', 'outputtype',
 ]);
+/**
+ * Sites with a domain per country (google.de, amazon.co.uk, google.com.br):
+ * the name, then one ending of the kinds countries use (`de`, `com`, `co.uk`,
+ * `com.br`) and nothing after it. So `google.scam.com` and
+ * `amazon.com.scam.net` are not Google or Amazon: only the real domain counts,
+ * never a look-alike that has the name in front of someone else's.
+ */
+const countrySite = (name: string) => new RegExp(String.raw`(^|\.)${name}\.(?:[a-z]{2,3}|(?:co|com)\.[a-z]{2})$`);
+const GOOGLE = countrySite('google');
+const AMAZON = countrySite('amazon');
+
 /** Parameters that track on these sites only (elsewhere they may mean something). */
 const SITE_TRACKERS: [RegExp, string[]][] = [
   [/(^|\.)(youtube\.com|youtu\.be)$/, ['si', 'feature', 'pp']],
   [/(^|\.)spotify\.com$/, ['si', 'context']],
   [/(^|\.)(twitter\.com|x\.com)$/, ['s', 't']],
-  [/(^|\.)amazon\.[a-z.]+$/, ['tag', 'ref', 'ref_', 'pf_rd_p', 'pf_rd_r', 'pd_rd_r', 'pd_rd_w', 'pd_rd_wg', 'psc', 'linkcode', 'th']],
+  [AMAZON, ['tag', 'ref', 'ref_', 'pf_rd_p', 'pf_rd_r', 'pd_rd_r', 'pd_rd_w', 'pd_rd_wg', 'psc', 'linkcode', 'th']],
 ];
 /**
  * Sites whose shared links never need a query: the post, reel or video is in
@@ -361,7 +373,7 @@ const QUERY_FREE_POSTS: [RegExp, RegExp][] = [
 function unwrapAmp(u: URL): URL | null {
   const host = u.hostname.toLowerCase();
   let rest: string | null = null;
-  if (/(^|\.)google\.[a-z.]+$/.test(host)) rest = /^\/amp\/s\/(.+)$/.exec(u.pathname)?.[1] ?? null;
+  if (GOOGLE.test(host)) rest = /^\/amp\/s\/(.+)$/.exec(u.pathname)?.[1] ?? null;
   else if (host.endsWith('.cdn.ampproject.org')) rest = /^\/[a-z]\/s\/(.+)$/.exec(u.pathname)?.[1] ?? null;
   if (!rest) return null;
   try {

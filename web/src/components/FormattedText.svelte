@@ -12,7 +12,7 @@
   //
   // Drawn tidy, never changed: spaces at the end of lines and extra empty
   // lines are left out (tidyBlocks), a link that is its own address is shown
-  // as a site label or short (shownLink), and a message of 1 to 3 emoji is
+  // as a site label or short (shownLink), and a message of one emoji is
   // large (`big`). The text itself stays as typed everywhere else.
   import { shownBlocks, tidyBlocks, type Block, type Span } from '../lib/markdown.ts';
   import { shownLink, stripBidi } from '../lib/text.ts';
@@ -31,8 +31,8 @@
     /** One of the mentions is me (it stands out more). */
     mentionsMe?: boolean;
     /**
-     * The text is only this many emoji (bigEmoji in lib/text.ts: 1 to 3) and
-     * may be drawn large. The view decides: a caption under a photo stays small.
+     * 1: the text is only one emoji (bigEmoji in lib/text.ts) and may be drawn
+     * large. The view decides: a caption under a photo stays small.
      */
     big?: number;
   } = $props();
@@ -64,7 +64,7 @@
   const digits = (b: Extract<Block, { kind: 'list' }>) => Math.min(4, Math.max(...b.items.map((it) => String(it.num ?? 0).length)));
 </script>
 
-{#if blocks.length === 1 && blocks[0].kind === 'p'}{#if big}<span class="emo" class:e2={big === 2} class:e3={big >= 3}>{@render inl(blocks[0].spans)}</span>{:else}{@render inl(blocks[0].spans)}{/if}{:else if blocks.length}<div class="md">{@render blk(blocks)}</div>{/if}{#snippet inl(spans: Span[])}{#each spans as p}{#if p.sp !== undefined && !isOpen(p.sp)}<span
+{#if blocks.length === 1 && blocks[0].kind === 'p'}{#if big}<span class="emo">{@render inl(blocks[0].spans)}</span>{:else}{@render inl(blocks[0].spans)}{/if}{:else if blocks.length}<div class="md">{@render blk(blocks)}</div>{/if}{#snippet inl(spans: Span[])}{#each spans as p}{#if p.sp !== undefined && !isOpen(p.sp)}<span
         class="spoiler"
         role="button"
         tabindex="0"
@@ -128,16 +128,10 @@
     text-decoration: none;
     overflow-wrap: anywhere;
   }
-  /* A message of 1 to 3 emoji: large, the fewer the larger. */
+  /* A message of one emoji: large (2.2 times the text, no more: bigger reads as a sticker). */
   .emo {
-    font-size: 3em;
-    line-height: 1.15;
-  }
-  .emo.e2 {
-    font-size: 2.6em;
-  }
-  .emo.e3 {
     font-size: 2.2em;
+    line-height: 1.15;
   }
   /* [text](address): the host the address really has, small, after the text. */
   .host {

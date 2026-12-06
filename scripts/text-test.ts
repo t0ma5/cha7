@@ -341,6 +341,15 @@ cl('https://www-theguardian-com.cdn.ampproject.org/c/s/www.theguardian.com/world
 cl('https://news.example/story/amp/', 'https://news.example/story/', 'trailing /amp dropped');
 cl('example.com/page?fbclid=IwAR0', 'example.com/page', 'a bare link stays bare');
 cl('https://www.google.com/search?q=cha7', 'https://www.google.com/search?q=cha7', 'search query kept');
+// Only the real domain counts, never a look-alike with the name in front of someone else's.
+cl('https://www.google.co.uk/amp/s/www.bbc.com/news/x', 'https://www.bbc.com/news/x', 'Google AMP: a country domain (co.uk) is Google');
+cl('https://www.google.com.br/amp/s/www.bbc.com/news/x', 'https://www.bbc.com/news/x', 'Google AMP: a country domain (com.br) is Google');
+cl('https://google.scam.com/amp/s/www.bbc.com/news/x', 'https://google.scam.com/amp/s/www.bbc.com/news/x', 'google.scam.com is not Google: no AMP unwrap');
+cl('https://google.com.scam.net/amp/s/www.bbc.com/news/x', 'https://google.com.scam.net/amp/s/www.bbc.com/news/x', 'google.com.scam.net is not Google');
+cl('https://www.amazon.de/dp/B0?tag=x-21&ref=y', 'https://www.amazon.de/dp/B0', 'Amazon country domain: tag and ref dropped');
+cl('https://www.amazon.co.uk/dp/B0?tag=x-21', 'https://www.amazon.co.uk/dp/B0', 'Amazon co.uk: tag dropped');
+cl('https://amazon.scam.com/dp/B0?tag=x&ref=y', 'https://amazon.scam.com/dp/B0?tag=x&ref=y', 'amazon.scam.com is not Amazon: its query stays');
+cl('https://notamazon.com/dp/B0?tag=x', 'https://notamazon.com/dp/B0?tag=x', 'notamazon.com is not Amazon');
 cl('https://github.com/a/b/tree/main?ref=main', 'https://github.com/a/b/tree/main?ref=main', 'ref kept outside Amazon');
 cl('https://open.spotify.com/track/1?si=xyz', 'https://open.spotify.com/track/1', 'Spotify si dropped');
 cl('no links here, ok.', 'no links here, ok.', 'text without links unchanged');
@@ -407,14 +416,15 @@ cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly
     if (a !== want || b !== want) console.log(`      got: ${a} (segmenter), ${b} (pattern); want: ${want}`);
   };
   big('one', SMILE, 1);
-  big('two', SMILE + SMILE, 2);
-  big('three, with spaces and a line break', ` ${SMILE} ${HEART}\n${SMILE} `, 3);
+  big('one, with spaces and a line break around it', ` \n${SMILE} `, 1);
+  big('two are text', SMILE + SMILE, 0);
+  big('three are text', ` ${SMILE} ${HEART}\n${SMILE} `, 0);
   big('four are text', SMILE.repeat(4), 0);
   big('a skin tone is one', THUMB_TONE, 1);
   big('a joined family is one', FAMILY, 1);
-  big('a family, a flag and a keycap are three', `${FAMILY}${FLAG_ES}${KEYCAP}`, 3);
+  big('a family, a flag and a keycap are three: text', `${FAMILY}${FLAG_ES}${KEYCAP}`, 0);
   big('a flag is one', FLAG_ES, 1);
-  big('two flags are two', FLAG_ES + FLAG_ES, 2);
+  big('two flags are text', FLAG_ES + FLAG_ES, 0);
   big('a flag made of tags is one', SCOTLAND, 1);
   big('a joined flag is one', RAINBOW, 1);
   big('half a flag is text', '\u{1F1EA}', 0);
