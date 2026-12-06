@@ -253,6 +253,14 @@ In order:
   helps where a whole country's providers block `pages.dev` (as in Turkey
   in December 2026). Steps for it in the self-hosting guide, and a check in
   `setup-instance.mjs` that says when an instance runs without one.
+- **Social recovery.** An account is its own key: lose every device without
+  a backup file and it is gone. Pick 5 contacts; the app splits a recovery
+  key into 5 shares (Shamir's secret sharing) and sends one to each,
+  end-to-end encrypted. Any 3 of them together give it back, fewer learn
+  nothing. On a new device: ask the friends, each confirms in their app
+  (ideally after a call, so nobody can pretend to be me), their shares
+  arrive, the account is back. The fallback for people who never save a
+  backup; the backup reminder stays. Effort: about 4–6 agent hours.
 
 Maybe:
 
@@ -290,6 +298,25 @@ Maybe:
     off the list. What friends send me counts on my free plan (and mine on
     theirs), so the cost is shared fairly.
   - **Effort:** about 8–12 agent hours, plus tests with two local servers.
+  - **5. A standby server** (later, on top of 1–4): my account lives on two
+    instances, for when one runs out of its free plan's daily requests or a
+    country blocks it (as `pages.dev` in Turkey in December 2026). My
+    devices sign in to both, senders try the second when the first fails,
+    and the inbox drops duplicates by message id. About 6–8 agent hours
+    more, most of the groundwork shared with federation.
+- **Group voice calls (3–4 people), no video.** Every phone connects to
+  every other (a mesh, no media server); signalling through the inboxes as
+  for 1:1 calls. Voice only: video to three others at once is too much for
+  a phone's upload. Over TURN the traffic grows with the number of people,
+  still far below the free 1,000 GB a month. About 6–10 agent hours.
+- **Screen sharing in calls.** `getDisplayMedia` in place of the camera
+  track. Desktop browsers only (Safari on iPhone and iPad can't share the
+  screen); a phone can still watch. About 1–2 agent hours.
+- **Chat without any server, on the same network.** When the internet is cut
+  but the local wifi works: two phones swap the WebRTC offer and answer as
+  QR codes, then talk directly (the P2P chat, its signalling by camera
+  instead of the inbox). Both must already be contacts, so the keys are
+  known and checked. About 4 agent hours.
 - **`cha7 tui`: chat from the terminal.** A full chat client for people, in
   the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
   inbox login, sending, groups, keyring). Unlike the bot it is a **linked
