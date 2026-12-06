@@ -19,6 +19,7 @@ import {
   usagePercentText,
   usageQueries,
   usageTurnedAway,
+  sumStore,
   type UsageAnswers,
   type UsageKey,
 } from '../shared/src/index.ts';
@@ -210,6 +211,18 @@ check('count: thousands', usageCount(0) === '0' && usageCount(999) === '999' && 
 const bytes = [0, 1_500_000, 812_000_000, 1_250_000_000, FREE_LIMITS.storedBytes].map(usageBytes).join(' | ');
 check('bytes: MB and GB', bytes === '0.0 MB | 1.5 MB | 812 MB | 1.25 GB | 5 GB', bytes);
 check('bytes: the relay allowance', usageBytes(TURN_FREE_BYTES) === '1,000 GB' && usageBytes(41_300_000_000) === '41.30 GB', usageBytes(TURN_FREE_BYTES));
+
+// ---------- What the inboxes hold ----------
+
+const a = { db: 1_000_000, msgs: 3, msgBytes: 9_000, files: 1, fileBytes: 2_000_000, oldest: 5_000, idle: 1 };
+const b = { db: 500_000, msgs: 0, msgBytes: 0, files: 0, fileBytes: 0, oldest: 0, idle: 0 };
+const c = { db: 250_000, msgs: 1, msgBytes: 1_000, files: 2, fileBytes: 3_000_000, oldest: 2_000, idle: 2 };
+const st = sumStore(4, [a, null, b, c]);
+check('store: sums the answers', !!st && st.db === 1_750_000 && st.msgs === 4 && st.msgBytes === 10_000 && st.files === 3 && st.fileBytes === 5_000_000 && st.idle === 3, JSON.stringify(st));
+check('store: counts who was asked and who answered', st?.asked === 4 && st?.answered === 3);
+check('store: oldest is the earliest, an empty inbox (0) does not count', st?.oldest === 2_000);
+check('store: nothing kept anywhere: oldest 0', sumStore(1, [b])?.oldest === 0);
+check('store: nobody answered: null', sumStore(2, [null, null]) === null && sumStore(0, []) === null);
 
 if (failures) {
   console.error(`\n${failures} check(s) failed`);

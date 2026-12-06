@@ -115,6 +115,8 @@ import {
   type Rkey,
   type RkeyState,
   type ServerFrame,
+  type InboxStore,
+  STORE_IDLE_DAYS,
 } from '@cha7/shared';
 import { SAFE_HEADERS, json, noContent, readBodyCapped, readBytesCapped, sha256b64, stale, text, verifyCert, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
@@ -544,6 +546,27 @@ export class InboxDO extends DurableObject<Env> {
   /** RPC from the registry: the admin changed the server settings. */
   async configChanged(cfg: ServerConfig): Promise<void> {
     if (this.hasSchema) this.setCfg(cfg);
+  }
+
+  /**
+   * RPC from the registry, for the admin's Usage card: what this inbox holds.
+   * Only sizes, counts and one time: no sender, no id, nothing of a message.
+   * Reads one row per stored message and file chunk, and the device list.
+   */
+  async storeReport(): Promise<InboxStore> {
+    const db = this.ctx.storage.sql.databaseSize;
+    if (!this.hasSchema) return { db, msgs: 0, msgBytes: 0, files: 0, fileBytes: 0, oldest: 0, idle: 0 };
+    const now = Date.now();
+    const m = this.sql.exec<{ n: number; b: number | null; t: number | null }>('SELECT COUNT(*) AS n, SUM(LENGTH(env)) AS b, MIN(seq) / 1000 AS t FROM msgs').one();
+    const f = this.sql.exec<{ n: number; b: number | null; t: number | null }>('SELECT COUNT(DISTINCT id) AS n, SUM(size) AS b, MIN(created) AS t FROM blobs').one();
+    // "seen" is only written on connect: a device online now is not idle, however old its "seen".
+    const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
+    const idle = this.sql
+      .exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', now - STORE_IDLE_DAYS * DAY_MS)
+      .toArray()
+      .filter((d) => !online.has(d.id)).length;
+    const oldest = Math.min(m.t ?? Infinity, f.t ?? Infinity);
+    return { db, msgs: m.n, msgBytes: m.b ?? 0, files: f.n, fileBytes: f.b ?? 0, oldest: Number.isFinite(oldest) ? Math.floor(oldest) : 0, idle };
   }
 
   /** Counts one event under `key`; false if over `limit` per minute. */

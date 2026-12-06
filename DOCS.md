@@ -1320,6 +1320,28 @@ signed envelopes along and deletes them once they're delivered.
     times its Durable Object requests plus 2,000, the card says "Something
     is retrying in a loop": that many requests were turned away before
     reaching an inbox (`usageTurnedAway`).
+  - <a id="usage-store"></a>*What cha7 stores* (works without the analytics secrets): why "Stored
+    data" is what it is. The registry asks every inbox (`InboxDO.storeReport`,
+    at most 40, all at once; only when the card's numbers are fetched anew,
+    so at most every 30 s with Refresh) and adds the answers up:
+    - **its databases:** the inboxes' and the registry's database sizes
+      (`ctx.storage.sql.databaseSize`), as Cloudflare counts them;
+    - **waiting for a device:** messages and files (photos, videos, audio,
+      files) kept because some device of their owner doesn't have them yet,
+      with their size and how old the oldest is. An inbox deletes a message
+      or file once **every** linked device has it; a device that isn't
+      opened keeps everything for it here, until it comes back, until it is
+      forgotten (Server settings › Devices, 30 days by default), or until
+      the retention runs out (30 days);
+    - **idle devices:** how many devices haven't connected for 7 days or
+      more (and aren't online now): usually the reason things wait.
+    Only sizes, counts and one time leave an inbox: no sender, no id, nothing
+    of a message. Cost: one DO request per member and one row read per
+    stored message and file chunk. With more than 40 members it says it
+    counted the first 40; an inbox that didn't answer is left out and
+    counted ("2 didn't answer"). Code: `sumStore` in `shared/src/usage.ts`
+    (tested in `scripts/usage-test.ts`), `RegistryDO.askInboxes`. The demo
+    shows made-up numbers (9 photos for a laptop not opened for 9 days).
   - *Setup (optional):* in the Cloudflare dashboard make an API token with
     **Account › Account Analytics › Read**, then in `worker/`:
     `npx wrangler secret put CF_ANALYTICS_TOKEN` and

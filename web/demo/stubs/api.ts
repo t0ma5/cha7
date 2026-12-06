@@ -1,7 +1,7 @@
 // Demo stand-in for lib/api.ts: the registry's answers made up in memory.
 // Nothing that would make a real invite or change a real account works here.
 
-import { DEFAULT_CONFIG, FREE_LIMITS, TURN_FREE_BYTES, USAGE_KEYS, type MembersResponse, type InvitesResponse, type JoinResponse, type ServerConfig, type UsageResponse } from '@cha7/shared';
+import { DAY_MS, DEFAULT_CONFIG, FREE_LIMITS, TURN_FREE_BYTES, USAGE_KEYS, type MembersResponse, type InvitesResponse, type JoinResponse, type ServerConfig, type UsageResponse } from '@cha7/shared';
 import type { Identity } from '../../src/lib/identity.ts';
 import { demoMembers } from '../people.ts';
 
@@ -37,6 +37,18 @@ export async function usageToday(me: Identity, _fresh = false): Promise<UsageRes
     parts: { worker: 0, pages: Math.round(FREE_LIMITS.requests * share.requests), own: 1_210, scripts: [{ name: 'pages-worker--1234567-production', requests: 1_210 }, { name: 'pages-worker--7654321-production', requests: 90 }], ownScript: 'pages-worker--1234567-production' },
     turn: { used: 1_200_000_000, limit: TURN_FREE_BYTES },
     own: { members: demoMembers(me.pub).length, registryReads: 412, registryReadLimit: config.registryDailyReads, inboxReadLimit: config.inboxDailyReads },
+    // In line with the storage share above: mostly photos waiting for a laptop that wasn't opened for a while.
+    store: {
+      asked: demoMembers(me.pub).length,
+      answered: demoMembers(me.pub).length,
+      db: Math.round(FREE_LIMITS.storedBytes * share.storedBytes),
+      msgs: 46,
+      msgBytes: 410_000,
+      files: 9,
+      fileBytes: 38_000_000,
+      oldest: Date.now() - 9.5 * DAY_MS,
+      idle: 1,
+    },
   };
 }
 export async function listInvites(_me: Identity): Promise<InvitesResponse['invites']> {

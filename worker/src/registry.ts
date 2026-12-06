@@ -48,6 +48,9 @@ import {
   type UsageAnswers,
   type UsageQuery,
   type UsageResponse,
+  type UsageStore,
+  sumStore,
+  STORE_REPORT_MAX,
 } from '@cha7/shared';
 import { meteredSql } from './meter.ts';
 import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, stale, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
@@ -506,8 +509,9 @@ export class RegistryDO extends DurableObject<Env> {
    * How much of the Free plan is used today (admin, signed). The numbers are
    * Cloudflare's own, from its GraphQL Analytics API, for the whole account;
    * they need the secrets CF_ANALYTICS_TOKEN and CF_ACCOUNT_ID. Without them
-   * the answer says so and holds only what the registry knows by itself. No
-   * inbox is called. An answer is reused for 5 minutes (30 s with `fresh`).
+   * the answer says so and holds only what cha7 knows by itself: the
+   * registry's counts, and what each inbox holds (askInboxes). An answer is
+   * reused for 5 minutes (30 s with `fresh`).
    */
   private async usage(b: Record<string, unknown>): Promise<Response> {
     const fresh = b.fresh === '1' ? '1' : '';
@@ -527,6 +531,7 @@ export class RegistryDO extends DurableObject<Env> {
       cached.setup === setup &&
       Array.isArray(cached.parts?.scripts) &&
       !!cached.turn &&
+      cached.store !== undefined &&
       now - cached.at < (fresh ? USAGE_FRESH_MS : USAGE_REUSE_MS) &&
       Math.floor(cached.at / DAY_MS) === Math.floor(now / DAY_MS)
     )
@@ -545,11 +550,35 @@ export class RegistryDO extends DurableObject<Env> {
         registryReadLimit: cfg.registryDailyReads,
         inboxReadLimit: cfg.inboxDailyReads,
       },
+      store: await this.askInboxes(),
     };
     this.usageCache = res;
     this.kv.put('usage', res);
     if (setup) this.setTurnMonth(res.turn.used, now); // the relay guard hears the new number too
     return json(200, res);
+  }
+
+  /**
+   * What the inboxes hold (InboxDO.storeReport), all asked at once: at most
+   * STORE_REPORT_MAX of them (the subrequest limit), the registry's own
+   * database added to theirs. Only when the numbers are fetched anew (every
+   * 5 minutes at most), so it costs a DO request and a few rows per member.
+   */
+  private async askInboxes(): Promise<UsageStore | null> {
+    const pubs = this.sql
+      .exec<{ pub: string }>('SELECT pub FROM members LIMIT ?', STORE_REPORT_MAX)
+      .toArray()
+      .map((r) => r.pub);
+    const parts = await Promise.all(
+      pubs.map((pub) =>
+        this.env.INBOX.get(this.env.INBOX.idFromName(pub))
+          .storeReport()
+          .catch(() => null),
+      ),
+    );
+    const store = sumStore(pubs.length, parts);
+    if (store) store.db += this.ctx.storage.sql.databaseSize;
+    return store;
   }
 
   /** One GraphQL query per dataset, all at once (8 subrequests); a failed one is left out. */

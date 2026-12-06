@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings › Admin › Usage today: Cloudflare's own numbers against the Free
   // plan's limits (shared/src/usage.ts; the registry asks Cloudflare).
-  import { usageBytes, usageCount, usageLevel, usagePercentText, usageTurnedAway, type UsageKey, type UsageResponse } from '@cha7/shared';
+  import { STORE_IDLE_DAYS, usageBytes, usageCount, usageLevel, usagePercentText, usageTurnedAway, type UsageKey, type UsageResponse } from '@cha7/shared';
   import { usageToday } from '../lib/api.ts';
   import type { Identity } from '../lib/identity.ts';
 
@@ -19,6 +19,15 @@
     storedBytes: 'Stored data',
   };
   const show = (key: UsageKey, n: number) => (key === 'storedBytes' ? usageBytes(n) : usageCount(n));
+  /** A size on the stored-data lines: small ones in KB (a few messages would read "0.0 MB"). */
+  const size = (n: number) => (n < 1_000_000 ? `${Math.max(1, Math.round(n / 1000))} KB` : usageBytes(n));
+  /** "3 days ago", "5 hours ago", "a few minutes ago": how old the oldest stored thing is. */
+  function ago(t: number, now: number): string {
+    const h = Math.max(0, (now - t) / 3_600_000);
+    if (h >= 48) return `${Math.floor(h / 24)} days ago`;
+    if (h >= 2) return `${Math.floor(h)} hours ago`;
+    return 'less than 2 hours ago';
+  }
 
   async function load(fresh = false) {
     busy = true;
@@ -143,6 +152,35 @@
         </li>
       </ul>
     {/if}
+    {#if usage.store}
+      {@const s = usage.store}
+      <div class="store">
+        <p class="small"><strong>What cha7 stores:</strong> {usageBytes(s.db)} in its databases.</p>
+        <p class="muted small">
+          {#if s.msgs || s.files}
+            Waiting for a device: {[
+              s.files ? `${usageCount(s.files)} ${s.files === 1 ? 'file' : 'files'} (${size(s.fileBytes)})` : '',
+              s.msgs ? `${usageCount(s.msgs)} ${s.msgs === 1 ? 'message' : 'messages'} (${size(s.msgBytes)})` : '',
+            ]
+              .filter(Boolean)
+              .join(' and ')}{#if s.oldest}, the oldest from {ago(s.oldest, usage.at)}{/if}.
+          {:else}
+            Nothing is waiting: every device has everything.
+          {/if}
+          {#if s.idle}
+            {usageCount(s.idle)} {s.idle === 1 ? 'device has' : 'devices have'} not been online for {STORE_IDLE_DAYS} days or more:
+            what is sent to their owners stays here until they come back, or until they are forgotten (Server settings ›
+            Devices, below).
+          {/if}
+        </p>
+        {#if s.answered < s.asked || s.asked < usage.own.members}
+          <p class="muted small">
+            {#if s.asked < usage.own.members}Counted from the first {usageCount(s.asked)} inboxes.{/if}
+            {#if s.answered < s.asked}{usageCount(s.asked - s.answered)} didn't answer.{/if}
+          </p>
+        {/if}
+      </div>
+    {/if}
     <p class="muted small">
       This server: {usageCount(usage.own.members)}
       {usage.own.members === 1 ? 'member' : 'members'}. The registry read {usageCount(usage.own.registryReads)} of its
@@ -185,6 +223,16 @@
   }
   .note {
     margin: 0.25rem 0 0;
+  }
+  /* What cha7 stores: a framed block, as the busiest projects are. */
+  .store {
+    margin: 0.5rem 0;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .store p {
+    margin: 0.2rem 0;
   }
   /* The busiest Pages projects: one row each, the name (long, it may wrap) and its count at the end. */
   .busiest {

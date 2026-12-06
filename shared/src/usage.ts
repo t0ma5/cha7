@@ -42,7 +42,7 @@ export interface UsageLine {
   limit: number;
 }
 
-/** What the registry knows by itself (no token needed, no call to any inbox). */
+/** What the registry knows by itself (no token needed). */
 export interface UsageOwn {
   members: number;
   /** SQL rows the registry read today, and its daily limit (a server setting). */
@@ -76,6 +76,54 @@ export interface UsageResponse {
    */
   turn: { used: number | null; limit: number };
   own: UsageOwn;
+  /** What the inboxes hold, asked from each (null: none answered). Needs no token. */
+  store: UsageStore | null;
+}
+
+/** A device that hasn't connected for this many days counts as idle on the Usage card: what is stored for it waits. */
+export const STORE_IDLE_DAYS = 7;
+/** Inboxes asked for the Usage card, at most (Workers Free: 50 subrequests per request, 8 go to Cloudflare's API). */
+export const STORE_REPORT_MAX = 40;
+
+/** One inbox's answer (InboxDO.storeReport): sizes and counts only. */
+export interface InboxStore {
+  /** The inbox's database, as Cloudflare counts it (bytes). */
+  db: number;
+  /** Messages kept for a device that doesn't have them yet, and their size. */
+  msgs: number;
+  msgBytes: number;
+  /** Photos, videos, audio and files kept (whole files, not chunks), and their size. */
+  files: number;
+  fileBytes: number;
+  /** When the oldest of them came (ms; 0: nothing kept). */
+  oldest: number;
+  /** Devices not seen for STORE_IDLE_DAYS or more, and not online now. */
+  idle: number;
+}
+
+/** All inboxes together. `asked`: how many were asked (all members, at most STORE_REPORT_MAX); `answered`: how many answered. */
+export interface UsageStore extends InboxStore {
+  asked: number;
+  answered: number;
+}
+
+/** Adds the inboxes' answers up (an inbox that didn't answer is left out). */
+export function sumStore(asked: number, parts: (InboxStore | null)[]): UsageStore | null {
+  const got = parts.filter((p): p is InboxStore => !!p);
+  if (!got.length) return null;
+  const sum = (k: keyof InboxStore) => got.reduce((n, p) => n + (Number.isFinite(p[k]) ? p[k] : 0), 0);
+  const olds = got.map((p) => p.oldest).filter((t) => t > 0);
+  return {
+    asked,
+    answered: got.length,
+    db: sum('db'),
+    msgs: sum('msgs'),
+    msgBytes: sum('msgBytes'),
+    files: sum('files'),
+    fileBytes: sum('fileBytes'),
+    oldest: olds.length ? Math.min(...olds) : 0,
+    idle: sum('idle'),
+  };
 }
 
 /** One Pages project's Functions today, by the name Cloudflare runs them under ("pages-worker--<id>-production"). */
