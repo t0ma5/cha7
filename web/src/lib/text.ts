@@ -97,6 +97,230 @@ export function shortLink(text: string): string {
   return s || text;
 }
 
+/** A shown link longer than this is cut in the middle (cutLink). */
+export const LINK_MAX = 48;
+/** How much of a long last part (a path segment, a query) is kept at the end. */
+const LINK_TAIL = 16;
+/** A first path segment longer than this is not kept at the start. */
+const LINK_SEG = 24;
+
+/**
+ * A long shown link (after shortLink) as start … end: the host and the first
+ * path segment, `…`, and the last path segment (or the end of the query), so
+ * `example.com/very/long/path/to/article-name` reads
+ * `example.com/very/…/article-name`. The host is never cut: it says where
+ * the link goes. A link that is short enough, or has nothing to leave out, is
+ * returned as it is. Only what is drawn: the link opens the whole address.
+ */
+export function cutLink(shown: string, max: number = LINK_MAX): string {
+  const s = shown;
+  if (s.length <= max) return s;
+  const firstOf = (from: number) => {
+    const i = s.slice(from).search(/[/?#]/);
+    return i < 0 ? s.length : from + i;
+  };
+  const hostEnd = firstOf(0);
+  // The start: the host, and the first path segment when it is short.
+  let head = hostEnd;
+  if (s[hostEnd] === '/') {
+    const segEnd = firstOf(hostEnd + 1);
+    if (segEnd > hostEnd + 1 && segEnd - hostEnd - 1 <= LINK_SEG) head = segEnd;
+  }
+  // The end: the last path segment, or the last characters of a query, a hash or a very long segment.
+  const q = s.slice(hostEnd).search(/[?#]/);
+  let tail: number;
+  if (q >= 0) tail = s.length - LINK_TAIL;
+  else {
+    tail = s.lastIndexOf('/', s.length - 2);
+    if (tail < hostEnd || s.length - tail > LINK_SEG + 1) tail = s.length - LINK_TAIL;
+  }
+  // Not between the two halves of one character (an emoji in a path).
+  const c = s.charCodeAt(tail);
+  if (c >= 0xdc00 && c <= 0xdfff) tail++;
+  // The `/`, `?` or `#` after the start stays, so it reads `host/first/…/last`.
+  if (head < s.length && '/?#'.includes(s[head])) head++;
+  if (tail <= head) return s;
+  const out = `${s.slice(0, head)}…${s.slice(tail)}`;
+  return out.length < s.length ? out : s;
+}
+
+// ---------- Site labels: a well-known link as "Site · what" ----------
+//
+// Made from the address alone: nothing is fetched. A label hides the address,
+// so the rules are strict: the host must be exactly one of the site's own
+// (never "ends with" or "contains": evil-x.com and x.com.example are not X),
+// and a name taken from the path must be plain letters, digits, `.`, `_`, `-`
+// (so an address can't put words of its own into a label). Anything else gets
+// no label and is shown as its address.
+
+const NAME_RE = /^[A-Za-z0-9._-]{1,30}$/;
+const name = (s: string | undefined): string | null => (s !== undefined && NAME_RE.test(s) ? s : null);
+/** `@name` in a path, as the name. */
+const atName = (s: string | undefined): string | null => (s?.startsWith('@') ? name(s.slice(1)) : null);
+const isNum = (s: string | undefined): boolean => s !== undefined && /^[0-9]{1,25}$/.test(s);
+
+/** First path segments that are pages of the site, not people. */
+const X_PAGES = new Set(
+  'home explore search notifications messages settings i login logout signup compose hashtag intent share tos privacy about jobs download account help bookmarks lists communities premium verified'.split(' '),
+);
+const IG_PAGES = new Set(
+  'explore accounts direct reels reel p tv stories about developer legal privacy terms api web graphql challenge emails press download directory login session oauth'.split(' '),
+);
+const GH_PAGES = new Set(
+  'settings orgs organizations features pricing login logout join signup explore topics marketplace notifications sponsors about search collections trending issues pulls new apps enterprise security site contact readme codespaces account sessions users discussions dashboard events stars watching team solutions resources copilot mobile customer-stories'.split(
+    ' ',
+  ),
+);
+const SPOTIFY_KINDS = ['track', 'album', 'playlist', 'episode', 'artist', 'show'];
+
+/**
+ * A short label for a link to a well-known site (`YouTube · video`,
+ * `X · @user`, `GitHub · owner/repo #12`), or null when the address is not
+ * one this knows for sure. Only what is drawn: the link opens the address.
+ */
+export function siteLabel(href: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(href);
+  } catch {
+    return null;
+  }
+  // `https://x.com@evil.example/` and odd ports are not the site.
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
+  const host = u.hostname.toLowerCase().replace(/^www\./, '');
+  const seg = u.pathname.split('/').filter(Boolean);
+  const [a, b, c, d] = seg;
+  const n = seg.length;
+  switch (host) {
+    case 'youtu.be':
+      return n === 1 && name(a) ? 'YouTube · video' : null;
+    case 'youtube.com':
+    case 'm.youtube.com': {
+      if (a === 'watch' && n === 1 && u.searchParams.get('v')) return 'YouTube · video';
+      if (a === 'shorts' && n === 2 && name(b)) return 'YouTube · short';
+      if (a === 'live' && n === 2 && name(b)) return 'YouTube · live';
+      if (a === 'playlist' && n === 1 && u.searchParams.get('list')) return 'YouTube · playlist';
+      const who = atName(a);
+      return who && n <= 2 ? `YouTube · @${who}` : null;
+    }
+    case 'x.com':
+    case 'twitter.com':
+    case 'mobile.x.com':
+    case 'mobile.twitter.com': {
+      if (!a || !/^[A-Za-z0-9_]{1,15}$/.test(a) || X_PAGES.has(a.toLowerCase())) return null;
+      return n === 1 || (b === 'status' && isNum(c)) ? `X · @${a}` : null;
+    }
+    case 'tiktok.com':
+    case 'm.tiktok.com': {
+      if (a === 't' && n === 2 && name(b)) return 'TikTok';
+      const who = atName(a);
+      return who && (n === 1 || (n === 3 && (b === 'video' || b === 'photo') && isNum(c))) ? `TikTok · @${who}` : null;
+    }
+    case 'vm.tiktok.com':
+    case 'vt.tiktok.com':
+      return n === 1 && name(a) ? 'TikTok' : null;
+    case 'instagram.com': {
+      const kind = (x: string | undefined) => (x === 'reel' || x === 'reels' ? 'reel' : x === 'p' ? 'post' : null);
+      if (kind(a)) return n === 2 && name(b) ? `Instagram · ${kind(a)}` : null;
+      if (!a || !name(a) || IG_PAGES.has(a.toLowerCase())) return null;
+      if (n === 1) return `Instagram · @${a}`;
+      return n === 3 && kind(b) && name(c) ? `Instagram · ${kind(b)}` : null;
+    }
+    case 'threads.com':
+    case 'threads.net': {
+      const who = atName(a);
+      return who && (n === 1 || (n === 3 && b === 'post' && name(c))) ? `Threads · @${who}` : null;
+    }
+    case 'open.spotify.com': {
+      // open.spotify.com/intl-es/track/…: the language is not part of the page.
+      const s = a && /^intl-[a-z]{2}$/.test(a) ? seg.slice(1) : seg;
+      return s.length === 2 && SPOTIFY_KINDS.includes(s[0]) && name(s[1]) ? `Spotify · ${s[0]}` : null;
+    }
+    case 'github.com': {
+      if (!a || !/^[A-Za-z0-9-]{1,39}$/.test(a) || GH_PAGES.has(a.toLowerCase())) return null;
+      if (!b || !/^[A-Za-z0-9._-]{1,40}$/.test(b) || /^\.+$/.test(b)) return null;
+      if (n === 2) return `GitHub · ${a}/${b}`;
+      // A file, a branch, a commit: no label, the address says which.
+      return n === 4 && (c === 'issues' || c === 'pull' || c === 'discussions') && d !== undefined && /^[0-9]{1,9}$/.test(d) ? `GitHub · ${a}/${b} #${d}` : null;
+    }
+    case 'google.com':
+      return a === 'maps' ? 'Maps' : null;
+    case 'goo.gl':
+      return a === 'maps' && n === 2 && name(b) ? 'Maps' : null;
+    case 'maps.google.com':
+    case 'maps.apple.com':
+    case 'maps.app.goo.gl':
+      return 'Maps';
+    case 'reddit.com':
+    case 'old.reddit.com':
+    case 'new.reddit.com': {
+      if (a === 'r' && b && /^[A-Za-z0-9_]{2,21}$/.test(b)) return `Reddit · r/${b}`;
+      if ((a === 'user' || a === 'u') && b && /^[A-Za-z0-9_-]{3,20}$/.test(b)) return `Reddit · u/${b}`;
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * How a link whose text is its own address is drawn: the site's label when
+ * the site is a known one, else the address short (shortLink) and, when it
+ * is long, cut in the middle (cutLink).
+ */
+export const shownLink = (text: string, href: string): string => siteLabel(href) ?? cutLink(shortLink(text));
+
+// ---------- Big emoji: a message that is only 1 to 3 emoji ----------
+
+/**
+ * One emoji: a flag (two regional letters), a keycap (1️⃣ #️⃣), or a picture
+ * with its skin tone, its tag letters (the flag of Scotland) and the pictures
+ * joined to it (a family, a profession). Built at run time: a browser that
+ * does not know these Unicode classes gets no big emoji instead of an error.
+ */
+const EMOJI = ((): { one: RegExp; all: RegExp; shown: RegExp } | null => {
+  try {
+    const pic = String.raw`\p{Extended_Pictographic}(?:️|[\u{1F3FB}-\u{1F3FF}])?`;
+    const one =
+      String.raw`[\u{1F1E6}-\u{1F1FF}]{2}|[0-9#*]️?⃣|` + pic + String.raw`(?:[\u{E0020}-\u{E007E}]+\u{E007F})?(?:‍` + pic + `){0,7}`;
+    return {
+      one: new RegExp(`^(?:${one})$`, 'u'),
+      all: new RegExp(one, 'gu'),
+      // Drawn as a picture, not as a text sign: © ™ ↔ and a bare ☺ or ❤ stay small.
+      shown: new RegExp(String.raw`\p{Emoji_Presentation}|️|⃣`, 'u'),
+    };
+  } catch {
+    return null;
+  }
+})();
+/** A longer text is never "only emoji" (three of the longest are far shorter). */
+const EMOJI_MAX_TEXT = 120;
+let graphemes: Intl.Segmenter | null | undefined;
+
+/**
+ * How many emoji a text is, when it is nothing but 1 to 3 of them (spaces and
+ * line breaks between them allowed); else 0. Such a message is drawn large.
+ * An emoji with a skin tone, a joined one (a family), a flag and a keycap
+ * count as one each; a digit or `#` alone is text. Counted by what the
+ * browser takes for one character (Intl.Segmenter); without it (`segment`
+ * false: old Firefox, and the tests) by the pattern above.
+ */
+export function bigEmoji(raw: string, segment = true): number {
+  if (!EMOJI || !raw || raw.length > EMOJI_MAX_TEXT) return 0;
+  const s = stripBidi(raw).replace(/\s+/g, '');
+  // Any letter: text (the common case, answered at once).
+  if (!s || /\p{L}/u.test(s)) return 0;
+  let parts: string[];
+  if (graphemes === undefined) graphemes = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+  if (segment && graphemes) parts = Array.from(graphemes.segment(s), (x) => x.segment);
+  else {
+    parts = s.match(EMOJI.all) ?? [];
+    if (parts.join('') !== s) return 0;
+  }
+  if (parts.length < 1 || parts.length > 3) return 0;
+  const { one, shown } = EMOJI;
+  return parts.every((p) => one.test(p) && shown.test(p)) ? parts.length : 0;
+}
+
 // ---------- Link cleaning (trackers, AMP) ----------
 //
 // Links in a message lose known tracking parameters and AMP wrappers before

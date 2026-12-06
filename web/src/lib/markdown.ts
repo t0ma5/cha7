@@ -746,6 +746,78 @@ export function formatText(raw: string): Block[] {
   return blocksOf(text.split('\n'), 0, ctx);
 }
 
+// ---------- Tidy white space: only what is drawn ----------
+
+const rtrim = (s: string, lines: boolean): string => {
+  let e = s.length;
+  while (e > 0 && (s[e - 1] === ' ' || s[e - 1] === '\t' || (lines && s[e - 1] === '\n'))) e--;
+  return e === s.length ? s : s.slice(0, e);
+};
+
+/** One span's text: no spaces or tabs before a line break, and never more than one empty line in a row. */
+function tidyLines(text: string): string {
+  if (!text.includes('\n')) return text;
+  const lines = text.split('\n');
+  // The last piece is not a whole line: the next span may go on in it.
+  for (let k = 0; k < lines.length - 1; k++) lines[k] = rtrim(lines[k], false);
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+function tidySpans(spans: Span[], lead: boolean): Span[] {
+  const out: Span[] = [];
+  for (const p of spans) {
+    // Inline code is shown as typed.
+    if (p.code) {
+      out.push(p);
+      continue;
+    }
+    let text = tidyLines(p.text);
+    // Empty lines before the first line of the message (its own indent stays).
+    if (lead && !out.length) text = text.replace(/^\n+/, '');
+    if (text) out.push(text === p.text ? p : { ...p, text });
+  }
+  // The end of the block is the end of a line.
+  while (out.length && !out[out.length - 1].code) {
+    const last = out[out.length - 1];
+    const text = rtrim(last.text, true);
+    if (text === last.text) break;
+    if (text) out[out.length - 1] = { ...last, text };
+    else out.pop();
+    if (text) break;
+  }
+  return out;
+}
+
+/**
+ * Blocks without the white space nobody meant: spaces and tabs at the end of
+ * a line, more than one empty line in a row, and empty lines before and after
+ * the message. Code (blocks and inline) is never touched. Done on the parsed
+ * blocks, so it can't change what the text is parsed as, and only for
+ * drawing: the message, copies, quotes and search keep the text as typed.
+ */
+export function tidyBlocks(blocks: Block[], top = true): Block[] {
+  const out: Block[] = [];
+  for (const b of blocks) {
+    if (b.kind === 'p') {
+      const spans = tidySpans(b.spans, top && !out.length);
+      if (spans.length) out.push({ kind: 'p', spans });
+    } else if (b.kind === 'quote') out.push({ kind: 'quote', blocks: tidyBlocks(b.blocks, false) });
+    else if (b.kind === 'list') out.push({ ...b, items: b.items.map((it) => ({ ...it, blocks: tidyBlocks(it.blocks, false) })) });
+    else out.push(b);
+  }
+  return out;
+}
+
+/**
+ * Message text as it is drawn: formatText, tidied (tidyBlocks). A text too
+ * long to format is shown as typed, so it is not tidied either (a code block
+ * in it is not known as one).
+ */
+export function shownBlocks(raw: string): Block[] {
+  const blocks = formatText(raw);
+  return raw.length > MAX_FORMAT_TEXT ? blocks : tidyBlocks(blocks);
+}
+
 /** Every span of some blocks, in reading order. */
 export function spansOf(blocks: Block[]): Span[] {
   const out: Span[] = [];

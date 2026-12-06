@@ -701,6 +701,38 @@ signed envelopes along and deletes them once they're delivered.
     address with an uncommon ending isn't a link at all). A
     `[text](address)` link shows its own text (`shortLink` in
     `web/src/lib/text.ts`, drawn in `FormattedText.svelte`).
+  - *Site labels:* a link to a well-known site reads as a short label, made
+    from the address alone (nothing is fetched): `YouTube · video` (also
+    short, live, playlist, `@channel`), `X · @user` (a post or profile),
+    `TikTok · @user`, `Instagram · reel` / `post` / `@user`,
+    `Threads · @user`, `Spotify · track` (album, playlist, episode,
+    artist, show), `GitHub · owner/repo` (`#12` for an issue, pull request
+    or discussion), `Reddit · r/name` / `u/name`, and `Maps` (Google and
+    Apple). Hovering shows the whole address (`title`); on a phone, copy or
+    long-press it. The host must be exactly one of the site's own
+    (`evil-x.com` and `x.com.example` are not X; no port, no `user@`), and
+    a name in the label must be plain letters, digits, `.`, `_`, `-` (at
+    most 30), or there is no label: an address can't put words of its own
+    into one. Pages of the site (`x.com/home`, `instagram.com/explore`) get
+    none. The gallery's Links tab shows the label as its first line.
+    `siteLabel` in `web/src/lib/text.ts`.
+  - *Long links cut in the middle:* a link without a label that is still
+    longer than 48 characters after the above reads as its host, the first
+    path part, `…` and the end: `example.com/news/…/some-article-name`
+    (`cutLink`). The host is never cut.
+- **Big emoji:** a message of only 1 to 3 emoji (a skin tone, a family, a
+  flag or a keycap counts as one) is drawn large with no bubble behind it
+  (3, 2.6 or 2.2 times the text size), in the chat, the P2P chat and view
+  once. With a reply quote or "Forwarded" above it the bubble stays. Not
+  for captions (photo, video, file, album), contact cards and places;
+  `1`, `#`, `:)`, `©` and four emoji stay normal text. `bigEmoji` in
+  `web/src/lib/text.ts` (Intl.Segmenter, with a pattern as fallback).
+- **Tidy whitespace:** spaces at the end of a line, and blank lines at the
+  start and end of a message, are not drawn, and two or more blank lines in
+  a row are drawn as one. Not inside code. Done on the parsed blocks
+  (`shownBlocks` in `web/src/lib/markdown.ts`), so Markdown reads the same.
+  As with links, only the drawing changes: the message, a copy, quotes, the
+  chat list and search keep the text exactly as typed.
   Invisible text-direction characters (U+202A–202E, U+2066–2069, U+200E,
   U+200F, U+061C) are left out of message text before it is drawn, linked or
   summed up (`stripBidi` in `web/src/lib/text.ts`), so a link can't show its

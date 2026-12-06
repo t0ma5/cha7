@@ -1,8 +1,8 @@
 // Unit test for web/src/lib/text.ts (links), markdown.ts (formatting) and paste.ts (pasted HTML as Markdown).
 // Run: node scripts/text-test.ts
 
-import { cleanLinks, linkify, shortLink, stripBidi, trimUrl } from '../web/src/lib/text.ts';
-import { MAX_FORMAT_LINE, SPOILER_MASK, formatText, linksOf, plainText, spansOf, type Block, type Span } from '../web/src/lib/markdown.ts';
+import { LINK_MAX, bigEmoji, cleanLinks, cutLink, linkify, shortLink, shownLink, siteLabel, stripBidi, trimUrl } from '../web/src/lib/text.ts';
+import { MAX_FORMAT_LINE, SPOILER_MASK, formatText, linksOf, plainText, shownBlocks, spansOf, tidyBlocks, type Block, type Span } from '../web/src/lib/markdown.ts';
 import { mdFromNode, type HNode } from '../web/src/lib/paste.ts';
 
 let failures = 0;
@@ -386,6 +386,237 @@ cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly
   check('short: upper case scheme', shortLink('HTTPS://WWW.Example.com/A') === 'Example.com/A');
   check('short: the address of a link is never touched', linkify('see https://www.example.com/a ok').some((p) => p.kind === 'link' && p.href === 'https://www.example.com/a'));
   check('short: plainText keeps the whole address', plainText('see https://www.example.com/a **now**') === 'see https://www.example.com/a now');
+}
+
+// ---------- Big emoji: a message of only 1 to 3 emoji ----------
+{
+  const SMILE = '\u{1F600}';
+  const THUMB_TONE = '\u{1F44D}\u{1F3FD}'; // thumbs up, medium skin tone
+  const FAMILY = '\u{1F468}‍\u{1F469}‍\u{1F467}‍\u{1F466}'; // man, woman, girl, boy joined
+  const FLAG_ES = '\u{1F1EA}\u{1F1F8}';
+  const SCOTLAND = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
+  const RAINBOW = '\u{1F3F3}️‍\u{1F308}';
+  const HEART = '❤️';
+  const KEYCAP = '1️⃣';
+  const HASHCAP = '#️⃣';
+  // Both ways of counting must agree: the browser's (Intl.Segmenter) and the pattern used without it.
+  const big = (name: string, text: string, want: number) => {
+    const a = bigEmoji(text);
+    const b = bigEmoji(text, false);
+    check(`emoji: ${name}`, a === want && b === want);
+    if (a !== want || b !== want) console.log(`      got: ${a} (segmenter), ${b} (pattern); want: ${want}`);
+  };
+  big('one', SMILE, 1);
+  big('two', SMILE + SMILE, 2);
+  big('three, with spaces and a line break', ` ${SMILE} ${HEART}\n${SMILE} `, 3);
+  big('four are text', SMILE.repeat(4), 0);
+  big('a skin tone is one', THUMB_TONE, 1);
+  big('a joined family is one', FAMILY, 1);
+  big('a family, a flag and a keycap are three', `${FAMILY}${FLAG_ES}${KEYCAP}`, 3);
+  big('a flag is one', FLAG_ES, 1);
+  big('two flags are two', FLAG_ES + FLAG_ES, 2);
+  big('a flag made of tags is one', SCOTLAND, 1);
+  big('a joined flag is one', RAINBOW, 1);
+  big('half a flag is text', '\u{1F1EA}', 0);
+  big('a heart drawn as an emoji', HEART, 1);
+  big('a keycap', KEYCAP, 1);
+  big('a # keycap', HASHCAP, 1);
+  big('a digit is text', '1', 0);
+  big('# is text', '#', 0);
+  big('digits and signs are text', '12 # *', 0);
+  big('"ok :)" is text', 'ok :)', 0);
+  big('a smiley of signs is text', ':)', 0);
+  big('an emoji with a word is text', `${SMILE} ok`, 0);
+  big('an emoji with a digit is text', `${SMILE}1`, 0);
+  big('text signs stay small', '©', 0);
+  big('a text heart (no emoji form asked) stays small', '❤', 0);
+  big('a mark stacked on an emoji is text', `${SMILE}́`, 0);
+  big('empty and blank', '', 0);
+  big('only spaces', '  \n ', 0);
+  big('a long text is not looked at', SMILE + ' '.repeat(200), 0);
+  check('emoji: formatting leaves such a text alone', plainText(`${SMILE} ${FAMILY}`) === `${SMILE} ${FAMILY}`);
+}
+
+// ---------- Site labels (siteLabel): from the address alone ----------
+{
+  const sl = (href: string, want: string | null) => {
+    const got = siteLabel(href);
+    check(`label: ${href} -> ${want}`, got === want);
+    if (got !== want) console.log(`      got: ${JSON.stringify(got)}`);
+  };
+  sl('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'YouTube · video');
+  sl('https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=10', 'YouTube · video');
+  sl('https://youtu.be/dQw4w9WgXcQ', 'YouTube · video');
+  sl('https://youtube.com/shorts/abc123XYZ_-', 'YouTube · short');
+  sl('https://www.youtube.com/live/abc123', 'YouTube · live');
+  sl('https://www.youtube.com/playlist?list=PL123', 'YouTube · playlist');
+  sl('https://www.youtube.com/@veritasium', 'YouTube · @veritasium');
+  sl('https://www.youtube.com/@veritasium/videos', 'YouTube · @veritasium');
+  sl('https://www.youtube.com/watch', null);
+  sl('https://www.youtube.com/', null);
+  sl('https://www.youtube.com/feed/subscriptions', null);
+  sl('https://www.youtube.com/@%D0%B8%D0%BC%D1%8F', null);
+  sl('https://x.com/jack/status/20', 'X · @jack');
+  sl('https://twitter.com/jack/status/20/photo/1', 'X · @jack');
+  sl('https://mobile.twitter.com/jack', 'X · @jack');
+  sl('https://x.com/jack', 'X · @jack');
+  for (const page of ['home', 'search?q=cha7', 'explore', 'i/flow/login', 'settings/account', 'Notifications', 'hashtag/x', 'intent/post?text=hi']) sl(`https://x.com/${page}`, null);
+  sl('https://x.com/jack/followers', null);
+  sl('https://x.com/a-b', null);
+  sl('https://x.com/this_name_is_far_too_long', null);
+  sl('https://www.tiktok.com/@some.user/video/7300000000000000000', 'TikTok · @some.user');
+  sl('https://www.tiktok.com/@some.user', 'TikTok · @some.user');
+  sl('https://vm.tiktok.com/ZMabcdef/', 'TikTok');
+  sl('https://www.tiktok.com/t/ZTabcdef/', 'TikTok');
+  sl('https://www.tiktok.com/explore', null);
+  sl('https://www.tiktok.com/@some.user/video/not-a-number', null);
+  sl('https://www.instagram.com/reel/Df4cyEaOHzZ/', 'Instagram · reel');
+  sl('https://www.instagram.com/p/Cabc123/', 'Instagram · post');
+  sl('https://www.instagram.com/nasa/', 'Instagram · @nasa');
+  sl('https://www.instagram.com/nasa/reel/Df4cyEaOHzZ/', 'Instagram · reel');
+  for (const page of ['explore/', 'explore/tags/x/', 'accounts/login/', 'direct/inbox/', 'reels/', 'stories/nasa/123/', 'p/', 'about']) sl(`https://www.instagram.com/${page}`, null);
+  sl('https://www.threads.com/@zuck/post/Dfcs9VNFjtC', 'Threads · @zuck');
+  sl('https://www.threads.net/@zuck', 'Threads · @zuck');
+  sl('https://www.threads.net/search?q=x', null);
+  sl('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT', 'Spotify · track');
+  sl('https://open.spotify.com/intl-es/album/1DFixLWuPkv3KT3TnV35m3', 'Spotify · album');
+  for (const kind of ['playlist', 'episode', 'artist', 'show']) sl(`https://open.spotify.com/${kind}/abc123`, `Spotify · ${kind}`);
+  sl('https://open.spotify.com/search/abc', null);
+  sl('https://spotify.com/track/abc', null);
+  sl('https://github.com/sveltejs/svelte', 'GitHub · sveltejs/svelte');
+  sl('https://github.com/sveltejs/svelte/issues/123', 'GitHub · sveltejs/svelte #123');
+  sl('https://github.com/sveltejs/svelte/pull/45#discussion_r1', 'GitHub · sveltejs/svelte #45');
+  sl('https://github.com/sveltejs/svelte/blob/main/README.md', null);
+  sl('https://github.com/sveltejs/svelte/issues', null);
+  sl('https://github.com/sveltejs', null);
+  for (const page of ['settings/profile', 'orgs/x', 'features/copilot', 'login/oauth', 'Marketplace/actions', 'search/advanced']) sl(`https://github.com/${page}`, null);
+  sl('https://gist.github.com/someone/abcdef', null);
+  sl('https://www.google.com/maps/place/Madrid/@40.4,-3.7,12z', 'Maps');
+  sl('https://maps.google.com/?q=40.4,-3.7', 'Maps');
+  sl('https://maps.app.goo.gl/AbCdEf123', 'Maps');
+  sl('https://goo.gl/maps/AbCdEf123', 'Maps');
+  sl('https://maps.apple.com/?ll=40.4,-3.7', 'Maps');
+  sl('https://www.google.com/search?q=maps', null);
+  sl('https://goo.gl/abc', null);
+  sl('https://www.reddit.com/r/privacy/comments/abc/some_title/', 'Reddit · r/privacy');
+  sl('https://old.reddit.com/r/privacy', 'Reddit · r/privacy');
+  sl('https://www.reddit.com/user/some-one', 'Reddit · u/some-one');
+  sl('https://www.reddit.com/r/', null);
+  sl('https://www.reddit.com/settings', null);
+  // A host that only looks like the site is not the site.
+  for (const fake of [
+    'https://evil-x.com/jack',
+    'https://x.com.example/jack',
+    'https://notx.com/jack',
+    'https://x.com.evil.example/jack/status/1',
+    'https://x.com@evil.example/jack',
+    'https://evil.example/x.com/jack',
+    'https://evil.example/?u=https://x.com/jack',
+    'https://x.com:8443/jack',
+    'https://sub.x.com/jack',
+    'https://youtube.com.evil.example/watch?v=1',
+    'https://myyoutube.com/watch?v=1',
+    'https://github.com.evil.example/a/b',
+    'https://xn--80a.com/jack', // a Cyrillic letter that looks like a Latin one
+    'https://instagram.com.co/nasa',
+  ])
+    sl(fake, null);
+  // A name from the path can't bring words of its own into a label.
+  sl('https://x.com/%20Official%20Support', null);
+  sl('https://www.instagram.com/nasa%20%C2%B7%20verified', null);
+  sl('https://www.tiktok.com/@a%E2%80%AEb', null);
+  sl('https://github.com/a/b%20%23999', null);
+  sl('https://github.com/a/..', null);
+  sl(`https://www.instagram.com/${'a'.repeat(31)}`, null);
+  sl('javascript:alert(1)', null);
+  sl('not a link', null);
+  check('label: shownLink uses the label, else the short address', shownLink('https://x.com/jack/status/20', 'https://x.com/jack/status/20') === 'X · @jack' && shownLink('x.com/home', 'https://x.com/home') === 'x.com/home');
+  check('label: a bare address gets its label too', shownLink('youtu.be/dQw4w9WgXcQ', 'https://youtu.be/dQw4w9WgXcQ') === 'YouTube · video');
+  check('label: the message keeps the address', plainText('see https://x.com/jack/status/20 **now**') === 'see https://x.com/jack/status/20 now' && linksOf('https://x.com/jack/status/20').join() === 'https://x.com/jack/status/20');
+}
+
+// ---------- Long links cut in the middle (cutLink) ----------
+{
+  const cut = (name: string, got: string, want: string) => {
+    check(`cut: ${name}`, got === want);
+    if (got !== want) console.log(`      got:  ${JSON.stringify(got)}\n      want: ${JSON.stringify(want)}`);
+  };
+  check('cut: the limit', LINK_MAX === 48);
+  cut('the first and the last part stay', cutLink('example.com/very/long/path/to/article-name', 40), 'example.com/very/…/article-name');
+  cut('a long path', cutLink('example.com/news/2026/12/06/world/europe/some-article-name'), 'example.com/news/…/some-article-name');
+  cut('short links are untouched', cutLink('example.com/very/long/path/to/article-name'), 'example.com/very/long/path/to/article-name');
+  cut('exactly at the limit: untouched', cutLink('example.com/' + 'a/'.repeat(18)), 'example.com/' + 'a/'.repeat(18));
+  cut('no path: untouched', cutLink('example.com'), 'example.com');
+  const longHost = 'a-very-long-subdomain-name.of-another-long-name.example.com';
+  cut('the host is never cut', cutLink(longHost), longHost);
+  cut('the host is never cut, the path after it is', cutLink(`${longHost}/one/two/three/four`), `${longHost}/one/…/four`);
+  check('cut: the host is whole in every result', [`${longHost}/${'x'.repeat(80)}`, `${longHost}?q=${'x'.repeat(80)}`, `${longHost}#${'x'.repeat(80)}`].every((s) => cutLink(s).startsWith(longHost) && cutLink(s).length < s.length));
+  cut('one very long segment: its end', cutLink('example.com/this-is-one-very-long-segment-without-any-slash-in-it'), 'example.com/…-any-slash-in-it');
+  cut('a long query: its end', cutLink('example.com/search?q=some+long+query&page=2&sort=newest&lang=en'), 'example.com/search?…t=newest&lang=en');
+  cut('a query right after the host', cutLink('example.com?token=abcdefghijklmnopqrstuvwxyz0123456789ABCDEF'), 'example.com?…0123456789ABCDEF');
+  cut('a long first segment is not kept', cutLink('example.com/a-first-segment-that-is-quite-long-indeed/and/more/end'), 'example.com/…/end');
+  cut('an end slash stays with the last part', cutLink('example.com/one/two/three/four/five/six/seven/last-part/'), 'example.com/one/…/last-part/');
+  cut('nothing to leave out: untouched', cutLink('example.com/first-segment-of-twenty4/last-segment-of-twenty4x'), 'example.com/first-segment-of-twenty4/last-segment-of-twenty4x');
+  check('cut: never longer than the link', ['a.io/' + 'b'.repeat(60), 'a.io/x/' + 'b'.repeat(60) + '/y', 'a.io/?' + 'b'.repeat(60), 'a.io/' + '\u{1F600}'.repeat(30)].every((s) => cutLink(s).length < s.length));
+  check('cut: an emoji in the path is not split', !/[\uD800-\uDBFF]$|…[\uDC00-\uDFFF]/.test(cutLink('a.io/' + '\u{1F600}'.repeat(30) + 'x')));
+  check('cut: shownLink cuts what has no label', shownLink('https://www.example.com/news/2026/12/06/world/europe/some-article-name', 'https://www.example.com/news/2026/12/06/world/europe/some-article-name') === 'example.com/news/…/some-article-name');
+  check('cut: the address of the link is never touched', hrefs('https://www.example.com/news/2026/12/06/world/europe/some-article-name').join() === 'https://www.example.com/news/2026/12/06/world/europe/some-article-name');
+}
+
+// ---------- Tidy white space (tidyBlocks, shownBlocks): only what is drawn ----------
+{
+  const shown = (t: string) => showB(shownBlocks(t));
+  const td = (name: string, text: string, want: string) => {
+    const got = shown(text);
+    check(`tidy: ${name}`, got === want);
+    if (got !== want) console.log(`      got:  ${JSON.stringify(got)}\n      want: ${JSON.stringify(want)}`);
+  };
+  td('spaces and tabs at the end of lines go', 'a  \nb\t\nc \t ', ':a\nb\nc');
+  td('one empty line stays', 'a\n\nb', ':a\n\nb');
+  td('two empty lines are one', 'a\n\n\nb', ':a\n\nb');
+  td('many empty lines are one', 'a\n\n\n\n\n\nb', ':a\n\nb');
+  td('lines of only spaces are empty lines', 'a\n  \n\t\n   \nb', ':a\n\nb');
+  td('empty lines before and after the message go', '\n\n  \na\n\n\n', ':a');
+  td('the indent of the first line stays', '\n   a\n  b', ':   a\n  b');
+  td('spaces inside a line stay', 'a   b    c', ':a   b    c');
+  td('plain text is the same object of text', 'hola mundo', ':hola mundo');
+  td('inline code is as typed', 'run `a  ` \nnow `  b  `', ':run |{a  }|:\nnow |{ b }');
+  td('code at the end of a line keeps its spaces', 'x `  y  `', ':x |{ y }');
+  td('a code block is as typed', '```\na  \n\n\n\nb\t\n```', '<pre:a  \n\n\n\nb\t>');
+  td('a code block between text', 'a  \n\n\n\n```\nx  \n\n\n\ny\n```\n\n\n\nb  ', ':a ⏎ <pre:x  \n\n\n\ny> ⏎ :b');
+  td('an unclosed code block is as typed', 'a\n```py\nx  \n\n\n\ny  ', ':a ⏎ <pre:py:x  \n\n\n\ny  >');
+  td('a tilde fence too', '~~~\na  \n\n\n\nb\n~~~', '<pre:a  \n\n\n\nb>');
+  td('a code block in a quote and in a list', '> ```\n> a  \n>\n>\n>\n> b\n> ```\n\n- x\n  ```\n  c  \n\n\n\n  d\n  ```', '<q <pre:a  \n\n\n\nb>> ⏎ <ul (:x ⏎ <pre:c  \n\n\n\nd>)>');
+  td('with bold, links and a spoiler', '**a**  \n\n\n\nhttps://a.example/x  \n||s||  ', 'B:a|:\n\n|[https://a.example/x]|:\n|0~:s');
+  td('paragraphs between blocks', '# T  \n\n\n\na  \n\n\n\nb  \n\n\n- c  \n\n\n\nend  ', '<h1 :T> ⏎ :a\n\nb ⏎ <ul (:c)> ⏎ :end');
+  td('inside a list item and a quote', '- a  \n  b\n\n\n\n  c  \n> q  \n> r   ', '<ul (:a\nb\n\nc)> ⏎ <q :q\nr>');
+  td('a table and a rule are left alone', '| a | b |\n|---|---|\n| 1 | 2 |\n\n\n\n---\n\n\n\nx  ', '<t, :a¦:b / :1¦:2> ⏎ <hr> ⏎ :x');
+  // Same blocks as untidied text: tidying is done after parsing, so it can't change what the text is parsed as.
+  for (const t of ['# T  \n- a  \n\n\n\n- b\n\n\n> q  \n\n1. x  \n   y  ', 'a | b  \n---|---  \n1 | 2  ', '- [ ] a  \n- [x] b  ', '```js  \nx\n```  ', '  \n\n# T\n\n\n']) {
+    const kinds = (bs: Block[]): string => bs.map((b) => (b.kind === 'quote' ? `q(${kinds(b.blocks)})` : b.kind === 'list' ? `l(${b.items.map((it) => kinds(it.blocks)).join(';')})` : b.kind)).join(',');
+    check(`tidy: same blocks as typed: ${JSON.stringify(t)}`, kinds(shownBlocks(t)) === kinds(formatText(t)));
+  }
+  check('tidy: formatText itself is not tidied', fmt('a  \n\n\n\nb  ') === ':a  \n\n\n\nb  ');
+  check('tidy: tidyBlocks does not change the blocks it is given', (() => {
+    const blocks = formatText('a  \n\n\n\nb  ');
+    const before = showB(blocks);
+    tidyBlocks(blocks);
+    return showB(blocks) === before;
+  })());
+  check('tidy: a text too long to format is as typed', (() => {
+    const long = 'a  \n\n\n\n'.repeat(6000);
+    return showB(shownBlocks(long)) === `:${long}`;
+  })());
+  check('tidy: many spaces are tidied quickly', (() => {
+    const t0 = Date.now();
+    shownBlocks(' '.repeat(15_000) + 'x\n' + ' \n'.repeat(5000) + 'y');
+    return Date.now() - t0 < 300;
+  })());
+  // The text is never changed: one-line summaries, links and copies come from the text as typed.
+  for (const t of ['a  \n\n\n\nb  ', '  hola  ', 'a \n b', 'see https://www.example.com/news/2026/12/06/world/europe/some-article-name  \n\n\n\nok', '\u{1F600} \u{1F600}']) {
+    check(`tidy: plainText returns the text as typed: ${JSON.stringify(t)}`, plainText(t) === t);
+  }
+  check('tidy: plainText of formatted text keeps its lines', plainText('**a**  \n\n\n\nb') === 'a  \n\n\n\nb');
 }
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);

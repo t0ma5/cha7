@@ -15,6 +15,7 @@
   import FormattedText from './FormattedText.svelte';
   import { fmtDur } from '../lib/media.ts';
   import { onceName } from '../lib/once.ts';
+  import { bigEmoji } from '../lib/text.ts';
   import { trapFocus } from '../lib/focus.ts';
   import Icon from './Icon.svelte';
 
@@ -187,7 +188,9 @@
       </div>
     {/if}
     {#if content.text}
-      <div class="text" class:cap={!!content.data}><FormattedText text={content.text} /></div>
+      <!-- A text of only 1 to 3 emoji is drawn large; a caption under a photo stays small. -->
+      {@const big = content.data ? 0 : bigEmoji(content.text)}
+      <div class="text" class:cap={!!content.data} class:emo={big > 0}><FormattedText text={content.text} {big} /></div>
     {/if}
   </div>
   <p class="foot">
@@ -299,6 +302,10 @@
   }
   .text.cap {
     font-size: 0.95rem;
+    text-align: center;
+  }
+  /* Only emoji (drawn large): in the middle, like a picture. */
+  .text.emo {
     text-align: center;
   }
 

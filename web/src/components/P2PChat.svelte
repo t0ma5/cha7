@@ -15,6 +15,7 @@
   import { VoiceRecorder, recordingSupported, waveOf } from '../lib/recorder.ts';
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, swipeAction, swipeArmed, swipeAxis, swipeClamp, textAtPoint } from '../lib/swipe.ts';
   import { watchMenu } from '../lib/msgmenu.ts';
+  import { bigEmoji } from '../lib/text.ts';
   import AudioPlayer from './AudioPlayer.svelte';
   import FormattedText from './FormattedText.svelte';
   import Icon from './Icon.svelte';
@@ -559,6 +560,7 @@
           <div
             class="bubble"
             class:media={!!m.file}
+            class:bare={!m.file && !m.reply && bigEmoji(m.text) > 0}
             class:flash={flashId === m.id}
             use:swipeOffset={swipe?.id === m.id ? swipe.dx : 0}
             role="group"
@@ -634,7 +636,8 @@
                 </div>
               {/if}
             {:else}
-              <div class="text"><FormattedText text={m.text} /></div>
+              <!-- Only 1 to 3 emoji: drawn large (and with no bubble, unless a quote sits above). -->
+              <div class="text"><FormattedText text={m.text} big={bigEmoji(m.text)} /></div>
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
             <button
@@ -922,6 +925,12 @@
     opacity: 1;
     transform: scale(1.15);
     color: var(--accent-text);
+  }
+  /* A message of only emoji (drawn large): no bubble behind it. The little
+     room below is for the reactions, which sit over the bubble's lower edge. */
+  .bubble.bare {
+    background: none;
+    padding: 0 2px 4px;
   }
   /* The message a quote was tapped on. */
   .bubble.flash {

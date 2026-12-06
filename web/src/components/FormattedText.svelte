@@ -9,8 +9,13 @@
   // The markup below: plain lines (most messages) are drawn right in the
   // bubble's pre-wrap text, as typed, so there is no white space between the
   // tags up to the end of `inl`. Blocks (`blk`) sit in .md, where it is not drawn.
-  import { formatText, type Block, type Span } from '../lib/markdown.ts';
-  import { shortLink } from '../lib/text.ts';
+  //
+  // Drawn tidy, never changed: spaces at the end of lines and extra empty
+  // lines are left out (tidyBlocks), a link that is its own address is shown
+  // as a site label or short (shownLink), and a message of 1 to 3 emoji is
+  // large (`big`). The text itself stays as typed everywhere else.
+  import { shownBlocks, tidyBlocks, type Block, type Span } from '../lib/markdown.ts';
+  import { shownLink, stripBidi } from '../lib/text.ts';
   import { mentionParts } from '../lib/groups.ts';
   import Icon from './Icon.svelte';
 
@@ -18,15 +23,22 @@
     text,
     mentions = [],
     mentionsMe = false,
+    big = 0,
   }: {
     text: string;
     /** Group chats: the names under which the members this message mentions may stand in it ("@Name" is highlighted). */
     mentions?: string[];
     /** One of the mentions is me (it stands out more). */
     mentionsMe?: boolean;
+    /**
+     * The text is only this many emoji (bigEmoji in lib/text.ts: 1 to 3) and
+     * may be drawn large. The view decides: a caption under a photo stays small.
+     */
+    big?: number;
   } = $props();
 
-  const blocks = $derived(formatText(text));
+  // Only emoji: nothing to format (and `*️⃣*️⃣` must not read as italics).
+  const blocks = $derived(big ? tidyBlocks([{ kind: 'p', spans: [{ text: stripBidi(text) }] }]) : shownBlocks(text));
   /** The spoilers tapped open, for the text they were tapped in (an edit hides them again). */
   let opened = $state<{ text: string; ids: number[] }>({ text: '', ids: [] });
   const isOpen = (n: number) => opened.text === text && opened.ids.includes(n);
@@ -37,25 +49,29 @@
   }
   /** What stands in for hidden text: blocks, about as long as what they hide (never longer than a short line). */
   const mask = (p: Span) => '▒'.repeat(Math.max(3, Math.min(24, [...p.text].length)));
+  /** Is the text of this link its own address (not the words of a `[text](address)` link)? */
+  const own = (p: Span) => !!p.href && (p.text === p.href || `https://${p.text}` === p.href);
   /**
-   * A link whose text is its own address is shown short (shortLink: no
-   * https://, www. or lone end slash); it still opens the whole address, and
-   * the message, copies, quotes and search keep it whole. A link with words
-   * of its own (`[text](address)`) shows them as they are.
+   * A link whose text is its own address is shown as the site's label when
+   * the site is a known one (siteLabel: `YouTube · video`), else short
+   * (shortLink: no https://, www. or lone end slash) and, when long, cut in
+   * the middle (cutLink). It still opens the whole address, which is also its
+   * tooltip, and the message, copies, quotes and search keep it whole. A link
+   * with words of its own (`[text](address)`) shows them as they are.
    */
-  const linkText = (p: Span) => (p.href && (p.text === p.href || `https://${p.text}` === p.href) ? shortLink(p.text) : p.text);
+  const linkText = (p: Span) => (own(p) ? shownLink(p.text, p.href!) : p.text);
   /** Room for the numbers of an ordered list: by the digits of its longest number. */
   const digits = (b: Extract<Block, { kind: 'list' }>) => Math.min(4, Math.max(...b.items.map((it) => String(it.num ?? 0).length)));
 </script>
 
-{#if blocks.length === 1 && blocks[0].kind === 'p'}{@render inl(blocks[0].spans)}{:else if blocks.length}<div class="md">{@render blk(blocks)}</div>{/if}{#snippet inl(spans: Span[])}{#each spans as p}{#if p.sp !== undefined && !isOpen(p.sp)}<span
+{#if blocks.length === 1 && blocks[0].kind === 'p'}{#if big}<span class="emo" class:e2={big === 2} class:e3={big >= 3}>{@render inl(blocks[0].spans)}</span>{:else}{@render inl(blocks[0].spans)}{/if}{:else if blocks.length}<div class="md">{@render blk(blocks)}</div>{/if}{#snippet inl(spans: Span[])}{#each spans as p}{#if p.sp !== undefined && !isOpen(p.sp)}<span
         class="spoiler"
         role="button"
         tabindex="0"
         aria-label="Spoiler. Tap to show"
         title="Spoiler: tap to show"
         onclick={(e) => reveal(e, p.sp!)}
-        onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && reveal(e, p.sp!)}>{mask(p)}</span>{:else if p.href}<a class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined} href={p.href} target="_blank" rel="noopener noreferrer">{linkText(p)}{#if p.host}<span class="host">{' '}({p.host})</span>{/if}</a>{:else if p.code}<code class="fc" class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</code>{:else if p.b || p.i || p.s || p.sp !== undefined}<span class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</span>{:else if mentions.length}{#each mentionParts(p.text, mentions) as q}{#if q.mention}<span class="mention" class:me={mentionsMe}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}{/snippet}{#snippet blk(list: Block[])}
+        onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && reveal(e, p.sp!)}>{mask(p)}</span>{:else if p.href}<a class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined} href={p.href} title={own(p) ? p.href : undefined} target="_blank" rel="noopener noreferrer">{linkText(p)}{#if p.host}<span class="host">{' '}({p.host})</span>{/if}</a>{:else if p.code}<code class="fc" class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</code>{:else if p.b || p.i || p.s || p.sp !== undefined}<span class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</span>{:else if mentions.length}{#each mentionParts(p.text, mentions) as q}{#if q.mention}<span class="mention" class:me={mentionsMe}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}{/snippet}{#snippet blk(list: Block[])}
   {#each list as b}
     {#if b.kind === 'p'}
       <div class="fp">{@render inl(b.spans)}</div>
@@ -111,6 +127,17 @@
     color: var(--green);
     text-decoration: none;
     overflow-wrap: anywhere;
+  }
+  /* A message of 1 to 3 emoji: large, the fewer the larger. */
+  .emo {
+    font-size: 3em;
+    line-height: 1.15;
+  }
+  .emo.e2 {
+    font-size: 2.6em;
+  }
+  .emo.e3 {
+    font-size: 2.2em;
   }
   /* [text](address): the host the address really has, small, after the text. */
   .host {

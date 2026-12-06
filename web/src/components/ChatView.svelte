@@ -22,7 +22,7 @@
   import SafetyScan from './SafetyScan.svelte';
   import type { Message } from '../lib/db.ts';
   import { firstMessageFrom, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
-  import { cleanLinks } from '../lib/text.ts';
+  import { bigEmoji, cleanLinks } from '../lib/text.ts';
   import { groupTickText, tickText } from '../lib/receipts.ts';
   import { htmlToMarkdown } from '../lib/paste.ts';
   import { logRows, runEnd, runStart } from '../lib/group.ts';
@@ -999,6 +999,11 @@
   // unread divider also splits a run so it never spans the "new" boundary.
   const startsRun = (i: number) => runStart(chats.messages, i) || chats.messages[i]?.id === chats.unreadFrom;
   const endsRun = (i: number) => runEnd(chats.messages, i) || chats.messages[i + 1]?.id === chats.unreadFrom;
+  /**
+   * A message that is only 1 to 3 emoji is drawn large: how many, else 0.
+   * Text alone: a caption under a photo, a file, a contact or a place stays small.
+   */
+  const bigOf = (m: Message) => (m.text && !m.deleted && !m.once && !m.media && !m.card && !m.loc ? bigEmoji(m.text) : 0);
   /** A bubble that must show its footer even inside a run (sending or failed). */
   const needsMeta = (m: Message) => {
     if (!m.out) return false;
@@ -3288,6 +3293,7 @@
           </div>
         </li>
         {:else}
+        {@const big = bigOf(m)}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <li
           class="msg"
@@ -3324,6 +3330,7 @@
             class:hit={searching && hitSet.has(m.id)}
             class:cur={searching && hitId === m.id}
             class:deleted={m.deleted}
+            class:bare={big > 0 && !m.reply && !m.fwd}
             class:pic={(m.media?.kind === 'image' || m.media?.kind === 'video') && !m.deleted && !m.once}
             role="group"
             onpointerdown={(e) => swipeStart(e, m)}
@@ -3415,7 +3422,7 @@
                   </span>
                 </div>
               {/if}
-              {#if m.text}<div class="text"><FormattedText text={m.text} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} /></div>{/if}
+              {#if m.text}<div class="text"><FormattedText text={m.text} {big} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} /></div>{/if}
               {/if}
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
@@ -4359,6 +4366,13 @@
   }
   .out .bubble {
     background: var(--out);
+  }
+  /* A message of only emoji (drawn large): no bubble behind it. With a quote
+     or "Forwarded" above it the bubble stays, to hold them. The little room
+     below is for the reactions, which sit over the bubble's lower edge. */
+  .bubble.bare {
+    background: none;
+    padding: 0 2px 4px;
   }
   .bubble.flash {
     box-shadow: 0 0 0 2px var(--accent);
