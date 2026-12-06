@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings › Admin › Usage today: Cloudflare's own numbers against the Free
   // plan's limits (shared/src/usage.ts; the registry asks Cloudflare).
-  import { STORE_IDLE_DAYS, usageBytes, usageCount, usageLevel, usagePercentText, usageTurnedAway, type UsageKey, type UsageResponse } from '@cha7/shared';
+  import { STORE_IDLE_DAYS, usageBytes, usageCount, usageLevel, usagePercentText, usageTurnedAway, type UsageKey, type UsageLine, type UsageResponse } from '@cha7/shared';
   import { usageToday } from '../lib/api.ts';
   import type { Identity } from '../lib/identity.ts';
 
@@ -49,6 +49,21 @@
 
 <section class="panel">
   <h2>Usage today</h2>
+  {#snippet line(l: UsageLine)}
+    <div class="head">
+      <span>{LABELS[l.key]}</span>
+      <span class="nums">
+        {#if l.used === null}
+          no number / {show(l.key, l.limit)}
+        {:else}
+          {show(l.key, l.used)} / {show(l.key, l.limit)} ({usagePercentText(l.used, l.limit)}%)
+        {/if}
+      </span>
+    </div>
+    {#if l.used !== null}
+      <progress max={l.limit} value={Math.min(l.used, l.limit)} aria-label={LABELS[l.key]}></progress>
+    {/if}
+  {/snippet}
   {#if usage}
     {#if !usage.setup}
       <p class="small">
@@ -65,22 +80,11 @@
         <p class="error small">Cloudflare gave no numbers. Check the token's permission and the account id.</p>
       {/if}
       <ul class="lines">
-        {#each usage.lines as l (l.key)}
+        <!-- Stored data comes last, after TURN, right above what the storage holds. -->
+        {#each usage.lines.filter((x) => x.key !== 'storedBytes') as l (l.key)}
           {@const level = l.used === null ? 'ok' : usageLevel(l.used, l.limit)}
           <li class={level}>
-            <div class="head">
-              <span>{LABELS[l.key]}</span>
-              <span class="nums">
-                {#if l.used === null}
-                  no number / {show(l.key, l.limit)}
-                {:else}
-                  {show(l.key, l.used)} / {show(l.key, l.limit)} ({usagePercentText(l.used, l.limit)}%)
-                {/if}
-              </span>
-            </div>
-            {#if l.used !== null}
-              <progress max={l.limit} value={Math.min(l.used, l.limit)} aria-label={LABELS[l.key]}></progress>
-            {/if}
+            {@render line(l)}
             {#if l.key === 'requests' && (usage.parts.worker !== null || usage.parts.pages !== null)}
               <p class="muted small note">
                 {#if usage.parts.pages !== null}Pages Functions, all projects: {usageCount(usage.parts.pages)}.{/if}
@@ -140,8 +144,8 @@
             <progress max={t.limit} value={Math.min(t.used, t.limit)} aria-label="TURN data this month"></progress>
           {/if}
           <p class="muted small note">
-            Calls and P2P chats that go through the relay, since the 1st of the month (UTC), against Cloudflare's free
-            1,000 GB a month (shared with its SFU). Cloudflare samples this: the number is approximate.
+            Calls & P2P chats that go through the relay, since the 1st of the month (UTC), against Cloudflare's free
+            1,000GB/month (shared with its SFU). This number is approximate.
           </p>
           {#if turnLevel === 'full'}
             <p class="error small note" role="alert">
@@ -150,29 +154,33 @@
             </p>
           {/if}
         </li>
+        {#each usage.lines.filter((x) => x.key === 'storedBytes') as l (l.key)}
+          <li class={l.used === null ? 'ok' : usageLevel(l.used, l.limit)}>{@render line(l)}</li>
+        {/each}
       </ul>
     {/if}
     {#if usage.store}
       {@const s = usage.store}
       <div class="store">
-        <p class="small"><strong>What cha7 stores:</strong> {usageBytes(s.db)} in its databases.</p>
-        <p class="muted small">
-          {#if s.msgs || s.files}
+        <p class="small"><strong>{usageBytes(s.db)}</strong> in its databases.</p>
+        {#if s.msgs || s.files}
+          <p class="small">
             Waiting for a device: {[
               s.files ? `${usageCount(s.files)} ${s.files === 1 ? 'file' : 'files'} (${size(s.fileBytes)})` : '',
-              s.msgs ? `${usageCount(s.msgs)} ${s.msgs === 1 ? 'message' : 'messages'} (${size(s.msgBytes)})` : '',
+              s.msgs ? `${usageCount(s.msgs)} ${s.msgs === 1 ? 'envelope' : 'envelopes'} (${size(s.msgBytes)})` : '',
             ]
               .filter(Boolean)
-              .join(' and ')}{#if s.oldest}, the oldest from {ago(s.oldest, usage.at)}{/if}.
-          {:else}
-            Nothing is waiting: every device has everything.
-          {/if}
-          {#if s.idle}
-            {usageCount(s.idle)} {s.idle === 1 ? 'device has' : 'devices have'} not been online for {STORE_IDLE_DAYS} days or more:
-            what is sent to their owners stays here until they come back, or until they are forgotten (Server settings ›
-            Devices, below).
-          {/if}
-        </p>
+              .join(' and ')}{#if s.oldest}, the oldest from {ago(s.oldest, usage.at)}{/if}.{#if s.idle}{' '}{usageCount(s.idle)}
+              {s.idle === 1 ? 'device has' : 'devices have'} not been online for {STORE_IDLE_DAYS}+ days.{/if}
+          </p>
+          <p class="muted small">
+            Envelopes: messages, receipts, reactions, edits, copies for other devices. Each waits until every linked
+            device of its owner has it, so a device that never comes back (cleared browser data, an old phone) keeps
+            all of it here, until its owner forgets it in Settings › Devices or Server settings › Devices (below) does.
+          </p>
+        {:else}
+          <p class="muted small">Nothing is waiting: every device has everything.</p>
+        {/if}
         {#if s.answered < s.asked || s.asked < usage.own.members}
           <p class="muted small">
             {#if s.asked < usage.own.members}Counted from the first {usageCount(s.asked)} inboxes.{/if}

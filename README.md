@@ -230,8 +230,14 @@ the Inter font, Font Awesome icons) keeps its own licenses: see
 
 In order:
 
-- **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
-  Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
+- **Social recovery.** An account is its own key: lose every device without
+  a backup file and it is gone. Pick 5 contacts; the app splits a recovery
+  key into 5 shares (Shamir's secret sharing) and sends one to each,
+  end-to-end encrypted. Any 3 of them together give it back, fewer learn
+  nothing. On a new device: ask the friends, each confirms in their app
+  (ideally after a call, so nobody can pretend to be me), their shares
+  arrive, the account is back. The fallback for people who never save a
+  backup; the backup reminder stays. Effort: about 4–6 hours.
 - **Check that the site serves the code on GitHub.** A web app can't check
   itself: the server sends the page and the service worker on every load,
   so changed code could skip any check built in. So the check runs
@@ -249,7 +255,7 @@ In order:
   CLI built from source. First: make the build reproducible (line endings
   of `sw.js`, a Windows build vs a Linux build). Self-hosted instances at
   the same commit serve the same files, so it works for them too. About 3–4
-  agent hours.
+  hours.
 - **Rate limit in front of the site (with your own domain).** A Pages
   Function counts toward the free plan's 100,000 daily requests the moment
   it starts, even when it refuses the request at once, so nothing in the
@@ -260,17 +266,11 @@ In order:
   helps where a whole country's providers block `pages.dev` (as in Turkey
   in December 2026). Steps for it in the self-hosting guide, and a check in
   `setup-instance.mjs` that says when an instance runs without one.
-- **Social recovery.** An account is its own key: lose every device without
-  a backup file and it is gone. Pick 5 contacts; the app splits a recovery
-  key into 5 shares (Shamir's secret sharing) and sends one to each,
-  end-to-end encrypted. Any 3 of them together give it back, fewer learn
-  nothing. On a new device: ask the friends, each confirms in their app
-  (ideally after a call, so nobody can pretend to be me), their shares
-  arrive, the account is back. The fallback for people who never save a
-  backup; the backup reminder stays. Effort: about 4–6 agent hours.
 
 Maybe:
 
+- **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
+  Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Saved Messages. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
@@ -317,12 +317,12 @@ Maybe:
     mine; they can still write to me until I block them or take the server
     off the list. What friends send me counts on my free plan (and mine on
     theirs), so the cost is shared fairly.
-  - **Effort:** about 8–12 agent hours, plus tests with two local servers.
+  - **Effort:** about 8–12 hours, plus tests with two local servers.
   - **5. A standby server** (later, on top of 1–4): my account lives on two
     instances, for when one runs out of its free plan's daily requests or a
     country blocks it (as `pages.dev` in Turkey in December 2026). My
     devices sign in to both, senders try the second when the first fails,
-    and the inbox drops duplicates by message id. About 6–8 agent hours
+    and the inbox drops duplicates by message id. About 6–8 hours
     more, most of the groundwork shared with federation.
 - **`cha7 tui`: chat from the terminal.** A full chat client for people, in
   the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,

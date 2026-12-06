@@ -1326,9 +1326,12 @@ signed envelopes along and deletes them once they're delivered.
     so at most every 30 s with Refresh) and adds the answers up:
     - **its databases:** the inboxes' and the registry's database sizes
       (`ctx.storage.sql.databaseSize`), as Cloudflare counts them;
-    - **waiting for a device:** messages and files (photos, videos, audio,
+    - **waiting for a device:** envelopes and files (photos, videos, audio,
       files) kept because some device of their owner doesn't have them yet,
-      with their size and how old the oldest is. An inbox deletes a message
+      with their size and how old the oldest is. Envelopes are not only
+      messages: receipts, reactions, edits and the copies for the sender's
+      other devices travel the same way, so a few people chatting make
+      hundreds a day. An inbox deletes a message
       or file once **every** linked device has it; a device that isn't
       opened keeps everything for it here, until it comes back, until it is
       forgotten (Server settings › Devices, 30 days by default), or until
