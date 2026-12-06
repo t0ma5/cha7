@@ -212,6 +212,8 @@ const MEMBER_CACHE_MS = 24 * 60 * 60 * 1000;
 const DUP_SCAN_ROWS = 50;
 /** Device "last seen" is rewritten at most this often. */
 const DEVICE_SEEN_GRANULARITY_MS = 60 * 60 * 1000;
+/** After the admin saves the settings, each inbox's cleanup runs this soon (see configChanged). */
+const CLEANUP_SOON_MS = 60_000;
 /** Rotating-key lookups one member may make per minute at one inbox (the app needs one per contact and week at most). */
 const KEY_LOOKUPS_PER_MINUTE = 20;
 /** `rkeys` frames an owner may send per minute (the app sends about one a week). */
@@ -543,9 +545,17 @@ export class InboxDO extends DurableObject<Env> {
     if (this.hasSchema) this.kv.delete(`mem:${pub}`);
   }
 
-  /** RPC from the registry: the admin changed the server settings. */
+  /**
+   * RPC from the registry: the admin saved the server settings. The cleanup
+   * runs within a minute: its alarm was set by the old settings (a shorter
+   * retention or "forget a device after" would otherwise wait for the date
+   * the longer one gave). Every save comes here, changed or not, so saving
+   * again is also how an admin gets a cleanup now.
+   */
   async configChanged(cfg: ServerConfig): Promise<void> {
-    if (this.hasSchema) this.setCfg(cfg);
+    if (!this.hasSchema) return;
+    this.setCfg(cfg);
+    await this.alarmBy(Date.now() + CLEANUP_SOON_MS);
   }
 
   /**

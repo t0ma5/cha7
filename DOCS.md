@@ -2602,6 +2602,14 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   retention 1 to 30 days). The inbox's `hello` frame tells the app the
   retention in force (`keep`, in ms, next to `maxFile`), so what the app
   says about waiting files matches the server.
+  - *When it runs:* each inbox's alarm, at most once a day, at the date
+    its oldest stored item expires. When the admin saves the server
+    settings, every inbox's cleanup runs within a minute
+    (`configChanged`), so a shorter retention or a shorter "forget a device
+    after" counts at once. Before (until December 2026) the alarm kept the
+    date the old, longer setting gave: lowering retention from 30 to 15
+    days left 19-day-old items for up to another 11 days. Saving the
+    settings again (unchanged is fine) starts the cleanup now.
 - **Server responses** carry `X-Content-Type-Options: nosniff` and a
   sandboxing CSP, so nothing the server returns can run as a page.
 - **Duplicates:** a retry while the first copy is in flight, or stored during
