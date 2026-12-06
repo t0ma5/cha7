@@ -230,6 +230,24 @@ In order:
 
 - **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
   Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
+- **Check that the site serves the code on GitHub.** A web app can't check
+  itself: the server sends the page and the service worker on every load,
+  so changed code could skip any check built in. So the check runs
+  outside: `cha7 verify <url>` builds the app from the source at the
+  site's commit (`npm ci`, pinned Node) and compares every file the browser
+  runs, byte for byte (`index.html`, `sw.js`, `_headers`, every asset; not
+  the white paper PDF). A GitHub Action runs it every hour and alerts after
+  two failures in a row. Code is pushed before it is deployed, so the live
+  site never runs code GitHub doesn't have. Plus Cloudflare's deploy
+  notification email (catches a stolen deploy token at once), and the build
+  hash in Settings › About (a label, not a check). **Catches** a changed app
+  served to everyone (operator, stolen token, Cloudflare break-in) within
+  hours. **Can't catch** code served to one person, or to everyone except
+  the checker; SECURITY.md says so and points people at high risk to the
+  CLI built from source. First: make the build reproducible (line endings
+  of `sw.js`, a Windows build vs a Linux build). Self-hosted instances at
+  the same commit serve the same files, so it works for them too. About 3–4
+  agent hours.
 - **Rate limit in front of the site (with your own domain).** A Pages
   Function counts toward the free plan's 100,000 daily requests the moment
   it starts, even when it refuses the request at once, so nothing in the
