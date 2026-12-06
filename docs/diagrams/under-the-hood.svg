@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 716" width="960" height="716" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Under the hood</title>
-  <desc id="d">The parts of cha7: the app on each device seals and opens messages and keeps keys and chats in IndexedDB. One Cloudflare account runs the Pages site, whose Functions reach two kinds of Durable Objects: one InboxDO per account, which holds sealed envelopes until delivered and sends Web Push, and one RegistryDO for the admin, invites and members. Calls and P2P chats go device to device over WebRTC, through Cloudflare's TURN relay only when no direct path works. Push services only get an empty wake-up.</desc>
+  <desc id="d">The parts of cha7: the app on each device seals and opens messages and keeps keys and chats in IndexedDB. One Cloudflare account runs the Pages site, whose Functions reach two kinds of Durable Objects: one InboxDO per account, which holds sealed envelopes until delivered and sends Web Push, and one RegistryDO for the admin, invites and members. Calls (video, screen sharing, group voice calls) and P2P chats go device to device over WebRTC, through Cloudflare's TURN relay only when no direct path works; a Nearby chat is set up by QR codes with no server at all. Push services only get an empty wake-up.</desc>
   <defs>
     <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#22b26a"/></marker>
     <marker id="ay" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fcd116"/></marker>
@@ -118,8 +118,8 @@
   <path d="M272 300 H292 V604 H668 V300 H688" stroke="#5b9cf5" stroke-width="2.5" fill="none" marker-start="url(#ab)" marker-end="url(#ab)"/>
   <path d="M292 521 H378" stroke="#5b9cf5" stroke-width="2" fill="none" stroke-dasharray="6 4" marker-end="url(#ab)"/>
   <path d="M582 521 H668" stroke="#5b9cf5" stroke-width="2" fill="none" stroke-dasharray="6 4" marker-start="url(#ab)"/>
-  <text x="480" y="626" fill="#5b9cf5" font-size="13" font-weight="600" text-anchor="middle">P2P, device to device (WebRTC): calls, video, P2P chat</text>
-  <text x="480" y="644" fill="#8b92a4" font-size="12" text-anchor="middle">set up with sealed envelopes; the media itself never touches the inbox</text>
+  <text x="480" y="626" fill="#5b9cf5" font-size="13" font-weight="600" text-anchor="middle">P2P, device to device (WebRTC): calls, video, screen sharing, group voice calls, P2P chat</text>
+  <text x="480" y="644" fill="#8b92a4" font-size="12" text-anchor="middle">set up with sealed envelopes, or with no server at all by scanning QR codes (Nearby); the media never touches the inbox</text>
 
   <!-- Legend -->
   <line x1="24" y1="676" x2="54" y2="676" stroke="#22b26a" stroke-width="3"/>
