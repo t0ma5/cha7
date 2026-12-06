@@ -690,6 +690,17 @@ signed envelopes along and deletes them once they're delivered.
 - **Links:** full `https://…` addresses and bare ones like `cha7.pages.dev/x`
   (opened as https://) become links, in the chat and in the gallery's Links tab. A bare address must end in a common
   top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.
+  - *Shown short:* a link is drawn without `https://`, `http://`, `www.`
+    and a lone `/` at the end, as browsers' address bars show it:
+    `https://www.tiktok.com/@x/video/1` reads `tiktok.com/@x/video/1` (in
+    the chat, the P2P chat, view once and the gallery's Links tab). Only the
+    drawn text: the link opens the whole address, and the message, a copy,
+    reply quotes, the chat list and search keep it whole. Taking these off
+    the address itself could break it (a bare address opens as https://,
+    `www.example.com` and `example.com` can be different sites, and a bare
+    address with an uncommon ending isn't a link at all). A
+    `[text](address)` link shows its own text (`shortLink` in
+    `web/src/lib/text.ts`, drawn in `FormattedText.svelte`).
   Invisible text-direction characters (U+202A–202E, U+2066–2069, U+200E,
   U+200F, U+061C) are left out of message text before it is drawn, linked or
   summed up (`stripBidi` in `web/src/lib/text.ts`), so a link can't show its

@@ -1,7 +1,7 @@
 // Unit test for web/src/lib/text.ts (links), markdown.ts (formatting) and paste.ts (pasted HTML as Markdown).
 // Run: node scripts/text-test.ts
 
-import { cleanLinks, linkify, stripBidi, trimUrl } from '../web/src/lib/text.ts';
+import { cleanLinks, linkify, shortLink, stripBidi, trimUrl } from '../web/src/lib/text.ts';
 import { MAX_FORMAT_LINE, SPOILER_MASK, formatText, linksOf, plainText, spansOf, type Block, type Span } from '../web/src/lib/markdown.ts';
 import { mdFromNode, type HNode } from '../web/src/lib/paste.ts';
 
@@ -371,6 +371,21 @@ cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly
   check('bidi: a control between a link and its tail cannot hide the tail', links('https://a.example' + RLO + '.evil.example/x')[0] === 'https://a.example.evil.example/x');
   check('bidi: right-to-left letters themselves stay', spansOf(formatText('\u05E9\u05DC\u05D5\u05DD abc'))[0].text ==='\u05E9\u05DC\u05D5\u05DD abc');
   check('bidi: stripBidi leaves other text alone', stripBidi('plain \u200D text') === 'plain \u200D text');
+}
+
+// ---------- How a link is shown (shortLink): only the drawn text, never the address ----------
+{
+  check('short: https://www. goes', shortLink('https://www.tiktok.com/@x/video/1') === 'tiktok.com/@x/video/1');
+  check('short: http:// and www. go', shortLink('http://www.example.com/a?b=1#c') === 'example.com/a?b=1#c');
+  check('short: https:// without www', shortLink('https://x.com/a/status/1') === 'x.com/a/status/1');
+  check('short: a lone end slash goes', shortLink('https://www.example.com/') === 'example.com');
+  check('short: a path keeps its end slash', shortLink('https://example.com/a/') === 'example.com/a/');
+  check('short: a bare address stays', shortLink('cha7.pages.dev/x') === 'cha7.pages.dev/x');
+  check('short: www. stays when nothing with a dot is left', shortLink('https://www.localhost:8788/') === 'www.localhost:8788');
+  check('short: "www" as part of a name stays', shortLink('https://wwwfoo.com/') === 'wwwfoo.com');
+  check('short: upper case scheme', shortLink('HTTPS://WWW.Example.com/A') === 'Example.com/A');
+  check('short: the address of a link is never touched', linkify('see https://www.example.com/a ok').some((p) => p.kind === 'link' && p.href === 'https://www.example.com/a'));
+  check('short: plainText keeps the whole address', plainText('see https://www.example.com/a **now**') === 'see https://www.example.com/a now');
 }
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);

@@ -80,6 +80,23 @@ export function linkify(raw: string): TextPart[] {
   return parts;
 }
 
+/**
+ * How a link is shown: without `https://`, `http://` and `www.`, and without
+ * a lone `/` at the end, as browsers' address bars show it
+ * (`https://www.tiktok.com/@x` reads `tiktok.com/@x`). Only what is drawn:
+ * the message keeps the full address and the link opens it (taking these off
+ * the address itself could break it: a bare address opens as https://,
+ * `www.` and the bare domain can be different sites, and a bare address with
+ * an uncommon ending isn't a link at all). `www.` stays when nothing with a
+ * dot would be left after it.
+ */
+export function shortLink(text: string): string {
+  let s = text.replace(/^https?:\/\//i, '');
+  if (/^www\.[^/?#]*\./i.test(s)) s = s.slice(4);
+  s = s.replace(/^([^/?#]+)\/$/, '$1');
+  return s || text;
+}
+
 // ---------- Link cleaning (trackers, AMP) ----------
 //
 // Links in a message lose known tracking parameters and AMP wrappers before

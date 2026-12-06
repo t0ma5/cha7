@@ -10,6 +10,7 @@
   import type { Chats } from '../lib/chats.svelte.ts';
   import { listMedia, listWithLinks, type CleanKind, type Message } from '../lib/db.ts';
   import { linksOf } from '../lib/markdown.ts';
+  import { shortLink } from '../lib/text.ts';
   import MediaView from './MediaView.svelte';
   import Icon from './Icon.svelte';
   import { trapFocus } from '../lib/focus.ts';
@@ -283,7 +284,7 @@
               <span class="badge" aria-hidden="true"><Icon name="link" /></span>
               <a class="main linkmain" href={l.href} target="_blank" rel="noopener noreferrer">
                 <span class="host">{host(l.href)}</span>
-                <span class="url">{l.href}</span>
+                <span class="url">{shortLink(l.href)}</span>
                 <span class="sub">{sentBy(l)} · {when(l.ts)}</span>
               </a>
               <button type="button" class="goto flat" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(l.id)}><Icon name="chats" /></button>

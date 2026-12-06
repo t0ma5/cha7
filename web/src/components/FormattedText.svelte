@@ -10,6 +10,7 @@
   // bubble's pre-wrap text, as typed, so there is no white space between the
   // tags up to the end of `inl`. Blocks (`blk`) sit in .md, where it is not drawn.
   import { formatText, type Block, type Span } from '../lib/markdown.ts';
+  import { shortLink } from '../lib/text.ts';
   import { mentionParts } from '../lib/groups.ts';
   import Icon from './Icon.svelte';
 
@@ -36,6 +37,13 @@
   }
   /** What stands in for hidden text: blocks, about as long as what they hide (never longer than a short line). */
   const mask = (p: Span) => '▒'.repeat(Math.max(3, Math.min(24, [...p.text].length)));
+  /**
+   * A link whose text is its own address is shown short (shortLink: no
+   * https://, www. or lone end slash); it still opens the whole address, and
+   * the message, copies, quotes and search keep it whole. A link with words
+   * of its own (`[text](address)`) shows them as they are.
+   */
+  const linkText = (p: Span) => (p.href && (p.text === p.href || `https://${p.text}` === p.href) ? shortLink(p.text) : p.text);
   /** Room for the numbers of an ordered list: by the digits of its longest number. */
   const digits = (b: Extract<Block, { kind: 'list' }>) => Math.min(4, Math.max(...b.items.map((it) => String(it.num ?? 0).length)));
 </script>
@@ -47,7 +55,7 @@
         aria-label="Spoiler. Tap to show"
         title="Spoiler: tap to show"
         onclick={(e) => reveal(e, p.sp!)}
-        onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && reveal(e, p.sp!)}>{mask(p)}</span>{:else if p.href}<a class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined} href={p.href} target="_blank" rel="noopener noreferrer">{p.text}{#if p.host}<span class="host">{' '}({p.host})</span>{/if}</a>{:else if p.code}<code class="fc" class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</code>{:else if p.b || p.i || p.s || p.sp !== undefined}<span class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</span>{:else if mentions.length}{#each mentionParts(p.text, mentions) as q}{#if q.mention}<span class="mention" class:me={mentionsMe}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}{/snippet}{#snippet blk(list: Block[])}
+        onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && reveal(e, p.sp!)}>{mask(p)}</span>{:else if p.href}<a class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined} href={p.href} target="_blank" rel="noopener noreferrer">{linkText(p)}{#if p.host}<span class="host">{' '}({p.host})</span>{/if}</a>{:else if p.code}<code class="fc" class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</code>{:else if p.b || p.i || p.s || p.sp !== undefined}<span class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</span>{:else if mentions.length}{#each mentionParts(p.text, mentions) as q}{#if q.mention}<span class="mention" class:me={mentionsMe}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}{/snippet}{#snippet blk(list: Block[])}
   {#each list as b}
     {#if b.kind === 'p'}
       <div class="fp">{@render inl(b.spans)}</div>
