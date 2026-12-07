@@ -3,7 +3,7 @@
   // photos, voice notes and files, in memory only (see lib/p2p.svelte.ts).
   // Nothing here is ever stored.
   // It looks and works like the normal chat where it can: the same audio
-  // player, message menu (Reply, the reactions, Copy text), quotes, reaction
+  // player, message menu (Reply, the reactions, Copy), quotes, reaction
   // pills, tick, photo preview with Edit, and message bar.
   import { onDestroy, onMount, tick } from 'svelte';
   import type { Reaction } from '@cha7/shared';
@@ -548,8 +548,17 @@
     <button type="button" class="danger" onclick={() => p2p.end()}>End</button>
   </header>
 
+  <!-- Inside a bubble, at the end of its last line: the time and, on mine, one tick once the other side
+       said it arrived (a file: all of it). No read ticks here. Kept free of white space: it sits in pre-wrap text. -->
+  {#snippet meta(m: P2pMessage, noTime = false)}<span class="meta"
+      >{#if !noTime}<span>{time(m.ts)}</span>{/if}{#if m.out && m.acked}<span class="tick" title="Delivered"><Icon name="check" label="Delivered" /></span>{/if}</span
+    >{/snippet}
+
   <ol class="log" bind:this={log} onscroll={onScroll}>
     {#each p2p.messages as m (m.id)}
+      {@const big = !m.file ? bigEmoji(m.text) : 0}
+      <!-- As in the normal chat: a photo or video by itself has no bubble and no time; a voice message or audio no time. -->
+      {@const picOnly = !!m.file && !m.file.gone && !!m.file.url && (m.file.kind === 'image' || m.file.kind === 'video') && !m.reply}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <li class="msg" class:out={m.out} class:swiping={swipe?.id === m.id} data-id={m.id} onpointerdown={rowDown} ondblclick={(e) => rowDblClick(e, m)}>
         <!-- Swipe right on their message: reply. A touch long-press or a right-click opens the menu. -->
@@ -560,7 +569,8 @@
           <div
             class="bubble"
             class:media={!!m.file}
-            class:bare={!m.file && !m.reply && bigEmoji(m.text) > 0}
+            class:nobub={picOnly}
+            class:bare={!m.reply && big > 0}
             class:flash={flashId === m.id}
             use:swipeOffset={swipe?.id === m.id ? swipe.dx : 0}
             role="group"
@@ -637,8 +647,10 @@
               {/if}
             {:else}
               <!-- Only one emoji: drawn large (and with no bubble, unless a quote sits above). -->
-              <div class="text"><FormattedText text={m.text} big={bigEmoji(m.text)} /></div>
+              <div class="text"><FormattedText text={m.text} {big} />{#if !big}{@render meta(m)}{/if}</div>
             {/if}
+            <!-- (Their voice message has neither a time nor a tick: no line at all.) -->
+            {#if !picOnly && (m.file || big) && !(m.file?.kind === 'audio' && !(m.out && m.acked))}<span class="metarow">{@render meta(m, m.file?.kind === 'audio')}</span>{/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
             <button
               type="button"
@@ -651,18 +663,13 @@
           {#if m.reactMe || m.reactThem}
             <Reacts items={reactSummary(m)} mine={!!m.reactMe} frozen={st !== 'connected'} onRemove={() => m.reactMe && reactTo(m, m.reactMe)} />
           {/if}
-          <div class="time">
-            {time(m.ts)}
-            <!-- One tick: the other side said it arrived (a file: all of it). No read ticks here. -->
-            {#if m.out && m.acked}<span class="tick" title="Delivered"><Icon name="check" label="Delivered" /></span>{/if}
-          </div>
           {#if menuFor === m.id}
             <MsgMenu reactions={st === 'connected'} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
               {#if st === 'connected'}
                 <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
               {/if}
               {#if m.text}
-                <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy text</button>
+                <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy</button>
               {/if}
             </MsgMenu>
           {/if}
@@ -874,7 +881,7 @@
   .log li.out {
     justify-content: flex-end;
   }
-  /* Bubble, then the reactions, time and tick under it, then the menu when open. */
+  /* Bubble (the time and tick inside it), then the reactions, then the menu when open. */
   .wrap {
     display: flex;
     flex-direction: column;
@@ -1050,15 +1057,50 @@
     height: 4px;
     accent-color: var(--green);
   }
-  /* Under the bubble: time and tick (left-aligned with the bubble). */
-  .time {
-    font-size: 0.7rem;
-    color: var(--muted);
-    display: flex;
-    gap: 6px;
-    justify-content: flex-start;
+  /* The time and tick, inside the bubble at the end of its last line (as in the normal chat, ChatView). */
+  .meta {
+    float: right;
+    display: inline-flex;
     align-items: center;
-    padding: 0 4px;
+    gap: 4px;
+    margin: 0.55em 0 -0.2em 12px;
+    font-size: 0.7rem;
+    line-height: 1.3;
+    white-space: nowrap;
+    color: var(--muted);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .text :global(.md + .meta) {
+    margin-top: 2px;
+  }
+  /* No text to stand in (a file, a voice message): a line of its own, at the right. */
+  .metarow {
+    align-self: flex-end;
+    display: flex;
+  }
+  .metarow .meta {
+    float: none;
+    margin: 0;
+  }
+  .bubble.bare .metarow {
+    align-self: flex-start;
+    padding: 0 2px;
+  }
+  .out .bubble.bare .metarow {
+    align-self: flex-end;
+  }
+  /* Under a big emoji the reactions stand below its time, not over it. */
+  .bubble.bare + :global(.reacts) {
+    margin-top: 0;
+  }
+  .meta :global(svg) {
+    font-size: 0.72rem;
+  }
+  /* A photo or video by itself: no bubble around it. */
+  .log li .bubble.nobub {
+    background: none;
+    padding: 0;
   }
   .tick {
     display: inline-flex;

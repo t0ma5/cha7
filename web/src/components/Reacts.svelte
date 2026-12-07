@@ -29,7 +29,7 @@
 </button>
 
 <style>
-  /* Reactions: a small pill just under the bubble, overlapping its edge. */
+  /* Reactions: a small pill just under the bubble's left corner, overlapping its edge. */
   .reacts {
     align-self: flex-start;
     margin: -8px 0 0 8px;
@@ -46,11 +46,7 @@
     border-radius: 999px;
     color: var(--text);
   }
-  /* Under my message (.out: its row, in either chat): at the bubble's right end. */
-  :global(.out) .reacts {
-    align-self: flex-end;
-    margin: -8px 8px 0 0;
-  }
+  /* (Under my messages too it sits at the bubble's left corner: the time and ticks are at the right.) */
   .reacts:disabled {
     opacity: 1;
     cursor: default;

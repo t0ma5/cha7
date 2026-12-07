@@ -21,7 +21,7 @@
     onCancel: () => void;
   } = $props();
 
-  /** Chats something can be sent to (contacts, Saved Messages, groups I am in), as the chat list orders them. */
+  /** Chats something can be sent to (contacts, Notes, groups I am in), as the chat list orders them. */
   const targets = $derived(
     chats.contacts
       .filter((x) => x.status === 'accepted' && !x.group?.out)

@@ -31,7 +31,7 @@
   /** Why a P2P chat can't be started with this contact. */
   const why = $derived(
     chats.isNotes(c.pub)
-      ? 'Not for Saved Messages: there is nobody on the other side.'
+      ? 'Not for Notes: there is nobody on the other side.'
       : c.status === 'blocked'
         ? 'Unblock this contact first.'
         : c.status !== 'accepted'

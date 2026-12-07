@@ -275,20 +275,34 @@ signed envelopes along and deletes them once they're delivered.
     or a line that starts with `[ ]` (to do) or `[x]` (done) and a space,
     shows a box instead: an empty square, or a green ticked one. It may be
     indented; anywhere else in a line, or inside code, `[ ]` stays as typed.
-    Bold, links and the rest work on the same line. The box is drawn, not tappable: to tick an item, edit
-    the message (within an hour), or keep the list in Saved Messages and
-    send it again. One-line places show `☐` / `✓` (not ☑: the app's font, Inter, draws it as a speaker-like shape).
+    Bold, links and the rest work on the same line. Done items are muted and struck through.
+    In chats with others the box is only drawn; in [Notes](#notes) a tap on a box
+    of my own message ticks or unticks it (an edit, so it follows to my other
+    devices). One-line places show `☐` / `✓` (not ☑: the app's font, Inter, draws it as a speaker-like shape).
+    A checklist message shows its progress in the chat list and the pinned
+    bar: "✓ 3/5 · Packing list" (the title line if there is one, else the first item).
   - The same formatting is drawn in the P2P chat and in the view-once
     viewer (one component, `FormattedText.svelte`).
   - See [Known limits](#limits-sharing) for what a spoiler is not.
-- **Saved Messages** (was "Notes to self"): a chat with my own key, pinned at the top of the list
-  the first time. Notes are never sent to anyone: they're stored here and
+- <a id="notes"></a>**Notes** (was "Saved Messages", and before that "Notes to self"; a chat
+  still called by an old default name is renamed, a name I chose stays): a
+  chat with my own key, pinned the first time and always first among pinned
+  chats (unpin it and it sorts like any chat). Notes are never sent to anyone: they're stored here and
   copied to my other devices as `sync` messages (photos, audio and files too). No
   ticks, no block, no safety number; "Clear history" empties it, it can't be
   deleted. Renaming it ("name on this device") is copied to my other devices
   (a `sync` op `contact` for my own key, of which only the name I chose is
   taken). My own key is never a contact for the server: it isn't in the
   accept/block list the app sends, and it doesn't count as "has contacts".
+  - *Edit for ever:* my notes have no 1-hour edit limit (nobody else has a
+    copy); the edit goes to my other devices as usual.
+  - *Delete:* one plain **Delete** (no "for everyone"). It goes to my other
+    devices too, which drop the row with no "deleted" line. Undo puts a text
+    note back on all of them; a note with a photo or file has no undo.
+  - *Todo list:* a switch in the + menu (where other chats have View once).
+    While on, every line of the next message is sent as `- [ ] line`, so one
+    message is one [checklist](#checklists); it turns off after the send.
+    A tap on a box ticks it. Pin a list to keep it on top.
 - **Floating date:** one day label floats at the top of the chat and shows
   the day of the messages under it (never more than one: the day separators
   themselves stay in the flow and scroll away). It shows only for older
@@ -316,7 +330,7 @@ signed envelopes along and deletes them once they're delivered.
   - *Like the normal chat:* the same message bar (+ opens the file picker
     directly, the photo icon inside the empty box opens photos and videos
     only, mic / Send). The same message menu (right-click, long-press,
-    the ⋮ button): the six reactions, **Reply** and **Copy text**;
+    the ⋮ button): the six reactions, **Reply** and **Copy**;
     double-click on a message or its row, or swipe right on theirs,
     replies; double-tap gives ❤️. Replies show the same quote, reactions
     the same pill (one each, tap again to take it back). My messages get
@@ -551,10 +565,14 @@ signed envelopes along and deletes them once they're delivered.
   over the page, so the app sizes itself to the visible area
   (`visualViewport`, CSS `--app-h`, `web/src/lib/viewport.ts`) and undoes the
   page shift Safari adds while typing in a chat. When the message list gets
-  shorter, its bottom stays put (normal and P2P chat).
+  shorter, its bottom stays put (normal and P2P chat). A long message being
+  typed or edited never grows the box past what is visible above the
+  keyboard: on a phone it is at most 30% of the visible height, shrinks to
+  about two lines if needed, scrolls inside and keeps the cursor line in
+  view; the "Editing" quote over it is two lines at most.
 - <a id="disappearing-messages"></a>**Disappearing messages:** a timer per chat, 1:1 and groups: **Off**,
   **1 hour**, **1 day** or **1 week** (chat info page: tap the name; not in
-  Saved Messages). With it on, every new message, photo, audio and file is
+  Notes). With it on, every new message, photo, audio and file is
   deleted from every device that long after it was **sent**. How it is
   built: [Disappearing messages, how it works](#disappearing-messages-protocol);
   what it can't do: [Known limits](#limits-disappearing).
@@ -594,10 +612,10 @@ signed envelopes along and deletes them once they're delivered.
     my devices, so each device has its own default (the timer of a chat
     itself does follow to my other devices, as always).
 - <a id="forward"></a>**Forward:** "Forward" in the message menu sends the same text, or the same
-  photo / audio / file from this device, to other chats or to Saved Messages. It's
+  photo / audio / file from this device, to other chats or to Notes. It's
   marked "Forwarded" (`fwd: true` in the encrypted message); who wrote it is
   not sent along. A photo, audio or file must be loaded on this device first.
-  - *The picker* lists contacts, Saved Messages and the group chats I am in
+  - *The picker* lists contacts, Notes and the group chats I am in
     (no blocked contacts, no groups I left or was removed from). Tick **up to
     3 chats** (then the other boxes are off and it says "Up to 3 chats"),
     then **Forward**. A view-once message can't be forwarded (in a selection
@@ -698,9 +716,10 @@ signed envelopes along and deletes them once they're delivered.
   - *Shown short:* a link is drawn without `https://`, `http://`, `www.`
     and a lone `/` at the end, as browsers' address bars show it:
     `https://www.tiktok.com/@x/video/1` reads `tiktok.com/@x/video/1` (in
-    the chat, the P2P chat, view once and the gallery's Links tab). Only the
-    drawn text: the link opens the whole address, and the message, a copy,
-    reply quotes, the chat list and search keep it whole. Taking these off
+    the chat, the P2P chat, view once, the gallery's Links tab, reply quotes,
+    the "Replying to" bar and the chat list's preview line). Only the
+    drawn text: the link opens the whole address, and the stored message,
+    a copy and search keep it whole. Taking these off
     the address itself could break it (a bare address opens as https://,
     `www.example.com` and `example.com` can be different sites, and a bare
     address with an uncommon ending isn't a link at all). A
@@ -743,9 +762,9 @@ signed envelopes along and deletes them once they're delivered.
   summed up (`stripBidi` in `web/src/lib/text.ts`), so a link can't show its
   letters in another order than its address has. Right-to-left scripts still
   read right to left.
-- **Read receipts** (Settings › General › Privacy): on by default. Off, like
-  WhatsApp: contacts see "delivered", never "read", and you don't see their
-  "read" either. Kept on this device. (That a view-once message was opened
+- **Read receipts** (Settings › General › Privacy): **off by default** (also
+  for anyone who never touched the switch). Off: contacts see "delivered",
+  never "read", and you don't see their "read" either. Kept on this device. (That a view-once message was opened
   is told either way: see View once.) It saves little Cloudflare usage (a
   "delivered" receipt still goes out, and receipts are batched and ride along
   with replies); it's a privacy setting.
@@ -765,20 +784,33 @@ signed envelopes along and deletes them once they're delivered.
   it can still be edited); Escape cancels. On computers, opening a chat puts
   the cursor in the message box (not on touch screens: the keyboard would
   cover the chat).
-- Minimal bubbles: the time (24-hour, no AM/PM), "edited" and the ticks sit
-  just below the bubble, not inside it. My bubbles are a darker grey
+- Minimal bubbles: the time (24-hour, no AM/PM) and the ticks sit inside
+  the bubble at the end of the last line, and move to a line of their own
+  only when that line is full (or after a list or code block). An edited
+  message shows a small pencil there; "edited 15:12" shows on hover or tap.
+  Reactions sit at the bubble's bottom left corner on both sides. Longer
+  notes ("Not delivered to X · retry") stay on a line under the bubble.
+  - *Photos and videos:* alone they have no bubble, no time and no ticks.
+    A small dark pill on the photo shows a clock while it waits to send, a
+    red "!" if it failed, and the disappearing timer if the chat has one.
+    With a caption, a quote or "Forwarded" they keep the bubble and time.
+    Albums follow the same rule. The photo viewer shows the time and ticks
+    under the photo's bottom right corner. Voice messages and audio files
+    show no time (ticks stay).
+  - My bubbles are a darker grey
   (`--out: #232832`). Both sides keep the same gap to the edge: the chat's
   scrollbar sits at the window's edge, outside that gap.
 - Message menu: right-click a bubble with a mouse, long-press it on a touch
   screen; no ⋮ buttons on screen. "Select" in the menu starts picking several
   messages (then a long-press picks or unpicks one). Keyboard users Tab to a
   ⋮ that shows just outside the focused bubble. The entries come in order
-  of use: Reply, Copy text, Forward, Edit (with the minutes left of its hour),
-  Select, Pin; then, under a line, **Delete…**, which asks "Delete for me" or
+  of use, in two equal columns (Reply | Copy, Forward | Edit, Select | Pin;
+  a missing entry leaves no hole): Edit shows the minutes left of its hour
+  (not in Notes); then, under a line and full width, **Delete…**, which asks "Delete for me" or
   "Delete for everyone" (and that one asks once more), so the two can't be
   mixed up; where only "for me" is possible the entry is just that. On a
   touch screen every entry is 44 px tall; with a mouse they stay compact.
-  A view-once message has no Edit, Copy text or Forward.
+  A view-once message has no Edit, Copy or Forward.
   - *Closing it:* a click or tap anywhere outside the menu (the messages, the
     header, the message box), Esc, or scrolling the message list, however it
     was opened. A click inside the menu doesn't close it. The click that
@@ -851,7 +883,7 @@ signed envelopes along and deletes them once they're delivered.
   - *View once:* with the view-once toggle on, **each photo is sent as its
     own view-once message** (no album, no grid): each is opened, and gone,
     by itself.
-  - Works in 1:1 chats, groups and Saved Messages; the chat's disappearing
+  - Works in 1:1 chats, groups and Notes; the chat's disappearing
     timer applies to every photo as usual. Forwarding several photos of one
     album together keeps them an album in the chat they go to. More than 10
     picked: the first 10 are taken and the app says so.
@@ -923,7 +955,7 @@ signed envelopes along and deletes them once they're delivered.
     usual. **Nobody is ever added by a card alone.** For someone who is
     already a contact the card shows the name that device knows them by,
     not the name in the card.
-  - Works in groups (every member gets the card) and in Saved Messages. A
+  - Works in groups (every member gets the card) and in Notes. A
     card can be replied to, pinned, forwarded (as the same card), deleted;
     it can't be edited or sent as view once.
 - <a id="share-location"></a>**Share a location:** attach button › **Location**. The browser asks
@@ -943,7 +975,7 @@ signed envelopes along and deletes them once they're delivered.
     iPad and Mac (`maps.apple.com`), OpenStreetMap everywhere else. The
     button says which. **Opening it shows the place to that maps service**
     (and, for a website, your IP address): that is outside cha7.
-  - Works in groups and Saved Messages; the disappearing timer applies. A
+  - Works in groups and Notes; the disappearing timer applies. A
     location can be replied to, pinned and deleted, but **not forwarded**
     (where someone is doesn't get passed on with one tap), not edited and
     not sent as view once. The chat list, notifications and quotes say
@@ -957,7 +989,7 @@ signed envelopes along and deletes them once they're delivered.
     of a group (**any member may pin or unpin**), and my other devices all
     get the change inside encrypted messages. Two changes that cross: the
     newest wins (by its time stamp), on every device. The chat gets a line
-    "X pinned a message" (unpinning writes none). Saved Messages can have a
+    "X pinned a message" (unpinning writes none). Notes can have a
     pinned message too (it follows to my devices).
   - *What can be pinned:* text, photos, audio, files, contact cards,
     locations, also a disappearing message (the pin ends when the message
@@ -979,17 +1011,17 @@ signed envelopes along and deletes them once they're delivered.
   is gone when there are none. The search field searches within the tab.
   The choice is this device's own (not synced) and is remembered.
 - <a id="pin-archive"></a>**Pinned and archived chats** (chat info page): **Pin to top** keeps a chat
-  above the rest of the list (at most 5; Saved Messages is pinned the first
+  above the rest of the list (at most 5; Notes is pinned the first
   time and counts). **Archive** moves a chat out of the list into
   **Archived**, one entry at the end of the list with the number of chats
-  in it; a tap opens it, and the chat-list search looks in there too. An
+  in it; a tap opens it and scrolls the opened chats into view, and the chat-list search looks in there too. An
   archived chat **stays archived when a new message comes**: the Archived
   entry then shows the unread count, and pop-ups and the app badge work as
   for any chat (to silence it, mute it; archive and mute are separate).
   Archiving unpins, pinning unarchives. Both follow to my other devices
   (mute stays per device).
 - <a id="mark-unread"></a>**Mark as unread** (chat info page, next to Mute, Pin and Archive; in
-  1:1 chats and groups, not in Saved Messages): closes the chat and puts a
+  1:1 chats and groups, not in Notes): closes the chat and puts a
   yellow dot where the unread count would be, and one more on the app
   badge, until the chat is opened again. It follows to my other devices,
   and opening the chat on any of them takes it away everywhere. It is a
@@ -1253,7 +1285,7 @@ signed envelopes along and deletes them once they're delivered.
     over 512 px (so a tiny file can't unpack into a huge picture); anything
     else is dropped. Stored on the contact's row (`av`), the newest wins.
     Shown only for accepted contacts, not for blocked ones; deleting the
-    chat deletes it. My own is on my Saved Messages row, so backups and
+    chat deletes it. My own is on my Notes row, so backups and
     device links carry it and the app lock seals it with the rest.
   - *Where it shows:* the chat list, the chat header, the top of a 1:1 chat
     info page, group member lists, the @mention list, contact cards,
@@ -1833,7 +1865,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     link is built from these numbers alone, so nothing a sender writes can
     end up in a link.
   - *Both are messages:* they go through the outbox like a text (1:1: one
-    envelope; group: one per member; Saved Messages: nothing is sent), get
+    envelope; group: one per member; Notes: nothing is sent), get
     receipts and ticks, count as unread, can be quoted (the quote's snippet
     is "Contact: Name" / "Location"), reacted to, deleted for everyone and
     pinned, carry `ttl` under a disappearing timer, and are copied to my
@@ -2925,9 +2957,9 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   there). Small icons before the time: a stopwatch (disappearing messages
   on), a pin, a crossed bell (muted).
 - **Header tools,** always in this order: **Search**, **Media** ("Shared in
-  this chat"), **P2P Chat** (the "P2P Cha7" page; not in Saved Messages;
+  this chat"), **P2P Chat** (the "P2P Cha7" page; not in Notes;
   green while a P2P chat is open or asked for), **P2P Call** (starts a voice
-  call at once; accepted contacts only, not in Saved Messages, browsers with
+  call at once; accepted contacts only, not in Notes, browsers with
   a microphone API; green during a call) and **Calendar**. A group chat has
   Search, Media and Calendar only. Wide screens show
   them as icons with those names as tooltips; phones (under 880 px) show one
@@ -3027,7 +3059,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   Archived.
 - **Pinned message:** a bar between the header and the messages (see
   [Pinned message](#pinned-message)).
-- **View once switch** (last row of the + menu; not in Saved Messages, not
+- **View once switch** (last row of the + menu; not in Notes, not
   while editing): the menu stays open when it is toggled. While it is on,
   the + button has a small green dot and the message box says "View
   once". A picked photo, an album and a voice note being recorded or kept
@@ -3063,7 +3095,7 @@ reload: everything starts over).
   message, a location, a contact card, an unread divider and a view-once
   photo. *Ilke* has disappearing messages on (1 day), *Tom* is new with
   two unread messages, *Maya* is archived, *Saturday hike* is a group with
-  @mentions, per-member ticks and a reaction; Saved Messages has a note.
+  @mentions, per-member ticks and a reaction; Notes has a note.
 - **Sending works:** text, photos, files, places, contact cards, view once,
   forwarding, editing, deleting. The made-up people answer: delivered, then
   read ticks after a moment, a heart on a photo, then a scripted reply (a
@@ -3336,10 +3368,14 @@ that file). The start page's **How it works** opens it.
   at most (`Refusals`, `Pace` in `shared/src/clock.ts`).
 - <a id="not-reached"></a>**Can't reach the server:** five connects in a row that never reached
   the server, over at least 5 minutes, with the device online, show "Can't
-  reach the server. Some networks block pages.dev; try another network or
-  a VPN." (on another domain, without the pages.dev part). Some countries'
-  providers block the whole `pages.dev` domain (Turkey, December 2026);
-  your own domain avoids that. A short drop shows nothing.
+  reach the server. Try another network or VPN." (and "N waiting to send."
+  when messages wait). Some countries' providers block the whole `pages.dev`
+  domain (Turkey, December 2026); your own domain avoids that. A short drop
+  shows nothing.
+- **Offline:** the dot next to the name says "offline"; the chat list adds
+  "Offline · N waiting to send" only when messages wait. Inside a chat the
+  same line shows only that chat's waiting messages (`countQueuedBy` in
+  `web/src/lib/outbox.ts`), never other chats'.
 - <a id="update-notice"></a>**"A new version is ready":** an open app checks `/version.json` when
   it comes back to the front, when the network returns and every 5
   minutes (`web/src/lib/update.svelte.ts`).
@@ -4490,7 +4526,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     deleted the message for itself has no pin while the others still do.
     Someone who joins a group later doesn't get an older pin.
   - **A spoiler is a courtesy, not a secret.** The text is sent like any
-    other and is on the device: search finds it, export, "Copy text" and
+    other and is on the device: search finds it, export, "Copy" and
     forward include it (with its bars), and an app from before spoilers
     would show it with the bars around it. It only keeps the text off the
     screen until tapped, and out of previews.
@@ -4500,7 +4536,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     formatting off for one message; inline code or a code block shows
     anything exactly as typed.
   - **Code blocks have no syntax colours** and no "copy" button of their
-    own (Copy text copies the whole message with its fences).
+    own (Copy takes the whole message with its fences).
   - **The chat list tabs are per device** and not synced; "Unread" is
     what this device counts as unread (a muted chat with unread messages
     is in it too).

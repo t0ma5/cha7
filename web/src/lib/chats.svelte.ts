@@ -115,7 +115,7 @@ import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from '.
 import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import {
-  RETRY_MIN_MS, countQueued, ctrlKey, groupKey, groupKeyPrefix, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
+  RETRY_MIN_MS, countQueued, countQueuedBy, ctrlKey, groupKey, groupKeyPrefix, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
 } from './outbox.ts';
 import { plainText } from './markdown.ts';
 import { cleanLinks } from './text.ts';
@@ -140,7 +140,9 @@ const CLOCK_KEY = 'clockOffset';
 const SHARED_UPLOADS_KEY = 'sharedUploads';
 const SHARED_UPLOADS_KEPT = 100;
 /** Name of the chat with myself. */
-export const NOTES_NAME = 'Saved Messages';
+export const NOTES_NAME = 'Notes';
+/** Default names it had before: an existing chat still called so is renamed. */
+const OLD_NOTES_NAMES = ['Saved Messages', 'Notes to self'];
 /** A message from a newer cha7 waits this long for an app update, then is dropped. */
 const UNKNOWN_WAIT_MS = 7 * 24 * 3600_000;
 /** At most this many such messages wait per sender. */
@@ -267,6 +269,8 @@ export class Chats {
   unreachable = $state(false);
   /** Messages written but not yet taken by the server. */
   queued = $state(0);
+  /** The same per chat (a contact's key or a group's id): how many of its messages wait. */
+  queuedBy = $state<Record<string, number>>({});
   /** Older messages exist on this device beyond the loaded window. */
   hasOlder = $state(false);
   loadingOlder = $state(false);
@@ -426,7 +430,8 @@ export class Chats {
   get sorted(): Contact[] {
     return [...this.contacts]
       .filter((c) => c.status !== 'request' && !c.group?.invite && !c.archived)
-      .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastTs - a.lastTs);
+      // Pinned chats first, and my notes first among them (unpinned, they sort like any chat).
+      .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (a.pinned ? Number(this.isNotes(b.pub)) - Number(this.isNotes(a.pub)) : 0) || b.lastTs - a.lastTs);
   }
   /** Archived chats, newest first: out of the list, behind its "Archived" entry. */
   get archived(): Contact[] {
@@ -467,7 +472,7 @@ export class Chats {
   /** Messages from a newer app left waiting on the server, per sender (this session). */
   private unknownIds = new Map<string, Set<string>>();
 
-  /** "Saved Messages": a chat with my own key. Never sent anywhere; only synced to my devices. */
+  /** "Notes": a chat with my own key. Never sent anywhere; only synced to my devices. */
   isNotes(pub: string | null | undefined): boolean {
     return pub === this.me.pub;
   }
@@ -476,8 +481,8 @@ export class Chats {
   private async ensureNotes(): Promise<void> {
     const have = await getContact(this.me.pub);
     if (have) {
-      // Renamed from "Saved Messages" (only the default name: a name I chose stays).
-      if (have.name === 'Notes to self') await this.save({ ...have, name: NOTES_NAME });
+      // Renamed to "Notes" (only an old default name: a name I chose stays).
+      if (OLD_NOTES_NAMES.includes(have.name)) await this.save({ ...have, name: NOTES_NAME });
       return;
     }
     await this.save({ ...this.blank(this.me.pub, NOTES_NAME, 'accepted'), pinned: true, lastText: 'Messages to yourself, on all your devices' });
@@ -494,7 +499,7 @@ export class Chats {
       await kvSet('deviceId', this.deviceId);
     }
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
-    this.readReceipts = (await kvGet<boolean>(READ_RECEIPTS_KEY)) !== false;
+    this.readReceipts = (await kvGet<boolean>(READ_RECEIPTS_KEY)) === true;
     this.groupReadReceipts = (await kvGet<boolean>(GROUP_READ_RECEIPTS_KEY)) === true;
     const mf = await kvGet<number>(MAX_FILE_KEY);
     if (typeof mf === 'number' && mf > 0) this.maxFile = Math.min(MAX_MEDIA_BYTES, mf);
@@ -514,7 +519,7 @@ export class Chats {
     if (ad === 'small' || ad === 'never') this.autoDownload = ad;
     await this.ensureNotes();
     this.contacts = await listContacts();
-    this.queued = countQueued(await this.outbox());
+    this.noteQueued(await this.outbox());
     await this.restorePending();
     void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
     if ((await kvGet<boolean>(REMOVED_KEY)) === true) {
@@ -631,11 +636,11 @@ export class Chats {
   /** Received photos and audio: download by themselves always, only small ones, or wait for a tap. */
   autoDownload = $state<AutoDownload>('always');
   /**
-   * Send read receipts (blue... green ticks) to my contacts. Off, like
-   * WhatsApp: they only see "delivered", and I don't see their "read" either.
+   * Send read receipts (green ticks) to my contacts. Off unless turned on:
+   * they only see "delivered", and I don't see their "read" either.
    * Kept on this device.
    */
-  readReceipts = $state(true);
+  readReceipts = $state(false);
   /**
    * Read receipts in group chats too. Off unless turned on, and only counts
    * while `readReceipts` is on (see receipts.ts): in a group every member
@@ -738,7 +743,7 @@ export class Chats {
 
   private async contactsFrame(): Promise<ClientFrame | null> {
     const all = await listContacts();
-    // My own "Saved Messages" entry is no contact, and neither is a group chat: the server never hears of them.
+    // My own "Notes" entry is no contact, and neither is a group chat: the server never hears of them.
     const people = all.filter((c) => !c.group && c.pub !== this.me.pub);
     const listed = people.filter((c) => c.status !== 'request');
     // Members of my groups who aren't contacts: no strangers to my inbox (see ContactState `group`).
@@ -934,6 +939,10 @@ export class Chats {
   private applyPlan(plan: BatchPlan): void {
     if (plan.closed && this.active === plan.closed) this.close();
     this.mirrorAll(plan.rows);
+    if (plan.dropped.length) {
+      const gone = new Set(plan.dropped.filter(([peer]) => peer === this.active).map(([, id]) => id));
+      if (gone.size) this.messages = this.messages.filter((m) => !gone.has(m.id));
+    }
     this.rememberAll(plan.contacts, plan.gone);
     let receipts = false;
     for (const e of plan.effects) {
@@ -947,6 +956,7 @@ export class Chats {
         else if (e.t === 'fetch') void this.fetchMedia(e.msg);
         else if (e.t === 'frame') this.inbox.sendFrame(e.frame);
         else if (e.t === 'dropUrl') this.dropUrl(e.id);
+        else if (e.t === 'relast') this.later(() => this.refreshLast(e.peer));
         else if (e.t === 'p2p') {
           // P2P chat and voice calls share the payload: each takes its own kinds, and
           // decline / end go to both (the session id tells whose it is).
@@ -1530,7 +1540,7 @@ export class Chats {
    */
   async setTimer(pub: string, ttl: number): Promise<void> {
     if (ttl !== 0 && !isTtl(ttl)) throw new Error('Pick one of the timers.');
-    if (this.isNotes(pub)) throw new Error('Saved Messages has no timer.');
+    if (this.isNotes(pub)) throw new Error('Notes has no timer.');
     if (this.inbox.ended) throw new Error('Account removed, sorry.');
     const c = await getContact(pub);
     if (!c) return;
@@ -2622,11 +2632,13 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   canEdit(m: Message): boolean {
     // A view-once message is never edited (the other app would refuse it). A shared contact or place has no text.
-    return m.out && !m.deleted && !m.imported && !m.once && !m.card && !m.loc && clockNow() - m.ts <= EDIT_WINDOW_MS;
+    // In my notes: for ever (nobody else has a copy; my devices take the edit whenever it comes).
+    return m.out && !m.deleted && !m.imported && !m.once && !m.card && !m.loc && (this.isNotes(m.peer) || clockNow() - m.ts <= EDIT_WINDOW_MS);
   }
 
   canDeleteForAll(m: Message): boolean {
-    return m.out && !m.deleted && !m.imported && clockNow() - m.ts <= DELETE_WINDOW_MS;
+    // My notes have no "everyone": a delete there goes to all my devices anyway (deleteForMe).
+    return m.out && !m.deleted && !m.imported && !this.isNotes(m.peer) && clockNow() - m.ts <= DELETE_WINDOW_MS;
   }
 
   async edit(m: Message, text: string): Promise<void> {
@@ -2707,6 +2719,20 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     for (const m of ms) await this.store(m);
     const peers = new Set(ms.map((m) => m.peer));
     for (const p of peers) await this.refreshLast(p);
+    // A note: its delete went to my other devices, so the note goes to them again (undo is for text only).
+    for (const m of ms) {
+      if (!this.isNotes(m.peer) || m.media || m.once) continue;
+      await this.syncOut({
+        t: 'sync', op: 'msg', peer: m.peer,
+        msg: {
+          id: m.id, ts: m.ts, kind: 'text', text: m.text,
+          ...(m.fwd ? { fwd: true as const } : {}),
+          ...(m.reply ? { reply: m.reply } : {}),
+          ...(m.card ? { card: m.card } : {}),
+          ...(m.loc ? { loc: m.loc } : {}),
+        },
+      });
+    }
   }
 
   /**
@@ -2733,6 +2759,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     this.messages = this.messages.filter((x) => x.id !== m.id);
     await this.unpinGone(m.peer, [m.id]);
     await this.refreshLast(m.peer);
+    // My notes: the message goes on my other devices too (they drop the row, see Planner.sync).
+    if (this.isNotes(m.peer)) await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id });
   }
 
   /** Deletes several messages from this device in one go (selection mode). */
@@ -2744,6 +2772,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     this.messages = this.messages.filter((x) => !ids.has(x.id));
     await this.unpinGone(peer, ids);
     await this.refreshLast(peer);
+    if (this.isNotes(peer)) for (const id of ids) await this.syncOut({ t: 'sync', op: 'delete', peer, id });
   }
 
   /** Removes one message's files, row and queued send, leaving the UI list alone. */
@@ -2802,7 +2831,13 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   private async mutateOutbox(fn: (keys: string[]) => string[]): Promise<void> {
     // Deduped: after a lost database connection the update may run twice (see kvUpdate).
     const next = await kvUpdate<string[]>('outbox', (k) => [...new Set(fn(k ?? []))]);
-    this.queued = countQueued(next);
+    this.noteQueued(next);
+  }
+
+  /** The waiting-to-send counts, from the outbox as it is now: all, and per chat. */
+  private noteQueued(keys: string[]): void {
+    this.queued = countQueued(keys);
+    this.queuedBy = countQueuedBy(keys);
   }
 
   /** `after`: an outbox key to queue it right behind (if that key is still waiting), instead of at the end. */

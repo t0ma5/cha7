@@ -23,6 +23,7 @@
   import type { Message } from '../lib/db.ts';
   import { firstMessageFrom, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { bigEmoji, cleanLinks } from '../lib/text.ts';
+  import { todoText, toggleTask } from '../lib/markdown.ts';
   import { groupTickText, tickText } from '../lib/receipts.ts';
   import { htmlToMarkdown } from '../lib/paste.ts';
   import { logRows, runEnd, runStart } from '../lib/group.ts';
@@ -73,8 +74,10 @@
   } = $props();
 
   const c = $derived(chats.activeContact);
-  /** My "Saved Messages" chat: nothing is sent, no ticks, no block or safety number. */
+  /** My "Notes" chat: nothing is sent, no ticks, no block or safety number. */
   const notes = $derived(chats.isNotes(c?.pub));
+  /** Messages of this chat that wait to be sent (the chat list shows the total). */
+  const queuedHere = $derived(c ? (chats.queuedBy[c.pub] ?? 0) : 0);
 
   // ---------- Group chat (lib/groups.ts) ----------
   /** Set when this chat is a group chat. */
@@ -215,7 +218,7 @@
     void chats.active;
     return false;
   });
-  /** Not in Saved Messages, and not where nothing can be sent. */
+  /** Not in Notes, and not where nothing can be sent. */
   const canOnce = $derived(!!c && !notes && !frozen && chats.status !== 'removed');
   /** The message being opened (its file may still load). */
   let onceBusy = $state<string | null>(null);
@@ -622,6 +625,28 @@
   /** The message whose "Delete…" was tapped: its two choices show. */
   let delAsk = $state<string | null>(null);
   /** "12 min left" on Edit (the hour counts from when it was sent). */
+  // ---------- Todo lists (my notes only) ----------
+  // The message box's "Todo list" switch: on send, every line typed becomes a
+  // task (`- [ ] line`), so one message is one list. A tap on a box of such a
+  // message ticks it: an edit of the text, so it follows to my other devices.
+  // Like view once, the switch belongs to the chat and to the next message.
+  let todoOn = $derived.by(() => {
+    void chats.active;
+    return false;
+  });
+  /** What a tap on the n-th box of this message does (undefined: boxes are only drawn). */
+  const taskTap = (m: Message) => (notes && m.out && !frozen && chats.canEdit(m) ? (n: number) => void tickTask(m, n) : undefined);
+  async function tickTask(m: Message, n: number) {
+    if (selecting) return;
+    const next = toggleTask(m.text, n);
+    if (next === null) return;
+    try {
+      await chats.edit($state.snapshot(m) as Message, next);
+    } catch (err) {
+      fail(err, 'Could not change the list.');
+    }
+  }
+
   const editLeft = (m: Message) => `${Math.max(1, Math.ceil((m.ts + EDIT_WINDOW_MS - clockNow()) / 60_000))} min left`;
 
   // Attachment preview
@@ -709,7 +734,18 @@
 
   // Full-screen photo. `album`: the photo is one of an album; the ids of its
   // photos that are on this device, and which one is showing.
-  let viewer = $state<{ url: string; mime: string; album?: { ids: string[]; at: number } } | null>(null);
+  let viewer = $state<{ url: string; mime: string; id?: string; album?: { ids: string[]; at: number } } | null>(null);
+  /** The message of the open photo: its time and ticks show under the photo (in the chat a photo has none). */
+  const viewerMsg = $derived(viewer?.id ? chats.messages.find((x) => x.id === viewer?.id) : undefined);
+  const viewerTick = $derived.by(() => {
+    const m = viewerMsg;
+    if (!m || !m.out || m.deleted || notes || m.imported) return null;
+    const shown = statusOf(m);
+    if (shown === 'failed') return { icon: 'warn' as const, read: false, label: 'Not sent' };
+    if (shown === 'sending') return { icon: 'clock' as const, read: false, label: label(shown) };
+    const st = shown === 'read' && !showRead ? 'delivered' : shown;
+    return { icon: st === 'sent' ? ('check' as const) : ('check-double' as const), read: st === 'read', label: tickTitle(m, st) };
+  });
   // The open photo keeps its data even if its bubble lets go of it meanwhile.
   $effect(() => {
     const u = viewer?.url;
@@ -721,7 +757,7 @@
     const row = m?.al ? rows.find((r) => r.n > 1 && chats.messages.slice(r.i, r.i + r.n).some((x) => x.id === m.id)) : undefined;
     const items = row ? chats.messages.slice(row.i, row.i + row.n).filter((x) => x.media?.have) : [];
     const at = m ? items.findIndex((x) => x.id === m.id) : -1;
-    viewer = items.length > 1 && at >= 0 ? { url, mime, album: { ids: items.map((x) => x.id), at } } : { url, mime };
+    viewer = items.length > 1 && at >= 0 ? { url, mime, id: m?.id, album: { ids: items.map((x) => x.id), at } } : { url, mime, id: m?.id };
   }
 
   let viewerBusy = false;
@@ -737,7 +773,7 @@
       const url = await chats.holdUrl(md.id);
       if (!url) return;
       if (viewer === v) {
-        viewer = { url, mime: md.mime, album: { ids: v.album.ids, at } };
+        viewer = { url, mime: md.mime, id: v.album.ids[at], album: { ids: v.album.ids, at } };
         await tick(); // the viewer holds it itself now (the effect above)
       }
       chats.releaseUrl(md.id, url);
@@ -1004,12 +1040,15 @@
    * Text alone: a caption under a photo, a file, a contact or a place stays small.
    */
   const bigOf = (m: Message) => (m.text && !m.deleted && !m.once && !m.media && !m.card && !m.loc ? bigEmoji(m.text) : 0);
-  /** A bubble that must show its footer even inside a run (sending or failed). */
-  const needsMeta = (m: Message) => {
-    if (!m.out) return false;
-    const st = statusOf(m);
-    return st === 'sending' || st === 'failed' || (!!m.mem && (unreached(counts(m)).length > 0 || waitingFor(counts(m)).length > 0));
-  };
+  /**
+   * A photo or video by itself is drawn with no bubble, no time and no ticks
+   * (the full-screen view shows them). A caption needs the bubble, and so do
+   * a quote and "Forwarded" above it.
+   */
+  const bareMedia = (m: Message) =>
+    (m.media?.kind === 'image' || m.media?.kind === 'video') && !m.deleted && !m.once && !m.text && !m.reply && !m.fwd;
+  /** The edited message whose pencil was tapped: it says when (a mouse gets that as the tooltip). */
+  let edShown = $state<string | null>(null);
 
   const label = (st: string) =>
     st === 'sending'
@@ -1027,6 +1066,8 @@
       : m.mem && c?.group
         ? groupTickText(counts(m), showRead, when)
         : tickText(st, m.rc, when);
+  /** What the pencil of an edited message says, on hover or tap. An imported message has no time of its edit. */
+  const editedText = (m: Message) => (m.imported || !m.edited ? 'edited' : `edited ${when(m.edited)}`);
   const authorName = (q: Quote) => (q.author === myPub ? 'You' : grp ? chats.memberName(q.author, c?.pub) : c ? displayName(c) : '');
 
   /** Messages that arrived while the reader was scrolled up (the "jump" pill). */
@@ -1407,11 +1448,47 @@
     else void kvDel('draft:' + draftPub);
   });
 
+  /** Typing at the end of the message box: its last line stays in view (the box scrolls inside once it is at its cap). */
+  const caretAtEnd = (el: HTMLTextAreaElement) => document.activeElement === el && el.selectionStart >= el.value.length;
+  /**
+   * Keeps the message box in what is visible (the visual viewport: above the
+   * on-screen keyboard). The CSS cap is a share of that height; if the chat
+   * still doesn't fit (a quote over the box, a pinned bar, a small phone), the
+   * box gives up the rest, down to about two lines, and scrolls inside.
+   */
+  function fitBox() {
+    const el = box;
+    if (!el) return;
+    el.style.maxHeight = '';
+    const vv = window.visualViewport;
+    const form = el.closest('form');
+    // (Pinch zoom also makes the visible area smaller: the layout is left alone then.)
+    if (!vv || !form || Math.abs(vv.scale - 1) > 0.01) return;
+    const over = form.getBoundingClientRect().bottom - (vv.offsetTop + vv.height);
+    if (over > 0.5) el.style.maxHeight = `${Math.max(44, el.offsetHeight - Math.ceil(over) - 6)}px`;
+  }
   $effect(() => {
     void draft;
+    // What stands over the box takes room too.
+    void editing;
+    void replyTo;
     if (!box) return;
+    const top = box.scrollTop;
     box.style.height = 'auto';
     box.style.height = `${box.scrollHeight + 2}px`;
+    fitBox();
+    box.scrollTop = caretAtEnd(box) ? box.scrollHeight : top;
+  });
+  // The on-screen keyboard opens or closes: fitted again, and the line being typed is brought back into view.
+  $effect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const fit = () => {
+      fitBox();
+      if (box && caretAtEnd(box)) box.scrollTop = box.scrollHeight;
+    };
+    vv.addEventListener('resize', fit);
+    return () => vv.removeEventListener('resize', fit);
   });
 
   $effect(() => {
@@ -1547,7 +1624,9 @@
       return;
     }
     if (!draft.trim()) return;
-    const text = draft;
+    // A todo list (my notes): each line typed becomes a task.
+    const text = todoOn && notes ? todoText(draft) : draft;
+    todoOn = false;
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     const once = takeOnce();
@@ -1721,8 +1800,12 @@
     menuFor = null;
     const copy = $state.snapshot(m) as Message;
     const canUndo = undoable(copy);
-    await chats.deleteForMe(m);
-    if (canUndo) showUndo([copy]);
+    try {
+      await chats.deleteForMe(m);
+      if (canUndo) showUndo([copy]);
+    } catch (err) {
+      fail(err, 'Delete failed.');
+    }
   }
 
   function showUndo(ms: Message[]) {
@@ -2173,6 +2256,13 @@
     el.scrollIntoView({ block: 'center', behavior: how === 'here' ? 'smooth' : 'auto' });
     flashId = id;
     setTimeout(() => (flashId = null), 1200);
+  }
+
+  /** Empties the search field and keeps the cursor in it. */
+  function clearQuery() {
+    query = '';
+    onQuery();
+    searchBox?.focus();
   }
 
   function onSearchKey(e: KeyboardEvent) {
@@ -2629,7 +2719,7 @@
         <button type="button" class="icon-btn" aria-label="Cancel selection" onclick={endSelect}><Icon name="close" /></button>
         <div class="title">
           <div class="name">{picked.length} selected</div>
-          <div class="sub">tap messages to pick more</div>
+          <div class="sub">tap to select more</div>
         </div>
         <button type="button" class="icon-btn" aria-label="Forward selected messages" title="Forward" onclick={() => openForward(pickedMessages)} disabled={!picked.length}><Icon name="forward" /></button>
         <button type="button" class="icon-btn" aria-label="Copy selected messages" onclick={copyPicked} disabled={!picked.length}><Icon name="copy" /></button>
@@ -2700,6 +2790,10 @@
           placeholder="Search this chat"
           aria-label="Search this chat"
           autocomplete="off" />
+        <!-- Our own clear button, next to the field: the text can never run under it (the browser's own is hidden). -->
+        {#if query}
+          <button type="button" class="icon-btn sclear" aria-label="Clear search" onmousedown={(e) => e.preventDefault()} onclick={clearQuery}><Icon name="close" /></button>
+        {/if}
         <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo} / ${matches.length}` : scanning ? '…' : 'None') : ''}</span>
         <button type="button" class="icon-btn" aria-label="Previous match" onclick={() => searchStep(-1)} disabled={!matches.length}><Icon name="up" /></button>
         <button type="button" class="icon-btn" aria-label="Next match" onclick={() => searchStep(1)} disabled={!matches.length}><Icon name="down" /></button>
@@ -3092,7 +3186,8 @@
     <!-- A message's menu (under its bubble; for a photo of an album, under the album). -->
     {#snippet msgMenu(m: Message)}
               <MsgMenu reactions={!m.deleted && !m.imported && !frozen} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
-                <!-- Most used first: Reply, Copy, Forward, Edit, Select, Pin; Delete last, apart. -->
+                <!-- Two columns, most used first: Reply | Copy, Forward | Edit, Select | Pin (an entry that is
+                     missing leaves no hole: the rest move up). Then a line, and Delete over the full width. -->
                 {#if !m.deleted && !frozen}
                   <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
                 {/if}
@@ -3102,7 +3197,7 @@
                 {/if}
                 <!-- A view-once message: no copy, no forward (and no edit: canEdit). -->
                 {#if !m.deleted && m.text && !m.once}
-                  <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy text</button>
+                  <button type="button" role="menuitem" onclick={() => copy(m)}><Icon name="copy" /> Copy</button>
                 {/if}
                 {#if !m.deleted && m.loc}
                   <button type="button" role="menuitem" onclick={() => copyCoords(m)}><Icon name="copy" /> Copy coordinates</button>
@@ -3113,7 +3208,7 @@
                 {/if}
                 {#if chats.canEdit(m) && !frozen}
                   <button type="button" role="menuitem" onclick={() => startEdit(m)}>
-                    <Icon name="edit" /> {m.media ? 'Edit caption' : 'Edit'}<span class="left">{editLeft(m)}</span>
+                    <Icon name="edit" /> {m.media ? 'Edit caption' : 'Edit'}{#if !notes}<span class="left">{editLeft(m)}</span>{/if}
                   </button>
                 {/if}
                 <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
@@ -3140,20 +3235,52 @@
                 {/if}
                 <hr class="menusep" />
                 <!-- Delete: one entry. Where "for everyone" is possible it asks which first, so the two can't be mixed up. -->
-                {#if !chats.canDeleteForAll(m)}
-                  <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
+                {#if notes}
+                  <!-- My notes: nobody else has it. One Delete, on all my devices. -->
+                  <button type="button" role="menuitem" class="danger wide" onclick={() => delForMe(m)}><Icon name="trash" /> Delete</button>
+                {:else if !chats.canDeleteForAll(m)}
+                  <button type="button" role="menuitem" class="danger wide" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
                 {:else if confirmAll === m.id}
-                  <button type="button" role="menuitem" class="danger" onclick={() => delForAll(m)}><Icon name="trash" /> Yes, delete for everyone</button>
+                  <button type="button" role="menuitem" class="danger wide" onclick={() => delForAll(m)}><Icon name="trash" /> Yes, delete for everyone</button>
                   <span class="muted small hint">Their app hides it. If they already saw it or saved a copy, that can't be undone.</span>
-                  <button type="button" role="menuitem" onclick={() => (confirmAll = null)}>Cancel</button>
+                  <button type="button" role="menuitem" class="wide" onclick={() => (confirmAll = null)}>Cancel</button>
                 {:else if delAsk === m.id}
-                  <button type="button" role="menuitem" class="danger" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
-                  <button type="button" role="menuitem" class="danger" onclick={() => (confirmAll = m.id)}><Icon name="trash" /> Delete for everyone</button>
-                  <button type="button" role="menuitem" onclick={() => (delAsk = null)}>Cancel</button>
+                  <button type="button" role="menuitem" class="danger wide" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
+                  <button type="button" role="menuitem" class="danger wide" onclick={() => (confirmAll = m.id)}><Icon name="trash" /> Delete for everyone</button>
+                  <button type="button" role="menuitem" class="wide" onclick={() => (delAsk = null)}>Cancel</button>
                 {:else}
-                  <button type="button" role="menuitem" class="danger" onclick={() => (delAsk = m.id)}><Icon name="trash" /> Delete…</button>
+                  <button type="button" role="menuitem" class="danger wide" onclick={() => (delAsk = m.id)}><Icon name="trash" /> Delete…</button>
                 {/if}
               </MsgMenu>
+    {/snippet}
+
+    <!-- Inside a bubble, at the end of its last line: a pencil if edited (the time of the edit on hover or tap),
+         the disappearing timer, the time, my ticks (a clock while it waits, "!" if it wasn't sent).
+         `m`: the message; `tm`: the row the time and ticks are of (an album: its last photo);
+         `shown`: my message's status, or null (theirs, or no ticks here). Kept free of white space:
+         it sits in the bubble's pre-wrap text. -->
+    {#snippet meta(m: Message, tm: Message, shown: string | null, noTime = false)}<span class="meta"
+        >{#if m.edited && !m.deleted}<button type="button" class="ed" title={editedText(m)} aria-label={editedText(m)} aria-expanded={edShown === m.id} onclick={() => (edShown = edShown === m.id ? null : m.id)}
+            ><Icon name="edit" />{#if edShown === m.id}<span>{editedText(m)}</span>{/if}</button
+          >{/if}{#if tm.exp}<span class="exp" title={`Disappears ${new Date(tm.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span
+          >{/if}{#if !noTime}<span>{time(tm.ts)}</span>{/if}{#if m.imported}<span>· {m.imported === 'whatsapp' ? 'WhatsApp' : 'Telegram'}</span>{/if}{@render ticks(tm, shown)}</span
+      >{/snippet}
+
+    <!-- My message's status: a clock while it waits to be sent, a red "!" if it wasn't, else the ticks. -->
+    {#snippet ticks(tm: Message, shown: string | null)}{#if shown === 'failed'}<span class="tick bad" title="Not sent" role="img" aria-label="Not sent">!</span
+        >{:else if shown === 'sending'}<span class="tick" title={label(shown)}><Icon name="clock" label={label(shown)} /></span
+        >{:else if shown}{@const st = shown === 'read' && !showRead ? 'delivered' : shown}<span class="tick" class:read={st === 'read'} title={tickTitle(tm, st)}
+          ><Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} /></span
+        >{/if}{/snippet}
+
+    <!-- On a photo or video that has no bubble: nothing, unless it waits (a clock), wasn't sent ("!") or disappears (the timer). -->
+    {#snippet picStat(tm: Message, shown: string | null)}
+      {#if shown === 'sending' || shown === 'failed' || tm.exp}
+        <span class="picstat">
+          {#if tm.exp}<span class="exp" title={`Disappears ${new Date(tm.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span>{/if}
+          {#if shown === 'sending' || shown === 'failed'}{@render ticks(tm, shown)}{/if}
+        </span>
+      {/if}
     {/snippet}
 
     <!-- The quote above a reply: a tap goes to the quoted message. -->
@@ -3180,7 +3307,7 @@
         {@const m = chats.messages[i]}
         {@const first = startsRun(i)}
         {@const last = endsRun(i + r.n - 1)}
-        {@const showMeta = last || needsMeta(m)}
+
         {#if newDay(i)}<li class="day" data-ts={m.ts}><button type="button" title="Jump to date" onclick={() => pickDate(m.ts)}>{day(m.ts)}</button></li>{/if}
         {#if m.id === chats.unreadFrom}<li class="unread"><span>Unread messages</span></li>{/if}
         {#if m.sys}
@@ -3192,6 +3319,9 @@
         {@const items = chats.messages.slice(i, i + r.n)}
         {@const tail = items[items.length - 1]}
         {@const opened = items.find((x) => x.id === menuFor)}
+        <!-- One status for the album: that of the photo that is furthest behind. -->
+        {@const albumShown = m.out && !notes ? albumStatus(items) : null}
+        {@const bareAlbum = !m.text && !m.reply}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <li
           class="msg"
@@ -3209,6 +3339,7 @@
           {/if}
           <div
             class="bubble pic"
+            class:nobub={bareAlbum}
             class:hit={searching && items.some((x) => hitSet.has(x.id))}
             class:cur={searching && items.some((x) => x.id === hitId)}
             role="group"
@@ -3266,27 +3397,14 @@
                 </div>
               {/each}
             </div>
-            {#if m.text}<div class="text"><FormattedText text={m.text} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} /></div>{/if}
+            <!-- A caption keeps the bubble, with the time and ticks at its end. Photos alone: only a clock or "!" on them. -->
+            {#if m.text}<div class="text"><FormattedText text={m.text} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} />{@render meta(m, tail, albumShown)}</div>
+            {:else if !bareAlbum}<span class="metarow">{@render meta(m, tail, albumShown)}</span>
+            {:else}{@render picStat(tail, albumShown)}{/if}
           </div>
-          {#if last || items.some(needsMeta)}
-            <div class="time">
-              {time(tail.ts)}
-              {#if m.edited}<span class="edited">edited {time(m.edited)}</span>{/if}
-              {#if tail.exp}<span class="edited" title={`Disappears ${new Date(tail.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span>{/if}
-              {#if m.out && !notes}
-                <!-- One status for the album: that of the photo that is furthest behind. -->
-                {@const shown = albumStatus(items)}
-                {#if shown === 'failed' || items.some((x) => x.mem && unreached(counts(x)).length)}
-                  <button type="button" class="link retry" onclick={() => retryAlbum(items)}><Icon name="warn" /> Not sent · retry</button>
-                {:else if shown === 'sending'}
-                  <span class="tick" title={label(shown)}><Icon name="clock" label={label(shown)} /></span>
-                {:else}
-                  {@const st = shown === 'read' && !showRead ? 'delivered' : shown}
-                  <span class="tick" class:read={st === 'read'} title={tickTitle(tail, st)}>
-                    <Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} />
-                  </span>
-                {/if}
-              {/if}
+          {#if albumShown === 'failed' || (m.out && !notes && items.some((x) => x.mem && unreached(counts(x)).length))}
+            <div class="under">
+              <button type="button" class="link retry" onclick={() => retryAlbum(items)}><Icon name="warn" /> Not sent · retry</button>
             </div>
           {/if}
           {#if opened}{@render msgMenu(opened)}{/if}
@@ -3294,6 +3412,12 @@
         </li>
         {:else}
         {@const big = bigOf(m)}
+        <!-- My message's status as shown (null: theirs, a note, an imported or deleted one: no ticks). -->
+        {@const shown = m.out && !m.deleted && !notes && !m.imported ? statusOf(m) : null}
+        <!-- A photo or video by itself: no bubble, no time, no ticks. A caption, a quote or "Forwarded" keeps the bubble. -->
+        {@const picOnly = bareMedia(m)}
+        <!-- A voice message or audio shows no time. -->
+        {@const noTime = m.media?.kind === 'audio' && !m.deleted}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <li
           class="msg"
@@ -3332,6 +3456,7 @@
             class:deleted={m.deleted}
             class:bare={big > 0 && !m.reply && !m.fwd}
             class:pic={(m.media?.kind === 'image' || m.media?.kind === 'video') && !m.deleted && !m.once}
+            class:nobub={picOnly}
             role="group"
             onpointerdown={(e) => swipeStart(e, m)}
             onpointermove={swipeMove}
@@ -3366,7 +3491,7 @@
               delAsk = null;
             }}>
             {#if m.deleted}
-              <div class="text gone"><Icon name="ban" /> {m.out ? 'You deleted this message' : 'This message was deleted'}</div>
+              <div class="text gone"><Icon name="ban" /> {m.out ? 'You deleted this message' : 'This message was deleted'}{@render meta(m, m, null)}</div>
             {:else}
               {#if m.reply}{@render quoteOf(m.reply)}{/if}
               {#if m.fwd}<span class="fwd"><Icon name="forward" /> Forwarded</span>{/if}
@@ -3422,8 +3547,12 @@
                   </span>
                 </div>
               {/if}
-              {#if m.text}<div class="text"><FormattedText text={m.text} {big} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} /></div>{/if}
+              <!-- The time and ticks: at the end of the last line of the text (a new line only if that one is full). -->
+              {#if m.text}<div class="text"><FormattedText text={m.text} {big} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} onTask={taskTap(m)} />{#if !big}{@render meta(m, m, shown, noTime)}{/if}</div>{/if}
               {/if}
+              <!-- No text to end with (a file, a voice message, a contact, a place, view once, one big emoji): a line of their own. -->
+              {#if picOnly}{@render picStat(m, shown)}
+              {:else if (!m.text || m.once || big) && !(noTime && !shown && !m.exp && !m.imported)}<span class="metarow">{@render meta(m, m, shown, noTime)}</span>{/if}
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
             {#if !selecting}
@@ -3442,15 +3571,11 @@
             <Reacts items={rs} mine={!!m.reactMe} {frozen} onRemove={() => m.reactMe && reactTo(m, m.reactMe as Reaction)} />
             {/if}
           {/if}
-          {#if showMeta}
-            <div class="time">
-              {time(m.ts)}
-              {#if m.edited && !m.deleted}<span class="edited">edited{m.imported ? '' : ` ${time(m.edited)}`}</span>{/if}
-              {#if m.imported}<span class="edited">· {m.imported === 'whatsapp' ? 'WhatsApp' : 'Telegram'}</span>{/if}
-              {#if m.exp}<span class="edited" title={`Disappears ${new Date(m.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span>{/if}
-              {#if m.out && !m.deleted && !notes && !m.imported}
-                {@const shown = statusOf(m)}
-                {@const mem = m.mem ? counts(m) : undefined}
+          {#if shown}
+            <!-- Under the bubble: only what needs a line of its own (not sent, who it didn't reach, whose copy waits). -->
+            {@const mem = m.mem ? counts(m) : undefined}
+            {#if shown === 'failed' || unreached(mem).length || (shown !== 'sending' && waitingFor(mem).length)}
+              <div class="under">
                 {#if shown !== 'failed' && unreached(mem).length}
                   <!-- A group message that reached some members: say who it didn't reach. -->
                   <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not delivered to {unreached(mem).map((p) => chats.memberName(p, c.pub)).join(', ')} · retry</button>
@@ -3461,17 +3586,9 @@
                 {/if}
                 {#if shown === 'failed'}
                   <button type="button" class="link retry" onclick={() => retry(m)}><Icon name="warn" /> Not sent · retry</button>
-                {:else if shown === 'sending'}
-                  <span class="tick" title={label(shown)}><Icon name="clock" label={label(shown)} /></span>
-                {:else}
-                  <!-- My read receipts off: theirs aren't shown either (read shows as delivered). -->
-                  {@const st = shown === 'read' && !showRead ? 'delivered' : shown}
-                  <span class="tick" class:read={st === 'read'} title={tickTitle(m, st)}>
-                    <Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} />
-                  </span>
                 {/if}
-              {/if}
-            </div>
+              </div>
+            {/if}
           {/if}
             {#if menuFor === m.id}{@render msgMenu(m)}{/if}
           </div>
@@ -3498,7 +3615,7 @@
     {#if undoMsgs.length}
       <div class="undo" role="status">
         <Icon name="trash" />
-        <span class="grow">{undoMsgs.length === 1 ? 'Deleted for you' : `${undoMsgs.length} messages deleted`}</span>
+        <span class="grow">{undoMsgs.length === 1 ? (notes ? 'Deleted' : 'Deleted for you') : `${undoMsgs.length} messages deleted`}</span>
         <button type="button" class="ghost small" onclick={undoDelete}>Undo</button>
         <button type="button" class="icon-btn" aria-label="Dismiss" onclick={dismissUndo}><Icon name="close" /></button>
       </div>
@@ -3513,7 +3630,7 @@
           <h2>{forwarding.length === 1 ? 'Forward to' : `Forward ${forwarding.length} messages to`}</h2>
           <button type="button" class="icon-btn" aria-label="Cancel" disabled={fwdBusy} onclick={() => (forwarding = null)}><Icon name="close" /></button>
         </div>
-        <!-- Tick up to three chats (contacts, Saved Messages, groups I am in), then Forward. -->
+        <!-- Tick up to three chats (contacts, Notes, groups I am in), then Forward. -->
         <ul class="fwdlist">
           {#each forwardTargets as t (t.pub)}
             {@const on = fwdTo.includes(t.pub)}
@@ -3536,8 +3653,8 @@
         </div>
       </div>
     {/if}
-    {#if chats.status !== 'online' && chats.queued}
-      <p class="note" role="status"><span>Offline · {chats.queued} waiting to send</span></p>
+    {#if chats.status !== 'online' && queuedHere}
+      <p class="note" role="status"><span>Offline · {queuedHere} waiting to send</span></p>
     {/if}
 
     {#if sharing}
@@ -3811,14 +3928,14 @@
             <button
               type="button"
               class="icon-btn"
-              aria-label={onceOn && canOnce ? 'Attach, view once on' : 'Attach'}
+              aria-label={onceOn && canOnce ? 'Attach, view once on' : todoOn && notes ? 'Attach, todo list on' : 'Attach'}
               title="Attach"
               aria-haspopup="menu"
               aria-expanded={attOpen}
               disabled={c.status === 'blocked' || preparing}
               onclick={() => (attOpen = !attOpen)}>{#if preparing}<span class="prep">{prepProgress ? `${prepProgress.done}/${prepProgress.of}` : '…'}</span>{:else}<Icon name="attach" />{/if}</button>
             <!-- View once is switched on inside the menu: the dot keeps it in sight. -->
-            {#if onceOn && canOnce}<span class="oncedot" aria-hidden="true"></span>{/if}
+            {#if (onceOn && canOnce) || (todoOn && notes)}<span class="oncedot" aria-hidden="true"></span>{/if}
             {#if attOpen}
               <div class="attmenu" role="menu" use:menuKeys>
                 <button type="button" role="menuitem" onclick={() => ((attOpen = false), fileInput?.click())}><Icon name="file" /> File</button>
@@ -3827,6 +3944,12 @@
                 {/if}
                 {#if canLocate}
                   <button type="button" role="menuitem" onclick={askLocation}><Icon name="location" /> Location</button>
+                {/if}
+                {#if notes && !frozen}
+                  <!-- My notes: where other chats have "View once". On: the lines typed are sent as one todo list. -->
+                  <button type="button" role="menuitemcheckbox" aria-checked={todoOn} class="oncerow" onclick={() => (todoOn = !todoOn)}
+                    ><Icon name="box-done" /> Todo list <span class="switch" class:on={todoOn} aria-hidden="true"></span></button
+                  >
                 {/if}
                 {#if canOnce}
                   <!-- The menu stays open, so the switch is seen to move. -->
@@ -3845,7 +3968,7 @@
           bind:this={box}
           bind:value={draft}
           rows="1"
-          placeholder={c.status === 'blocked' ? 'Unblock to send messages' : editing ? 'Edit message' : onceOn && canOnce ? 'View once' : 'Message'}
+          placeholder={c.status === 'blocked' ? 'Unblock to send messages' : editing ? 'Edit message' : onceOn && canOnce ? 'View once' : todoOn && notes ? 'Todo list: one item per line' : 'Message'}
           onkeydown={onKey}
           onpaste={onPaste}
           oninput={trackMention}
@@ -3903,7 +4026,9 @@
     onClose={() => (viewer = null)}
     onPrev={viewer.album && viewer.album.at > 0 ? () => void viewerStep(-1) : undefined}
     onNext={viewer.album && viewer.album.at < viewer.album.ids.length - 1 ? () => void viewerStep(1) : undefined}
-    position={viewer.album ? `${viewer.album.at + 1} / ${viewer.album.ids.length}` : ''} />
+    position={viewer.album ? `${viewer.album.at + 1} / ${viewer.album.ids.length}` : ''}
+    time={viewerMsg ? when(viewerMsg.ts) : ''}
+    status={viewerTick} />
 
 {/if}
 
@@ -4257,7 +4382,8 @@
   }
   .log {
     flex: 1;
-    min-height: 120px;
+    /* Less on a short screen (the keyboard is open): the message box needs the room. */
+    min-height: min(120px, calc(var(--app-h, 100dvh) * 0.2));
     overflow-y: auto;
     overflow-x: hidden;
     /* Dragged past its end, the list bounces by itself: the page behind it stays put. */
@@ -4278,7 +4404,7 @@
   .log li.out {
     justify-content: flex-end;
   }
-  /* Bubble, then time and ticks under it, then the menu when open. The
+  /* Bubble (time and ticks inside it), then what needs its own line, then the menu when open. The
      options button sits on the bubble's inner side, inside the 15% left free. */
   .wrap {
     display: flex;
@@ -4405,11 +4531,108 @@
     color: var(--muted);
   }
 
-  /* Under the bubble: time, "edited", ticks (left-aligned with the bubble). */
-  .time {
+  /* Inside the bubble, at the end of its last line: a pencil if edited, the
+     time, my ticks. Floated right in the text: it stands on the last line when
+     there is room after the words, else on a line of its own. */
+  .meta {
+    float: right;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    /* Pushed down to the line's foot; the negative margin keeps the bubble from growing by it. */
+    margin: 0.55em 0 -0.2em 12px;
+    font-size: 0.7rem;
+    line-height: 1.3;
+    font-style: normal;
+    white-space: nowrap;
+    color: var(--muted);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  /* After blocks (a list, a code block, a table), it is on its own line: closer to them. */
+  .text :global(.md + .meta) {
+    margin-top: 2px;
+  }
+  /* No text to stand in (a file, a voice message, a contact, a place): a line of its own, at the right. */
+  .metarow {
+    align-self: flex-end;
+    display: flex;
+  }
+  .metarow .meta {
+    float: none;
+    margin: 0;
+  }
+  /* One big emoji has no bubble: the time under it, on the bubble's side. */
+  .bubble.bare .metarow {
+    align-self: flex-start;
+    padding: 0 2px;
+  }
+  .out .bubble.bare .metarow {
+    align-self: flex-end;
+  }
+  /* Under a big emoji the reactions stand below its time, not over it. */
+  .bubble.bare + :global(.reacts) {
+    margin-top: 0;
+  }
+  .meta :global(svg) {
+    font-size: 0.72rem;
+  }
+  /* The pencil of an edited message: a tap (or hover) says when it was edited. */
+  .meta .ed {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-style: italic;
+    border-radius: 4px;
+    transform: none;
+  }
+  .meta .ed :global(svg) {
+    font-size: 0.62rem;
+  }
+  @media (pointer: coarse) {
+    /* A bigger target for a finger, without moving anything. */
+    .meta .ed {
+      position: relative;
+    }
+    .meta .ed::after {
+      content: '';
+      position: absolute;
+      inset: -10px -8px;
+    }
+  }
+  /* A photo or video by itself: no bubble around it. */
+  .log li .bubble.nobub {
+    background: none;
+    padding: 0;
+    border-radius: 8px;
+  }
+  /* On such a photo: a clock while it waits to be sent, "!" if it wasn't, the timer if it disappears. */
+  .picstat {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 6px;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.6);
+    color: #fff;
+    font-size: 0.72rem;
+    line-height: 1;
+    pointer-events: none;
+  }
+  /* Under the bubble: what needs a line of its own ("Not sent · retry", whose copy waits). */
+  .under {
     font-size: 0.7rem;
     color: var(--muted);
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     justify-content: flex-start;
     align-items: center;
@@ -4857,6 +5080,19 @@
   .tick.read {
     color: var(--green);
   }
+  /* Not sent: a small red "!". */
+  .tick.bad {
+    width: 1.25em;
+    height: 1.25em;
+    justify-content: center;
+    align-items: center;
+    border-radius: 50%;
+    background: var(--danger);
+    color: #fff;
+    font-weight: 700;
+    font-size: 0.68rem;
+    line-height: 1;
+  }
   .retry {
     font-size: 0.7rem;
     color: var(--danger);
@@ -4889,7 +5125,6 @@
   }
   .hint {
     padding: 2px 8px 4px;
-    max-width: 240px;
   }
   .empty {
     color: var(--muted);
@@ -5197,9 +5432,25 @@
     background: none;
     /* Room after the magnifier, and between the text and the count / arrows. */
     padding: 4px 2px;
-    margin: 0 10px 0 6px;
+    margin: 0 4px 0 6px;
     color: var(--text);
     font: inherit;
+  }
+  /* The browser's own clear x sits inside the field, over a long word: ours is beside it. */
+  .search input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+  }
+  .search .icon-btn {
+    width: 36px;
+  }
+  .search .sclear {
+    width: 28px;
+    height: 28px;
+    font-size: 0.8rem;
+    color: var(--muted);
+    background: var(--panel-2);
   }
   .search .count {
     margin-right: 4px;
@@ -5339,8 +5590,11 @@
       opacity: 0.2;
     }
   }
+  /* The message box grows with its text up to a cap, then scrolls inside. The cap follows what is
+     visible (--app-h: the visual viewport, lib/viewport.ts), so with the on-screen keyboard open
+     the box and the line being typed stay above it. */
   textarea {
     resize: none;
-    max-height: 160px;
+    max-height: min(160px, calc(var(--app-h, 100dvh) * 0.3));
   }
 </style>

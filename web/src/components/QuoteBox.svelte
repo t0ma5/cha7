@@ -3,6 +3,10 @@
   // file: an icon first). Above a reply in its bubble (a tap goes to the quoted
   // message), and over the message box while a reply is being written (no
   // tap). Used by the normal chat and the P2P chat.
+  // Links in the line are drawn short, as in a bubble (shortLinks): only here,
+  // the quote itself keeps the address whole.
+  import { MAX_SNIPPET_CHARS } from '@cha7/shared';
+  import { shortLinks } from '../lib/text.ts';
   import Icon from './Icon.svelte';
 
   let {
@@ -16,18 +20,21 @@
     name: string;
     kind?: 'text' | 'image' | 'audio' | 'video' | 'file';
     text: string;
-    /** The text may run over several lines (else one line, cut with "…"). */
+    /** The text may take two lines (else one), cut with "…". */
     wrap?: boolean;
     /** A tap on it. Without one it is a plain box (over the message box). */
     onclick?: () => void;
   } = $props();
+
+  // A file is quoted by its name: shown as it is.
+  const shown = $derived(kind === 'file' ? text : shortLinks(text, text.length >= MAX_SNIPPET_CHARS));
 </script>
 
 {#snippet body()}
   <span class="qname">{name}</span>
   <span class="qtext">
     {#if kind === 'image'}<Icon name="image" />{:else if kind === 'audio'}<Icon name="music" />{:else if kind === 'video'}<Icon name="video" />{:else if kind === 'file'}<Icon name="file" />{/if}
-    {#if wrap}{text}{:else}<span>{text}</span>{/if}
+    <span class:two={wrap}>{shown}</span>
   </span>
 {/snippet}
 
@@ -76,5 +83,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* Two lines at most (the text being edited, over the message box). */
+  .qtext > span.two {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 </style>

@@ -1,6 +1,8 @@
 <script lang="ts">
   // A message's menu, under its bubble: the six reactions in a row at the top,
-  // then the entries the chat gives it (buttons with role="menuitem"). Used by
+  // then the entries the chat gives it (buttons with role="menuitem"), two to
+  // a row, each half the width. An entry with class "wide", a line and a note
+  // take the full width. Used by
   // the normal chat and the P2P chat, so both look and work the same. Opening
   // and closing it is the chat's business (see lib/msgmenu.ts).
   import type { Snippet } from 'svelte';
@@ -42,9 +44,8 @@
 
 <style>
   .menu {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 2px;
     background: var(--panel);
     border: 1px solid var(--border);
@@ -63,6 +64,14 @@
     font-weight: 500;
     font-size: 0.9rem;
     padding: 6px 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  /* Over both columns: Delete and its questions, the line above them, the notes. */
+  .menu > :global(.wide),
+  .menu > :global(hr),
+  .menu > :global(span) {
+    grid-column: 1 / -1;
   }
   .menu :global(button:hover) {
     background: var(--panel-2);
@@ -70,13 +79,14 @@
   /* A note at the end of an entry's row ("12 min left" on Edit). */
   .menu :global(.left) {
     margin-left: auto;
-    padding-left: 12px;
+    padding-left: 4px;
     color: var(--muted);
-    font-size: 0.75rem;
+    font-size: 0.7rem;
     font-weight: 400;
   }
   /* The six reactions, a row at the top of the message menu. */
   .reactrow {
+    grid-column: 1 / -1;
     display: flex;
     justify-content: space-between;
     gap: 2px;

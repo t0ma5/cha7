@@ -895,3 +895,79 @@ export function plainText(raw: string): string {
   plainBlocks(formatText(text), out);
   return out.join('\n');
 }
+
+// ---------- Checklists (the todo lists of the notes chat) ----------
+
+/** A line with a task box: `- [ ] milk`, `1. [x] milk`, `[ ] milk` (quote marks before it allowed). */
+const TASK_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?\[)([ xX])(\][ \t]+\S)/;
+const HAS_BOX_RE = /\[[ xX]\][ \t]+\S/;
+
+/** The task boxes these blocks draw, in reading order: true = done. */
+export function boxesOf(blocks: Block[], out: boolean[] = []): boolean[] {
+  for (const b of blocks) {
+    if (b.kind === 'quote') boxesOf(b.blocks, out);
+    else if (b.kind === 'list') {
+      for (const it of b.items) {
+        if (it.box) out.push(it.box === 'done');
+        boxesOf(it.blocks, out);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The text with its n-th task box (from 0, in reading order) switched between
+ * `[ ]` and `[x]`; everything else stays as typed. Null when the boxes drawn
+ * and the lines that hold one don't match one to one (a box typed inside a
+ * code block, say): then nothing is switched.
+ */
+export function toggleTask(raw: string, n: number): string | null {
+  if (!HAS_BOX_RE.test(raw)) return null;
+  const lines = raw.split('\n');
+  const at: number[] = [];
+  lines.forEach((l, i) => TASK_LINE_RE.test(l) && at.push(i));
+  if (n < 0 || n >= at.length || at.length !== boxesOf(formatText(raw)).length) return null;
+  lines[at[n]] = lines[at[n]].replace(TASK_LINE_RE, (_all, a: string, x: string, b: string) => `${a}${x === ' ' ? 'x' : ' '}${b}`);
+  return lines.join('\n');
+}
+
+/**
+ * A message that is a checklist: a list of tasks, with at most a title line
+ * above it. How many are done, of how many, and what names it (the title, or
+ * the first task). Null for any other text.
+ */
+export function taskSummary(raw: string): { done: number; total: number; first: string } | null {
+  if (!HAS_BOX_RE.test(raw) || raw.length > MAX_FORMAT_TEXT) return null;
+  const blocks = formatText(raw);
+  const i = blocks.findIndex((b) => b.kind === 'list');
+  const list = blocks[i];
+  if (!list || list.kind !== 'list' || i > 1 || !list.items.every((it) => it.box)) return null;
+  const title = i === 1 ? blocks[0] : undefined;
+  if (title && title.kind !== 'p' && title.kind !== 'h') return null;
+  const boxes = boxesOf(blocks);
+  const lines: string[] = [];
+  if (title) plainBlocks([title], lines);
+  else plainBlocks(list.items[0].blocks, lines);
+  return { done: boxes.filter(Boolean).length, total: boxes.length, first: (lines[0] ?? '').trim() };
+}
+
+/**
+ * Typed lines as a todo list: every line with text becomes an open task
+ * (`- [ ] line`). A line that is a task already stays; a bullet or a number
+ * typed before the text is kept as the task's marker, not doubled.
+ */
+export function todoText(raw: string): string {
+  return raw
+    .split('\n')
+    .map((line) => {
+      if (isBlank(line)) return line;
+      // A box already: only a bare one (`[ ] milk`) gets its bullet.
+      if (TASK_LINE_RE.test(line)) return /^[ \t]*\[/.test(line) ? line.replace(/^([ \t]*)/, '$1- ') : line;
+      const num = /^([ \t]*\d{1,9}[.)][ \t]+)(\S.*)$/.exec(line);
+      if (num) return `${num[1]}[ ] ${num[2]}`;
+      const m = /^([ \t]*)(?:[-*+•][ \t]+)?(.*)$/.exec(line)!;
+      return `${m[1]}- [ ] ${m[2]}`;
+    })
+    .join('\n');
+}

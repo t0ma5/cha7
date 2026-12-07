@@ -14,7 +14,7 @@
   // lines are left out (tidyBlocks), a link that is its own address is shown
   // as a site label or short (shownLink), and a message of one emoji is
   // large (`big`). The text itself stays as typed everywhere else.
-  import { shownBlocks, tidyBlocks, type Block, type Span } from '../lib/markdown.ts';
+  import { shownBlocks, tidyBlocks, toggleTask, type Block, type Item, type Span } from '../lib/markdown.ts';
   import { shownLink, stripBidi } from '../lib/text.ts';
   import { mentionParts } from '../lib/groups.ts';
   import Icon from './Icon.svelte';
@@ -24,7 +24,14 @@
     mentions = [],
     mentionsMe = false,
     big = 0,
+    onTask,
   }: {
+    /**
+     * Set where the task boxes can be ticked (my notes): called with the
+     * number of the tapped box, from 0 in reading order. Without it the boxes
+     * are only drawn.
+     */
+    onTask?: (n: number) => void;
     text: string;
     /** Group chats: the names under which the members this message mentions may stand in it ("@Name" is highlighted). */
     mentions?: string[];
@@ -60,6 +67,28 @@
    * with words of its own (`[text](address)`) shows them as they are.
    */
   const linkText = (p: Span) => (own(p) ? shownLink(p.text, p.href!) : p.text);
+  /**
+   * The number of each task box, in reading order (for onTask). Empty when
+   * the boxes can't be ticked here, or can't be matched to the lines of the
+   * text one to one (toggleTask would then change nothing).
+   */
+  const boxNo = $derived.by(() => {
+    const map = new Map<Item, number>();
+    if (!onTask || toggleTask(text, 0) === null) return map;
+    const walk = (list: Block[]) => {
+      for (const b of list) {
+        if (b.kind === 'quote') walk(b.blocks);
+        else if (b.kind === 'list') {
+          for (const it of b.items) {
+            if (it.box) map.set(it, map.size);
+            walk(it.blocks);
+          }
+        }
+      }
+    };
+    walk(blocks);
+    return map;
+  });
   /** Room for the numbers of an ordered list: by the digits of its longest number. */
   const digits = (b: Extract<Block, { kind: 'list' }>) => Math.min(4, Math.max(...b.items.map((it) => String(it.num ?? 0).length)));
 </script>
@@ -89,8 +118,13 @@
     {:else if b.kind === 'list'}
       {#snippet items()}
         {#each b.items as it}
-          <li class:task={!!it.box} value={b.ordered ? it.num : undefined}>
-            {#if it.box}<span class="box" class:done={it.box === 'done'}><Icon name={it.box === 'done' ? 'box-done' : 'box-open'} label={it.box === 'done' ? 'Done' : 'To do'} /></span>{/if}
+          {@const no = boxNo.get(it)}
+          <li class:task={!!it.box} class:done={it.box === 'done'} value={b.ordered ? it.num : undefined}>
+            {#if it.box && no !== undefined}
+              <button type="button" class="box tap" class:done={it.box === 'done'} role="checkbox" aria-checked={it.box === 'done'} aria-label={it.box === 'done' ? 'Done. Tap to untick' : 'To do. Tap to tick'} onclick={() => onTask?.(no)}
+                ><Icon name={it.box === 'done' ? 'box-done' : 'box-open'} /></button
+              >
+            {:else if it.box}<span class="box" class:done={it.box === 'done'}><Icon name={it.box === 'done' ? 'box-done' : 'box-open'} label={it.box === 'done' ? 'Done' : 'To do'} /></span>{/if}
             {@render blk(it.blocks)}
           </li>
         {/each}
@@ -242,6 +276,27 @@
   }
   .box.done {
     color: var(--green);
+  }
+  /* A task that is done: muted and struck through (its own lines only, not a list inside it). */
+  li.task.done > :global(.fp) {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+  /* A box that can be ticked (my notes): a button that looks like the box. */
+  button.box.tap {
+    padding: 0;
+    background: none;
+    font: inherit;
+    line-height: inherit;
+    border-radius: 3px;
+    cursor: pointer;
+    transform: none;
+  }
+  button.box.tap::after {
+    /* A bigger target for a finger. */
+    content: '';
+    position: absolute;
+    inset: -6px -8px;
   }
   /* A quote: a bar on the left. */
   .fq {

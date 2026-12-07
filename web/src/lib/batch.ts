@@ -52,7 +52,7 @@ import {
 } from '@cha7/shared';
 import type { Contact, GroupInfo, GroupInvite, MediaMeta, Message, SysLine } from './db.ts';
 import type { Incoming } from './inbox.ts';
-import { plainText } from './markdown.ts';
+import { BOX_DONE, plainText, taskSummary } from './markdown.ts';
 import {
   acceptInvite, applyState, countedMem, earlyJoin, groupStatus, isGroupId, joinTag, listedMembers, memberJoined, memberName, memberReceipt, otherMembers,
   sysPreview, sysRow,
@@ -99,6 +99,9 @@ export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' |
   if (m.kind === 'audio') return m.media?.fname ? `Audio: ${m.media.fname}` : 'Voice message';
   if (m.kind === 'video') return m.text ? `Video: ${plainText(m.text)}` : 'Video';
   if (m.kind === 'file') return m.media?.fname ? `File: ${m.media.fname}` : 'File';
+  // A checklist: how far it is, and what it is ("✓ 3/5 · Packing list").
+  const todo = taskSummary(m.text);
+  if (todo) return `${BOX_DONE} ${todo.done}/${todo.total}${todo.first ? ` · ${todo.first}` : ''}`;
   return plainText(m.text);
 }
 
@@ -206,6 +209,8 @@ export interface BatchWrites {
   files: string[];
   /** Peers whose rows all go (before `rows` is written). */
   cleared: string[];
+  /** Single rows that go: [peer, id] (a note deleted on another device of mine). */
+  dropped: [string, string][];
   rows: Message[];
   seen: { peer: string; id: string; at: number }[];
   /** Contacts to delete. */
@@ -228,6 +233,8 @@ export type Effect =
   | { t: 'frame'; frame: ClientFrame }
   /** The file of a deleted message: let go of its object URL. */
   | { t: 'dropUrl'; id: string }
+  /** A row of this chat went: work out the chat list's line again. */
+  | { t: 'relast'; peer: string }
   /** Another device of mine wants this message's file. */
   | { t: 'share'; peer: string; id: string }
   /** Tell my other devices about this contact. */
@@ -266,6 +273,8 @@ export interface BatchPlan {
   /** Contacts written, and removed, for the chat list. */
   contacts: Contact[];
   gone: string[];
+  /** Rows deleted: [peer, id] (off the open chat's list). */
+  dropped: [string, string][];
   /** The open chat was removed by another device of mine: close it. */
   closed: string | null;
   effects: Effect[];
@@ -366,6 +375,7 @@ class Planner {
   private contacts = new Set<string>();
   private gone = new Set<string>();
   private cleared = new Set<string>();
+  private dropped = new Map<string, [string, string]>();
   private files = new Set<string>();
   private seen: BatchWrites['seen'] = [];
   private kv = new Set<string>();
@@ -385,6 +395,7 @@ class Planner {
     const k = rowKey(m.peer, m.id);
     this.s.messages.set(k, m);
     this.rows.add(k);
+    this.dropped.delete(k);
   }
 
   private save(c: Contact): void {
@@ -1236,8 +1247,27 @@ class Planner {
     if (p.op === 'edit') {
       if (orig.once || orig.card || orig.loc) return; // never edited
       this.store({ ...orig, text: p.text, edited: now });
-    } else this.wipe(orig);
+    } else if (peer === me) return this.drop(orig);
+    else this.wipe(orig);
     this.refreshLast(peer);
+  }
+
+  /**
+   * A note I deleted on another device of mine: the row goes here too, with
+   * its file (no "deleted" placeholder: nobody else ever had it). The chat
+   * list's line is put right after the commit (the row before it isn't read here).
+   */
+  private drop(m: Message): void {
+    if (m.media) {
+      this.files.add(m.media.id);
+      this.effects.push({ t: 'dropUrl', id: m.media.id });
+    }
+    const k = rowKey(m.peer, m.id);
+    this.s.messages.delete(k);
+    this.rows.delete(k);
+    this.dropped.set(k, [m.peer, m.id]);
+    this.unpinIf(m.peer, m.id);
+    this.effects.push({ t: 'relast', peer: m.peer });
   }
 
   /** Another device of mine removed this chat: its rows and files go, and the contact unless blocked. */
@@ -1282,6 +1312,7 @@ class Planner {
       writes: {
         files: [...this.files],
         cleared: [...this.cleared],
+        dropped: [...this.dropped.values()],
         rows,
         seen: this.seen,
         gone: [...this.gone],
@@ -1292,6 +1323,7 @@ class Planner {
       rows,
       contacts,
       gone: [...this.gone],
+      dropped: [...this.dropped.values()],
       closed: this.closed,
       effects,
     };

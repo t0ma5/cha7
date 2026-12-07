@@ -1,7 +1,7 @@
 // Unit test for web/src/lib/outbox.ts. Run: node scripts/outbox-test.ts
 
 import {
-  RETRY_MAX_MS, RETRY_MIN_MS, WAIT_LOOK_MS, countQueued, ctrlKey, groupKey, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
+  RETRY_MAX_MS, RETRY_MIN_MS, WAIT_LOOK_MS, countQueued, countQueuedBy, ctrlKey, groupKey, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
 } from '../web/src/lib/outbox.ts';
 
 let failures = 0;
@@ -49,6 +49,11 @@ const other = 'XyZ-d_EfGhIjKlMnOpQrStUvWxYz0123456789-_xyz';
 const gk = parseOutboxKey(groupKey(gid, id, peer));
 check('a group copy round-trips, addressed to its member', gk?.type === 'gmessage' && gk.peer === peer && gk.gid === gid && gk.id === id);
 check('two members, two jobs, one queued message', countQueued([groupKey(gid, id, peer), groupKey(gid, id, other)]) === 1);
+check(
+  'queued per chat: a contact by their key, a group by its id; receipts and controls count nowhere',
+  JSON.stringify(countQueuedBy([messageKey(peer, 'm1'), messageKey(peer, 'm2'), messageKey(other, 'm3'), groupKey(gid, id, peer), groupKey(gid, id, other), ctrlKey(peer, 'c1'), receiptKey(other, 'read', ['x'])])) ===
+    JSON.stringify({ [peer]: 2, [other]: 1, [gid]: 1 }) && Object.keys(countQueuedBy([])).length === 0,
+);
 const gr = parseOutboxKey(receiptKey(peer, 'delivered', ['one'], gid));
 check('a receipt for a group message keeps its group', gr?.type === 'receipt' && gr.g === gid && gr.ids.join() === 'one');
 check('a receipt without a group has none', r?.type === 'receipt' && r.g === undefined);

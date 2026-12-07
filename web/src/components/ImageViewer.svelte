@@ -4,6 +4,8 @@
   // pan. Tap the dark area, the X, or press Esc to close.
   // A photo of an album: the arrows (buttons, or the arrow keys) and a swipe
   // left / right go to the album's other photos (`onPrev` / `onNext`).
+  // Under the photo's bottom right corner: when it was sent and, for mine,
+  // its ticks (`time`, `status`): in the chat a photo shows neither.
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { trapFocus } from '../lib/focus.ts';
@@ -15,7 +17,13 @@
     onPrev,
     onNext,
     position = '',
+    time = '',
+    status = null,
   }: {
+    /** When the photo was sent ("21:07", or with the day). */
+    time?: string;
+    /** My photo's status: the icon, whether it is "read", and what it says. */
+    status?: { icon: 'check' | 'check-double' | 'clock' | 'warn'; read: boolean; label: string } | null;
     url: string;
     mime: string;
     onClose: () => void;
@@ -62,6 +70,27 @@
   let stage: HTMLDivElement | undefined = $state();
   let img: HTMLImageElement | undefined = $state();
   let closeBtn: HTMLButtonElement | undefined = $state();
+  let cap: HTMLDivElement | undefined = $state();
+
+  /** Puts the time and ticks right under the photo's bottom right corner (the photo is centred, its size is its own). */
+  function placeCap() {
+    if (!cap || !img || !stage) return;
+    const r = img.getBoundingClientRect();
+    const s = stage.getBoundingClientRect();
+    cap.style.right = `${Math.max(8, s.right - r.right)}px`;
+    cap.style.top = `${r.bottom - s.top + 4}px`;
+    cap.classList.toggle('placed', r.width > 0);
+  }
+  $effect(() => {
+    void url;
+    void zoom;
+    if (!stage || !time) return;
+    void tick().then(placeCap);
+    const ro = new ResizeObserver(placeCap);
+    ro.observe(stage);
+    if (img) ro.observe(img);
+    return () => ro.disconnect();
+  });
 
   const ext = $derived(mime === 'image/jpeg' ? 'jpg' : mime === 'image/png' ? 'png' : mime === 'image/gif' ? 'gif' : 'webp');
   const fileName = $derived(`cha7-photo-${new Date().toISOString().slice(0, 10)}.${ext}`);
@@ -127,7 +156,13 @@
     onpointerleave={up}
   >
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <img bind:this={img} src={url} alt="" draggable="false" ondblclick={toggle} />
+    <img bind:this={img} class:room={!!time} src={url} alt="" draggable="false" ondblclick={toggle} onload={placeCap} />
+    {#if time && !zoom}
+      <div class="cap" bind:this={cap}>
+        <span>{time}</span>
+        {#if status}<span class="tk" class:read={status.read} class:bad={status.icon === 'warn'} title={status.label}><Icon name={status.icon} label={status.label} /></span>{/if}
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -163,6 +198,7 @@
     flex: 1;
   }
   .stage {
+    position: relative;
     flex: 1;
     min-height: 0;
     display: flex;
@@ -188,9 +224,38 @@
     cursor: zoom-in;
     user-select: none;
   }
+  /* Room under the photo for its time and ticks. */
+  img.room {
+    max-height: calc(100dvh - 116px);
+  }
   .zoom img {
     max-width: none;
     max-height: none;
     cursor: zoom-out;
+  }
+  /* The time and ticks, under the photo's bottom right corner (placed by placeCap). */
+  .cap {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: rgba(255, 255, 255, 0.8);
+    font-size: 0.75rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .cap:global(.placed) {
+    visibility: visible;
+  }
+  .tk {
+    display: inline-flex;
+  }
+  .tk.read {
+    color: var(--green);
+  }
+  .tk.bad {
+    color: var(--danger);
   }
 </style>

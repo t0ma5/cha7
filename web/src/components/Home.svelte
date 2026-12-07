@@ -863,17 +863,14 @@
         <button type="button" onclick={() => chats.poke()}>Try again</button>
       </p>
     {:else if chats.unreachable && chats.status !== 'online'}
-      <!-- Online, but for minutes nothing got to the server: a network that blocks it (some block all of pages.dev). -->
+      <!-- Online, but for minutes nothing got to the server: a network that blocks it. -->
       <p class="note warn" role="alert">
-        <span>
-          <Icon name="warn" /> Can't reach the server.
-          {location.hostname.endsWith('.pages.dev') ? 'Some networks block pages.dev; try another network or a VPN.' : 'This network may block it; try another network or a VPN.'}
-          {chats.queued ? ` ${chats.queued} waiting to send.` : ''}
-        </span>
+        <span><Icon name="warn" /> Can't reach the server. Try another network or VPN.{chats.queued ? ` ${chats.queued} waiting to send.` : ''}</span>
       </p>
-    {:else if chats.status === 'offline'}
+    {:else if chats.status === 'offline' && chats.queued}
+      <!-- Plain offline is the red dot at the top; this only says what waits. -->
       <p class="note" role="status">
-        <span>Offline{chats.queued ? ` · ${chats.queued} waiting to send` : ''}</span>
+        <span>Offline · {chats.queued} waiting to send</span>
       </p>
     {/if}
 

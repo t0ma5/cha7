@@ -51,6 +51,7 @@ class Db {
   write(w: BatchWrites): void {
     for (const id of w.files) this.media.delete(id);
     for (const peer of w.cleared) for (const m of this.of(peer)) this.messages.delete(rowKey(m.peer, m.id));
+    for (const [peer, id] of w.dropped) this.messages.delete(rowKey(peer, id));
     for (const m of w.rows) this.messages.set(rowKey(m.peer, m.id), structuredClone(m));
     for (const s of w.seen) this.seen.add(rowKey(s.peer, s.id));
     for (const pub of w.gone) this.contacts.delete(pub);
@@ -338,7 +339,7 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   check('removed, then written to again in the same batch: only the new message is left', d.of(ANN).map((m) => m.id).join() === 'back' && d.contacts.get(ANN)?.status === 'accepted' && q.gone.length === 0 && q.closed === null);
 }
 {
-  const d = fresh(contact(ME, 'accepted', { name: 'Saved Messages', pinned: true }));
+  const d = fresh(contact(ME, 'accepted', { name: 'Notes', pinned: true }));
   const p = d.run([
     env(ME, { t: 'sync', op: 'contact', peer: ANN, status: 'accepted', name: 'Ann', alias: 'Annie' }),
     env(ME, { t: 'sync', op: 'contact', peer: ME, status: 'blocked', name: 'x', alias: 'Notes' }),
@@ -349,8 +350,13 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   ]);
   check('a contact accepted on another device is added and told to the server', d.contacts.get(ANN)?.status === 'accepted' && d.contacts.get(ANN)?.alias === 'Annie' && eff(p, 'frame').length === 1);
   const notes = d.contacts.get(ME)!;
-  check('Saved Messages: only the alias and the notes sync; it is never blocked or removed', notes.status === 'accepted' && notes.alias === 'Notes' && notes.name === 'Saved Messages' && d.of(ME).map((m) => m.id).join() === 'n1' && notes.lastText === 'note to self');
+  check('Notes: only the alias and the notes sync; it is never blocked or removed', notes.status === 'accepted' && notes.alias === 'Notes' && notes.name === 'Notes' && d.of(ME).map((m) => m.id).join() === 'n1' && notes.lastText === 'note to self');
   check('all six are seen', p.writes.seen.length === 6);
+  // A note deleted on another device of mine: the row goes, no placeholder. An edit has no time limit.
+  d.messages.set(rowKey(ME, 'old'), { peer: ME, id: 'old', out: true, kind: 'text', text: 'old note', ts: NOW - 90 * 24 * 3600_000, status: 'sent' });
+  const q = d.run([env(ME, { t: 'sync', op: 'edit', peer: ME, id: 'old', text: 'old note, edited' }), env(ME, { t: 'sync', op: 'delete', peer: ME, id: 'n1' })]);
+  check('Notes: an old note is still edited from another device', d.messages.get(rowKey(ME, 'old'))?.text === 'old note, edited');
+  check('Notes: a note deleted on another device is dropped here, and the chat line is asked again', !d.messages.has(rowKey(ME, 'n1')) && q.dropped.length === 1 && eff(q, 'relast').length === 1);
 }
 {
   const d = fresh(contact(ANN, 'accepted'));

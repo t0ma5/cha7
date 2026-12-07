@@ -35,7 +35,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
 - Push notifications carry no content: "New message" or "Incoming call", no name, no text.
 - [Hide message previews](DOCS.md#hide-previews) in the chat list, and [hide cha7 in the app switcher](DOCS.md#app-switcher).
-- [Link cleaning](DOCS.md#link-cleaning) removes tracking parameters; read receipts can be turned off; photos can stay blurred until tapped.
+- [Link cleaning](DOCS.md#link-cleaning) removes tracking parameters; read receipts are off unless turned on; photos can stay blurred until tapped.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
 
 **P2P Calls & Chats**
@@ -79,7 +79,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Reactions](DOCS.md#reactions), [Markdown formatting](DOCS.md#formatting) (headings, lists, tables, code blocks, links; a pasted AI reply keeps its look), `||spoilers||` and `- [ ]` / `- [x]` [checklists](DOCS.md#checklists); clickable links.
 - [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
 - Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).
-- [Forward](DOCS.md#forward), search across the whole history, Saved Messages (a chat with yourself).
+- [Forward](DOCS.md#forward), search across the whole history, [Notes](DOCS.md#notes) (a chat with yourself: edit for ever, tappable todo lists).
 - [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
 - [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices; [All / Unread / Groups tabs](DOCS.md#chat-filters) above the chat list.
 - [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, and a [text size](DOCS.md#text-size) setting.
@@ -272,7 +272,7 @@ Maybe:
 - **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
   Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
-  Saved Messages. The text stays on my devices (synced between them,
+  Notes. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
   Object alarm, then the usual empty push), and the service worker shows the
   reminder from local storage ("Reminder" only, while the app lock is on).

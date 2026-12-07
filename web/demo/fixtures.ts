@@ -243,8 +243,9 @@ export async function seed(me: Identity, hero = false): Promise<void> {
   });
   theirs(gid, (t += 3 * MIN), 'Perfect. Bringing the map 🗺️', { from: M });
 
-  // ---- Saved Messages ----
+  // ---- Notes ----
   mine(me.pub, now - 2 * DAY, 'Gift idea for Taika: a better thermos', { status: 'sent' });
+  mine(me.pub, now - 3 * HOUR, '- [x] Book the cabin\n- [ ] Buy gas for the stove\n- [ ] Charge the headlamp', { status: 'sent' });
 
   for (const m of rows) await putMessage(m);
 
@@ -267,10 +268,12 @@ export async function seed(me: Identity, hero = false): Promise<void> {
       group: { members, owner: me.pub, ver: 1, sig, names: { [M]: TAIKA.name, [J]: ILKE.name, [T]: TOM.name } },
     }),
   );
-  await putContact({ ...contact(me.pub, 'Saved Messages', { pinned: true }) });
+  await putContact({ ...contact(me.pub, 'Notes', { pinned: true }) });
 
   // Quiet start: no backup card, no install card, no app-switcher cover.
   await kvSet('installDismissed', true);
+  // Read receipts are off unless turned on: on here, so the demo shows the green ticks.
+  await kvSet('readReceipts', true);
   await kvSet('hideSwitcher', false);
 
   for (const p of [

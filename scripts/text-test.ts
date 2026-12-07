@@ -1,8 +1,10 @@
 // Unit test for web/src/lib/text.ts (links), markdown.ts (formatting) and paste.ts (pasted HTML as Markdown).
 // Run: node scripts/text-test.ts
 
-import { LINK_MAX, bigEmoji, cleanLinks, cutLink, linkify, shortLink, shownLink, siteLabel, stripBidi, trimUrl } from '../web/src/lib/text.ts';
-import { MAX_FORMAT_LINE, SPOILER_MASK, formatText, linksOf, plainText, shownBlocks, spansOf, tidyBlocks, type Block, type Span } from '../web/src/lib/markdown.ts';
+import { LINK_MAX, bigEmoji, cleanLinks, cutLink, linkify, shortLink, shortLinks, shownLink, siteLabel, stripBidi, trimUrl } from '../web/src/lib/text.ts';
+import {
+  MAX_FORMAT_LINE, SPOILER_MASK, boxesOf, formatText, linksOf, plainText, shownBlocks, spansOf, taskSummary, tidyBlocks, todoText, toggleTask, type Block, type Span,
+} from '../web/src/lib/markdown.ts';
 import { mdFromNode, type HNode } from '../web/src/lib/paste.ts';
 
 let failures = 0;
@@ -628,6 +630,28 @@ cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly
   }
   check('tidy: plainText of formatted text keeps its lines', plainText('**a**  \n\n\n\nb') === 'a  \n\n\n\nb');
 }
+
+// ---------- Links drawn short in one plain line (quotes, the chat list) ----------
+check('shortLinks: a link in a line is drawn short', shortLinks('see https://www.example.com/a now') === 'see example.com/a now');
+check('shortLinks: a known site gets its label', shortLinks('https://www.youtube.com/watch?v=abc123 !') === 'YouTube · video !');
+check('shortLinks: text without links is as it was', shortLinks('just words. more words') === 'just words. more words' && shortLinks('') === '');
+check('shortLinks: a line that may be cut gives its last link no label', shortLinks('x https://youtu.be/abc', true) === 'x youtu.be/abc' && shortLinks('x https://youtu.be/abc') === 'x YouTube · video');
+check('shortLinks: a link cut with … keeps the …, without a label', shortLinks('https://9gag.com/gag/a…') === '9gag.com/gag/a…');
+check('shortLinks: a long link is cut in the middle', shortLinks('https://example.com/very/long/path/to/some/article-name-here-ok').length <= LINK_MAX);
+
+// ---------- Checklists (todo lists) ----------
+check('todoText: every line with text becomes a task', todoText('milk\nbread') === '- [ ] milk\n- [ ] bread');
+check('todoText: empty lines stay, a task stays a task', todoText('milk\n\n- [x] tea\n[ ] jam') === '- [ ] milk\n\n- [x] tea\n- [ ] jam');
+check('todoText: a bullet or a number is not doubled', todoText('- milk\n* tea\n1. eggs') === '- [ ] milk\n- [ ] tea\n1. [ ] eggs');
+check('todoText: what it makes is drawn as tasks', boxesOf(formatText(todoText('milk\n- bread\n1. eggs'))).join() === 'false,false,false');
+check('toggleTask: ticks and unticks one line', toggleTask('- [ ] a\n- [x] b', 0) === '- [x] a\n- [x] b' && toggleTask('- [ ] a\n- [x] b', 1) === '- [ ] a\n- [ ] b');
+check('toggleTask: a title and bare boxes', toggleTask('List\n[x] a\n[ ] b', 1) === 'List\n[x] a\n[x] b');
+check('toggleTask: nothing to tick, or no such box', toggleTask('no boxes', 0) === null && toggleTask('- [ ] a', 1) === null && toggleTask('- [ ] a', -1) === null);
+check('toggleTask: a box inside a code block is not counted, so nothing is switched', toggleTask('```\n- [ ] code\n```\n- [ ] real', 0) === null);
+check('toggleTask: the rest of the text is untouched', toggleTask('  - [ ]  two  spaces\n**b**', 0) === '  - [x]  two  spaces\n**b**');
+check('taskSummary: done of all, named by the first task', JSON.stringify(taskSummary('- [x] a\n- [ ] b\n- [ ] c')) === JSON.stringify({ done: 1, total: 3, first: 'a' }));
+check('taskSummary: a title line names the list', taskSummary('Packing list\n[x] Water\n[ ] Map')?.first === 'Packing list' && taskSummary('Packing list\n[x] Water\n[ ] Map')?.total === 2);
+check('taskSummary: other text is no checklist', taskSummary('hello') === null && taskSummary('- a\n- b') === null && taskSummary('# a\nb\n\n- [ ] c') === null && taskSummary('- [ ] a\n- b') === null);
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

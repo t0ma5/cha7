@@ -269,6 +269,27 @@ export function siteLabel(href: string): string | null {
  */
 export const shownLink = (text: string, href: string): string => siteLabel(href) ?? cutLink(shortLink(text));
 
+/**
+ * One plain line (a reply quote, the chat list) with its links drawn as in a
+ * bubble (shownLink). `cut`: the line may have been cut short; a link that
+ * runs to its end may then be half an address, so it gets no site label, only
+ * the short form. Only what is drawn: the stored line stays whole.
+ */
+export function shortLinks(line: string, cut = false): string {
+  if (!line.includes('.')) return line;
+  const parts = linkify(line);
+  let out = '';
+  parts.forEach((p, i) => {
+    if (p.kind !== 'link') out += p.text;
+    else if (i < parts.length - 1 || (!cut && !p.text.endsWith('…'))) out += shownLink(p.text, p.href);
+    else {
+      const cut = p.text.endsWith('…') ? '…' : '';
+      out += cutLink(shortLink(cut ? p.text.slice(0, -1) : p.text)) + cut;
+    }
+  });
+  return out;
+}
+
 // ---------- Big emoji: a message that is only one emoji ----------
 
 /**

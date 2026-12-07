@@ -2,6 +2,8 @@
   import { displayName, type Chats } from '../lib/chats.svelte.ts';
   import { kvGet, kvSet, type Contact } from '../lib/db.ts';
   import { TAB_MIN_CHATS, inTab, isChatTab, isUnreadChat, type ChatTab } from '../lib/chatfilter.ts';
+  import { shortLinks } from '../lib/text.ts';
+  import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import Avatar from './Avatar.svelte';
 
@@ -52,6 +54,16 @@
   const archivedShown = $derived(archivedAll.filter(hit));
   const archivedUnread = $derived(archivedAll.reduce((n, c) => n + (c.status === 'blocked' ? 0 : c.unread || (c.marked ? 1 : 0)), 0));
   let showArchived = $state(false);
+  let archList: HTMLUListElement | undefined = $state();
+  /** A tap on "Archived": opened, its chats are brought into view (else nothing seems to happen). */
+  async function toggleArchived() {
+    showArchived = !showArchived;
+    if (!showArchived) return;
+    await tick();
+    archList?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+  /** The last message's line with its links drawn short, as in a bubble (the stored line is cut at 120). */
+  const lastShown = (c: Contact) => shortLinks(c.lastText ?? '', (c.lastText ?? '').length >= 120);
   /** Open by a tap, and while a search finds something in there. */
   const archOpen = $derived(showArchived || (!!q && archivedShown.length > 0));
 
@@ -88,7 +100,7 @@
                 <!-- "Hide message previews": no text, no "Photo", only that something new is there. -->
                 {#if c.unread}New {c.unread === 1 ? 'message' : 'messages'}{/if}
               {:else if c.lastText}
-                {#if c.lastOut}<span class="you">You:</span>{' '}{/if}{c.lastText}
+                {#if c.lastOut}<span class="you">You:</span>{' '}{/if}{lastShown(c)}
               {:else}
                 No messages yet
               {/if}
@@ -157,7 +169,7 @@
             <span class="avatar req" aria-hidden="true">?</span>
             <span class="mid">
               <span class="name"><span class="nm">{displayName(c)}</span></span>
-              <span class="last">{chats.hidePreviews ? 'Message request' : c.lastText}</span>
+              <span class="last">{chats.hidePreviews ? 'Message request' : lastShown(c)}</span>
             </span>
             <span class="meta">
               <span class="time">{when(c.lastTs)}</span>
@@ -189,7 +201,7 @@
   {/if}
 
   {#if archivedAll.length && (!q || archivedShown.length)}
-    <button type="button" class="row archrow" aria-expanded={archOpen} onclick={() => (showArchived = !showArchived)}>
+    <button type="button" class="row archrow" aria-expanded={archOpen} onclick={toggleArchived}>
       <span class="avatar req" aria-hidden="true"><Icon name="archive" /></span>
       <span class="mid">
         <span class="name"><span class="nm">Archived</span></span>
@@ -200,7 +212,7 @@
       </span>
     </button>
     {#if archOpen}
-      <ul class="list arch">
+      <ul class="list arch" bind:this={archList}>
         {#each archivedShown as c (c.pub)}
           <li>{@render chatRow(c)}</li>
         {/each}

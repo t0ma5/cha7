@@ -57,6 +57,23 @@ export function countQueued(keys: string[]): number {
 }
 
 /**
+ * The same count per chat: a contact's key (a 1:1 chat) or a group's id,
+ * with how many of its messages wait. Chats with nothing waiting are left out.
+ */
+export function countQueuedBy(keys: string[]): Record<string, number> {
+  const seen = new Set<string>();
+  const out: Record<string, number> = {};
+  for (const k of keys) {
+    const e = parseOutboxKey(k);
+    const chat = e?.type === 'message' ? e.peer : e?.type === 'gmessage' ? e.gid : null;
+    if (!e || !chat || !('id' in e) || seen.has(`${chat} ${e.id}`)) continue;
+    seen.add(`${chat} ${e.id}`);
+    out[chat] = (out[chat] ?? 0) + 1;
+  }
+  return out;
+}
+
+/**
  * Does a newly queued control make an older one, still waiting for the same
  * inbox, pointless? Reactions: my newest reaction to a message replaces an
  * unsent earlier one (`react` to the other side, or the `sync` copy of it

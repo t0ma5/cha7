@@ -1125,6 +1125,7 @@ function writeBatch(tx: IDBTransaction, w: BatchWrites): void {
   }
   const messages = tx.objectStore('messages');
   for (const peer of w.cleared) messages.delete(peerRows(peer));
+  for (const key of w.dropped) messages.delete(key);
   for (const m of w.rows) messages.put(mIn(m));
   const seen = tx.objectStore('seen');
   for (const s of w.seen) seen.put(s);
