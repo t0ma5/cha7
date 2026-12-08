@@ -3438,13 +3438,6 @@ that file). The start page's **How it works** opens it.
   server, how long decrypting and storing took, failures). No message
   content, names or keys. *Copy*
   puts it on the clipboard to send to whoever is helping.
-- **Delivery times:** a received message shows them at the bottom of its
-  menu: sent (the sender's clock) and here (when this device got it), and for
-  one that waited on the server, also since when. A long sent → server gap
-  means the sender's phone held it; a long wait on the server means this
-  device's connection did. Only for messages received on this device (not
-  carried in backups or device links); the two phones' clocks can differ a
-  little.
 - Receipts wait up to 3 s to be batched; **receipts of group messages**
   ("delivered", and "read" if read receipts in groups are on) wait up to
   **60 s** (`GROUP_RECEIPT_DELAY_MS`), and every batch also leaves at once

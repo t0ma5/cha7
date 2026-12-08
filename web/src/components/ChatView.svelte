@@ -457,16 +457,6 @@
     const hms = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
     return d.toDateString() === new Date().toDateString() ? hms : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${hms}`;
   }
-  /**
-   * Delivery times of a received message. Live deliveries have no server time
-   * of their own (`ts` is this device's clock then), so they show two times.
-   * The sender's clock may differ from this one by a little.
-   */
-  function stamps(m: Message): string {
-    const sent = clock(m.sts ?? m.ts);
-    if (!m.rcv || m.rcv - m.ts < 2_000) return `Sent ${sent} · here ${clock(m.rcv ?? m.ts)}`;
-    return `Sent ${sent} · waited on the server from ${clock(m.ts)} · here ${clock(m.rcv)}`;
-  }
   /** App-wide errors, and send errors of this chat only (not another chat's). */
   const chatError = $derived(!chats.errorPeer || chats.errorPeer === chats.active ? chats.error : '');
   /** Chat options (tap the name): gallery, rename, mute/pin, export, clear, delete, block. */
@@ -3223,10 +3213,6 @@
                   <button type="button" role="menuitem" onclick={unpin}><Icon name="pin" /> Unpin</button>
                 {:else if canPin(m)}
                   <button type="button" role="menuitem" onclick={() => pinMsg(m)}><Icon name="pin" /> Pin</button>
-                {/if}
-                {#if !m.out && !m.imported && m.rcv}
-                  <!-- Where a delay came from: their phone (sent → server) or this one (server → here). -->
-                  <span class="muted small hint stamps" role="note">{stamps(m)}</span>
                 {/if}
                 {#if m.out && m.mem && !m.deleted && Object.keys(m.mem).length}
                   <!-- My message in a group: how many got and read it, then each member with the time. -->
