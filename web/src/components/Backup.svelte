@@ -7,7 +7,7 @@
   import { loadChain } from '../lib/keys.ts';
   import { holdReload } from '../lib/update.svelte.ts';
 
-  let { me, onDone, onCancel }: { me: Identity; onDone: (id: Identity) => void; onCancel?: () => void } = $props();
+  let { me, onDone }: { me: Identity; onDone: (id: Identity) => void } = $props();
 
   let p1 = $state('');
   let p2 = $state('');
@@ -76,11 +76,8 @@
   </section>
 {:else}
 <form class="panel" onsubmit={save}>
-  <h2><Icon name="download" /> Save a backup</h2>
-  <p class="small">
-    Your account exists only on this device. If this browser's data is cleared or the device is lost,
-    the backup file is the <strong>only</strong> way back. Nobody can recover it.
-  </p>
+  <h2><Icon name="download" /> File backup</h2>
+  <p class="small">Choose a passphrase to encrypt the file. Forgetting it makes the file useless.</p>
   <label for="p1">Passphrase (12+ characters, a few random words work well)</label>
   <input id="p1" type="password" bind:value={p1} autocomplete="new-password" required />
   {#if problem}<p class="error small">{problem}</p>{/if}
@@ -91,13 +88,9 @@
     <input type="checkbox" bind:checked={withHistory} />
     Include chat history (bigger file; contacts and blocks are always included)
   </label>
-  <p class="muted small">
-    Forgetting the passphrase makes the file useless.
-  </p>
   <button type="submit" disabled={busy || !!problem || !p1 || p1 !== p2}>
     {busy ? 'Encrypting… (a few seconds)' : 'Download backup file'}
   </button>
-  {#if onCancel}<button type="button" class="link later" onclick={onCancel}>Later</button>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </form>
 {/if}
@@ -117,8 +110,5 @@
     color: var(--accent-ink);
     font-weight: 700;
     padding-block: 12px;
-  }
-  .later {
-    align-self: center;
   }
 </style>

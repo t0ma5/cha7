@@ -976,6 +976,12 @@
           </p>
         </section>
       {:else if mePanel === 'backup'}
+        <section class="panel">
+          <p class="small">
+            Your account exists only on this device. If this browser's data is cleared or the device is lost, a backup is the only way back. Save
+            one, ideally both: a passkey in your password manager, and a file.
+          </p>
+        </section>
         <PasskeyBackup
           {me}
           takeFlow={() => {
@@ -991,7 +997,6 @@
             me = id;
             mePanel = 'link';
           }}
-          onCancel={() => (view = 'list')}
         />
         <AutoBackup name={me.name} lockOn={lock.on} onResult={onAutoResult} />
       {:else if mePanel === 'devices'}
@@ -1019,9 +1024,7 @@
           <input bind:this={avatarInput} type="file" accept="image/*" hidden onchange={(e) => pickAvatar(e.currentTarget)} />
           {#if avatarMsg}<p class="error small" role="alert">{avatarMsg}</p>{/if}
           <p class="muted small">
-            Your contacts see it next to your name, small and round. It goes to them end-to-end encrypted, like a
-            message; the server never sees it. Only contacts get it: nobody whose request you haven't accepted,
-            nobody you blocked.
+            Shared only with your contacts, end-to-end encrypted, like a message; the server never sees it.
           </p>
         </section>
         <section class="panel">
@@ -1045,8 +1048,8 @@
             </p>
           {:else}
             <p class="muted small">
-              Shows only “New message” or “Incoming call”: no name, no text. The push goes through your browser maker's push service
-              (Google, Apple, Mozilla or Microsoft): it sees when you get messages or a call, never what or from whom.
+              Shows only “New message” or “Incoming call”: no name, no text. The push goes through your browser maker's push service:
+              it sees when you get messages or a call, never what or from whom.
             </p>
           {/if}
           {#if pushMsg}<p class="error small">{pushMsg}</p>{/if}
@@ -1090,8 +1093,7 @@
             </label>
             <p class="muted small">
               Works while cha7 is open (also minimized or in a background tab). When the app is fully closed,
-              nothing arrives until you open it. Text preview is off by default because notifications show on
-              the lock screen.
+              nothing arrives until you open it. Text preview is off by default.
             </p>
             {#if notifyMsg}<p class="error small">{notifyMsg}</p>{/if}
           {:else}
