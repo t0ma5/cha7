@@ -140,8 +140,12 @@ interface Attachment {
   cur?: number;
   /** The app is hidden (frozen on phones): pushed, and a new message waits for its ack only a short time. */
   away?: boolean;
-  /** Hidden and it missed a hold: not waited for again until it acks something or says `here`. */
-  lag?: true;
+  /**
+   * It missed a hold (when, ms), in front or hidden: not waited for again
+   * until it sends anything (any frame, or a keepalive ping). Written only
+   * when it is set and when it is cleared.
+   */
+  lag?: number;
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake (it is part of `Hot`). */
@@ -198,8 +202,12 @@ const HEAVY = 100;
 const LIVE_ACK_WAIT_MS = 1500;
 /**
  * A device whose app is hidden (`away`) is waited for this long only: a hidden
- * desktop tab acks within milliseconds, a frozen phone never does. One that
- * misses it is not waited for again (`lag`) until it acks something or says `here`.
+ * desktop tab acks within milliseconds, a frozen phone never does.
+ *
+ * A socket that misses its wait, this one or the full one (a phone whose
+ * screen locked with the app open is often frozen without having said
+ * `away`), is not waited for again (`lag`) until it sends anything: messages
+ * are stored at once and it is sent the stored copy.
  */
 const AWAY_ACK_WAIT_MS = 500;
 /** A test push waits this long, so the person can leave the app (one in front shows none). */
@@ -1715,6 +1723,9 @@ export class InboxDO extends DurableObject<Env> {
       }
       return;
     }
+    // It answers (whatever it sent): a socket that missed a hold is waited for again.
+    const att = ws.deserializeAttachment() as Attachment | null;
+    if (att?.lag !== undefined) this.clearLag(ws, att);
     try {
       await this.onFrame(ws, message);
     } finally {
@@ -1750,12 +1761,6 @@ export class InboxDO extends DurableObject<Env> {
     }
     const device = this.deviceOf(ws);
     if (frame.t === 'ack') {
-      // It answers: a hidden app that missed a hold is waited for again.
-      const att = ws.deserializeAttachment() as Attachment | null;
-      if (att?.lag) {
-        const { lag: _lag, ...rest } = att;
-        ws.serializeAttachment(rest);
-      }
       let any = false;
       for (const k of frame.keys) {
         const key = `${k.from} ${k.id}`;
@@ -1853,11 +1858,8 @@ export class InboxDO extends DurableObject<Env> {
     if (frame.t === 'away' || frame.t === 'here') {
       const att = ws.deserializeAttachment() as Attachment | null;
       const away = frame.t === 'away';
-      // Back in front: whatever it missed while hidden, it is waited for again.
-      if (att && (!!att.away !== away || (!away && att.lag))) {
-        const { lag, ...rest } = att;
-        ws.serializeAttachment(away && lag ? { ...rest, away, lag } : { ...rest, away });
-      }
+      // (A missed hold was forgotten when this frame came in: it is waited for again.)
+      if (att && !!att.away !== away) ws.serializeAttachment({ ...att, away } satisfies Attachment);
       return;
     }
     this.setContact(frame.pub, frame.state);
@@ -2173,12 +2175,16 @@ export class InboxDO extends DurableObject<Env> {
     return seq;
   }
 
-  /** Devices with an open socket whose app is in the foreground (not `away`). */
+  /**
+   * Devices with an open socket whose app is in the foreground (not `away`)
+   * and answers: one that missed a hold (a phone frozen with the app open)
+   * is not "here", so it is pushed like a hidden one.
+   */
   private hereDevices(): Set<string> {
     const here = new Set<string>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment | null;
-      if (att?.device && !att.away) here.add(att.device);
+      if (att?.device && !att.away && !this.lagging(ws, att)) here.add(att.device);
     }
     return here;
   }
@@ -2189,31 +2195,58 @@ export class InboxDO extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
       const att = ws.deserializeAttachment() as Attachment | null;
-      if (att?.device) out.push({ device: att.device, away: att.away, lag: att.lag });
+      if (att?.device) out.push({ device: att.device, away: att.away, lag: this.lagging(ws, att) });
     }
     return out;
   }
 
-  /** A hidden device missed a hold: its hidden sockets are not waited for again (until an ack or `here`). */
-  private setLag(device: string): void {
-    for (const ws of this.ctx.getWebSockets()) {
+  /**
+   * Did this socket miss a hold, with nothing heard from it since? A frame
+   * clears the mark as it arrives (webSocketMessage). A keepalive ping is
+   * answered by the runtime without waking this object, so it is looked up
+   * here: one answered after the miss clears the mark too.
+   */
+  private lagging(ws: WebSocket, att: Attachment): boolean {
+    if (att.lag === undefined) return false;
+    const pinged = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+    if (!pinged || pinged.getTime() <= att.lag) return true;
+    this.clearLag(ws, att);
+    return false;
+  }
+
+  /** A socket missed a hold: not waited for again until it sends anything. Written once, not per miss. */
+  private setLag(ws: WebSocket, at: number): void {
+    try {
       const att = ws.deserializeAttachment() as Attachment | null;
-      if (att?.device === device && att.away && !att.lag) ws.serializeAttachment({ ...att, lag: true } satisfies Attachment);
+      if (att && att.lag === undefined) ws.serializeAttachment({ ...att, lag: at } satisfies Attachment);
+    } catch {
+      // closed meanwhile
+    }
+  }
+
+  private clearLag(ws: WebSocket, att: Attachment): void {
+    const { lag: _lag, ...rest } = att;
+    try {
+      ws.serializeAttachment(rest satisfies Attachment);
+    } catch {
+      // closed meanwhile
     }
   }
 
   /**
    * Pushes a frame to the sockets of the devices in `hold` and waits for
    * their acks: LIVE_ACK_WAIT_MS for devices in front, AWAY_ACK_WAIT_MS for
-   * hidden ones (one that misses it is marked `lag`). Ends as soon as nobody
-   * is waited for any more (acked, timed out, or its last socket closed).
-   * Returns the devices that acked.
+   * hidden ones. The sockets of a device that misses its wait are marked
+   * `lag`. Ends as soon as nobody is waited for any more (acked, timed out,
+   * or its last socket closed). Returns the devices that acked.
    */
   private deliverLive(key: string, hold: Map<string, HoldKind>, frame: string): Promise<Set<string>> {
     return new Promise((resolve) => {
       const got = new Set<string>();
       /** Devices whose ack is still waited for. */
       const wait = new Set(hold.keys());
+      /** The sockets the frame went to, by device: the ones marked when no ack comes. */
+      const sent = new Map<string, WebSocket[]>();
       const timers: ReturnType<typeof setTimeout>[] = [];
       let over = false;
       const finish = () => {
@@ -2234,23 +2267,26 @@ export class InboxDO extends DurableObject<Env> {
         },
       };
       this.inflight.set(key, entry);
+      /** The wait of one kind is over: whoever of it is still waited for missed it. */
+      const miss = (kind: HoldKind) => {
+        const at = Date.now();
+        for (const [d, k] of hold) {
+          if (k !== kind || !wait.delete(d)) continue;
+          for (const ws of sent.get(d) ?? []) this.setLag(ws, at);
+        }
+        if (!wait.size) finish();
+      };
       const kinds = new Set(hold.values());
-      if (kinds.has('away'))
-        timers.push(
-          setTimeout(() => {
-            for (const [d, kind] of hold) {
-              if (kind !== 'away' || got.has(d) || !wait.has(d)) continue;
-              wait.delete(d);
-              this.setLag(d);
-            }
-            if (!wait.size) finish();
-          }, AWAY_ACK_WAIT_MS),
-        );
-      if (kinds.has('here')) timers.push(setTimeout(finish, LIVE_ACK_WAIT_MS));
+      if (kinds.has('away')) timers.push(setTimeout(() => miss('away'), AWAY_ACK_WAIT_MS));
+      if (kinds.has('here')) timers.push(setTimeout(() => miss('here'), LIVE_ACK_WAIT_MS));
       for (const ws of this.ctx.getWebSockets()) {
-        if (!hold.has(this.deviceOf(ws))) continue;
+        const device = this.deviceOf(ws);
+        if (!hold.has(device)) continue;
         try {
           ws.send(frame);
+          const list = sent.get(device);
+          if (list) list.push(ws);
+          else sent.set(device, [ws]);
         } catch {
           // closing: its ack won't come, the timeout stores the message
         }

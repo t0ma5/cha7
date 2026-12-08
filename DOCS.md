@@ -2519,15 +2519,37 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   both requests fail and the sender retries. With a device offline a send
   now takes as long as the connected device's ack (some tens of
   milliseconds); a connected device in front that never acks (a dead
-  socket) costs each send the full 1.5 s until its socket closes.
+  socket, a frozen phone) costs one send the full 1.5 s, and none after
+  that (see lagging sockets below).
 - **Away devices.** An app that goes to the background says `away` (a frozen
   phone keeps its socket but can't ack). An away device is pushed, and a
   message is held for it only 0.5 s: a hidden desktop tab acks within
-  milliseconds and nothing is stored for it; a frozen phone doesn't, the
-  message is stored, and that device is not waited for again until it acks
-  something or says `here` (so a frozen phone costs one message half a
-  second, not every one). Apps with
+  milliseconds and nothing is stored for it; a frozen phone doesn't, and
+  the message is stored (so a frozen phone costs one message half a
+  second, not every one: next point). Apps with
   background pop-ups on stay "here" and notify themselves.
+- <a id="lag"></a>**Lagging sockets.** A socket that misses its wait is marked `lag`,
+  whether it was hidden (0.5 s) or in front (1.5 s): an iPhone whose screen
+  locks with cha7 open is often frozen before the page can say `away`, and
+  its socket stays open, "in front", for a minute or two until the
+  connection is found dead. Without the mark every message to that account
+  would wait the full 1.5 s all that time. A lagging socket is not waited
+  for: the message is stored at once (or as soon as the account's other
+  devices acked) and the socket is sent the stored copy, with its sequence
+  number, so a page that wakes up finds everything it missed in order and
+  acks it like any stored message; if the socket was dead, the device gets
+  the same rows on its next connect. A lagging device also counts as not
+  in front for push, so the frozen phone gets its notification. The mark
+  goes as soon as the socket sends anything: an ack, `here`, `away`, any
+  other frame, or a keepalive `ping` (pings are answered without waking
+  the inbox, so the inbox compares the time of the last answered ping with
+  the time of the miss when the next message comes). From then on it is
+  waited for again; if it is still silent that costs one more wait, once.
+  The mark is per socket and lives in the socket's attachment (it survives
+  hibernation), written only when it is set and when it is cleared. A late
+  ack of the live copy and the ack of the stored copy count once (the
+  second finds the device already on the row's list, or the row gone).
+  The rule is `holdSet` in `shared/src/stored.ts`.
 - **Stored messages** are keyed by a time-based sequence number. Each socket
   keeps a cursor, so a (re)connect reads only what it sends, and a message
   the app can't take yet doesn't hold up the ones behind it. Acks carry the

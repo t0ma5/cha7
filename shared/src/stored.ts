@@ -105,22 +105,23 @@ export interface HoldSocket {
   device: string;
   /** The app said it is in the background. */
   away?: boolean;
-  /** An away socket that missed a hold: not waited for again until it acks something or says `here`. */
+  /** It missed a hold (in front or hidden): not waited for again until it sends anything. */
   lag?: boolean;
 }
 
 /**
  * The devices a new message is held for: those that can acknowledge it now.
- * A device with a socket in front is `here`; one with only hidden sockets is
- * `away`, unless they all lag. Never `except` (the device a sync copy came
- * from), and never a socket of something that is no device of the inbox.
+ * A socket that lags counts for nothing. Of the others, a device with a
+ * socket in front is `here`; one with only hidden sockets is `away`. Never
+ * `except` (the device a sync copy came from), and never a socket of
+ * something that is no device of the inbox.
  */
 export function holdSet(sockets: Iterable<HoldSocket>, devices: ReadonlySet<string>, except?: string): Map<string, HoldKind> {
   const hold = new Map<string, HoldKind>();
   for (const s of sockets) {
-    if (!devices.has(s.device) || s.device === except) continue;
+    if (s.lag || !devices.has(s.device) || s.device === except) continue;
     if (!s.away) hold.set(s.device, 'here');
-    else if (!s.lag && !hold.has(s.device)) hold.set(s.device, 'away');
+    else if (!hold.has(s.device)) hold.set(s.device, 'away');
   }
   return hold;
 }

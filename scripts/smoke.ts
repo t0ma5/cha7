@@ -1187,6 +1187,57 @@ async function main() {
       await close(one2);
     }
 
+    // A device in front that stops answering (a phone frozen with the app open, no `away` said):
+    // one full wait, then it is not waited for until its socket sends something.
+    {
+      const x = await join();
+      const [d1, d2] = [dev(), dev()];
+      const one = await open(wsUrl(x, ORIGIN, d1), ORIGIN, false); // in front, never acks by itself
+      const first = await timed(x, 'frozen in front');
+      const second = await timed(x, 'not held');
+      await wait(300);
+      const c1 = copies(one, first.env.id);
+      const c2 = copies(one, second.env.id);
+      check('device in front that never acks: the first send is held ~1.5 s, then stored', first.status === 202 && first.ms >= 1300 && c1.length === 2 && c1[1].seq !== undefined, `${first.ms} ms, ${JSON.stringify(c1.map((e) => e.seq ?? null))}`);
+      check('after that miss it is not waited for: the next send is stored at once', second.status === 202 && second.ms < 350, `${second.ms} ms`);
+      check('and it is sent the stored copy, once', c2.length === 1 && c2[0].seq !== undefined, JSON.stringify(c2.map((e) => e.seq ?? null)));
+      // A keepalive ping (answered without waking the inbox) says it is alive again.
+      one.ws.send('ping');
+      await wait(300);
+      const pinged = await timed(x, 'after a ping');
+      const quiet = await timed(x, 'silent again');
+      check('a ping from it ends that: held again (~1.5 s), and not after the next miss', pinged.ms >= 1300 && quiet.ms < 350, `${pinged.ms} ms, then ${quiet.ms} ms`);
+      // Another device that answers is not held up by the one that doesn't.
+      const two = await open(wsUrl(x, ORIGIN, d2));
+      await two.waitFor(4, 2000); // linked now: it gets what is waiting, and acks it
+      await wait(300);
+      const both = await timed(x, 'one answers, one lags');
+      await wait(300);
+      check('a second device that acks: no wait for the lagging one, live for the one that answers, a stored copy for the other',
+        both.ms < 350 && copies(two, both.env.id).length === 1 && copies(two, both.env.id)[0].seq === undefined && copies(one, both.env.id).length === 1 && copies(one, both.env.id)[0].seq !== undefined,
+        `${both.ms} ms, ${JSON.stringify(copies(two, both.env.id).map((e) => e.seq ?? null))} / ${JSON.stringify(copies(one, both.env.id).map((e) => e.seq ?? null))}`);
+      // It wakes up and acks the stored copies it was sent meanwhile (a frame from it: waited for again).
+      const stored = [...new Map(one.received.filter((e) => e.seq).map((e) => [e.id, e])).values()];
+      one.ws.send(JSON.stringify({ t: 'ack', keys: stored.map(ackKey) }));
+      await wait(300);
+      const again = await timed(x, 'held again');
+      await wait(300);
+      check('it got a stored copy of everything it missed', stored.length === 5, String(stored.length));
+      check('a frame from it ends that too: the next send is held again', again.ms >= 1300, `${again.ms} ms`);
+      await close(one);
+      await close(two);
+      const one2 = await open(wsUrl(x, ORIGIN, d1));
+      const got = (await one2.waitFor(1, 2000)) && !(await one2.waitFor(2, 600));
+      check('what it acked is gone, the one it did not ack comes again (nothing lost, nothing twice)', got && one2.received[0]?.id === again.env.id, one2.received.map((e) => e.text ?? e.id).join(','));
+      await wait(300);
+      await close(one2);
+      const [one3, two2] = [await open(wsUrl(x, ORIGIN, d1)), await open(wsUrl(x, ORIGIN, d2))];
+      await wait(600);
+      check('and after that ack nothing is left for either device', one3.received.length === 0 && two2.received.length === 0, `${one3.received.length}/${two2.received.length}`);
+      await close(one3);
+      await close(two2);
+    }
+
     // A file with two devices: kept until both said they have it (and saying it twice counts once).
     {
       const x = await join();

@@ -706,7 +706,15 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   check('hold: a hidden socket that lags and one that does not: waited for (away)', kinds(holdSet([{ device: d1, away: true, lag: true }, { device: d1, away: true }], devs)) === '1away');
   check('hold: never the device a sync copy came from', kinds(holdSet([{ device: d1 }, { device: d2 }], devs, d1)) === '2here');
   check('hold: a socket of a forgotten device is not waited for', kinds(holdSet([{ device: gone }, { device: d3, away: true }], devs)) === '3away');
-  check('hold: a lag flag on a socket in front means nothing', kinds(holdSet([{ device: d1, lag: true }], devs)) === '1here');
+  // A socket in front that missed a hold (a phone frozen without saying `away`).
+  check('hold: a socket in front that missed a hold is left out too', holdSet([{ device: d1, lag: true }], devs).size === 0);
+  check('hold: a lagging device in front does not stop the wait for the others',
+    kinds(holdSet([{ device: d1, lag: true }, { device: d2 }, { device: d3, away: true }], devs)) === '2here,3away');
+  check('hold: a lagging socket in front and a hidden one that answers: the short wait, in either order',
+    kinds(holdSet([{ device: d1, lag: true }, { device: d1, away: true }], devs)) === '1away' && kinds(holdSet([{ device: d1, away: true }, { device: d1, lag: true }], devs)) === '1away');
+  check('hold: a lagging socket in front and one that answers: the full wait, in either order',
+    kinds(holdSet([{ device: d1, lag: true }, { device: d1 }], devs)) === '1here' && kinds(holdSet([{ device: d1 }, { device: d1, lag: true }], devs)) === '1here');
+  check('hold: every socket lags, in front and hidden: nothing to wait for', holdSet([{ device: d1, lag: true }, { device: d2, away: true, lag: true }], devs).size === 0);
 
   // A model of one stored message: devices ack in any order, some are forgotten or linked meanwhile.
   // The row goes exactly when every current device has acked, and no device that still needs it loses it.
