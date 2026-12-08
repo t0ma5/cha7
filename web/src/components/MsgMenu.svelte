@@ -52,6 +52,13 @@
     border-radius: 8px;
     padding: 4px;
     margin-top: 2px;
+    /* Only as wide as its entries need, not as wide as a long bubble; on the bubble's side. */
+    width: max-content;
+    max-width: 100%;
+    align-self: flex-start;
+  }
+  :global(.out) .menu {
+    align-self: flex-end;
   }
   /* The entries come from the chat (:global: they are not this component's own elements). */
   .menu :global(button) {
@@ -76,7 +83,7 @@
   .menu :global(button:hover) {
     background: var(--panel-2);
   }
-  /* A note at the end of an entry's row ("12 min left" on Edit). */
+  /* A note at the end of an entry's row ("12 min" on Edit). */
   .menu :global(.left) {
     margin-left: auto;
     padding-left: 4px;

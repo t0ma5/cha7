@@ -624,7 +624,7 @@
   let confirmAll = $state<string | null>(null);
   /** The message whose "Delete…" was tapped: its two choices show. */
   let delAsk = $state<string | null>(null);
-  /** "12 min left" on Edit (the hour counts from when it was sent). */
+  /** "12 min" on Edit (the hour counts from when it was sent). */
   // ---------- Todo lists (my notes only) ----------
   // The message box's "Todo list" switch: on send, every line typed becomes a
   // task (`- [ ] line`), so one message is one list. A tap on a box of such a
@@ -647,7 +647,7 @@
     }
   }
 
-  const editLeft = (m: Message) => `${Math.max(1, Math.ceil((m.ts + EDIT_WINDOW_MS - clockNow()) / 60_000))} min left`;
+  const editLeft = (m: Message) => `${Math.max(1, Math.ceil((m.ts + EDIT_WINDOW_MS - clockNow()) / 60_000))} min`;
 
   // Attachment preview
   let pending = $state.raw<{ a: Attachment; url: string } | null>(null);
@@ -1047,6 +1047,12 @@
    */
   const bareMedia = (m: Message) =>
     (m.media?.kind === 'image' || m.media?.kind === 'video') && !m.deleted && !m.once && !m.text && !m.reply && !m.fwd;
+  /** A bubble that must show its time and ticks even inside a run (sending or failed). */
+  const needsMeta = (m: Message) => {
+    if (!m.out) return false;
+    const st = statusOf(m);
+    return st === 'sending' || st === 'failed' || (!!m.mem && (unreached(counts(m)).length > 0 || waitingFor(counts(m)).length > 0));
+  };
   /** The edited message whose pencil was tapped: it says when (a mouse gets that as the tooltip). */
   let edShown = $state<string | null>(null);
 
@@ -3242,7 +3248,6 @@
                   <button type="button" role="menuitem" class="danger wide" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
                 {:else if confirmAll === m.id}
                   <button type="button" role="menuitem" class="danger wide" onclick={() => delForAll(m)}><Icon name="trash" /> Yes, delete for everyone</button>
-                  <span class="muted small hint">Their app hides it. If they already saw it or saved a copy, that can't be undone.</span>
                   <button type="button" role="menuitem" class="wide" onclick={() => (confirmAll = null)}>Cancel</button>
                 {:else if delAsk === m.id}
                   <button type="button" role="menuitem" class="danger wide" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
@@ -3322,6 +3327,7 @@
         <!-- One status for the album: that of the photo that is furthest behind. -->
         {@const albumShown = m.out && !notes ? albumStatus(items) : null}
         {@const bareAlbum = !m.text && !m.reply}
+        {@const albumMeta = last || items.some(needsMeta)}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <li
           class="msg"
@@ -3398,8 +3404,8 @@
               {/each}
             </div>
             <!-- A caption keeps the bubble, with the time and ticks at its end. Photos alone: only a clock or "!" on them. -->
-            {#if m.text}<div class="text"><FormattedText text={m.text} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} />{@render meta(m, tail, albumShown)}</div>
-            {:else if !bareAlbum}<span class="metarow">{@render meta(m, tail, albumShown)}</span>
+            {#if m.text}<div class="text"><FormattedText text={m.text} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} />{#if albumMeta}{@render meta(m, tail, albumShown)}{/if}</div>
+            {:else if !bareAlbum}{#if albumMeta}<span class="metarow">{@render meta(m, tail, albumShown)}</span>{/if}
             {:else}{@render picStat(tail, albumShown)}{/if}
           </div>
           {#if albumShown === 'failed' || (m.out && !notes && items.some((x) => x.mem && unreached(counts(x)).length))}
@@ -3418,6 +3424,8 @@
         {@const picOnly = bareMedia(m)}
         <!-- A voice message or audio shows no time. -->
         {@const noTime = m.media?.kind === 'audio' && !m.deleted}
+        <!-- In a run of messages close together only the last shows its time and ticks (and one still sending or failed). -->
+        {@const showMeta = last || needsMeta(m)}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <li
           class="msg"
@@ -3548,11 +3556,11 @@
                 </div>
               {/if}
               <!-- The time and ticks: at the end of the last line of the text (a new line only if that one is full). -->
-              {#if m.text}<div class="text"><FormattedText text={m.text} {big} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} onTask={taskTap(m)} />{#if !big}{@render meta(m, m, shown, noTime)}{/if}</div>{/if}
+              {#if m.text}<div class="text"><FormattedText text={m.text} {big} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} onTask={taskTap(m)} />{#if !big && showMeta}{@render meta(m, m, shown, noTime)}{/if}</div>{/if}
               {/if}
               <!-- No text to end with (a file, a voice message, a contact, a place, view once, one big emoji): a line of their own. -->
               {#if picOnly}{@render picStat(m, shown)}
-              {:else if (!m.text || m.once || big) && !(noTime && !shown && !m.exp && !m.imported)}<span class="metarow">{@render meta(m, m, shown, noTime)}</span>{/if}
+              {:else if showMeta && (!m.text || m.once || big) && !(noTime && !shown && !m.exp && !m.imported)}<span class="metarow">{@render meta(m, m, shown, noTime)}</span>{/if}
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
             {#if !selecting}

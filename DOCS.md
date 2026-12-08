@@ -786,7 +786,9 @@ signed envelopes along and deletes them once they're delivered.
   cover the chat).
 - Minimal bubbles: the time (24-hour, no AM/PM) and the ticks sit inside
   the bubble at the end of the last line, and move to a line of their own
-  only when that line is full (or after a list or code block). An edited
+  only when that line is full (or after a list or code block). In a run of
+  messages sent close together, only the last bubble shows them (and one
+  still sending or failed). An edited
   message shows a small pencil there; "edited 15:12" shows on hover or tap.
   Reactions sit at the bubble's bottom left corner on both sides. Longer
   notes ("Not delivered to X · retry") stay on a line under the bubble.
@@ -805,7 +807,8 @@ signed envelopes along and deletes them once they're delivered.
   messages (then a long-press picks or unpicks one). Keyboard users Tab to a
   ⋮ that shows just outside the focused bubble. The entries come in order
   of use, in two equal columns (Reply | Copy, Forward | Edit, Select | Pin;
-  a missing entry leaves no hole): Edit shows the minutes left of its hour
+  a missing entry leaves no hole), only as wide as its entries need, on the
+  bubble's side: Edit shows the minutes left of its hour as "42 min"
   (not in Notes); then, under a line and full width, **Delete…**, which asks "Delete for me" or
   "Delete for everyone" (and that one asks once more), so the two can't be
   mixed up; where only "for me" is possible the entry is just that. On a
