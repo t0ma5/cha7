@@ -285,41 +285,49 @@ Maybe:
   now, the inbox holds the sealed envelope and delivers it at that time (it
   learns when, never what). At most about a week ahead: it is sealed to the
   recipient's current rotating key.
-- **Federation: talk to friends on their own cha7 servers.** The cheapest
-  form: every server keeps a short list of trusted friend servers. No
-  server-to-server protocol (as in Matrix), no new servers, no new costs:
-  each friend runs their own instance on their own free Cloudflare account.
-  cha7 is close to it already: an account is its own key (not a name on a
-  server), every inbox takes envelopes over plain HTTP and checks the
-  sender's signature, and everything is end-to-end encrypted, so a foreign
-  server sees no content either.
-  - **What blocks it today:** the membership certificate is an HMAC with the
-    server's secret `CERT_KEY` (`worker/src/util.ts`), which only the own
-    server can check. A friend's server would refuse my messages.
-  - **1. Certificates become signatures.** Each server gets an Ed25519
-    signing key and publishes the public half (`/api/instance`). Members
-    get new certificates once (no old format kept).
-  - **2. Trusted servers** (Settings › Admin): the admin adds
-    `https://friend.pages.dev`; the server fetches and pins that server's
-    public key. The inbox then accepts envelopes from its own members and
-    from members of the listed servers only: the protection against spam
-    from strangers' servers.
-  - **3. Home server in contact links:** a contact link carries the
-    person's server (`#c=…&h=friend.pages.dev`). The app sends that
-    contact's messages, key requests and files to that server.
-  - **4. CORS:** each server lets the apps of its trusted servers call
-    `/inbox/*`.
-  - **Works as before:** 1:1 chats, groups (already one envelope per
-    member, so each goes to that member's server), photos and files, push,
-    receipts, calls and P2P chat (their signalling goes through the inboxes).
-  - **Stays per server:** linking my own devices, admin, invites for new
-    accounts.
-  - **Limits:** a member removed on the friend's server is not known to
-    mine; they can still write to me until I block them or take the server
-    off the list. What friends send me counts on my free plan (and mine on
-    theirs), so the cost is shared fairly.
-  - **Effort:** about 8–12 hours, plus tests with two local servers.
-  - **5. A standby server** (later, on top of 1–4): my account lives on two
+- **Guest accounts.** For a friend who should be able to reach me but not
+  be a full member. An invite with a "guest" mark makes an account that can
+  write only to the member who invited it (and to groups that member
+  runs), with small limits (messages a day, no files over a few MB), can't
+  invite anyone and isn't found by other members' contact links. The admin
+  can make a guest a full member, or remove them, in Settings › Admin.
+  Covers most of what federation would be used for on a small server, on
+  the server that exists. Effort: about 8–12 hours.
+- **Federation: talk to friends on their own cha7 servers.** Not now: worth
+  it only once a second real cha7 server exists with its own admin; until
+  then an invite (or a guest account) does the job. Planned in detail
+  (December 2026):
+  - **The app keeps talking only to its own server.** The existing
+    `/inbox/*` forwarder passes a send, key request or file chunk on to the
+    friend server (no queue, no retries: the app's outbox retries). So the
+    CSP stays `connect-src 'self'` (calling foreign servers directly would
+    weaken it for everyone or break the byte-for-byte `cha7 verify`), no
+    CORS, no browser pre-check requests doubling the cost, and the friend
+    server never sees my members' IP addresses. The price: my server learns
+    which remote people my members write to.
+  - **Servers get a signing key** (derived from `CERT_KEY`, nothing new to
+    set up) and publish it at `/api/instance`. Membership certificates
+    become signatures that expire after 7 days and renew on connect, so a
+    friend server can check them, and a member removed there can write for
+    at most a week more.
+  - **Trusted servers** (Settings › Admin, at most 10): add by address,
+    compare the fingerprint, pause or remove. Contact links carry the
+    person's server (`#c=…&h=friend.pages.dev`).
+  - **Limits per friend server** on top of today's per-sender ones: sends a
+    minute, requests a day per inbox, 3 messages and no files from its
+    strangers. A friend server that turns hostile can still spend my free
+    plan's Function requests until blocked; only a firewall rule on an own
+    domain stops that for free.
+  - **Versions:** other servers run other versions, which the
+    "everyone updates together" rule can't cover; a mismatch shows a clear
+    error, and every future envelope format change cuts federation until
+    both admins update.
+  - **Effort:** about 65–90 hours in five steps. Step 0 (signed, expiring
+    certificates, 10–14 h) is useful on its own and is shared with the
+    standby server below; step 1 (1:1 text between two servers) 22–30 h;
+    files, push and calls 10–14 h; groups 14–20 h; domain moves and
+    hardening 8–12 h.
+  - **A standby server** (later, on top of step 0–1): my account lives on two
     instances, for when one runs out of its free plan's daily requests or a
     country blocks it (as `pages.dev` in Turkey in December 2026). My
     devices sign in to both, senders try the second when the first fails,
