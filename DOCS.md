@@ -855,7 +855,8 @@ signed envelopes along and deletes them once they're delivered.
   a single mouse click on such a bubble opens it after 0.3 s (touch and
   keyboard open it at once).
 - Search the whole history (Ctrl/Cmd+F, from 2 letters; message text, captions and the names
-  of shared files), jump to a date, per-chat drafts and
+  of shared files; the bar is the field, its clear ×, the count "1/5" and
+  the arrows, no magnifier, so long words fit), jump to a date, per-chat drafts and
   scroll position, pin, archive and mute, chat-list filter, unread badge.
 - <a id="albums"></a>**Several photos at once (albums):** the attach button's **Media /
   File** lets you pick **up to 10 files** in one go; pasting or dropping

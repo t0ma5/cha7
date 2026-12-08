@@ -2776,7 +2776,6 @@
 
     {#if searching}
       <div class="search" role="search">
-        <Icon name="search" />
         <input
           bind:this={searchBox}
           bind:value={query}
@@ -2790,7 +2789,7 @@
         {#if query}
           <button type="button" class="icon-btn sclear" aria-label="Clear search" onmousedown={(e) => e.preventDefault()} onclick={clearQuery}><Icon name="close" /></button>
         {/if}
-        <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo} / ${matches.length}` : scanning ? '…' : 'None') : ''}</span>
+        <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo}/${matches.length}` : scanning ? '…' : 'None') : ''}</span>
         <button type="button" class="icon-btn" aria-label="Previous match" onclick={() => searchStep(-1)} disabled={!matches.length}><Icon name="up" /></button>
         <button type="button" class="icon-btn" aria-label="Next match" onclick={() => searchStep(1)} disabled={!matches.length}><Icon name="down" /></button>
         <button type="button" class="icon-btn" aria-label="Close search" onclick={() => closeSearch()}><Icon name="close" /></button>
@@ -5424,9 +5423,9 @@
     min-width: 0;
     border: none;
     background: none;
-    /* Room after the magnifier, and between the text and the count / arrows. */
+    /* Room between the text and the count / arrows. */
     padding: 4px 2px;
-    margin: 0 4px 0 6px;
+    margin: 0 4px 0 2px;
     color: var(--text);
     font: inherit;
   }
