@@ -257,8 +257,17 @@
     padding: 4px 0;
     min-height: 34px; /* with the box's padding: a 44 px field */
   }
+  /* Our own clear x is beside the field: the browser's one would be a second x. */
+  .filter input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+  }
+  /* The box shows the focus, not the field inside it (a ring there would sit right against the text). */
   .filter input:focus {
     outline: none;
+    border: 0;
+    box-shadow: none;
   }
   .filter:focus-within {
     border-color: var(--accent);

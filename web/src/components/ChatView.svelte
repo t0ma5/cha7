@@ -5426,8 +5426,17 @@
     /* Room between the text and the count / arrows. */
     padding: 4px 2px;
     margin: 0 4px 0 2px;
+    padding-left: 4px;
     color: var(--text);
     font: inherit;
+  }
+  /* The bar shows the focus, not the field inside it (a ring there would sit right against the text). */
+  .search input:focus {
+    outline: none;
+    box-shadow: none;
+  }
+  .search:focus-within {
+    border-color: var(--accent);
   }
   /* The browser's own clear x sits inside the field, over a long word: ours is beside it. */
   .search input::-webkit-search-cancel-button {
