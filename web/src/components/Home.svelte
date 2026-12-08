@@ -1301,7 +1301,7 @@
           {#if inviteError}<p class="error">{inviteError}</p>{/if}
         </section>
       {:else if mePanel === 'admin' && me.admin}
-        <Usage {me} />
+        <Usage {me} nameOf={memberName} />
         <section class="panel">
           <h2>Server settings</h2>
           {#if cfg}

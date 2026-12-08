@@ -38,6 +38,7 @@ import {
   type SignedAction,
   ACCOUNT_ID_RE,
   parseUsage,
+  parseRowsBy,
   parseTurnMonth,
   relayAllowanceUsed,
   sameUtcMonth,
@@ -662,18 +663,21 @@ export class RegistryDO extends DurableObject<Env> {
       Array.isArray(cached.parts?.scripts) &&
       !!cached.turn &&
       cached.store !== undefined &&
+      cached.rows !== undefined &&
       now - cached.at < (fresh ? USAGE_FRESH_MS : USAGE_REUSE_MS) &&
       Math.floor(cached.at / DAY_MS) === Math.floor(now / DAY_MS)
     )
       return json(200, { ...cached, own: { ...cached.own, registryReads: this.readsToday().n } } satisfies UsageResponse);
 
     const cfg = this.config();
+    const answers = setup ? await this.askCloudflare(account, token, now) : null;
     const res: UsageResponse = {
       setup,
       at: now,
-      ...(setup
-        ? parseUsage(await this.askCloudflare(account, token, now), PAGES_SCRIPT_RE.test(pagesScript) ? pagesScript : '')
+      ...(answers
+        ? parseUsage(answers, PAGES_SCRIPT_RE.test(pagesScript) ? pagesScript : '')
         : { lines: [], parts: { worker: null, pages: null, own: null, scripts: [], ownScript: '' }, turn: { used: null, limit: TURN_FREE_BYTES } }),
+      rows: answers ? parseRowsBy(answers.rowsBy, this.ctx.id.toString(), this.inboxIds()) : null,
       own: {
         members: this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM members').one().n,
         registryReads: this.readsToday().n,
@@ -711,7 +715,14 @@ export class RegistryDO extends DurableObject<Env> {
     return store;
   }
 
-  /** One GraphQL query per dataset, all at once (8 subrequests); a failed one is left out. */
+  /** Every member's inbox: its Durable Object id (as Cloudflare's numbers name it) -> account key. Worked out, nothing is asked. */
+  private inboxIds(): Map<string, string> {
+    const m = new Map<string, string>();
+    for (const { pub } of this.sql.exec<{ pub: string }>('SELECT pub FROM members')) m.set(this.env.INBOX.idFromName(pub).toString(), pub);
+    return m;
+  }
+
+  /** One GraphQL query per dataset, all at once (9 subrequests); a failed one is left out. */
   private async askCloudflare(account: string, token: string, now: number): Promise<UsageAnswers> {
     const answers: UsageAnswers = {};
     await Promise.all(

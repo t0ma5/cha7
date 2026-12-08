@@ -6,6 +6,7 @@
 import {
   FREE_LIMITS,
   TURN_FREE_BYTES,
+  parseRowsBy,
   parseTurnMonth,
   parseUsage,
   relayAllowanceUsed,
@@ -34,7 +35,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 const account = '0123456789abcdef0123456789abcdef';
 const now = Date.UTC(2026, 11, 1, 15, 30, 12);
 const q = usageQueries(account, now);
-check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pagesScripts,doRequests,rows,sqlStorage,kvStorage,turn');
+check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pagesScripts,doRequests,rows,rowsBy,sqlStorage,kvStorage,turn');
 check('queries: every one names the account', Object.values(q).every((s) => s.includes(`accounts(filter: {accountTag: "${account}"})`)));
 check(
   'workers: today from 00:00 UTC to now, by script',
@@ -223,6 +224,37 @@ check('store: counts who was asked and who answered', st?.asked === 4 && st?.ans
 check('store: oldest is the earliest, an empty inbox (0) does not count', st?.oldest === 2_000);
 check('store: nothing kept anywhere: oldest 0', sumStore(1, [b])?.oldest === 0);
 check('store: nobody answered: null', sumStore(2, [null, null]) === null && sumStore(0, []) === null);
+
+// ---------- rows written by who and by hour ----------
+check('rowsBy: by object and hour', q.rowsBy.includes('durableObjectsPeriodicGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { rowsWritten } dimensions { objectId datetimeHour } }'));
+const rowsAnswer = (groups: unknown[]) => ({ data: { viewer: { accounts: [{ durableObjectsPeriodicGroups: groups }] } } });
+const g = (objectId: string, hour: string, rowsWritten: number) => ({ sum: { rowsWritten }, dimensions: { objectId, datetimeHour: hour } });
+const inboxes = new Map([['in1', 'PUB1'], ['in2', 'PUB2'], ['in3', 'PUB3'], ['in4', 'PUB4']]);
+const rb = parseRowsBy(
+  rowsAnswer([
+    g('reg', '2026-12-01T08:00:00Z', 100),
+    g('in1', '2026-12-01T08:00:00Z', 50),
+    g('in1', '2026-12-01T09:00:00Z', 70),
+    g('in2', '2026-12-01T09:00:00Z', 200),
+    g('in3', '2026-12-01T01:00:00Z', 5),
+    g('in4', '2026-12-01T01:00:00Z', 1),
+    g('gone', '2026-12-01T09:00:00Z', 9),
+    g('in4', '2026-12-01T10:00:00Z', 0),
+  ]),
+  'reg',
+  inboxes,
+);
+check('rowsBy: registry, inboxes, other', rb?.registry === 100 && rb?.inboxes === 326 && rb?.other === 9, JSON.stringify(rb));
+check('rowsBy: busiest inboxes first, three at most', rb?.busiest.map((b) => `${b.pub}:${b.written}`).join() === 'PUB2:200,PUB1:120,PUB3:5', JSON.stringify(rb?.busiest));
+check(
+  'rowsBy: per hour in order, empty hours left out',
+  rb?.hours.map((h) => `${new Date(h.at).getUTCHours()}:${h.written}`).join() === '1:6,8:150,9:279',
+  JSON.stringify(rb?.hours),
+);
+check('rowsBy: nothing today -> empty, not null', JSON.stringify(parseRowsBy(rowsAnswer([]), 'reg', inboxes)) === JSON.stringify({ registry: 0, inboxes: 0, other: 0, busiest: [], hours: [] }));
+check('rowsBy: errors -> null', parseRowsBy({ errors: [{ message: 'unknown field datetimeHour' }] }, 'reg', inboxes) === null);
+check('rowsBy: a group without objectId -> null', parseRowsBy(rowsAnswer([{ sum: { rowsWritten: 3 }, dimensions: { datetimeHour: '2026-12-01T01:00:00Z' } }]), 'reg', inboxes) === null);
+check('rowsBy: no answer -> null', parseRowsBy(undefined, 'reg', inboxes) === null);
 
 if (failures) {
   console.error(`\n${failures} check(s) failed`);

@@ -1429,6 +1429,17 @@ signed envelopes along and deletes them once they're delivered.
     Worker variable `CF_PAGES_SCRIPT` to its script name
     (`pages-worker--<id>-production`, as the list shows it). A project of
     only static files makes no Functions requests at all.
+  - *Who wrote the rows:* under rows written, the split registry · inboxes ·
+    other, the three inboxes that wrote most (by the admin's names for the
+    members), and a bar per hour since 00:00 UTC (shown in local time, with
+    the busiest hour). Query `rowsBy`: `durableObjectsPeriodicGroups`,
+    `sum { rowsWritten }` by `objectId` and `datetimeHour`. The registry
+    knows its own object id and works out each member's inbox id from the
+    account key (`idFromName`, nothing asked); "other" is any Durable Object
+    that is neither, such as the inbox of a removed member. Should Cloudflare
+    not answer this query, only the split is missing. With it the card asks
+    Cloudflare 9 times, plus at most 40 inboxes: within the 50 subrequests a
+    Free plan request may make.
   - *TURN data this month:* the relay's data sent out since the 1st of the
     month (UTC), against the **1,000 GB** Cloudflare gives free each month
     (shared by TURN and SFU; then $0.05 per GB). Query

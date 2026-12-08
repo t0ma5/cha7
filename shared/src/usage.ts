@@ -78,11 +78,30 @@ export interface UsageResponse {
   own: UsageOwn;
   /** What the inboxes hold, asked from each (null: none answered). Needs no token. */
   store: UsageStore | null;
+  /** Today's rows written, by who and by hour (null: Cloudflare gave no breakdown, or not set up). */
+  rows: UsageRows | null;
 }
+
+/**
+ * Who wrote today's rows: the registry, the inboxes (and the busiest of
+ * them, by account key), and Durable Objects that are neither (an inbox of a
+ * removed member, or another project's). `hours`: rows written per UTC hour
+ * of today, start of the hour in ms, in order; hours without rows left out.
+ */
+export interface UsageRows {
+  registry: number;
+  inboxes: number;
+  other: number;
+  busiest: { pub: string; written: number }[];
+  hours: { at: number; written: number }[];
+}
+
+/** The busiest inboxes listed under rows written. */
+export const MAX_USAGE_INBOXES = 3;
 
 /** A device that hasn't connected for this many days counts as idle on the Usage card: what is stored for it waits. */
 export const STORE_IDLE_DAYS = 7;
-/** Inboxes asked for the Usage card, at most (Workers Free: 50 subrequests per request, 8 go to Cloudflare's API). */
+/** Inboxes asked for the Usage card, at most (Workers Free: 50 subrequests per request, 9 go to Cloudflare's API). */
 export const STORE_REPORT_MAX = 40;
 
 /** One inbox's answer (InboxDO.storeReport): sizes and counts only. */
@@ -140,7 +159,7 @@ export const MAX_USAGE_SCRIPTS = 3;
 /** A Cloudflare account id: 32 hex characters. */
 export const ACCOUNT_ID_RE = /^[0-9a-f]{32}$/;
 
-export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | 'rows' | 'sqlStorage' | 'kvStorage' | 'turn';
+export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | 'rows' | 'rowsBy' | 'sqlStorage' | 'kvStorage' | 'turn';
 
 /**
  * One GraphQL query per dataset, not one for all: a field Cloudflare doesn't
@@ -161,6 +180,8 @@ export function usageQueries(accountTag: string, now: number): Record<UsageQuery
     pagesScripts: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests } dimensions { scriptName }'),
     doRequests: q('durableObjectsInvocationsAdaptiveGroups', `date_geq: "${day}"`, 'sum { requests }'),
     rows: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsRead rowsWritten }'),
+    // Rows written by Durable Object and hour, a query of its own: should Cloudflare not know a field, only the breakdown is missing.
+    rowsBy: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsWritten } dimensions { objectId datetimeHour }'),
     sqlStorage: q('durableObjectsSqlStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
     kvStorage: q('durableObjectsStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
     turn: turnMonthQuery(accountTag, now),
@@ -291,6 +312,40 @@ export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[
     parts: { worker, pages, own, scripts: scripts.slice(0, MAX_USAGE_SCRIPTS), ownScript: own === null ? '' : (named?.name ?? scripts[0]?.name ?? '') },
     turn: { used: parseTurnMonth(a.turn), limit: TURN_FREE_BYTES },
   };
+}
+
+/**
+ * Today's rows written by who and by hour, from the rowsBy answer.
+ * `registry`: the registry's object id; `inboxes`: object id -> account key
+ * of every member's inbox. Null when Cloudflare gave no usable breakdown.
+ */
+export function parseRowsBy(answer: unknown, registry: string, inboxes: Map<string, string>): UsageRows | null {
+  const groups = usageGroups(answer, 'durableObjectsPeriodicGroups');
+  if (!groups) return null;
+  const out: UsageRows = { registry: 0, inboxes: 0, other: 0, busiest: [], hours: [] };
+  const perInbox = new Map<string, number>();
+  const perHour = new Map<number, number>();
+  for (const g of groups) {
+    const n = isObj(g.sum) ? count(g.sum.rowsWritten) : null;
+    const d = isObj(g.dimensions) ? g.dimensions : null;
+    const id = d && typeof d.objectId === 'string' ? d.objectId : null;
+    const hour = d && typeof d.datetimeHour === 'string' ? Date.parse(d.datetimeHour) : NaN;
+    if (n === null || id === null || !Number.isFinite(hour)) return null;
+    if (!n) continue;
+    const pub = inboxes.get(id);
+    if (id === registry) out.registry += n;
+    else if (pub) {
+      out.inboxes += n;
+      perInbox.set(pub, (perInbox.get(pub) ?? 0) + n);
+    } else out.other += n;
+    perHour.set(hour, (perHour.get(hour) ?? 0) + n);
+  }
+  out.busiest = [...perInbox]
+    .map(([pub, written]) => ({ pub, written }))
+    .sort((x, y) => y.written - x.written)
+    .slice(0, MAX_USAGE_INBOXES);
+  out.hours = [...perHour].map(([at, written]) => ({ at, written })).sort((x, y) => x.at - y.at);
+  return out;
 }
 
 /**

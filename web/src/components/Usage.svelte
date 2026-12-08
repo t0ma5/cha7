@@ -5,7 +5,22 @@
   import { usageToday } from '../lib/api.ts';
   import type { Identity } from '../lib/identity.ts';
 
-  let { me }: { me: Identity } = $props();
+  let { me, nameOf }: { me: Identity; /** A member's name as the admin knows it. */ nameOf: (pub: string) => string } = $props();
+
+  /** Every hour from 00:00 UTC up to the fetch, hours without rows as 0 (the answer leaves them out). */
+  function allHours(hours: { at: number; written: number }[], at: number): { at: number; written: number }[] {
+    const start = Math.floor(at / 86_400_000) * 86_400_000;
+    const by = new Map(hours.map((h) => [h.at, h.written]));
+    const out = [];
+    for (let t = start; t <= at; t += 3_600_000) out.push({ at: t, written: by.get(t) ?? 0 });
+    return out;
+  }
+
+  /** "09–10": an hour of the rows-written chart, in local time. */
+  const hourText = (at: number) => {
+    const h = (t: number) => String(new Date(t).getHours()).padStart(2, '0');
+    return `${h(at)}–${h(at + 3_600_000)}`;
+  };
 
   let usage = $state<UsageResponse | null>(null);
   let busy = $state(false);
@@ -117,6 +132,33 @@
                   inbox.
                 </p>
               {/if}
+            {:else if l.key === 'rowsWritten' && usage.rows}
+              {@const r = usage.rows}
+              {@const top = Math.max(1, ...r.hours.map((x) => x.written))}
+              {@const peak = r.hours.reduce<{ at: number; written: number } | null>((a, x) => (!a || x.written > a.written ? x : a), null)}
+              <div class="busiest">
+                <p class="muted small">
+                  {[`Registry ${usageCount(r.registry)}`, `inboxes ${usageCount(r.inboxes)}`, r.other ? `other ${usageCount(r.other)}` : ''].filter(Boolean).join(' · ')}
+                </p>
+                {#if r.busiest.length}
+                  <ul>
+                    {#each r.busiest as b (b.pub)}
+                      <li><span class="who">{nameOf(b.pub)}</span><span class="n">{usageCount(b.written)}</span></li>
+                    {/each}
+                  </ul>
+                {/if}
+                {#if r.hours.length}
+                  <div class="hours" role="img" aria-label="Rows written per hour today">
+                    {#each allHours(r.hours, usage.at) as h (h.at)}
+                      <span style:height="{h.written ? Math.max(4, (h.written / top) * 100) : 1}%" title="{hourText(h.at)}: {usageCount(h.written)}"></span>
+                    {/each}
+                  </div>
+                  {#if peak}<p class="muted small">Busiest hour {hourText(peak.at)}: {usageCount(peak.written)} rows.</p>{/if}
+                {/if}
+                {#if r.other}
+                  <p class="muted small">Other: Durable Objects that are neither, such as the inbox of a removed member.</p>
+                {/if}
+              </div>
             {:else if l.key === 'doRequests' && l.used !== null}
               <p class="muted small note">
                 This counts every incoming WebSocket message. The limit counts 20 of them as one, so the real figure can
@@ -267,6 +309,24 @@
   .busiest li code {
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  .busiest .who {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* Rows written per hour today: one thin bar per hour, oldest left. */
+  .hours {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 40px;
+    margin: 0.4rem 0 0.25rem;
+  }
+  .hours span {
+    flex: 1;
+    max-width: 14px;
+    background: var(--accent);
+    border-radius: 2px 2px 0 0;
   }
   .busiest .own {
     font-size: 0.75rem;

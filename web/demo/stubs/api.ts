@@ -49,6 +49,32 @@ export async function usageToday(me: Identity, _fresh = false): Promise<UsageRes
       oldest: Date.now() - 9.5 * DAY_MS,
       idle: 1,
     },
+    rows: demoRows(me.pub, Math.round(FREE_LIMITS.rowsWritten * share.rowsWritten)),
+  };
+}
+/** The rows written above, split by who and by hour (quiet at night, busier in the day). */
+function demoRows(mine: string, total: number): UsageResponse['rows'] {
+  const now = Date.now();
+  const day = Math.floor(now / DAY_MS) * DAY_MS;
+  const hoursSoFar = Math.max(1, Math.floor((now - day) / 3_600_000) + 1);
+  const weight = (h: number) => (h >= 7 && h <= 21 ? 4 : 1);
+  const all = Array.from({ length: hoursSoFar }, (_, h) => weight(h));
+  const sum = all.reduce((a, b) => a + b, 0);
+  const others = demoMembers(mine)
+    .map((m) => m.pub)
+    .filter((p) => p !== mine);
+  const registry = Math.round(total * 0.15);
+  const other = Math.round(total * 0.02);
+  const inboxes = total - registry - other;
+  return {
+    registry,
+    inboxes,
+    other,
+    busiest: [
+      { pub: mine, written: Math.round(inboxes * 0.45) },
+      ...others.slice(0, 2).map((pub, i) => ({ pub, written: Math.round(inboxes * (i ? 0.15 : 0.25)) })),
+    ],
+    hours: all.map((w, h) => ({ at: day + h * 3_600_000, written: Math.round((total * w) / sum) })),
   };
 }
 export async function listInvites(_me: Identity): Promise<InvitesResponse['invites']> {
