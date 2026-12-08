@@ -9,6 +9,15 @@
 // The connect cursor: a device's scan for waiting messages starts after its
 // cursor. The cursor only ever moves over rows that device has acked, so no
 // message can be left behind it.
+//
+// Who has a stored message (v16): the row itself says so, in `have`: the ids
+// of the devices that have it, joined by a space. A row is deleted when every
+// current device is in it. Listed is who HAS it, never who needs it: a device
+// linked later is in no row, so it gets every message still waiting. An id in
+// `have` that is no device any more (forgotten) changes nothing.
+//
+// The hold: a message is first pushed to the devices that can acknowledge it
+// right now, and stored (one row, with who acked) only for the others.
 
 import { MAX_STORED_PER_SENDER } from './protocol.ts';
 
@@ -48,4 +57,70 @@ export function cursorAdvance(rows: readonly { seq: number; have: boolean }[], m
   let n = 0;
   while (n < rows.length && rows[n].have) n++;
   return n > minWaste ? rows[n - 1].seq : null;
+}
+
+// ---------- `have`: the devices that have a stored message ----------
+// Device ids are all 22 characters of base64url (DEVICE_RE) and never hold a
+// space, so an id found anywhere in the string is one whole entry: SQL's
+// instr(have, id) says the same as haveHas.
+
+/** Is `device` listed in `have`? */
+export function haveHas(have: string, device: string): boolean {
+  return device !== '' && have.split(' ').includes(device);
+}
+
+/** `have` with `device` listed (unchanged if it is already, or if the id is empty). */
+export function haveAdd(have: string, device: string): string {
+  if (device === '' || haveHas(have, device)) return have;
+  return have === '' ? device : `${have} ${device}`;
+}
+
+/** `have` for a set of devices. */
+export function haveOf(devices: Iterable<string>): string {
+  let have = '';
+  for (const d of devices) have = haveAdd(have, d);
+  return have;
+}
+
+/**
+ * Does every one of `devices` (the inbox's current ones) have it? Ids in
+ * `have` that are not in `devices` count for nothing. No devices at all:
+ * false (nobody has it; it waits for the first device).
+ */
+export function haveAll(have: string, devices: Iterable<string>): boolean {
+  const listed = new Set(have.split(' '));
+  let any = false;
+  for (const d of devices) {
+    if (!listed.has(d)) return false;
+    any = true;
+  }
+  return any;
+}
+
+/** How a device is waited for during a hold: `here` (app in front) the full wait, `away` (hidden) a short one. */
+export type HoldKind = 'here' | 'away';
+
+/** A device's open socket, as the hold sees it. */
+export interface HoldSocket {
+  device: string;
+  /** The app said it is in the background. */
+  away?: boolean;
+  /** An away socket that missed a hold: not waited for again until it acks something or says `here`. */
+  lag?: boolean;
+}
+
+/**
+ * The devices a new message is held for: those that can acknowledge it now.
+ * A device with a socket in front is `here`; one with only hidden sockets is
+ * `away`, unless they all lag. Never `except` (the device a sync copy came
+ * from), and never a socket of something that is no device of the inbox.
+ */
+export function holdSet(sockets: Iterable<HoldSocket>, devices: ReadonlySet<string>, except?: string): Map<string, HoldKind> {
+  const hold = new Map<string, HoldKind>();
+  for (const s of sockets) {
+    if (!devices.has(s.device) || s.device === except) continue;
+    if (!s.away) hold.set(s.device, 'here');
+    else if (!s.lag && !hold.has(s.device)) hold.set(s.device, 'away');
+  }
+  return hold;
 }

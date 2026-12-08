@@ -224,7 +224,7 @@ export type ContactState = 'accepted' | 'blocked' | 'group';
  */
 export type ClientFrame =
   | { t: 'ack'; keys: { from: string; id: string; k?: number }[] }
-  /** The app went to the background / came back: hidden devices count as offline (push). */
+  /** The app went to the background / came back: hidden devices are pushed, and waited for only a short time. */
   | { t: 'away' }
   | { t: 'here' }
   | { t: 'blobdone'; id: string }

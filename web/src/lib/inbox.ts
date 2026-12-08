@@ -304,8 +304,10 @@ export class Inbox {
 
   /**
    * Tells the inbox whether this app is in the background. A hidden app (a
-   * frozen phone keeps its socket open) counts as offline: messages for it
-   * are stored and pushed instead of held for an ack that won't come.
+   * frozen phone keeps its socket open) is pushed, and the inbox waits only
+   * half a second for its ack: a hidden desktop tab acks and nothing is
+   * stored for it; a frozen phone doesn't, and is not waited for again until
+   * it acks something or says `here`.
    */
   setAway(away: boolean): void {
     if (this.away === away) return;

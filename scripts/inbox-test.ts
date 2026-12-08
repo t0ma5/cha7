@@ -4,7 +4,8 @@
 
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
-  COUNT_FREE_BELOW, CURSOR_MIN_WASTE, HANDOFF_EPOCH, PROTOCOL_VERSION, RETRY_HEADER, boundIsEnough, cursorAdvance, envelopeSigningBytes, epochOf,
+  COUNT_FREE_BELOW, CURSOR_MIN_WASTE, DEVICE_RE, HANDOFF_EPOCH, PROTOCOL_VERSION, RETRY_HEADER, boundIsEnough, cursorAdvance, envelopeSigningBytes, epochOf,
+  haveAdd, haveAll, haveHas, haveOf, holdSet,
   parseClientFrame, randomBytes, storedBound, toB64url, type Envelope, type Payload,
 } from '../shared/src/index.ts';
 import { newChain, open, rotatingKeys, rotatingPub, seal, signRkey, type Chain } from '../web/src/lib/e2e.ts';
@@ -660,6 +661,81 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
     if (to !== null && rows.some((r) => !r.have && r.seq <= to)) stranded++;
   }
   check('no un-acked row is ever passed', stranded === 0);
+
+  // Who has a stored message (v16): the row's `have`, device ids joined by a space.
+  const dev = () => toB64url(randomBytes(16));
+  const [d1, d2, d3, gone] = [dev(), dev(), dev(), dev()];
+  check('have: nobody has a new row', !haveHas('', d1) && haveAdd('', d1) === d1);
+  check('have: a second device is added after a space', haveAdd(d1, d2) === `${d1} ${d2}` && haveHas(`${d1} ${d2}`, d1) && haveHas(`${d1} ${d2}`, d2) && !haveHas(`${d1} ${d2}`, d3));
+  check('have: adding a device twice changes nothing', haveAdd(`${d1} ${d2}`, d2) === `${d1} ${d2}` && haveAdd(`${d1} ${d2}`, d1) === `${d1} ${d2}`);
+  check('have: an empty id is never listed or added', !haveHas('', '') && !haveHas(d1, '') && haveAdd(d1, '') === d1);
+  check('have: from a set of devices', haveOf([]) === '' && haveOf([d1]) === d1 && haveOf(new Set([d1, d2, d1])) === `${d1} ${d2}`);
+  check('have: complete when every current device is listed', haveAll(`${d1} ${d2}`, [d1, d2]) && haveAll(`${d2} ${d1}`, new Set([d1, d2])) && !haveAll(d1, [d1, d2]) && !haveAll('', [d1]));
+  check('have: a stale id (a forgotten device) counts for nothing', haveAll(`${gone} ${d1}`, [d1]) && !haveAll(gone, [d1]) && !haveAll(`${gone} ${d1}`, [d1, d2]));
+  check('have: a device linked later is in no row: it still needs it', !haveAll(`${d1} ${d2}`, [d1, d2, d3]));
+  check('have: no devices at all: nobody has it', !haveAll('', []) && !haveAll(d1, []));
+  // An id is found only as a whole entry, never across two neighbours (SQL's instr on the same string agrees).
+  {
+    let wrong = 0;
+    for (let i = 0; i < 300; i++) {
+      const ids = Array.from({ length: 1 + rnd(5) }, dev);
+      const have = haveOf(ids);
+      const other = dev();
+      // A made-up id that straddles two entries: the end of one, the space taken out, the start of the next.
+      const cross = ids.length > 1 ? ids[0].slice(11) + ids[1].slice(0, 11) : other;
+      for (const id of [other, cross]) {
+        if (ids.includes(id)) continue;
+        if (haveHas(have, id) || have.includes(id)) wrong++;
+      }
+      for (const id of ids) if (!haveHas(have, id) || !have.includes(id) || !DEVICE_RE.test(id)) wrong++;
+      if (!haveAll(have, ids) || haveAll(have, [...ids, other])) wrong++;
+    }
+    check('have: an id is one whole entry (no match across two ids; substring search says the same)', wrong === 0, `${wrong} wrong`);
+  }
+
+  // The hold: which devices a new message waits for.
+  const devs = new Set([d1, d2, d3]);
+  const kinds = (m: Map<string, string>) => [...m].map(([d, k]) => `${[d1, d2, d3, gone].indexOf(d) + 1}${k}`).sort().join();
+  check('hold: nobody connected: nothing to wait for', holdSet([], devs).size === 0);
+  check('hold: a device in front is waited for', kinds(holdSet([{ device: d1 }], devs)) === '1here');
+  check('hold: a hidden device too, for the short wait', kinds(holdSet([{ device: d1 }, { device: d2, away: true }], devs)) === '1here,2away');
+  check('hold: a hidden device that missed a hold is left out', kinds(holdSet([{ device: d1 }, { device: d2, away: true, lag: true }], devs)) === '1here');
+  check('hold: only lagging devices: nothing to wait for', holdSet([{ device: d2, away: true, lag: true }], devs).size === 0);
+  check('hold: two sockets of one device: in front wins, in either order',
+    kinds(holdSet([{ device: d1, away: true, lag: true }, { device: d1 }], devs)) === '1here' && kinds(holdSet([{ device: d1 }, { device: d1, away: true }], devs)) === '1here');
+  check('hold: a hidden socket that lags and one that does not: waited for (away)', kinds(holdSet([{ device: d1, away: true, lag: true }, { device: d1, away: true }], devs)) === '1away');
+  check('hold: never the device a sync copy came from', kinds(holdSet([{ device: d1 }, { device: d2 }], devs, d1)) === '2here');
+  check('hold: a socket of a forgotten device is not waited for', kinds(holdSet([{ device: gone }, { device: d3, away: true }], devs)) === '3away');
+  check('hold: a lag flag on a socket in front means nothing', kinds(holdSet([{ device: d1, lag: true }], devs)) === '1here');
+
+  // A model of one stored message: devices ack in any order, some are forgotten or linked meanwhile.
+  // The row goes exactly when every current device has acked, and no device that still needs it loses it.
+  {
+    let bad = 0;
+    for (let round = 0; round < 300; round++) {
+      const current = new Set(Array.from({ length: 1 + rnd(4) }, dev));
+      const acked = new Set<string>();
+      let have = '';
+      let stored = true;
+      for (let step = 0; step < 12 && stored; step++) {
+        const list = [...current];
+        const k = rnd(6);
+        if (k === 0 && list.length > 1) current.delete(list[rnd(list.length)]); // forgotten
+        else if (k === 1) current.add(dev()); // linked later
+        else {
+          const d = list[rnd(list.length)];
+          acked.add(d);
+          have = haveAdd(have, d);
+        }
+        // After an ack (or a forgotten device's sweep) the row goes when every current device has it.
+        const complete = [...current].every((d) => acked.has(d));
+        if (haveAll(have, current) !== complete) bad++;
+        if (complete) stored = false;
+        for (const d of current) if (haveHas(have, d) !== acked.has(d)) bad++;
+      }
+    }
+    check('have: the row goes exactly when every current device acked (acks, forgotten and newly linked devices)', bad === 0, `${bad} wrong`);
+  }
 }
 
 // ---------- a wrong device clock, and a server that keeps refusing ----------

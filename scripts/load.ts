@@ -28,6 +28,20 @@
 //                    The pause before each is PAUSE_MS (at least 600 ms). With B's only
 //                    socket closed the inbox is not hibernated but evicted (about 70 s
 //                    locally): the report says how many connects found it asleep.
+//   DRAIN=1          After the measured part B's offline device(s) connect and take what
+//                    is held for them, acking as the app does: rows per envelope for the
+//                    drain, and for the chat with the drain. With KEYS_FILE and nothing
+//                    else to do: only the drain (a filled inbox after a schema migration;
+//                    it also says what B's online device was sent again: nothing, if right).
+//   AWAY=1           B's online device is in the background (a hidden tab): it says `away`
+//                    and still acks. AWAY=silent: it doesn't ack either (a frozen phone).
+//   FILE=7           Instead of the chat: one file of this many chunks from A to B (upload,
+//                    then each of B's devices downloads it and says `blobdone`); rows per
+//                    file and per chunk. FILE_BYTES: bytes per chunk (100,000).
+//   STOP=1           Stop after the backlog (fill inboxes on one version of the worker and
+//                    use them on the next: with KEYS_FILE).
+//   Third argument "none": B has two devices and both are offline (nothing is delivered
+//   live; with DRAIN=1 both connect afterwards).
 //
 // The four cases (rounds = 10; "online": B has one device, "offline": B has a second one that is offline):
 //   bash
@@ -35,6 +49,15 @@
 //     WORKER_LOG=worker.log PAUSE_MS=11000 BACKLOG=75 node scripts/load.ts 10 offline   # cold, 75 held
 //     WORKER_LOG=worker.log PAUSE_MS=11000 BACKLOG=1200 node scripts/load.ts 10 offline # cold, 1200 held
 //     WORKER_LOG=worker.log BACKLOG=75 RECONNECT=5 node scripts/load.ts 0 offline       # reconnect cost (also BACKLOG=0 / 1200)
+//   What a stored message costs from its insert to its delete (inbox schema v16):
+//     WORKER_LOG=worker.log DRAIN=1 node scripts/load.ts 20 offline                     # chat, a device offline, then it comes back
+//     WORKER_LOG=worker.log DRAIN=1 AWAY=1 node scripts/load.ts 20 offline              # the same, the online device a hidden tab
+//     WORKER_LOG=worker.log DRAIN=1 node scripts/load.ts 20 none                        # both devices offline, then both come back
+//     WORKER_LOG=worker.log FILE=7 node scripts/load.ts 0 offline                       # a file of 7 chunks, two devices (also "online": one)
+//     KEYS_FILE=keys.json WORKER_LOG=worker.log BACKLOG=75 STOP=1 node scripts/load.ts 0 offline   # fill on one version of the worker ...
+//     KEYS_FILE=keys.json WORKER_LOG=worker.log DRAIN=1 node scripts/load.ts 0 offline             # ... drain on the next (a schema migration)
+//   Run one at a time: every run makes itself the admin of the local server (DEV_MODE), which ends the
+//   admin rights of a run (or a smoke test) still going.
 //   PowerShell (one line each; the variables stay set in that window, so every line sets all four)
 //     $env:WORKER_LOG='D:\WEBSITES\cha7\worker.log'; $env:PAUSE_MS='11000'; $env:BACKLOG='0'; $env:RECONNECT='0'; node D:\WEBSITES\cha7\scripts\load.ts 10 online
 //     $env:WORKER_LOG='D:\WEBSITES\cha7\worker.log'; $env:PAUSE_MS='11000'; $env:BACKLOG='75'; $env:RECONNECT='0'; node D:\WEBSITES\cha7\scripts\load.ts 10 offline
@@ -46,10 +69,16 @@ import WebSocket from 'ws';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
+  H_FROM,
+  H_NONCE,
+  H_SIG,
+  H_TS,
   MEMBER_HEADER,
   PROTOCOL_VERSION,
   adminSigningBytes,
   authSigningBytes,
+  blobGetSigningBytes,
+  blobPutSigningBytes,
   envelopeSigningBytes,
   fromB64url,
   joinSigningBytes,
@@ -70,8 +99,17 @@ const PAUSE_MS = int('PAUSE_MS');
 const BACKLOG = int('BACKLOG');
 /** Reconnects of B's online device after the sends. */
 const RECONNECT = int('RECONNECT');
-/** A backlog is held for an offline device: B has one. */
-const MODE = process.argv[3] === 'online' && !BACKLOG ? 'online' : 'offline';
+/** B's offline device(s) connect after the measured part and take what is held. */
+const DRAIN = int('DRAIN') > 0;
+/** B's online device is in the background: "1" (or anything) it still acks, "silent" it doesn't. */
+const AWAY = process.env.AWAY ?? '';
+/** A file of this many chunks instead of the chat, and the bytes of each chunk. */
+const FILE = int('FILE');
+const FILE_BYTES = int('FILE_BYTES') || 100_000;
+/** Stop after the backlog. */
+const STOP = int('STOP') > 0;
+/** A backlog is held for an offline device: B has one. "none": B has two devices, both offline. */
+const MODE = process.argv[3] === 'none' ? 'none' : process.argv[3] === 'online' && !BACKLOG ? 'online' : 'offline';
 
 /**
  * KEYS_FILE: keep the test accounts (and B's device ids) in a file and use them
@@ -125,7 +163,9 @@ function connect(u: U, device: string, autoAck = true): Promise<{ ws: WebSocket;
       state.got += f.envs.length;
       if (autoAck) {
         wsFrames++;
-        ws.send(JSON.stringify({ t: 'ack', keys: f.envs.map((e: { from: string; id: string }) => ({ from: e.from, id: e.id })) }));
+        // Like the app: a stored message's seq goes back in its ack.
+        const key = (e: { from: string; id: string }, i: number) => (f.ks?.[i] ? { from: e.from, id: e.id, k: f.ks[i] } : { from: e.from, id: e.id });
+        ws.send(JSON.stringify({ t: 'ack', keys: f.envs.map(key) }));
       }
     });
     ws.on('open', () => resolve(state));
@@ -252,6 +292,49 @@ async function prefill(senders: U[], to: string, count: number): Promise<number>
   return stored;
 }
 
+/** Devices of `u` connect one after the other and take what is held for them (acking as the app does). Returns how many envelopes each got. */
+async function drainTo(u: U, ids: string[]): Promise<number[]> {
+  const got: number[] = [];
+  for (const id of ids) {
+    const c = await connect(u, id);
+    // Until nothing more comes (a full batch is followed by the next one after its ack).
+    for (let last = -1, i = 0; i < 900 && c.got !== last; i++) {
+      last = c.got;
+      await sleep(700);
+    }
+    got.push(c.got);
+    c.ws.close();
+    await sleep(300);
+  }
+  return got;
+}
+
+/** One chunk of a file uploaded to `to`'s inbox. */
+async function blobPut(from: U, to: string, id: string, idx: number, n: number, body: Uint8Array): Promise<number> {
+  const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
+  const ts = Date.now();
+  const r = await fetch(`${BASE}/inbox/${to}/blob/${id}/${idx}?n=${n}`, {
+    method: 'PUT',
+    headers: { [H_FROM]: from.pub, [H_TS]: String(ts), [H_SIG]: from.sign(blobPutSigningBytes(to, id, idx, n, ts, hash)), [MEMBER_HEADER]: from.cert },
+    body,
+  });
+  await r.arrayBuffer();
+  posts++;
+  return r.status;
+}
+
+/** The owner downloads one chunk. */
+async function blobGet(owner: U, id: string, idx: number): Promise<number> {
+  const ts = Date.now();
+  const nonce = toB64url(randomBytes(16));
+  const r = await fetch(`${BASE}/inbox/${owner.pub}/blob/${id}/${idx}`, {
+    headers: { [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: owner.sign(blobGetSigningBytes(owner.pub, id, idx, ts, nonce)) },
+  });
+  await r.arrayBuffer();
+  posts++;
+  return r.status;
+}
+
 async function main() {
   const saved = loadKeys();
   let admin: U, a: U, b: U, c: U | null;
@@ -298,25 +381,97 @@ async function main() {
     const keep = (u: U): [string, string] => [u.sk, u.cert];
     writeFileSync(KEYS_FILE, JSON.stringify({ admin: keep(admin), a: keep(a), b: keep(b), c: c ? keep(c) : null, b1, b2 } satisfies Saved));
   }
-  let B1 = await connect(b, b1);
-  if (MODE === 'offline' && !saved) {
+  let B1 = await connect(b, b1, AWAY !== 'silent');
+  if (MODE !== 'online' && !saved) {
     const B2 = await connect(b, b2, false);
     B2.ws.close(); // second device of B: registered, now offline
   }
   A.ws.send(JSON.stringify({ t: 'contacts', accepted: [b.pub], blocked: [] }));
   const bContacts = JSON.stringify({ t: 'contacts', accepted: c ? [a.pub, c.pub] : [a.pub], blocked: [] });
   B1.ws.send(bContacts);
+  if (AWAY) B1.ws.send(JSON.stringify({ t: 'away' })); // B's online device: a hidden tab
   await sleep(500);
+  if (MODE === 'none') {
+    B1.ws.close(); // both of B's devices are offline
+    await sleep(300);
+  }
+  /** B's devices that are offline now, in the order they come back. */
+  const offline = MODE === 'none' ? [b1, b2] : MODE === 'offline' ? [b2] : [];
+  const perRow = (n: number, d: number) => (d ? (n / d).toFixed(2) : '-');
+
+  if (DRAIN && saved && !BACKLOG && !ROUNDS && !RECONNECT && !FILE) {
+    // Only the drain: inboxes filled by an earlier run (maybe on another version of the worker).
+    await sleep(1500);
+    console.log(`B's online device was sent ${B1.got} message(s) again on connect (0: it had them all)`);
+    const from = logSize();
+    const got = await drainTo(b, offline);
+    await sleep(1000);
+    const by = meterRows(readLog().slice(from));
+    const { read, written } = inboxRows(by);
+    const n = got.reduce((x, y) => x + y, 0);
+    console.log(`\ndrain: B's offline device(s) got ${got.join(' + ')} envelope(s)`);
+    table(by);
+    console.log(`drain, ${MODE}: inbox rows per envelope: read=${perRow(read, n)} written=${perRow(written, n)}`);
+    const again = await drainTo(b, offline);
+    console.log(`connected once more: ${again.join(' + ')} envelope(s) (0: everything acked is gone)`);
+    A.ws.close();
+    B1.ws.close();
+    process.exit(0);
+  }
 
   if (BACKLOG) {
     const t = Date.now();
     const stored = await prefill(c ? [a, c] : [a], b.pub, BACKLOG);
-    for (let i = 0; i < 300 && B1.got < stored; i++) await sleep(100); // B's online device has them all (and acks)
+    for (let i = 0; i < 300 && MODE !== 'none' && B1.got < stored; i++) await sleep(100); // B's online device has them all (and acks)
     await sleep(1500);
     console.log(`backlog: ${stored} of ${BACKLOG} held for B's offline device (online device got ${B1.got}) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
     posts = envelopes = wsFrames = 0;
+    if (STOP) {
+      await restore();
+      A.ws.close();
+      B1.ws.close();
+      process.exit(0);
+    }
   }
   const summary: string[] = [];
+
+  if (FILE) {
+    // One file A -> B: the upload, then every device of B downloads it and says so.
+    const id = toB64url(randomBytes(16));
+    const from = logSize();
+    const up: number[] = [];
+    for (let i = 0; i < FILE; i++) up.push(await blobPut(a, b.pub, id, i, FILE, new Uint8Array(FILE_BYTES).fill(i + 1)));
+    await sleep(500);
+    const afterUp = logSize();
+    const upRows = inboxRows(meterRows(readLog().slice(from, afterUp)));
+    const down: number[] = [];
+    const takes = async (ws: WebSocket) => {
+      for (let i = 0; i < FILE; i++) down.push(await blobGet(b, id, i));
+      wsFrames++;
+      ws.send(JSON.stringify({ t: 'blobdone', id }));
+      await sleep(500);
+    };
+    if (MODE !== 'none') await takes(B1.ws);
+    for (const dev of offline) {
+      const d = await connect(b, dev);
+      await takes(d.ws);
+      d.ws.close();
+      await sleep(300);
+    }
+    await sleep(1000);
+    const by = meterRows(readLog().slice(from));
+    const { read, written } = inboxRows(by);
+    const gone = await blobGet(b, id, 0);
+    const devs = MODE === 'online' ? 1 : 2;
+    console.log(`\nfile: ${FILE} chunk(s) of ${FILE_BYTES} bytes, B's devices: ${devs} (${MODE}); uploads ${JSON.stringify(up)}, downloads ${JSON.stringify(down)}, afterwards ${gone} (404: deleted)`);
+    table(by);
+    console.log(`file, ${FILE} chunks, ${devs} device(s): upload rows written=${upRows.written} (${perRow(upRows.written, FILE)}/chunk) read=${upRows.read}`);
+    console.log(`file, ${FILE} chunks, ${devs} device(s): whole life rows written=${written} (${perRow(written, FILE)}/chunk) read=${read} (${perRow(read, FILE)}/chunk)`);
+    await restore();
+    A.ws.close();
+    B1.ws.close();
+    process.exit(0);
+  }
 
   if (PAUSE_MS && ROUNDS) {
     // Cold sends: one message A -> B, the inbox left alone before each.
@@ -333,10 +488,26 @@ async function main() {
     console.log(`\ncold sends: ${ROUNDS} (202: ${ok}), pause ${PAUSE_MS} ms, backlog ${BACKLOG}, B's devices: ${MODE === 'offline' ? '1 online + 1 offline' : '1 online'}`);
     table(by);
     if (wakes < ROUNDS) console.log(`  WARNING: only ${wakes} of ${ROUNDS} sends found the inbox asleep ("inbox:wake" lines): raise PAUSE_MS`);
+    // B's inbox alone: its wake (one row), the send and the acks. The total above also has what other
+    // inboxes did meanwhile (their clean-up alarms run a minute after this script changed the admin settings).
+    const own = (i: 1 | 2) => (by['inbox:send']?.[i] ?? 0) + (by['inbox:frame:ack']?.[i] ?? 0);
     summary.push(
-      `cold send, backlog=${BACKLOG}, ${MODE}: wakes=${wakes}/${ROUNDS}  inbox rows per send: read=${(read / ROUNDS).toFixed(1)} written=${(written / ROUNDS).toFixed(1)}` +
-        ` (wake + send + ack; the send event alone: read=${((by['inbox:send']?.[1] ?? 0) / ROUNDS).toFixed(1)})`,
+      `cold send, backlog=${BACKLOG}, ${MODE}${AWAY ? `, away=${AWAY}` : ''}: wakes=${wakes}/${ROUNDS}  inbox rows per send: read=${(read / ROUNDS).toFixed(1)} written=${(written / ROUNDS).toFixed(1)}` +
+        ` (wake + send + ack; the send event alone: read=${((by['inbox:send']?.[1] ?? 0) / ROUNDS).toFixed(1)};` +
+        ` B's inbox alone, one wake + send + acks: read=${((Math.min(wakes, ROUNDS) + own(1)) / ROUNDS).toFixed(1)} written=${(own(2) / ROUNDS).toFixed(1)})`,
     );
+    if (DRAIN && offline.length && !RECONNECT) {
+      // The offline device(s) come back and take the backlog and these sends.
+      const at = logSize();
+      const got = await drainTo(b, offline);
+      await sleep(1000);
+      const dby = meterRows(readLog().slice(at));
+      const d = inboxRows(dby);
+      const n = got.reduce((x, y) => x + y, 0);
+      console.log(`\ndrain: B's offline device(s) got ${got.join(' + ')} envelope(s)`);
+      table(dby);
+      summary.push(`drain after cold sends, backlog=${BACKLOG}, ${MODE}: inbox rows per envelope: read=${perRow(d.read, n)} written=${perRow(d.written, n)}`);
+    }
   }
 
   if (RECONNECT) {
@@ -386,6 +557,7 @@ async function main() {
     if (MODE === 'offline') self(B1.ws, b, 400); // B's sync of "read"
     await go(send(b, a.pub, [120, 300], true)); // B's receipt + B's reply
     if (MODE === 'offline') self(B1.ws, b, 600); // B's sync copy of the reply
+    // "none": B writes from somewhere else (the command line); no device of B is connected, so no sync copies.
   }
   await go(send(a, b.pub, [120], false)); // A's last receipt
   await sleep(1500);
@@ -405,7 +577,25 @@ async function main() {
   console.log(`requests per chat message: workers=${(posts / msgs).toFixed(2)}  durable objects=${(doReq / msgs).toFixed(2)} (posts=${posts}, ws frames=${wsFrames})`);
   console.log(`rows per chat message: read=${(read / msgs).toFixed(1)} written=${(written / msgs).toFixed(1)}`);
   table(by);
-  console.log(`chat, backlog=${BACKLOG}, ${MODE}: rows per chat message: read=${(read / msgs).toFixed(1)} written=${(written / msgs).toFixed(1)}`);
+  console.log(`chat, backlog=${BACKLOG}, ${MODE}${AWAY ? `, away=${AWAY}` : ''}: rows per chat message: read=${(read / msgs).toFixed(1)} written=${(written / msgs).toFixed(1)}`);
+  if (DRAIN && offline.length) {
+    // B's offline device(s) come back: what the chat cost with everything delivered and deleted.
+    const at = logSize();
+    const got = await drainTo(b, offline);
+    await sleep(1000);
+    const dby = meterRows(readLog().slice(at));
+    const d = inboxRows(dby);
+    const n = got.reduce((x, y) => x + y, 0);
+    // What was held: every envelope the last device to come back got.
+    const held = got[got.length - 1];
+    console.log(`\ndrain: B's offline device(s) got ${got.join(' + ')} envelope(s)`);
+    table(dby);
+    console.log(`drain, ${MODE}: inbox rows per envelope: read=${perRow(d.read, n)} written=${perRow(d.written, n)}`);
+    console.log(
+      `chat + drain, backlog=${BACKLOG}, ${MODE}${AWAY ? `, away=${AWAY}` : ''}: rows per chat message: read=${((read + d.read) / msgs).toFixed(1)} written=${((written + d.written) / msgs).toFixed(1)};` +
+        ` rows written per envelope held for B (${held}): ${perRow(written + d.written, held)}`,
+    );
+  }
   await restore();
   A.ws.close();
   B1.ws.close();

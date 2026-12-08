@@ -998,12 +998,232 @@ async function main() {
     t0 = Date.now();
     await post(x.pub, JSON.stringify(envelope(a, x.pub, 'stored')), a.cert);
     const away = Date.now() - t0;
+    t0 = Date.now();
+    await post(x.pub, JSON.stringify(envelope(a, x.pub, 'stored at once')), a.cert);
+    const lagging = Date.now() - t0;
     check('connected device that never acks: held ~1.5 s, then stored', held >= 1300, String(held));
-    check('away device: stored at once, no wait', away < 700, String(away));
+    check('away device that does not ack: one short hold (~0.5 s), then stored', away >= 400 && away < 1200, String(away));
+    check('after that miss it is not waited for again: stored at once', lagging < 350, String(lagging));
+    // It acks what it got (the app woke up): it is waited for again, the short time.
+    xs.ws.send(JSON.stringify({ t: 'ack', keys: xs.received.filter((e) => e.seq).map(ackKey) }));
+    await new Promise((r) => setTimeout(r, 300));
+    t0 = Date.now();
+    await post(x.pub, JSON.stringify(envelope(a, x.pub, 'held again')), a.cert);
+    const again = Date.now() - t0;
+    check('an ack from it ends that: the next message is held for it again', again >= 400 && again < 1200, String(again));
+    // Back in front and still silent: the full wait again.
+    xs.ws.send(JSON.stringify({ t: 'here' }));
+    await new Promise((r) => setTimeout(r, 200));
+    t0 = Date.now();
+    await post(x.pub, JSON.stringify(envelope(a, x.pub, 'in front')), a.cert);
+    const front = Date.now() - t0;
+    check('back in front (here): the full wait', front >= 1300, String(front));
     await close(xs);
     const x2 = await open(wsUrl(x));
-    check('both reach the device when it comes back', await x2.waitFor(2, 3000));
+    // The three it acked are gone; the two after that come again.
+    check('what it never acked reaches the device when it comes back', (await x2.waitFor(2, 3000)) && !(await x2.waitFor(3, 600)), String(x2.received.length));
     await close(x2);
+  }
+  // ---------- Held for the devices that can answer, stored once for the others (inbox schema v16) ----------
+  {
+    const join = async () => {
+      const u = user();
+      u.cert = (await api('join', joinBody(u, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+      return u;
+    };
+    const dev = () => toB64url(randomBytes(16));
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const timed = async (to: User, text: string, headers: Record<string, string> = {}) => {
+      const env = envelope(a, to.pub, text);
+      const t0 = Date.now();
+      const res = await fetch(`${BASE}/inbox/${to.pub}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, [MEMBER_HEADER]: a.cert, ...headers },
+        body: JSON.stringify(env),
+      });
+      await res.arrayBuffer();
+      return { env, status: res.status, ms: Date.now() - t0 };
+    };
+    const copies = (c: Conn, id: string) => c.received.filter((e) => e.id === id);
+    /** Registers a device and leaves (it is offline from then on). */
+    const register = async (u: User, d: string) => {
+      const c = await open(wsUrl(u, ORIGIN, d), ORIGIN, false);
+      await wait(100);
+      await close(c);
+    };
+
+    // Two devices, one offline: the online one gets it live and acks; one row is kept for the other.
+    {
+      const x = await join();
+      const [d1, d2] = [dev(), dev()];
+      const one = await open(wsUrl(x, ORIGIN, d1));
+      await register(x, d2);
+      const s = await timed(x, 'computer on, phone off');
+      await wait(300);
+      check('one device offline: the send is not held up', s.status === 202 && s.ms < 700, `${s.status} in ${s.ms} ms`);
+      check('the online device gets it live, once, not as a stored copy', copies(one, s.env.id).length === 1 && copies(one, s.env.id)[0].seq === undefined, JSON.stringify(copies(one, s.env.id).map((e) => e.seq ?? null)));
+      const two = await open(wsUrl(x, ORIGIN, d2));
+      check('the offline device gets the stored copy when it connects', (await two.waitFor(1, 2000)) && copies(two, s.env.id)[0]?.seq !== undefined);
+      await wait(300); // its ack
+      await close(two);
+      await close(one);
+      const two2 = await open(wsUrl(x, ORIGIN, d2));
+      const one2 = await open(wsUrl(x, ORIGIN, d1));
+      await wait(600);
+      check('gone after its ack: neither device is sent it again', two2.received.length === 0 && one2.received.length === 0, `${two2.received.length}/${one2.received.length}`);
+      await close(two2);
+
+      // A device linked while a message waits gets it; forgetting the only device that lacks it deletes it.
+      const s2 = await timed(x, 'waiting for the phone');
+      await wait(300);
+      const d3 = dev();
+      const three = await open(wsUrl(x, ORIGIN, d3)); // linked now: it was in nobody's list
+      check('a device linked while a message waits gets it', (await three.waitFor(1, 2000)) && copies(three, s2.env.id)[0]?.seq !== undefined);
+      await wait(300); // its ack: only the phone (d2) lacks it now
+      const ts = Date.now();
+      one2.ws.send(JSON.stringify({ t: 'unlink', id: d2, ts, sig: x.sign(unlinkSigningBytes(x.pub, d2, ts)) }));
+      await wait(400);
+      const four = await open(wsUrl(x, ORIGIN, dev())); // another new device: it would get anything still stored
+      await wait(600);
+      check('forgetting the only device that lacks a message deletes it', four.received.length === 0, String(four.received.length));
+      await close(four);
+      await close(three);
+      await close(one2);
+    }
+
+    // The online device never acks: stored after the wait, and sent to it again as a stored copy.
+    {
+      const x = await join();
+      const [d1, d2] = [dev(), dev()];
+      const one = await open(wsUrl(x, ORIGIN, d1), ORIGIN, false);
+      await register(x, d2);
+      const s = await timed(x, 'nobody answers');
+      await wait(300);
+      const got = copies(one, s.env.id);
+      check('online device that never acks: held ~1.5 s, stored, sent again with its seq', s.ms >= 1300 && got.length === 2 && got[0].seq === undefined && got[1].seq !== undefined, `${s.ms} ms, ${JSON.stringify(got.map((e) => e.seq ?? null))}`);
+      await close(one);
+      const one2 = await open(wsUrl(x, ORIGIN, d1));
+      check('and again on its next connect, until it acks', (await one2.waitFor(1, 2000)) && one2.received[0]?.id === s.env.id);
+      await wait(300);
+      const two = await open(wsUrl(x, ORIGIN, d2));
+      check('the other device gets it too', (await two.waitFor(1, 2000)) && two.received[0]?.id === s.env.id);
+      await wait(300);
+      await close(one2);
+      await close(two);
+    }
+
+    // A device in the background that acks (a hidden desktop tab): nothing is kept for it.
+    {
+      const x = await join();
+      const [d1, d2] = [dev(), dev()];
+      const one = await open(wsUrl(x, ORIGIN, d1));
+      await register(x, d2);
+      one.ws.send(JSON.stringify({ t: 'away' }));
+      await wait(200);
+      const s = await timed(x, 'hidden tab');
+      await wait(300);
+      check('away device that acks: no wait, live, no stored copy for it', s.ms < 700 && copies(one, s.env.id).length === 1 && copies(one, s.env.id)[0].seq === undefined, `${s.ms} ms, ${copies(one, s.env.id).length}`);
+      await close(one);
+      const one2 = await open(wsUrl(x, ORIGIN, d1));
+      await wait(600);
+      check('it is not sent it again on its next connect', one2.received.length === 0, String(one2.received.length));
+      const two = await open(wsUrl(x, ORIGIN, d2));
+      check('the offline device still gets it', (await two.waitFor(1, 2000)) && two.received[0]?.id === s.env.id);
+      await wait(300);
+      await close(one2);
+      await close(two);
+    }
+
+    // Nothing stored, but the only device is in the background: it is still pushed.
+    {
+      const http = await import('node:http');
+      let hits = 0;
+      const srv = http.createServer((req, res) => {
+        req.resume();
+        req.on('end', () => {
+          hits++;
+          res.statusCode = 201;
+          res.end();
+        });
+      });
+      await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+      const port = (srv.address() as { port: number }).port;
+      const x = await join();
+      const d1 = dev();
+      const one = await open(wsUrl(x, ORIGIN, d1));
+      const subKeys = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
+      const p256dh = toB64url(new Uint8Array(await crypto.subtle.exportKey('raw', subKeys.publicKey)));
+      one.ws.send(JSON.stringify({ t: 'push', endpoint: `http://127.0.0.1:${port}/push/v16`, p256dh, auth: toB64url(randomBytes(16)) }));
+      await wait(300);
+      const front = await timed(x, 'in front', { [PUSH_HEADER]: '1' });
+      await wait(800);
+      check('device in front that acks: nothing stored, no push', front.ms < 700 && hits === 0, `${front.ms} ms, ${hits} push(es)`);
+      one.ws.send(JSON.stringify({ t: 'away' }));
+      await wait(200);
+      const s = await timed(x, 'hidden, acked', { [PUSH_HEADER]: '1' });
+      await wait(1000);
+      check('device in the background that acks: nothing stored, but pushed', s.ms < 700 && hits === 1, `${s.ms} ms, ${hits} push(es)`);
+      await close(one);
+      const one2 = await open(wsUrl(x, ORIGIN, d1));
+      await wait(600);
+      check('(nothing was stored: its next connect gets nothing)', one2.received.length === 0, String(one2.received.length));
+      await close(one2);
+      srv.close();
+    }
+
+    // A socket that closes during the hold ends the wait: stored at once, not after 1.5 s.
+    {
+      const x = await join();
+      const d1 = dev();
+      const one = await open(wsUrl(x, ORIGIN, d1), ORIGIN, false); // in front, never acks
+      const sending = timed(x, 'closed during the hold');
+      await wait(250);
+      await close(one);
+      const s = await sending;
+      check('a socket closing during the hold ends the wait', s.status === 202 && s.ms < 1100, `${s.ms} ms`);
+      const one2 = await open(wsUrl(x, ORIGIN, d1));
+      check('and the message was stored for that device', (await one2.waitFor(1, 2000)) && one2.received[0]?.id === s.env.id && one2.received[0]?.seq !== undefined);
+      await wait(300);
+      await close(one2);
+    }
+
+    // A file with two devices: kept until both said they have it (and saying it twice counts once).
+    {
+      const x = await join();
+      const [d1, d2] = [dev(), dev()];
+      const one = await open(wsUrl(x, ORIGIN, d1));
+      await register(x, d2);
+      const id = toB64url(randomBytes(16));
+      const chunk = randomBytes(2000);
+      const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', chunk)));
+      const ts = Date.now();
+      const put = await fetch(`${BASE}/inbox/${x.pub}/blob/${id}/0?n=1`, {
+        method: 'PUT',
+        headers: { [H_FROM]: a.pub, [H_TS]: String(ts), [H_SIG]: a.sign(blobPutSigningBytes(x.pub, id, 0, 1, ts, hash)), [MEMBER_HEADER]: a.cert },
+        body: chunk,
+      });
+      await put.arrayBuffer();
+      const has = async () => {
+        const t = Date.now();
+        const nonce = toB64url(randomBytes(16));
+        const res = await fetch(`${BASE}/inbox/${x.pub}/blob/${id}/0`, {
+          headers: { [H_TS]: String(t), [H_NONCE]: nonce, [H_SIG]: x.sign(blobGetSigningBytes(x.pub, id, 0, t, nonce)) },
+        });
+        await res.arrayBuffer();
+        return res.status;
+      };
+      one.ws.send(JSON.stringify({ t: 'blobdone', id }));
+      one.ws.send(JSON.stringify({ t: 'blobdone', id }));
+      await wait(300);
+      const afterOne = await has();
+      const two = await open(wsUrl(x, ORIGIN, d2));
+      two.ws.send(JSON.stringify({ t: 'blobdone', id }));
+      await wait(300);
+      const afterTwo = await has();
+      check('file with two devices: kept after the first has it (even said twice), deleted after the second', put.status === 202 && afterOne === 200 && afterTwo === 404, `${put.status}/${afterOne}/${afterTwo}`);
+      await close(one);
+      await close(two);
+    }
   }
   {
     // A device that registers during a live hold still gets that message.

@@ -2500,25 +2500,44 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 
 ## Delivery
 
-- **Hold-and-forward.** When every device of the receiving inbox is connected
-  and in the foreground, the inbox pushes the envelope live and holds the
-  sender's request up to 1.5 s for the acks. All acked → nothing is written.
-  Otherwise it is stored, and only then does the sender get its 202, so
-  nothing can be lost. A device that connects during the hold (a new device,
+- <a id="hold"></a>**Hold-and-forward.** The inbox pushes the envelope live to the devices
+  that are connected and holds the sender's request up to 1.5 s for their
+  acks. Every device of the inbox acked → nothing is written. Otherwise it
+  is stored **once**, in one row that also says which devices already have
+  it, for the devices that are offline or didn't ack; only then does the
+  sender get its 202, so nothing can be lost. So with a computer open and a
+  phone off, the computer gets the message live, and the one stored row
+  waits for the phone alone. (Before inbox schema v16 a message was only
+  held when *every* device was connected and in front; with one device
+  offline it was stored at once and every device's ack was a row of its
+  own.) A device that connects during the hold (a new device,
   or a page reload: the live push went to the old socket and the new one
-  connected before anything was stored) gets the stored copy sent to it. A retry of a held message waits for the first copy's
+  connected before anything was stored) gets the stored copy sent to it. A
+  socket that closes during the hold ends the wait for its device: the
+  message is stored right away. A retry of a held message waits for the first copy's
   outcome instead of getting a quick 202: if the inbox is evicted mid-hold,
-  both requests fail and the sender retries.
+  both requests fail and the sender retries. With a device offline a send
+  now takes as long as the connected device's ack (some tens of
+  milliseconds); a connected device in front that never acks (a dead
+  socket) costs each send the full 1.5 s until its socket closes.
 - **Away devices.** An app that goes to the background says `away` (a frozen
-  phone keeps its socket but can't ack). Away devices count as offline:
-  messages for them are stored and pushed instead of held. Apps with
+  phone keeps its socket but can't ack). An away device is pushed, and a
+  message is held for it only 0.5 s: a hidden desktop tab acks within
+  milliseconds and nothing is stored for it; a frozen phone doesn't, the
+  message is stored, and that device is not waited for again until it acks
+  something or says `here` (so a frozen phone costs one message half a
+  second, not every one). Apps with
   background pop-ups on stay "here" and notify themselves.
 - **Stored messages** are keyed by a time-based sequence number. Each socket
   keeps a cursor, so a (re)connect reads only what it sends, and a message
   the app can't take yet doesn't hold up the ones behind it. Acks carry the
-  sequence number, so deleting is a single-key operation.
+  sequence number, so an ack is a single-key operation: it adds the device
+  to the row's list, or deletes the row when it was the last device missing.
 - **Several devices (same key):** a message stays until every known device
-  acked it. Everything I do (send, read, edit, delete, contact change, a
+  acked it. The row lists the devices that *have* it (`msgs.have`), never
+  the ones that need it, so a device linked later, or an account restored
+  on a new device, still gets everything that is waiting; a forgotten
+  device's entry counts for nothing. Everything I do (send, read, edit, delete, contact change, a
   chat's timer, pin and archive, a "verified" mark) is
   copied to my own inbox as an encrypted `sync` envelope, sent as a `self`
   frame over the open socket and delivered to my other devices only.
@@ -2764,7 +2783,8 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     own origin by default (`publickey-credentials-get` / `-create`), and the
     lock's requests go to the same origin (`connect-src 'self'`).
 - <a id="web-push"></a>**Web Push:** one subscription per device, only real push services allowed.
-  Real messages that had to be stored wake devices that are closed, away, or
+  Real messages wake devices that are closed, away (also when the hidden app
+  took the message and nothing had to be stored), or
   didn't ack a live delivery (at most once every 15 s). That push has no
   payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
   secret `VAPID_PRIVATE_JWK`; the contact the push services see (`sub`) is
@@ -3893,7 +3913,8 @@ Object requests, 5,000,000 SQL rows read, 100,000 rows written. Going over
 makes requests fail until 00:00 UTC; it never costs money.
 
 What keeps usage low:
-- **Hold-and-forward:** live chats write nothing to SQL.
+- **Hold-and-forward:** live chats write nothing to SQL, and a message for
+  an account with a device offline is [one row, written once](#one-row).
 - **Cursor delivery and sequence-number acks:** connects, deliveries and
   acks read and write only the rows they touch, never the whole backlog.
 - **Cheap counts:** while an inbox holds fewer than 100 messages, the count
@@ -3964,7 +3985,8 @@ What keeps usage low:
   forged signature or certificate still wakes a Durable Object, which then
   refuses it.
 - `WITHOUT ROWID` for every inbox table except file chunks (one write per
-  change instead of two), the push endpoint written only when it changes, a schema check with one KV
+  change instead of two; a chunk is two: the row and its key, since v16
+  without a third for an index on its date), the push endpoint written only when it changes, a schema check with one KV
   read per wake, contact lists written only on change, inboxes created only
   on activation (random keys leave nothing behind).
 - <a id="cold-wake"></a>**A woken inbox reads little** (inbox schema v15). Inboxes sleep after
@@ -3997,32 +4019,84 @@ What keeps usage low:
     the next one is at least a day away (unless a shared file's grace ends
     sooner); so a message or file past the retention can stay up to a day
     longer before it is deleted.
+- <a id="one-row"></a>**A stored message is one row, written once** (inbox schema v16). Rows
+  written are the tightest limit (100,000 a day for everything), and before
+  v16 a message for an account with a computer open and a phone off cost 6
+  of them from arrival to deletion: the message, a row for the computer's
+  ack, and when the phone came back a row for its ack and three deletes.
+  Now:
+  - *Held first for whoever is connected* ([hold-and-forward](#hold)): the
+    computer's ack comes before anything is written, so the message is
+    stored once, already saying that the computer has it.
+  - *Who has it is part of the row* (`msgs.have`: the ids of the devices
+    that have it, joined by a space; the `acks` table is gone). An ack is
+    one write: the device is added, or, when it was the last one missing,
+    the row is deleted. The rules are pure (`haveHas`, `haveAdd`,
+    `haveAll`, `holdSet` in `shared/src/stored.ts`, tested in
+    `scripts/inbox-test.ts`).
+  - *Files:* a chunk has no index on its date any more (2 rows written per
+    uploaded chunk instead of 3; the daily clean-up reads one row per held
+    chunk instead), and with two devices the "this device has the file"
+    row of the last device is never written.
+
+  Rows written per stored message, from arrival to deletion (measured with
+  `DRAIN=1` in `scripts/load.ts`; "drain" is the offline device coming
+  back and taking everything):
+
+  | Receiver's devices | before v16 | v16 |
+  |---|---|---|
+  | all connected and in front | 0 | 0 |
+  | one connected, one offline | 6.1 | 2.1 |
+  | the same, the connected one a hidden tab | 6.1 | 2.1 |
+  | two, both offline | 6.2 | 3.2 |
+  | the drain alone, per message | 4.0 | 1.0 |
+
+  (Two offline devices: the insert, the first device's ack adds it to the
+  row, the second one's deletes the row. Not measured, by design: a single
+  device that is offline costs 2 as before, the insert and the delete; a
+  single device that is a hidden tab and acks cost 2 and now costs 0, which
+  the smoke test checks.) Rows read went down with them:
+  the drain reads 3.1 rows per message instead of 9.1. A file of 7 chunks
+  (10 MB) costs 22 rows written from upload to deletion with one device
+  (29 before) and 25 with two (34 before).
 
 Measured with `scripts/load.ts`, which sends the way the app does, against a
-warm Durable Object (the inbox already awake):
+warm Durable Object (the inbox already awake). "With the drain": the
+offline device has come back and taken everything, so every row is gone
+again; a conversation stores two envelopes per chat message for an account
+with a device offline (the message or its receipt, and the owner's own
+sync copy):
 
-| per chat message (a conversation) | receiver online | receiver has a device offline |
-|---|---|---|
-| Workers requests | 1.02 | 1.02 |
-| Durable Object requests | 1.12 | 1.17 |
-| SQL rows written | 0 | ~4.0 |
-| SQL rows read | ~2.1 | ~4.6 |
+| per chat message (a conversation) | receiver online | receiver has a device offline | the same, with the drain |
+|---|---|---|---|
+| Workers requests | 1.02 | 1.02 | 1.02 |
+| Durable Object requests | 1.13 | 1.18 | 1.18 + the connect |
+| SQL rows written | 0.1 | 2.1 (4.1 before v16) | 4.2 (12.2 before v16) |
+| SQL rows read | 1.3 | 1.8 (3.8 before v16) | 7.9 (21.9 before v16) |
 
 In real chats with pauses the Durable Object goes to sleep between messages,
 so most messages find it asleep. Measured cold (a pause of 11 s before each
 message, so every send wakes the inbox; per message: wake + send + the online
 device's ack; `PAUSE_MS`, `BACKLOG`, `RECONNECT` in `scripts/load.ts`), before
-and after [schema v15](#cold-wake):
+[schema v15](#cold-wake), with v15, and with [v16](#one-row):
 
-| Cold inbox | Rows read before | after | Rows written before | after |
-|---|---|---|---|---|
-| All devices online, nothing held | 12 | 6 | 0.1 | 0.1 |
-| A device offline, 75 held | 145 | 11 | 2.0 | 2.0 |
-| A device offline, 1,200 held | 50 | 14 | 3.5 | 5.0 |
-| A reconnect, 75 held (per connect) | 159 | 40 (first one ~160, then ~9) | 1.0 | 1.2 |
+| Cold inbox | Rows read before v15 | v15 | v16 | Rows written before v15 | v15 | v16 |
+|---|---|---|---|---|---|---|
+| All devices online, nothing held | 12 | 6 | 6 | 0.1 | 0.1 | 0.1 |
+| A device offline, 75 held | 145 | 11 | 9 | 2.0 | 2.0 | 1.0 |
+| A device offline, 1,200 held | 50 | 14 | 9 | 3.5 | 5.0 | 2.0 |
+| A reconnect, 75 held (per connect) | 159 | 40 (first one ~160, then ~9) | 26 | 1.0 | 1.2 | 1.2 |
+| The offline device comes back, 75 + 10 held (per message it takes) | | 9.1 | 3.1 | | 4.0 | 1.0 |
+| The same, 1,200 + 10 held | | | 3.0 | | | 1.9 |
 
 (The 1,200 case "before" had 3 of 10 sends refused at the per-sender cap,
-so its writes aren't comparable.) A wake costs no extra request, since
+so its writes aren't comparable. Once 1,000 or more may be held, the exact
+count is kept in KV, one more row written per stored and per deleted
+message: that is the second row at 1,200. The last two lines are the
+drain, `DRAIN=1`: it was not measured before v15, nor at 1,200 with v15.
+On a local server other inboxes' clean-up alarms run during these
+measurements; the numbers are the receiving inbox's own wake, send and
+acks.) A wake costs no extra request, since
 membership answers are kept for a day (one registry request per sender,
 inbox and day). Expect roughly **1 Workers + 1.2 DO requests per message**.
 Ceilings, roughly:
@@ -4031,13 +4105,14 @@ Ceilings, roughly:
 |---|---|
 | 100,000 Workers requests | ~50,000–98,000 |
 | 100,000 Durable Object requests | ~80,000 |
-| 100,000 rows written | no limit while receivers are online; ~25,000–50,000 if every receiver keeps a device offline |
-| 5,000,000 rows read | ~400,000 (cold, 11–14 rows per message) |
+| 100,000 rows written | no limit while receivers are online; ~24,000 if every receiver keeps a device offline (4.2 rows per message until the device has come back; ~8,000 before v16, at 12.2) |
+| 5,000,000 rows read | ~400,000 (cold, about 9 rows per message, and 3 more for each stored one when the device takes it) |
 
 Fixed costs come on top: each app open or reconnect is 1 Workers + 1 DO
 request and a handful of rows; photos, videos, audio and files cost a request and a few
 rows per 1.5 MB chunk each way (7 chunks for 10 MB, 17 for the largest
-file, 25 MB). Stored files also count toward the Free plan's 5 GB of
+file, 25 MB; written: 2 rows per chunk for the upload and 1 for its
+deletion, 3 and 1 before v16). Stored files also count toward the Free plan's 5 GB of
 Durable Object storage for the whole account, which is why the file quotas
 (200 MB per inbox, 50 MB per contact) stayed where they were when the file
 limit went up to 25 MB.
@@ -4046,7 +4121,12 @@ limit went up to 25 MB.
 sender's app makes one request per other member, so a message to a group of
 *M* people costs about **(M − 1) × the 1:1 cost above** (≈ (M − 1) Workers +
 1.2 × (M − 1) DO requests, rows as in the table per receiving inbox), not
-yet measured with `scripts/load.ts`. Receipts come on top as in 1:1: each
+yet measured with `scripts/load.ts`. Rows written follow the envelopes: a
+message to a group of 4 whose members each keep a device offline is about
+7 stored envelopes (3 copies of the message, their receipts, the sender's
+sync copy), so about 14 rows written since schema v16 (2 each) where it
+was about 42 (6 each); worked out from the 1:1 measurement, not measured.
+Receipts come on top as in 1:1: each
 of the M − 1 readers sends "delivered" and later "read" to the sender
 (batched for up to 60 s in groups, riding with replies), so a busy group of
 10 can cost around 9 sends + up to 18 receipts per message (9 with read
@@ -4116,7 +4196,13 @@ bookkeeping after it was counted.
 
 Cold starts, a held backlog and reconnects are measured with `PAUSE_MS`,
 `BACKLOG` and `RECONNECT` (the exact commands, for bash and PowerShell, are
-at the top of `scripts/load.ts`).
+at the top of `scripts/load.ts`). What a stored message costs until it is
+deleted: `DRAIN=1` (the offline device comes back and takes everything),
+with `AWAY=1` (the online device is a hidden tab) or the third argument
+`none` (both devices offline). A file: `FILE=7` (chunks). A schema
+migration with real rows: `KEYS_FILE` with `STOP=1` on the old Worker, then
+`KEYS_FILE` with `DRAIN=1` on the new one. Run one at a time: on a local
+server every run (and every smoke test) makes itself the admin.
 
 ## Known limits
 
@@ -5047,6 +5133,23 @@ Worker first, then Pages:
 cd worker && npx wrangler deploy
 cd ../web && npm run build && npx wrangler pages deploy dist --project-name cha7 --branch main
 ```
+
+Inbox schema v16 ([a stored message is one row](#one-row)): **the Worker
+only.** The app and what goes over the wire don't change, so nothing needs
+a reload and the order doesn't matter. Each inbox migrates on its next
+wake: `msgs` gets the column `have`; the rows of the `acks` table are
+folded into it once and the table is dropped; `blobs` loses its index on
+`created`. No message is lost and none is sent to a device a second time
+(checked with inboxes filled on v15: the device that had acked 75 held
+messages got none again, the offline one got all 75). That one wake costs
+more than usual: locally 233 rows read and 2 written for an inbox that
+holds nothing, 754 read and 77 written for one holding 75 messages a
+device had acked (one row written per such message). The reads count
+toward that inbox's daily read cap like any others. A send that is being
+held at the moment of the deploy fails and the sender's app sends it
+again. **There is no way back to the v15 Worker** once inboxes have
+migrated: it would look for the `acks` table that is gone. A fix goes
+forward.
 
 Inbox schema v15 ([a woken inbox reads little](#cold-wake)): deploy the
 Worker first, then the app. Each inbox migrates on its next wake (two new
