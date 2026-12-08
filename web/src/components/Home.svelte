@@ -11,6 +11,8 @@
   import Backup from './Backup.svelte';
   import AutoBackup from './AutoBackup.svelte';
   import { allowAutoBackup, runAutoBackup, type AutoResult } from '../lib/autobackup-run.ts';
+  import PasskeyBackup from './PasskeyBackup.svelte';
+  import { loadPasskeyState, passkeyOk, passkeySupported, pkCreate, runPasskeyRefresh, type PasskeyState, type PkCreated } from '../lib/passkey.ts';
   import LinkCard from './LinkCard.svelte';
   import ChatList from './ChatList.svelte';
   import ChatView from './ChatView.svelte';
@@ -230,13 +232,33 @@
   /** The server's device list is in, and this device is the only one on it. */
   const oneDevice = $derived(chats.devices.length > 0 && !chats.devices.some((d) => d.id !== chats.deviceId));
   const backupDays = $derived(me.backedUpAt ? Math.floor((Date.now() - me.backedUpAt) / 86_400_000) : null);
+  // ---------- Passkey backup (lib/passkey.ts) ----------
+  /** What this device remembers of the passkey backup (null: none); undefined until read, so nothing shows before. */
+  let pk = $state.raw<PasskeyState | null | undefined>(undefined);
+  const pkCan = passkeySupported();
+  /** A passkey being made from the reminder's button: the card in Settings › Backup takes it from there. */
+  let pkFlow: Promise<PkCreated> | null = null;
+  // While a passkey backup is on and its data is kept fresh, it is the way back: no reminder.
   const backupDue = $derived(
-    oneDevice && backupHiddenUntil !== null && Date.now() >= backupHiddenUntil && (!me.backedUpAt || Date.now() - me.backedUpAt > BACKUP_EVERY_MS),
+    oneDevice && backupHiddenUntil !== null && pk !== undefined && !passkeyOk(pk) && Date.now() >= backupHiddenUntil && (!me.backedUpAt || Date.now() - me.backedUpAt > BACKUP_EVERY_MS),
   );
   function hideBackupNote() {
     backupHiddenUntil = Date.now() + BACKUP_EVERY_MS;
     void kvSet(BACKUP_NOTE_KEY, backupHiddenUntil).catch(() => {});
   }
+  /** The reminder's "Save to passkey": the passkey call is the first thing the tap does; the card shows the rest. */
+  function pkFromNote() {
+    const p = pkCreate(me.name);
+    p.catch(() => {}); // the card shows why
+    pkFlow = p;
+    show('me');
+    mePanel = 'backup';
+  }
+  /** Uploads the passkey backup's data again if it is on and due. Cheap when not. */
+  const pkTick = () => {
+    if (document.hidden || chats.status === 'removed') return;
+    void runPasskeyRefresh(me).then((s) => (pk = s), () => {});
+  };
   // ---------- Automatic backup to a folder (lib/autobackup.ts) ----------
   /** A backup is due and the browser wants a tap before cha7 writes to the folder again: the folder's name. */
   let autoAsk = $state<string | null>(null);
@@ -613,6 +635,7 @@
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
     kvGet<boolean>('installDismissed').then((d) => (installDismissed = d === true));
     kvGet<number>(BACKUP_NOTE_KEY).then((t) => (backupHiddenUntil = typeof t === 'number' ? t : 0), () => (backupHiddenUntil = 0));
+    loadPasskeyState().then((s) => (pk = s), () => (pk = null));
     kvGet<boolean>('askForgetDevices').then((v) => (askForget = v === true));
     pushWanted().then((w) => (pushOn = w && notifyPermission() === 'granted'));
     const offClick = onNotificationClick((pub) => void openChat(pub));
@@ -628,8 +651,13 @@
       canInstall = canPromptInstall();
     });
     // Automatic backups: a first look once the app has settled, then every half hour while it is open.
-    const autoFirst = setTimeout(autoTick, 20_000);
-    const autoEvery = setInterval(autoTick, 30 * 60_000);
+    // The passkey backup's data goes with them (at most one upload a day).
+    const backupTick = () => {
+      autoTick();
+      pkTick();
+    };
+    const autoFirst = setTimeout(backupTick, 20_000);
+    const autoEvery = setInterval(backupTick, 30 * 60_000);
     // No backup yet: the yellow card asks; using the app comes first.
     // svelte-ignore state_referenced_locally
     if (inviter) void connectInviter(inviter);
@@ -791,8 +819,8 @@
     {#if recAway}{@render recBar(recAway)}{/if}
 
     {#if backupDue && view !== 'me' && chats.status !== 'removed'}
-      <!-- One device and no (recent) backup: a short reminder that can be put away for 30 days. -->
-      <div class="note warn" role="status">
+      <!-- One device, no passkey backup and no (recent) backup file: a short reminder that can be put away for 30 days. -->
+      <div class="note warn" class:two={pkCan} role="status">
         <span>
           {#if me.backedUpAt}
             Last backup {backupDays} days ago. Contacts added since aren't in it.
@@ -800,7 +828,8 @@
             No backup yet. Lose this browser, lose the account.
           {/if}
         </span>
-        <button type="button" onclick={() => (show('me'), (mePanel = 'backup'))}>Back up</button>
+        {#if pkCan}<button type="button" onclick={pkFromNote}>Save to passkey</button>{/if}
+        <button type="button" class={pkCan ? 'ghost' : ''} onclick={() => (show('me'), (mePanel = 'backup'))}>Backup file</button>
         <button type="button" class="x" aria-label="Dismiss for 30 days" title="Dismiss for 30 days" onclick={hideBackupNote}><Icon name="close" /></button>
       </div>
     {/if}
@@ -947,6 +976,15 @@
           </p>
         </section>
       {:else if mePanel === 'backup'}
+        <PasskeyBackup
+          {me}
+          takeFlow={() => {
+            const p = pkFlow;
+            pkFlow = null;
+            return p;
+          }}
+          onState={(s) => (pk = s)}
+        />
         <Backup
           {me}
           onDone={(id) => {

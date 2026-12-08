@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, sep } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const STUBBED = ['inbox', 'api', 'media', 'lock.svelte'];
+const STUBBED = ['inbox', 'api', 'media', 'lock.svelte', 'passkey'];
 const RE = new RegExp(`^(?:\\./|\\.\\./lib/)(${STUBBED.map((s) => s.replace('.', '\\.')).join('|')})\\.ts$`);
 
 /** `./inbox.ts` (and the others) imported from the app's code -> demo/stubs/inbox.ts. */

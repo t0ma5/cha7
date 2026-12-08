@@ -3,7 +3,8 @@
 // get at its storage, its service worker or the server. Fails the build when:
 //   - demo/main.ts doesn't import lockdown.ts before anything else
 //   - lockdown.ts no longer swaps IndexedDB, both storages, fetch, WebSocket,
-//     BroadcastChannel, Web Locks and the service worker
+//     BroadcastChannel, Web Locks, the service worker and passkeys
+//     (navigator.credentials)
 //   - the built demo page or its scripts register a service worker, link the
 //     app's manifest, or lack the lockdown
 //   - the app's own page (index.html) loads anything of the demo
@@ -24,7 +25,7 @@ const firstImport = main.split('\n').find((l) => /^\s*import\b/.test(l)) ?? '';
 need(/from '\.\/lockdown\.ts'/.test(firstImport), "demo/main.ts: the first import must be './lockdown.ts'");
 
 const lock = readFileSync(join(web, 'demo', 'lockdown.ts'), 'utf8');
-for (const name of ["'indexedDB'", "'localStorage'", "'sessionStorage'", "'fetch'", "'WebSocket'", "'XMLHttpRequest'", "'RTCPeerConnection'", "'BroadcastChannel'", "'serviceWorker'", "'locks'", "'caches'", "'WebTransport'", "'SharedWorker'", "'setAppBadge'", "'clearAppBadge'"])
+for (const name of ["'indexedDB'", "'localStorage'", "'sessionStorage'", "'fetch'", "'WebSocket'", "'XMLHttpRequest'", "'RTCPeerConnection'", "'BroadcastChannel'", "'serviceWorker'", "'locks'", "'caches'", "'WebTransport'", "'SharedWorker'", "'setAppBadge'", "'clearAppBadge'", "'credentials'"])
   need(lock.includes(name), `demo/lockdown.ts no longer swaps ${name}`);
 
 need(existsSync(join(dist, 'demo.html')), 'dist/demo.html is missing');

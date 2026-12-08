@@ -40,11 +40,12 @@ export function joinSigningBytes(kind: 'invite' | 'bootstrap', secret: string, p
   return canonical(CTX_JOIN, [kind, secret, pub, String(ts)]);
 }
 
-export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config' | 'turn' | 'invites' | 'uninvite' | 'usage';
+export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config' | 'turn' | 'invites' | 'uninvite' | 'usage' | 'pkput' | 'pkdel' | 'pklist';
 
 /**
- * Admin actions (invite, members, remove) and a member deleting their own
- * account (delete) are signed by the caller's identity key, never a shared
+ * Admin actions (invite, members, remove), a member deleting their own
+ * account (delete) and a member's passkey backup (pkput, pkdel, pklist:
+ * shared/src/passkey.ts) are signed by the caller's identity key, never a shared
  * secret. The action name is inside the signature, so one can't be replayed
  * as another.
  */

@@ -1,7 +1,7 @@
 // Unit test for shared/src/prefilter.ts: junk is refused before any Durable
 // Object, well-formed requests pass. Run: node scripts/prefilter-test.ts
 
-import { MEMBER_HEADER, H_FROM, H_SIG, H_TS, H_NONCE, H_READERS, prefilterApi, prefilterInbox, type InboxRoute } from '../shared/src/index.ts';
+import { MEMBER_HEADER, H_FROM, H_SIG, H_TS, H_NONCE, H_READERS, MAX_PK_DATA_BYTES, prefilterApi, prefilterInbox, type InboxRoute } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -71,6 +71,27 @@ check('api: join GET -> 405', prefilterApi('join', req('/api/join'), now) === 40
 check('api: linkget well-formed passes', prefilterApi('linkget', req(`/api/linkget?id=${id22}&part=0`), now) === null);
 check('api: linkget bad id -> 400', prefilterApi('linkget', req('/api/linkget?id=x&part=0'), now) === 400);
 check('api: linkdone without id -> 400', prefilterApi('linkdone', req('/api/linkdone', { method: 'POST' }), now) === 400);
+
+// Passkey backup: an open GET by id, a signed binary upload, three signed JSON actions.
+check('api: pkget well-formed passes', prefilterApi('pkget', req(`/api/pkget?id=${id22}`), now) === null);
+check('api: pkget POST -> 405', prefilterApi('pkget', req(`/api/pkget?id=${id22}`, { method: 'POST' }), now) === 405);
+check('api: pkget without id -> 400', prefilterApi('pkget', req('/api/pkget'), now) === 400);
+check('api: pkget junk id -> 400', prefilterApi('pkget', req('/api/pkget?id=../x'), now) === 400 && prefilterApi('pkget', req(`/api/pkget?id=${id22}a`), now) === 400);
+const dataH = { [H_FROM]: pub, [H_SIG]: sig, [H_TS]: String(now) };
+const pkData = (h: Record<string, string>, method = 'POST') => prefilterApi('pkdata', req('/api/pkdata', { method, headers: { ...dataH, ...h }, ...(method === 'POST' ? { body: 'x' } : {}) }), now);
+check('api: pkdata well-formed passes', pkData({}) === null && prefilterApi('pkdata', req('/api/pkdata?first=1', { method: 'POST', headers: dataH, body: 'x' }), now) === null);
+check('api: pkdata GET -> 405', pkData({}, 'GET') === 405);
+check('api: pkdata no signature -> 400', pkData({ [H_SIG]: '' }) === 400);
+check('api: pkdata malformed key -> 400', pkData({ [H_FROM]: 'me' }) === 400);
+check('api: pkdata no timestamp -> 400', pkData({ [H_TS]: 'soon' }) === 400);
+check('api: pkdata stale ts -> 401', pkData({ [H_TS]: String(now - 10 * 60_000) }) === 401);
+check('api: pkdata declared body over 256 KB -> 413', pkData({ 'Content-Length': String(MAX_PK_DATA_BYTES + 1) }) === 413);
+check('api: pkdata declared body of 256 KB passes', pkData({ 'Content-Length': String(MAX_PK_DATA_BYTES) }) === null);
+for (const a of ['pkput', 'pkdel', 'pklist'] as const) {
+  check(`api: ${a} POST passes`, prefilterApi(a, req(`/api/${a}`, { method: 'POST', body: '{}' }), now) === null);
+  check(`api: ${a} GET -> 405`, prefilterApi(a, req(`/api/${a}`), now) === 405);
+  check(`api: ${a} declared body over 4 KB -> 413`, prefilterApi(a, req(`/api/${a}`, { method: 'POST', headers: { 'Content-Length': '5000' } }), now) === 413);
+}
 
 if (failures) {
   console.log(`${failures} prefilter check(s) failed.`);

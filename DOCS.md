@@ -1300,6 +1300,43 @@ signed envelopes along and deletes them once they're delivered.
   whoever invited them. Any member can invite (within limits).
 - Several devices on one account (QR code plus a short code).
 - Encrypted backup file protected by a passphrase only the user knows.
+- <a id="passkey-backup"></a>**Passkey backup** (Settings › Backup, the card on top; opt-in):
+  **Save to passkey** makes a passkey named "cha7 backup · <your name>" in
+  the password manager (meant for **iCloud Keychain**, **Google Password
+  Manager** and **1Password**; a security key or a phone reached by QR code
+  can be used too) and saves the account to it. No passphrase, no file. On a new
+  device: start page › Restore › **Restore with passkey**, pick it, and
+  the account, contacts, blocks, group chats, open invites and (for the
+  admin) member names are back. **Messages, photos and files are not
+  included**, and contacts' profile photos come back when they next change
+  them.
+  - *What the card shows:* each saved passkey with where it was saved from
+    ("Saved on iPhone", "Security key", "Phone, by QR code"), the address it
+    works on and the date; **Check passkey** (one tap: the whole restore is
+    tried with that passkey and nothing is written, so a passkey deleted in
+    the password manager is found before it is needed; the line then says
+    "Works" or why not); **Remove**; **Add another passkey** (up to 8 per
+    account, for example one per password manager); when contacts and
+    groups were last saved.
+  - *Kept fresh by itself:* while cha7 is open, any unlocked device that
+    knows of the backup uploads contacts, groups and keys again, at most
+    once a day and only when something changed. A device learns of a
+    passkey saved on another device when Settings › Backup is opened on it.
+  - *A passkey belongs to one address.* The card says "Works on <address>
+    only": a passkey saved on `cha7.pages.dev` is not offered on another
+    address of the same server. Save one on each address you use (they all
+    open the same account).
+  - *Refused:* a passkey that can't leave the device it was made on
+    (Windows Hello, a phone's passkey with sync off): "stays on this device
+    only, so it is no backup". And a password manager whose passkeys give
+    no key (no PRF extension): "can't keep a key for cha7". In both cases
+    nothing is saved. A save only counts after the app fetched the backup
+    again and opened it.
+  - *Who can restore:* whoever gets into that password manager account
+    (and past its screen lock or master password). That is why it is
+    opt-in and never offered right after joining.
+  See [how it works](#passkey-backup-protocol) and its
+  [limits](#limits-passkey-backup).
 - **A bot account for scripts and AI agents:** the command-line program
   `cha7` joins with an invite like a person and messages whoever invited
   it (`cha7 send --to me "Backup OK"`, files, groups); `cha7 listen` takes
@@ -1330,11 +1367,15 @@ signed envelopes along and deletes them once they're delivered.
   [limits](#limits-auto-backup).
 - **Backup reminder:** a short yellow note above the chat list when the
   account has **only this one device** and no backup was saved in the last
-  30 days ("Last backup 41 days ago…") or ever ("No backup yet…"). **Back
-  up** opens Settings › Backup; **✕** hides the note for 30 days. An
-  account with a second device gets no reminder: that device is a way back
-  too. When the last backup was saved is kept on the device (with the
-  account); the dismissal too (`backupNoteHidden`).
+  30 days ("Last backup 41 days ago…") or ever ("No backup yet…"). Two
+  buttons: **Save to passkey** (where the browser has passkeys; the tap
+  makes the passkey at once and Settings › Backup shows the rest) and
+  **Backup file** (opens Settings › Backup); **✕** hides the note for 30
+  days. An account with a second device gets no reminder: that device is a
+  way back too. Nor does one with a [passkey backup](#passkey-backup)
+  whose last refresh worked: the note comes back only if the refresh is
+  refused or fails for a week. When the last backup was saved is kept on
+  the device (with the account); the dismissal too (`backupNoteHidden`).
 
 ### Admin
 
@@ -2355,6 +2396,92 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     and tried again after an hour. A linked device still waiting for the
     account's keys waits with it. No network is involved: the browser
     writes a local file, and whatever syncs that folder uploads it.
+- <a id="passkey-backup-protocol"></a>**Passkey backup, how it works.** Code:
+  `web/src/lib/passkeycrypto.ts` (the crypto, pure), `passkey.ts` (the
+  passkey calls, save, check, restore, the daily refresh), `webauthn.ts`
+  (the PRF parts shared with the app lock), `restore.ts` (`applyRestored`,
+  which a backup file uses too), `backup.ts` (`passkeyPayload`,
+  `parsePasskeyPayload`), `shared/src/passkey.ts` (limits, what is
+  signed), `worker/src/registry.ts` (`pk*`).
+  - *The passkey:* WebAuthn, `rp.id` = the page's host (like the app
+    lock's, so no `/.well-known/webauthn` file and no request to another
+    address), discoverable (`residentKey: 'required'`: a blank device must
+    find it), user verification required, no attachment asked for,
+    attestation `none`, no AAGUID list. Its **PRF** extension is evaluated
+    with the fixed input `cha7-passkey-backup-v1` (a blank device must be
+    able to ask; the answer is still a secret per passkey). The 32 bytes it
+    answers with are called *PRF* below.
+  - *Keys* (HKDF-SHA256, salt = that same label):
+    `id = HKDF(PRF, "id")` (16 bytes: where the server keeps the wrap),
+    `kek = HKDF(PRF, "wrap")`, `dataKey = HKDF(seed, "data")`.
+  - *What the server holds* (the registry; ciphertext only, sealed with
+    XChaCha20-Poly1305 and a random 24-byte nonce):
+    - per passkey, a **wrap**: `0x01 ‖ seal(kek, AD[id], seed)`, 73 bytes;
+      and its **label**: `seal(dataKey, AD[account, id], {label, host,
+      credential id, created})`, at most 400 bytes (a credential id too
+      long to fit is left out);
+    - per account, one **data** blob: `0x01 ‖ seal(dataKey, AD[account],
+      json)`, at most 256 KB. The JSON is a backup's payload **without the
+      seed and without messages**: name, membership certificate, admin
+      flag, the chain of rotating keys, contacts and blocks, group chats,
+      open invites, member names. From every chat's row the profile photo,
+      the last message's text (and who sent it, its album) and the unread
+      count are taken out.
+    The first byte is the format; an unknown one is refused ("made by a
+    newer cha7"). The associated data ties a wrap to its id and the data
+    to its account.
+  - *Saving* (`pkCreate`, `pkConfirm`, `pkSave`): the tap calls
+    `navigator.credentials.create` first, with nothing awaited before it.
+    Refused right there: a passkey that is not backup-eligible (the BE
+    flag, 0x08 in the authenticator data) **and** made by the device
+    itself (`authenticatorAttachment: 'platform'`), and one whose PRF is
+    not enabled. If the PRF answer only comes on use (some platforms), a
+    second tap asks for it (`credentials.get`). Then: upload the data
+    (`pkdata`), store the wrap and label (`pkput`), fetch them back
+    (`pkget`) and open wrap and data with the PRF in hand. Only then is
+    the backup on. If anything fails after the passkey was made, the wrap
+    is removed again, the browser is asked to tell the password manager
+    (`signalUnknownCredential`, where it exists), and the message says
+    "Nothing was saved. Delete "cha7 backup" in your password manager."
+  - *Restoring* (`pkRestore`): `credentials.get` with an empty allow list
+    (the browser shows this address's passkeys) → PRF → `id` → `GET
+    /api/pkget?id=` → open the wrap → the account key worked out from the
+    seed must be the one the data is sealed for → open the data → the
+    same checks and cleaning as a backup file (`parsePayload`) → the
+    restore path of a backup file (`applyRestored`). The app-lock passkey
+    picked by mistake has no wrap under its id: "No cha7 backup for this
+    passkey".
+  - *The calls* ride the existing `/api/*` forwarder (no new Function):
+
+    | Call | Who | What |
+    |---|---|---|
+    | `POST /api/pkdata[?first=1]` | member, signed headers (`Cha7-From`, `Cha7-Ts`, `Cha7-Sig` over `cha7-pkdata-v1` + key, `first`, time, SHA-256 of the body) | replaces the data blob. Refused: a time not later than the stored one (409: no replay of an old blob), over 256 KB (413), more than 20 a day (429), no saved passkey unless `first=1` (410: the app then turns the backup off on that device). Answers how many passkeys the account has. |
+    | `POST /api/pkput {id, wrap, meta}` | member, signed like the admin actions (single-use nonce) | stores a wrap and its label. Refused: no data blob yet (409), an id that holds another account (409), a 9th passkey (429). |
+    | `GET /api/pkget?id=` | anyone (a restoring device has no account yet) | the wrap in the header `Cha7-Wrap`, the data blob as body, `Cache-Control: no-store`; 404 for an unknown id. At most 60 a minute for all callers together (429), counted in memory before any row is read. |
+    | `POST /api/pkdel {id}` | member, signed | removes the caller's wrap; with the last one the data blob goes too (also for an id that was never stored: the clean-up of a save that failed halfway). |
+    | `POST /api/pklist` | member, signed | the caller's wraps (id, label, time) and when the data was last replaced. |
+
+    Removing a member or deleting an account deletes their wraps and data
+    (`tombstone`). Storage: tables `pkwrap` and `pkdata` in the registry
+    (schema 6).
+  - *The daily refresh* (`runPasskeyRefresh`, started where automatic
+    backups are: 20 seconds after the start, then every half hour while
+    the app is open; one at a time, the Web Lock `cha7-passkey-refresh`):
+    due when a day has passed since the last upload or look, or at once
+    when the account's rotating keys were made anew. It builds the data,
+    and uploads it only if its SHA-256 differs from the last upload's
+    (the chain of rotating keys moves on daily, so on a device in daily
+    use it usually does). What the device remembers is in the `kv` row
+    `passkeyBackup` (sealed by the app lock like the rest): the number of
+    passkeys, that hash, the times, and why the last refresh failed. A
+    failure that passes by itself (offline, a busy server) is tried again
+    after an hour and only told after a week; a refusal (no longer a
+    member, too big) is told at once, in the card and by the reminder
+    coming back.
+  - *What the server learns:* that an account has a passkey backup, how
+    many passkeys, the size of the data blob and when it changes, and the
+    IP address a restore or check comes from. Not the seed, not a contact,
+    not which password manager.
 - **Not provided:** a new key agreed with the other side for every message
   and recovery after a theft (a full Double Ratchet: all devices of an
   account share one chain, and it runs forward from whatever a thief got),
@@ -3120,15 +3247,20 @@ reload: everything starts over).
   any PIN of 6 digits or more opens it. Turning the lock on or off, a panic
   PIN and biometrics say "Not in the demo" (they keep half a key on a
   server). So do invites, removing a member and deleting the account.
+- **Passkey backup:** Settings › Backup shows the card with one made-up
+  saved passkey ("Saved on iPhone"); Check passkey, Remove and Add another
+  passkey answer "Not in the demo: a passkey backup needs a real cha7
+  account." No passkey is ever made or asked for there.
 - **Built from the app itself:** a second Vite build
   (`web/vite.demo.config.ts`, entry `web/demo.html`, into `dist/` next to
   the app, scripts under `/demo-assets/`) with the app's own components and
-  code. Four modules that talk to the server are swapped for stand-ins in
+  code. Five modules that talk to the server are swapped for stand-ins in
   `web/demo/stubs/` by an import alias (the command line does the same with
   its stubs): `inbox.ts` (online at once; what is sent goes to
   `web/demo/hub.ts`, whose people answer through the app's own receive
   path), `api.ts` (members and server settings in memory), `media.ts`
-  (nothing uploaded or downloaded) and `lock.svelte.ts` (as above).
+  (nothing uploaded or downloaded), `lock.svelte.ts` and `passkey.ts`
+  (both as above).
   Everything else is the real code: `db.ts` runs unchanged on an in-memory
   IndexedDB (fake-indexeddb). The chats are written by `web/demo/fixtures.ts`
   before the app starts, as the app would have stored them; the people's
@@ -3139,8 +3271,9 @@ reload: everything starts over).
   (in memory), `fetch` (only the demo's own files under `/demo-assets/`),
   `WebSocket`, `EventSource`, `XMLHttpRequest`, WebRTC, `BroadcastChannel` (the app
   lock's "reload the other tabs" channel), Web Locks, the service worker
-  and its caches (Cache Storage), push, notifications, `navigator.storage`
-  and the folder pickers. If any swap doesn't take (every one is checked),
+  and its caches (Cache Storage), push, notifications, `navigator.storage`,
+  the folder pickers and passkeys (`navigator.credentials`: its `create`
+  and `get` belong to this address, which is the visitor's real cha7 too). If any swap doesn't take (every one is checked),
   the demo refuses to start. With WebRTC gone, no STUN server is ever asked
   for this browser's address: the calls and P2P buttons there only look the
   part (see above). It registers no service worker
@@ -3932,6 +4065,28 @@ Biometric unlock makes no request. The Pages Function refuses lock requests
 that aren't a small JSON POST from the app's own origin before any Durable
 Object wakes, and an unlock try with an unknown lock id writes nothing.
 
+<a id="passkey-backup-cost"></a>**The passkey backup** costs, per account
+that turned it on: at most **one upload a day** while the app is open (1
+Workers + 1 registry request, about 3 rows read, 2 written: the data blob
+and the day's counter), and nothing on a day without a change or without
+the app. Saving a passkey is 4 requests (data, wrap, the test fetch, the
+list), a check or a restore is 1 (2 rows read), opening Settings › Backup
+is 1 (the list). The data blob (at most 256 KB per account, usually a few
+KB) and up to 8 wraps of about 0.6 KB each count toward the 5 GB of
+storage. Not measured with `scripts/load.ts`. All of it goes to the one
+registry object, whose daily read cap (admin setting) covers it.
+**The open door:** `GET /api/pkget` needs no login (a device that restores
+has no account yet), so anyone can call it. Each call costs **1 Workers
+request** (the Pages Function) of the account's shared 100,000 a day; an
+id that isn't 22 base64url characters dies in the prefilter, a well-formed
+one costs 1 registry request too, and at most 60 a minute get as far as
+reading 2 rows (the rest are answered 429 from memory). So a flood can't
+use up rows, but it can use up requests, as a flood of any other `/api/*`
+or `/inbox/*` address can; on `pages.dev` no zone rate-limiting rule can be
+put in front (on a custom domain one for `/api/pkget` is worth adding).
+Functions run only on `/inbox/*` and `/api/*` (`_routes.json`), as before:
+no new Function file came with this.
+
 Group messages have not been measured under load yet.
 
 ```bash
@@ -4437,6 +4592,80 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     "conflicted copy". Give each device its own folder.
   - **Deleting old files only looks at the name.** A file you rename to
     look like an automatic backup would be counted and, when old, deleted.
+- <a id="limits-passkey-backup"></a>**Passkey backup:**
+  - **As strong as the password manager account.** Whoever gets into the
+    Apple, Google or 1Password account that holds the passkey (and past
+    its screen lock or master password) can restore the cha7 account on
+    their own device: read what arrives from then on and write as you. A
+    passphrase of your own, as for a backup file, is not part of it. That
+    is why it is opt-in.
+  - **Removing a passkey is not cryptographic.** "Remove" deletes the wrap
+    at the server and asks the password manager to forget the passkey. The
+    account key itself never changes, so a wrap that someone kept (a
+    server that didn't really delete it, a copy made earlier) still opens
+    with that passkey. If a password manager account was taken over,
+    removing the passkey is not enough: the account key is known.
+  - **The server can refuse, not read.** It holds only ciphertext and sees
+    counts, sizes, times and the IP address of a restore. A dishonest
+    server can withhold the backup (no restore), or hand out an older data
+    blob (an older contact list and an older chain of rotating keys, which
+    still works out today's keys). It can't swap in another account's
+    data or another passkey's wrap: neither opens.
+  - **The data's key comes from the account key alone.** Whoever has the
+    account key (from a backup file, a device) can read the data blob if
+    they get it; they could read the same from that device or file anyway.
+  - **No messages, no photos, no files.** Only the account, contacts,
+    blocks, groups, open invites and member names. Contacts' profile
+    photos and the chat list's last lines are not in it. For history, use
+    a backup file with "Include chat history", or link a second device.
+  - **One address, one passkey.** A passkey works only on the address it
+    was saved on (the browser's rule). On a new address of the same
+    server, old passkeys are not offered: save again there. Restoring on
+    the wrong address looks like "no passkey" or a cancelled sheet, which
+    the browser doesn't tell apart, so the message names both.
+  - **Not across Android and iPhone by itself.** iCloud Keychain stays
+    with Apple devices, Google Password Manager with Android and Chrome.
+    1Password (or another manager that runs on both) is the way across;
+    or use the other phone by QR code for the restore; or a backup file.
+  - **Needs the PRF extension.** iOS and iPadOS 18 and later (as the phone
+    scanned by QR code: 18.4 and later), Android with Google Password
+    Manager, current Chrome, Edge and Safari on computers. Where it is
+    missing the card says so and the backup file remains. A password
+    manager not named in the app may work; the save is only accepted
+    after a test restore.
+  - **Device-only passkeys are refused only when the browser tells.** The
+    check reads the "backup eligible" flag of the new passkey; a browser
+    that doesn't hand that data out can't be checked, and the passkey is
+    accepted. A passkey that syncs when it is made and has sync turned off
+    later is not noticed either. "Check passkey" on another device is the
+    proof that it travels.
+  - **A deleted passkey is only noticed when it is used.** The app can't
+    see the password manager's list. "Check passkey" now and then, or a
+    second passkey in another manager, covers it.
+  - **Fresh only while the app is used.** Contacts added since the last
+    upload are missing after a restore (at most a day old on a device
+    that is opened daily). A device learns of a passkey saved elsewhere
+    only when Settings › Backup is opened on it; until then it doesn't
+    upload.
+  - **256 KB.** An account with so many contacts and groups that the data
+    is larger gets "Too many contacts and groups for a passkey backup"
+    (about 1,000 contacts fit). The data is not compressed.
+  - **`pkget` is open to anyone** and capped at 60 answers a minute for
+    the whole server: someone flooding it can make restores fail for that
+    minute and use up Workers requests
+    ([cost](#passkey-backup-cost)). What it serves is ciphertext under a
+    128-bit id that only the passkey gives.
+  - **The served code is trusted, as everywhere.** A server that sends a
+    changed app can take the account key from an unlocked device with or
+    without this feature.
+  - **Not tried on real devices yet.** The crypto and the server's part
+    are tested (`scripts/passkey-test.ts`, `scripts/smoke.ts`); the passkey
+    calls themselves are not: iCloud Keychain on an iPhone, Google
+    Password Manager on Android, 1Password on both (one report from May
+    2026 says its browser extension answered PRF in a non-standard way),
+    a restore by QR code and one on a second address still have to be
+    tried by hand. Use "Check passkey" after saving, and keep a backup
+    file until then.
 - <a id="limits-safety-qr"></a>**Verify by QR code:**
   - **A match proves the two screens show the same number,** nothing more:
     scan the code on the other person's own phone, in person. A photo of
@@ -4764,6 +4993,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `web/src/lib/videoplan.ts`, `transcode.ts`, `transcode-video.ts`, `transcode-opus.ts` | Video: the plan that makes a clip fit the size limit (pure), the light entry points, and the two halves that load Mediabunny on demand (video, audio). Test: `scripts/video-test.ts` (the plan, the `video` kind in payloads, P2P headers, previews, view once, export). |
 | `web/src/lib/photoedit.ts`, `web/src/components/PhotoEditor.svelte` | The photo editor: steps, rectangles, pixelation, applying a step to a canvas; the full-screen editor. Test: `scripts/photoedit-test.ts`. |
 | `web/src/lib/autobackup.ts`, `autobackup-run.ts`, `web/src/components/AutoBackup.svelte` | Automatic backups to a folder: what is kept and when one is due (pure); the folder and the database; the card in Settings › Backup. Tests: in `scripts/backup-test.ts`. |
+| `web/src/lib/passkeycrypto.ts`, `passkey.ts`, `webauthn.ts`, `restore.ts`, `shared/src/passkey.ts`, `web/src/components/PasskeyBackup.svelte`, `web/demo/stubs/passkey.ts` | [Passkey backup](#passkey-backup): the crypto (pure); the passkey calls, save, check, restore and the daily refresh; the WebAuthn PRF parts shared with the app lock; putting a restored account on the device (backup files use it too); limits and what is signed; the card in Settings › Backup; its demo stand-in. The server's part is `pk*` in `worker/src/registry.ts`. Tests: `scripts/passkey-test.ts` (`npm run test:passkey`), the `pk*` checks in `scripts/prefilter-test.ts` and `scripts/smoke.ts`. |
 | `web/src/lib/safety.ts`, `safetyqr.ts`, `qrscan.ts`, `web/src/components/SafetyScan.svelte` | The safety number, its QR text and what a scanned code means (pure), the camera scanner (BarcodeDetector or jsQR), the scan screen. Test: `scripts/safety-test.ts` (also: the app's QR code read back by jsQR). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `web/demo/`, `web/demo.html`, `web/vite.demo.config.ts` | The [demo](#demo): lockdown, stand-ins (`stubs/`), the made-up people and chats, the build check (`check.mjs`), the start page's still picture (`still.mjs`). |

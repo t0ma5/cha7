@@ -25,6 +25,7 @@ import {
 import { LOCK_DROP_KEY, LOCK_KEY, kvDel, kvGet, kvSet, kvUpdate, recryptAll, setDbKey, wipeLocal } from './db.ts';
 import type { Identity } from './identity.ts';
 import { signedFetch } from './clock.ts';
+import { bioError, bytesOf, forgetPasskey, prfInput, prfMissing, prfOf } from './webauthn.ts';
 import { bioWrapKey, newDbKey, panicLocalHash, pinProof, pinStretch, pinWrapKey, sameBytes, unwrapDbKey, wrapDbKey } from './lockcrypto.ts';
 
 /** The lock's record in kv "lock". Never sealed: it is what the lock screen reads. Nothing in it opens the data by itself. */
@@ -325,21 +326,12 @@ export async function wipeDevice(): Promise<void> {
 
 // ---------- Biometric (a passkey with the PRF extension) ----------
 
-type PrfOut = { enabled?: boolean; results?: { first?: BufferSource } };
-const prfOf = (c: PublicKeyCredential): PrfOut => (c.getClientExtensionResults() as { prf?: PrfOut }).prf ?? {};
-const bytesOf = (b: BufferSource): Uint8Array<ArrayBuffer> =>
-  new Uint8Array(b instanceof ArrayBuffer ? b.slice(0) : (b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer));
-const prfInput = (salt: Uint8Array) => ({ prf: { eval: { first: salt } } }) as AuthenticationExtensionsClientInputs;
+// (The parts shared with the passkey backup are in webauthn.ts.)
 
 /** Why biometric unlock can't be offered here, or '' when it can be tried. Asked when the settings open, never in a tap. */
 export async function bioProblem(): Promise<string> {
   if (typeof PublicKeyCredential === 'undefined' || !navigator.credentials?.create) return "This browser has no passkeys, so it can't unlock with Face ID or a fingerprint.";
-  try {
-    const caps = await (PublicKeyCredential as unknown as { getClientCapabilities?: () => Promise<Record<string, boolean>> }).getClientCapabilities?.();
-    if (caps && caps['extension:prf'] === false) return "This browser's passkeys can't hold a key for the lock (no PRF extension), so only the PIN unlocks here.";
-  } catch {
-    // can't tell: trying will show
-  }
+  if (await prfMissing()) return "This browser's passkeys can't hold a key for the lock (no PRF extension), so only the PIN unlocks here.";
   return '';
 }
 
@@ -351,13 +343,6 @@ export async function hasPlatformAuth(): Promise<boolean> {
     return false;
   }
 }
-
-const bioError = (e: unknown): Error => {
-  const name = (e as { name?: string } | null)?.name;
-  if (name === 'NotAllowedError' || name === 'AbortError') return new Error('Cancelled, or it took too long.');
-  if (name === 'SecurityError') return new Error("Passkeys don't work on this address.");
-  return e instanceof Error ? e : new Error('The passkey could not be used.');
-};
 
 /** A passkey that was made but still has to be asked for its key once (some platforms only answer on use). */
 export interface BioPending {
@@ -404,7 +389,7 @@ export async function bioCreate(platform: boolean): Promise<'done' | BioPending>
     return 'done';
   }
   if (!prf.enabled) {
-    forgetPasskey(cred);
+    forgetPasskey(cred, location.hostname);
     throw new Error("This device's passkeys can't hold a key for the lock (no PRF support). The PIN still unlocks.");
   }
   return { cred, salt, transports };
@@ -448,21 +433,11 @@ async function saveBio(b: BioPending, prf: Uint8Array): Promise<void> {
   await saveLock({ ...rec, bio: { cred: b.cred, salt: b.salt, wrap: wrapDbKey(bioWrapKey(prf), 'bio', tag, key), ...(b.transports?.length ? { transports: b.transports } : {}) } });
 }
 
-/** Tells the password manager, where the browser can, that a passkey is no longer used. */
-function forgetPasskey(cred: Uint8Array): void {
-  try {
-    const signal = (PublicKeyCredential as unknown as { signalUnknownCredential?: (o: { rpId: string; credentialId: string }) => Promise<void> }).signalUnknownCredential;
-    void signal?.call(PublicKeyCredential, { rpId: location.hostname, credentialId: toB64url(cred) })?.catch(() => {});
-  } catch {
-    // not supported: the passkey stays listed until the person deletes it
-  }
-}
-
 export async function bioRemove(): Promise<void> {
   const rec = cur;
   if (!rec?.bio) return;
   await saveLock(without(rec, 'bio'));
-  forgetPasskey(rec.bio.cred);
+  forgetPasskey(rec.bio.cred, location.hostname);
 }
 
 /** Unlocks with the passkey. MUST be called straight from a tap. Works without a network. */
@@ -570,7 +545,7 @@ async function openEverything(rec: LockRecord, onProgress?: (part: number) => vo
   setCur(null);
   key = null;
   setDbKey(null);
-  if (rec.bio) forgetPasskey(rec.bio.cred);
+  if (rec.bio) forgetPasskey(rec.bio.cred, location.hostname);
   reloadOthers();
 }
 

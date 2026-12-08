@@ -12,6 +12,7 @@ import { H_FROM, H_NONCE, H_READERS, H_SIG, H_TS, MAX_CHUNK_BODY, MAX_READERS_HE
 import { LINK_ID_RE, LINK_PART_BYTES, MAX_LINK_PARTS, DEVICE_RE } from './devices.ts';
 import { MEMBER_HEADER } from './membership.ts';
 import { MAX_LOCK_BODY } from './lock.ts';
+import { MAX_PK_DATA_BYTES, PK_ID_RE } from './passkey.ts';
 import { CLOCK_HEADER } from './clock.ts';
 import { AUTH_SKEW_MS, MAX_BATCH_BODY_BYTES, NONCE16_RE, PUBKEY_RE, SIG_RE, type ApiAction, type InboxRoute } from './protocol.ts';
 
@@ -124,7 +125,20 @@ export function prefilterApi(action: ApiAction, req: Request, now = Date.now()):
     if (!LINK_ID_RE.test(q.get('id') ?? '') || !Number.isInteger(part) || part < 0 || part >= MAX_LINK_PARTS) return 400;
     return null;
   }
+  if (action === 'pkget') {
+    // Passkey backup: a blank device fetches a wrap and its data by the wrap's id (no login possible yet).
+    if (req.method !== 'GET') return 405;
+    return PK_ID_RE.test(q.get('id') ?? '') ? null : 400;
+  }
   if (req.method !== 'POST') return 405;
+  if (action === 'pkdata') {
+    // The account's sealed data blob: a binary body with signed headers, like a link part.
+    if (!lengthOk(req, MAX_PK_DATA_BYTES)) return 413;
+    if (!PUBKEY_RE.test(req.headers.get(H_FROM) ?? '') || !SIG_RE.test(req.headers.get(H_SIG) ?? '')) return 400;
+    const ts = freshTs(req.headers.get(H_TS), now);
+    if (ts === 'bad') return 400;
+    return ts === 'stale' ? 401 : null;
+  }
   if (action === 'linkdone') return LINK_ID_RE.test(q.get('id') ?? '') ? null : 400;
   if (action === 'linkput') {
     if (!lengthOk(req, LINK_PART_BYTES + 64)) return 413;
@@ -134,7 +148,7 @@ export function prefilterApi(action: ApiAction, req: Request, now = Date.now()):
     if (ts === 'bad') return 400;
     return ts === 'stale' ? 401 : null;
   }
-  // Signed JSON actions (join, bootstrap, invite, members, remove, delete, config, turn).
+  // Signed JSON actions (join, bootstrap, invite, members, remove, delete, config, turn, pkput, pkdel, pklist).
   if (!lengthOk(req, MAX_API_JSON_BYTES)) return 413;
   return null;
 }

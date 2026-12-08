@@ -1,6 +1,16 @@
 // Calls to the registry: join (invite or bootstrap), invites, admin actions.
 
 import {
+  H_FROM,
+  H_SIG,
+  H_TS,
+  MAX_PK_DATA_BYTES,
+  PK_ID_RE,
+  PK_WRAP_HEADER,
+  PK_WRAP_RE,
+  pkDataSigningBytes,
+  type PkDataResponse,
+  type PkListResponse,
   adminSigningBytes,
   inviteFragment,
   inviteProof,
@@ -173,6 +183,107 @@ export async function deleteInvite(me: Identity, id: string): Promise<void> {
 /** Admin: removes a member. Their inbox is wiped and their messages stop. */
 export async function removeMember(me: Identity, target: string): Promise<void> {
   await post<void>('/api/remove', (ts) => ({ ...signed(me, 'remove', [target], ts), target }), false);
+}
+
+// ---------- Passkey backup (shared/src/passkey.ts; the flows are in passkey.ts) ----------
+
+/** A registry answer that isn't "ok", with its HTTP status (passkey.ts decides what it means). */
+export class PkApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+const PK_OFFLINE = 'No connection. Check your internet and try again.';
+
+/** The line for a refused passkey call. The server's own words where it gives some. */
+async function pkRefused(res: Response): Promise<PkApiError> {
+  const said = [409, 410, 429, 503].includes(res.status) ? await res.text().catch(() => '') : '';
+  const line =
+    said ||
+    (res.status === 401
+      ? "The server refused this device's signature. Check its date and time and try again."
+      : res.status === 403
+        ? 'This account is no longer a member here.'
+        : res.status === 413
+          ? 'Too many contacts and groups for a passkey backup. Use a backup file.'
+          : res.status === 429
+            ? 'Too many tries. Wait a minute.'
+            : `Server error (${res.status}). Try again.`);
+  return new PkApiError(res.status, line);
+}
+
+async function pkPost(make: (ts: number) => { url: string; init: RequestInit }): Promise<Response> {
+  let res: Response;
+  try {
+    res = await signedFetch(make);
+  } catch {
+    throw new PkApiError(0, PK_OFFLINE);
+  }
+  if (!res.ok) throw await pkRefused(res);
+  return res;
+}
+const pkJson = (path: string, body: (ts: number) => unknown) =>
+  pkPost((ts) => ({ url: path, init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(ts)) } }));
+
+/** Replaces my account's sealed data blob. `first`: my first passkey is being saved. Returns how many passkeys the server holds for me. */
+export async function pkData(me: Identity, data: Uint8Array<ArrayBuffer>, first: boolean): Promise<number> {
+  const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', data)));
+  const f = first ? '1' : '';
+  const res = await pkPost((ts) => ({
+    url: `/api/pkdata${first ? '?first=1' : ''}`,
+    init: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', [H_FROM]: me.pub, [H_TS]: String(ts), [H_SIG]: me.sign(pkDataSigningBytes(me.pub, f, ts, hash)) },
+      body: data,
+    },
+  }));
+  const ans = (await res.json().catch(() => null)) as Partial<PkDataResponse> | null;
+  return typeof ans?.keys === 'number' ? ans.keys : 0;
+}
+
+/** Saves a passkey's wrap and its sealed label. */
+export async function pkPut(me: Identity, id: string, wrap: string, meta: string): Promise<void> {
+  await pkJson('/api/pkput', (ts) => ({ ...signed(me, 'pkput', [id, wrap, meta], ts), id, wrap, meta }));
+}
+
+/** Removes one of my wraps (with the last one, the data blob too). */
+export async function pkDel(me: Identity, id: string): Promise<void> {
+  await pkJson('/api/pkdel', (ts) => ({ ...signed(me, 'pkdel', [id], ts), id }));
+}
+
+/** My saved passkeys (sealed labels) and when the data blob was last replaced. */
+export async function pkList(me: Identity): Promise<PkListResponse> {
+  const res = await pkJson('/api/pklist', (ts) => signed(me, 'pklist', [], ts));
+  const ans = (await res.json().catch(() => null)) as Partial<PkListResponse> | null;
+  const keys = Array.isArray(ans?.keys) ? ans.keys.filter((k) => typeof k?.id === 'string' && PK_ID_RE.test(k.id) && typeof k.meta === 'string' && typeof k.at === 'number') : [];
+  return { keys, dataAt: typeof ans?.dataAt === 'number' ? ans.dataAt : null };
+}
+
+/**
+ * Fetches a wrap and its account's data blob by the wrap's id. No signature:
+ * a device that restores has no account yet. null: nothing is stored under
+ * this id.
+ */
+export async function pkGet(id: string): Promise<{ wrap: string; data: Uint8Array } | null> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/pkget?id=${id}`, { cache: 'no-store' });
+  } catch {
+    throw new PkApiError(0, PK_OFFLINE);
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw await pkRefused(res);
+  const wrap = res.headers.get(PK_WRAP_HEADER) ?? '';
+  let data: Uint8Array;
+  try {
+    data = new Uint8Array(await res.arrayBuffer());
+  } catch {
+    throw new PkApiError(0, PK_OFFLINE);
+  }
+  if (!PK_WRAP_RE.test(wrap) || data.length > MAX_PK_DATA_BYTES) throw new PkApiError(502, 'The server answered with something unexpected. Try again.');
+  return { wrap, data };
 }
 
 /** Deletes my own account on the server (inbox wiped, membership ended). */

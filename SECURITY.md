@@ -42,6 +42,13 @@ them worse than described is):
 - forward secrecy per day (about 40 days), no recovery after a key theft,
   no deniability, no post-quantum key exchange;
 - the app's code comes from the server (it is a web app);
+- a [passkey backup](DOCS.md#limits-passkey-backup) (opt-in) is as strong as
+  the Apple, Google or 1Password account that holds the passkey: whoever
+  gets into it can restore the cha7 account. The server keeps only
+  ciphertext but sees that a backup exists, its size and a restore's IP
+  address; it can withhold it or hand out an older copy. Removing a
+  passkey doesn't change the account key, so a wrap someone kept still
+  opens with that passkey;
 - a flood of requests can use up a free-plan instance's daily quota.
 
 Details: [white paper § 8](WHITEPAPER.md#8-honest-limits) and

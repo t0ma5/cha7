@@ -341,6 +341,34 @@ A backup file is the account, the key chain, contacts and groups and
 it. It opens everything a device thief would get (section 5.4) as of the
 day it was made, for as long as the account is used: keep only the newest.
 
+**Passkey backup** (opt-in; [details](DOCS.md#passkey-backup-protocol)).
+Instead of a passphrase, a passkey in the user's password manager (iCloud
+Keychain, Google Password Manager, 1Password, a security key) gives a
+32-byte secret through the WebAuthn PRF extension, only after user
+verification. The passkey belongs to the instance's address.
+
+- **What is stored, all of it on the server and all of it ciphertext**
+  (XChaCha20-Poly1305): per passkey, the 32-byte account seed sealed under
+  `HKDF(PRF)` (73 bytes, kept under a 128-bit id that is itself derived
+  from the PRF secret); per account, contacts, groups, the key chain and
+  open invites, sealed under `HKDF(seed)` and uploaded again by any
+  unlocked device at most once a day. No messages, no files.
+- **Restoring** needs the passkey and nothing else: the PRF secret gives
+  the id and opens the seed; the seed opens the rest. The fetch is
+  unauthenticated (a blank device has no account), so the server learns
+  the IP address of a restore.
+- **Trust moves to the password manager account.** Whoever gets into it
+  can restore the cha7 account; there is no second secret. A passkey that
+  can't leave its device (not backup-eligible and made by the device
+  itself) is refused, since it would be no backup.
+- **The server** sees that a backup exists, how many passkeys, sizes and
+  times. It can withhold the backup or serve an older copy of the contact
+  data; swapped ciphertext doesn't open (the associated data names the id
+  and the account, and the account key derived from the seed must match).
+- **Removing a passkey is not cryptographic:** the seed never rotates, so
+  a sealed seed that someone kept still opens with that passkey. After a
+  password manager account was taken over: new cha7 account.
+
 ### 6.4 App lock
 
 ([Details](DOCS.md#app-lock-protocol).) With the lock on, every stored row
@@ -382,7 +410,8 @@ instance (with access to its Cloudflare account) and Cloudflare itself.
 
 - **Stored:** only envelopes still waiting for a device, encrypted file
   chunks still waiting, public keys, signed rotating keys, membership and
-  invites, contact states, push subscriptions, lock secrets. Persisted
+  invites, contact states, push subscriptions, lock secrets and, for
+  accounts that turned it on, the passkey backup's ciphertext (6.3). Persisted
   Worker logs are off; live traffic can still be watched by the account
   owner.
 - **Push services** (Apple, Google, Mozilla) learn that a device got a push
@@ -515,6 +544,7 @@ Sources for the comparison (checked November 2026):
 | Groups | `shared/src/groups.ts`, `web/src/lib/groups.ts` | `npm run test:groups` |
 | View once / disappearing | `web/src/lib/once.ts`, `web/src/lib/expire.ts` | `npm run test:once`, `test:batch` |
 | Backups, device links | `web/src/lib/backup.ts`, `web/src/lib/link.ts` | `npm run test:backup`, `test:link` |
+| Passkey backup | `web/src/lib/passkeycrypto.ts`, `web/src/lib/passkey.ts`, `shared/src/passkey.ts`, `worker/src/registry.ts` | `npm run test:passkey`, `npm run smoke` |
 | App lock | `web/src/lib/lockcrypto.ts`, `web/src/lib/lock.svelte.ts`, `shared/src/lock.ts` | `npm run test:lock` |
 | Safety numbers | `web/src/lib/safety.ts`, `web/src/lib/safetyqr.ts` | `npm run test:safety` |
 | Server | `worker/src/inbox.ts`, `worker/src/registry.ts` | `npm run smoke` |

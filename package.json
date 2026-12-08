@@ -36,6 +36,7 @@
     "test:import": "node scripts/import-test.ts",
     "test:media": "node --experimental-transform-types --no-warnings scripts/media-test.ts",
     "test:lock": "node scripts/lock-test.ts",
+    "test:passkey": "node scripts/passkey-test.ts",
     "test:share": "node scripts/share-test.ts",
     "test:safety": "node scripts/safety-test.ts",
     "test:near": "node scripts/near-test.ts",

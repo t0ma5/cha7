@@ -102,6 +102,7 @@ import { MY_INVITES_KEY, relayAllowanceGone, turnServers } from './api.ts';
 import { verify, type Identity, type StoredIdentity } from './identity.ts';
 import { Inbox, SendError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
+import { passkeyStale } from './passkey.ts';
 import { RANK, batchNeeds, blankContact, chatLine, displayName, lastLine, pinnable, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
 import { diag } from './diag.ts';
 import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, onClock, resumeSigned, signedRefusals, syncClock } from './clock.ts';
@@ -371,6 +372,8 @@ export class Chats {
     // file made before can't bring them back, so ask for a new one.
     this.keys.onNew = () => {
       void kvUpdate<StoredIdentity | undefined>('identity', (s) => (s?.backedUpAt ? { ...s, backedUpAt: null } : s)).catch(() => {});
+      // A passkey backup's data holds the old chain: it is uploaded again at the next chance.
+      void passkeyStale().catch(() => {});
     };
     this.inbox = new Inbox(me, {
       keepAliveHidden: () => this.keepAliveHidden,

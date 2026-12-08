@@ -50,6 +50,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Several devices](DOCS.md#linking-a-device) on one account, linked with a QR code plus a short code.
 - [Encrypted backup file](DOCS.md#backup), protected by a passphrase only you know, and a reminder when a single device has none in 30 days.
 - [Automatic backups to a folder](DOCS.md#auto-backup) (Chrome, Edge): weekly or daily, encrypted, into a folder you pick, for example one your cloud drive syncs.
+- [Passkey backup](DOCS.md#passkey-backup): save the account to a passkey in iCloud Keychain, Google Password Manager or 1Password with one tap; on a new device, "Restore with passkey" brings back the account, contacts and groups (no messages). Opt-in; the server keeps only ciphertext.
 
 **AI agents & Scripts**
 - [`cha7 send`](DOCS.md#cli): a command-line program with its own account (a bot, invited like a person), so a script or an agent can message you, end-to-end encrypted, that a job is done or failed: `cha7 send --to me "Backup OK"`, also `--file` and groups.
@@ -230,14 +231,6 @@ the Inter font, Font Awesome icons) keeps its own licenses: see
 
 In order:
 
-- **Social recovery.** An account is its own key: lose every device without
-  a backup file and it is gone. Pick 5 contacts; the app splits a recovery
-  key into 5 shares (Shamir's secret sharing) and sends one to each,
-  end-to-end encrypted. Any 3 of them together give it back, fewer learn
-  nothing. On a new device: ask the friends, each confirms in their app
-  (ideally after a call, so nobody can pretend to be me), their shares
-  arrive, the account is back. The fallback for people who never save a
-  backup; the backup reminder stays. Effort: about 4–6 hours.
 - **Check that the site serves the code on GitHub.** A web app can't check
   itself: the server sends the page and the service worker on every load,
   so changed code could skip any check built in. So the check runs

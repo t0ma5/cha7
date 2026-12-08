@@ -40,7 +40,13 @@ import {
   RING_PAYLOAD,
   type Envelope,
   type LockRequest,
+  MAX_PK_DATA_BYTES,
+  PK_DATA_PUTS_PER_DAY,
+  PK_GETS_PER_MINUTE,
+  PK_WRAP_HEADER,
+  pkDataSigningBytes,
 } from '../shared/src/index.ts';
+import { makeWrap, openData, openMeta, openWrap, sealData, sealMeta } from '../web/src/lib/passkeycrypto.ts';
 import { decryptPush } from '../worker/src/webpush.ts';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8788';
@@ -799,6 +805,145 @@ async function main() {
       const r2 = await linkPut(a, toB64url(randomBytes(16)), 0, 1, part);
       const r3 = await linkPut(a, toB64url(randomBytes(16)), 0, 1, part);
       check('a member can hold 2 link drops, not 3', r1 === 204 && r2 === 204 && r3 === 429, `${r1}/${r2}/${r3}`);
+    }
+  }
+  // ---------- Passkey backup (the registry's pk* routes; the passkey's secret is 32 random bytes here) ----------
+  {
+    const pkUser = async () => {
+      const seed = ed25519.utils.randomSecretKey();
+      const u = { pub: toB64url(ed25519.getPublicKey(seed)), cert: '', sign: (d: Uint8Array) => toB64url(ed25519.sign(d, seed)), seed };
+      const inv = await makeInvite(admin);
+      const j = await api('join', joinBody(u, 'invite', inv.token));
+      u.cert = j.json?.cert ?? '';
+      return u;
+    };
+    type PkUser = Awaited<ReturnType<typeof pkUser>>;
+    const sgn = (u: User, action: 'pkput' | 'pkdel' | 'pklist', fields: string[]) => {
+      const ts = Date.now();
+      const nonce = toB64url(randomBytes(16));
+      return { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes(action, fields, ts, nonce)) };
+    };
+    /** Uploads a data blob. `o.signFirst`: what the signature says about `first` (to test a mismatch). */
+    const putData = async (u: User, body: Uint8Array, o: { first?: boolean; ts?: number; signFirst?: boolean; sig?: string } = {}) => {
+      const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
+      const ts = o.ts ?? Date.now();
+      const r = await fetch(`${BASE}/api/pkdata${o.first ? '?first=1' : ''}`, {
+        method: 'POST',
+        headers: { [H_FROM]: u.pub, [H_TS]: String(ts), [H_SIG]: o.sig ?? u.sign(pkDataSigningBytes(u.pub, (o.signFirst ?? o.first) ? '1' : '', ts, hash)) },
+        body,
+      });
+      const t = await r.text();
+      let keys = -1;
+      try { keys = JSON.parse(t).keys; } catch { /* not JSON */ }
+      return { status: r.status, keys };
+    };
+    const put = (u: User, k: { id: string; wrap: string }, meta: string) => api('pkput', { ...sgn(u, 'pkput', [k.id, k.wrap, meta]), id: k.id, wrap: k.wrap, meta }).then((r) => r.status);
+    const del = (u: User, id: string) => api('pkdel', { ...sgn(u, 'pkdel', [id]), id }).then((r) => r.status);
+    const list = (u: User) => api('pklist', sgn(u, 'pklist', []));
+    const get = async (id: string) => {
+      const r = await fetch(`${BASE}/api/pkget?id=${id}`);
+      return { status: r.status, wrap: r.headers.get(PK_WRAP_HEADER) ?? '', cache: r.headers.get('cache-control') ?? '', data: new Uint8Array(await r.arrayBuffer()) };
+    };
+    const newKey = (u: PkUser) => {
+      const prf = randomBytes(32);
+      const k = makeWrap(prf, u.seed);
+      return { prf, ...k, meta: sealMeta(u.seed, k.id, { label: 'Smoke test', host: '127.0.0.1', cred: toB64url(randomBytes(32)), created: Date.now() }) };
+    };
+
+    const p = await pkUser();
+    const other = await pkUser();
+    const k1 = newKey(p);
+    const blob1 = sealData(p.seed, JSON.stringify({ name: 'P', n: 1 }));
+    check('pkput before any data -> 409', (await put(p, k1, k1.meta)) === 409);
+    check('pkdata without a saved passkey (not a first save) -> 410', (await putData(p, blob1)).status === 410);
+    const t0 = Date.now();
+    const d1 = await putData(p, blob1, { first: true, ts: t0 });
+    check('pkdata for the first save -> 200, no passkeys yet', d1.status === 200 && d1.keys === 0, `${d1.status}/${d1.keys}`);
+    check('pkdata replayed (same time) -> 409', (await putData(p, blob1, { first: true, ts: t0 })).status === 409);
+    check('pkdata with an older time -> 409', (await putData(p, blob1, { first: true, ts: t0 - 5 })).status === 409);
+    check('pkdata with a wrong signature -> 401', (await putData(p, blob1, { first: true, ts: t0 + 1, sig: other.sign(utf8('x')) })).status === 401);
+    check('pkdata: "first" is under the signature', (await putData(p, blob1, { first: true, signFirst: false, ts: t0 + 2 })).status === 401);
+    check('pkdata by a non-member -> 403', (await putData(user(), blob1, { first: true })).status === 403);
+    check('pkdata over 256 KB -> 413', (await putData(p, new Uint8Array(MAX_PK_DATA_BYTES + 1), { first: true, ts: t0 + 3 })).status === 413);
+    check('pkdata too short to be sealed data -> 400', (await putData(p, randomBytes(10), { first: true, ts: t0 + 4 })).status === 400);
+    check('pkput -> 204', (await put(p, k1, k1.meta)) === 204);
+    check('pkput by a non-member -> 403', (await put(user(), k1, k1.meta)) === 403);
+    check('pkput of the same id by another member -> 409', (await putData(other, sealData(other.seed, '{}'), { first: true })).status === 200 && (await put(other, k1, k1.meta)) === 409);
+    {
+      const bad = await api('pkput', { ...sgn(p, 'pkput', [k1.id, k1.wrap, k1.meta]), id: k1.id, wrap: k1.wrap, meta: `${k1.meta}A` });
+      check('pkput with a label that was changed after signing -> 401', bad.status === 401, String(bad.status));
+      const short = await api('pkput', { ...sgn(p, 'pkput', [k1.id, 'AAAA', k1.meta]), id: k1.id, wrap: 'AAAA', meta: k1.meta });
+      check('pkput with a malformed wrap -> 400', short.status === 400, String(short.status));
+    }
+    const l1 = await list(p);
+    check('pklist: one passkey, its sealed label, the data time', l1.status === 200 && l1.json?.keys?.length === 1 && l1.json.keys[0].id === k1.id && l1.json.keys[0].meta === k1.meta && l1.json.dataAt === t0, JSON.stringify(l1.json));
+    check('pklist: the label opens for its owner only', openMeta(p.seed, k1.id, l1.json?.keys?.[0]?.meta ?? '')?.label === 'Smoke test' && openMeta(other.seed, k1.id, k1.meta) === null);
+    check('pklist of another member shows nothing of mine', (await list(other)).json?.keys?.length === 0);
+    check('pklist by a non-member -> 403', (await list(user())).status === 403);
+    const g1 = await get(k1.id);
+    check('pkget (no login): the wrap in a header, the data as body, never cached', g1.status === 200 && g1.wrap === k1.wrap && Buffer.from(g1.data).equals(Buffer.from(blob1)) && g1.cache.includes('no-store'), `${g1.status}`);
+    {
+      // What a blank device does with it: the passkey's secret alone opens both.
+      const w = openWrap(k1.prf, g1.wrap);
+      check('restore from pkget: seed and data open with the passkey secret', Buffer.from(w.seed).equals(Buffer.from(p.seed)) && w.pub === p.pub && openData(w.seed, w.pub, g1.data) === JSON.stringify({ name: 'P', n: 1 }));
+    }
+    check('pkget unknown id -> 404', (await get(toB64url(randomBytes(16)))).status === 404);
+    check('pkget malformed id -> 400', (await get('x')).status === 400);
+    check('pkget POST -> 405', (await fetch(`${BASE}/api/pkget?id=${k1.id}`, { method: 'POST' }).then(async (r) => (await r.arrayBuffer(), r.status))) === 405);
+    // The daily refresh: newer data replaces the old, and says how many passkeys there are.
+    const blob2 = sealData(p.seed, JSON.stringify({ name: 'P', n: 2 }));
+    const d2 = await putData(p, blob2, { ts: t0 + 10 });
+    check('pkdata refresh -> 200, one passkey', d2.status === 200 && d2.keys === 1, `${d2.status}/${d2.keys}`);
+    check('pkget serves the new data', Buffer.from((await get(k1.id)).data).equals(Buffer.from(blob2)));
+    // At most 8 passkeys per account.
+    const more = Array.from({ length: 7 }, () => newKey(p));
+    const codes: number[] = [];
+    for (const k of more) codes.push(await put(p, k, k.meta));
+    const ninth = newKey(p);
+    check('8 passkeys fit, a 9th -> 429', codes.every((c) => c === 204) && (await put(p, ninth, ninth.meta)) === 429, codes.join(','));
+    check('saving one of the 8 again replaces it (no 429)', (await put(p, k1, k1.meta)) === 204);
+    check("another member's pkdel of my id removes nothing", (await del(other, k1.id)) === 204 && (await get(k1.id)).status === 200);
+    check('pkdel -> 204, 7 left', (await del(p, more[0].id)) === 204 && (await list(p)).json?.keys?.length === 7 && (await get(more[0].id)).status === 404);
+    for (const k of more.slice(1)) await del(p, k.id);
+    check('the data stays while one passkey is left', (await list(p)).json?.dataAt === t0 + 10 && (await get(k1.id)).status === 200);
+    check('removing the last passkey drops the data too', (await del(p, k1.id)) === 204 && (await get(k1.id)).status === 404 && (await list(p)).json?.dataAt === null);
+    check('a refresh after that -> 410', (await putData(p, blob2, { ts: t0 + 20 })).status === 410);
+    {
+      // A save that failed halfway (data uploaded, wrap never stored): pkdel of the id that never was cleans up.
+      const half = await pkUser();
+      await putData(half, sealData(half.seed, '{}'), { first: true });
+      const never = newKey(half);
+      check('pkdel of a never-saved id drops the leftover data', (await del(half, never.id)) === 204 && (await put(half, never, never.meta)) === 409);
+    }
+    {
+      // A removed account's passkey brings nothing back.
+      const gone = await pkUser();
+      const k = newKey(gone);
+      await putData(gone, sealData(gone.seed, '{}'), { first: true });
+      const saved = (await put(gone, k, k.meta)) === 204 && (await get(k.id)).status === 200;
+      const ts = Date.now();
+      const nonce = toB64url(randomBytes(16));
+      await api('delete', { by: gone.pub, ts, nonce, sig: gone.sign(adminSigningBytes('delete', [gone.pub], ts, nonce)) });
+      check('a deleted account\'s passkey backup is gone', saved && (await get(k.id)).status === 404);
+    }
+    {
+      // 20 data uploads per account and day.
+      const busy = await pkUser();
+      const t = Date.now();
+      const st: number[] = [];
+      for (let i = 0; i < PK_DATA_PUTS_PER_DAY + 1; i++) st.push((await putData(busy, sealData(busy.seed, '{}'), { first: true, ts: t + i })).status);
+      check('pkdata: 20 uploads a day, the 21st -> 429', st.slice(0, PK_DATA_PUTS_PER_DAY).every((s) => s === 200) && st[PK_DATA_PUTS_PER_DAY] === 429, st.join(','));
+    }
+    {
+      // pkget is capped per minute for all callers together (last: it shuts pkget for the rest of this minute).
+      let hit = 0;
+      let before = 0;
+      for (let i = 0; i < 2 * PK_GETS_PER_MINUTE + 10 && !hit; i++) {
+        const s = (await get(toB64url(randomBytes(16)))).status;
+        if (s === 429) hit = i + 1;
+        else if (s === 404) before++;
+      }
+      check('pkget: over 60 a minute -> 429', hit > 0 && before <= PK_GETS_PER_MINUTE, `${before} answered, then 429 at ${hit}`);
     }
   }
   // ---------- Audit quick wins ----------

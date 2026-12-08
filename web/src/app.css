@@ -218,9 +218,19 @@ button.link {
   background: color-mix(in srgb, var(--attn) 6%, var(--panel));
 }
 /* Mild alert: yellow action button (e.g. Back up). */
-.note.warn button:not(.x) {
+.note.warn button:not(.x):not(.ghost) {
   background: var(--attn);
   color: var(--attn-ink);
+}
+/* A notice with two actions (the backup reminder): the text on its own line, the buttons under it, the ✕ at the end. */
+.note.two {
+  flex-wrap: wrap;
+}
+.note.two > span {
+  flex-basis: 100%;
+}
+.note.two button.x {
+  margin-left: auto;
 }
 .note.danger {
   border-color: color-mix(in srgb, var(--danger) 55%, transparent);

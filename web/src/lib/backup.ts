@@ -36,7 +36,7 @@ interface BackupFile {
   ct: string;
 }
 
-interface Payload {
+export interface Payload {
   seed: string;
   /** The chain of rotating keys: oldest kept epoch and its chain key. */
   fs: { e: number; ck: string };
@@ -154,7 +154,14 @@ export function createBackupWithKey(id: StoredIdentity, bk: BackupKey, extra: Ba
   const key = bk.key;
   const nonce = randomBytes(24);
   const head = { v: VERSION, kdf: { ...KDF, salt: bk.salt } };
-  const payload: Payload = {
+  const ct = xchacha20poly1305(key, nonce, headerBytes(head)).encrypt(utf8(JSON.stringify(buildPayload(id, extra))));
+  const file: BackupFile = { format: FORMAT, ...head, nonce: toB64url(nonce), ct: toB64url(ct) };
+  return new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
+}
+
+/** What a backup holds, before it is sealed: the account, its chain of rotating keys, contacts, group chats and (if given) chat history. */
+export function buildPayload(id: StoredIdentity, extra: BackupExtra): Payload {
+  return {
     seed: toB64url(id.seed),
     fs: packChain(extra.chain),
     name: id.name,
@@ -171,9 +178,74 @@ export function createBackupWithKey(id: StoredIdentity, bk: BackupKey, extra: Ba
     invites: extra.invites,
     labels: extra.labels,
   };
-  const ct = xchacha20poly1305(key, nonce, headerBytes(head)).encrypt(utf8(JSON.stringify(payload)));
-  const file: BackupFile = { format: FORMAT, ...head, nonce: toB64url(nonce), ct: toB64url(ct) };
-  return new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
+}
+
+/**
+ * An opened backup, checked and cleaned: every contact, group and message goes
+ * through the same checks as one that arrives. `damaged`: what to say when
+ * the account's own parts are missing.
+ */
+export function parsePayload(p: Payload, damaged = 'Backup file is damaged.'): Restored {
+  if (typeof p !== 'object' || p === null) throw new Error(damaged);
+  const seed = typeof p.seed === 'string' ? fromB64url(p.seed) : null;
+  const chain = unpackChain(p.fs);
+  if (!seed || seed.length !== 32 || typeof p.cert !== 'string' || !chain) throw new Error(damaged);
+  const groups = cleanGroups(p.groups);
+  return {
+    chain,
+    identity: {
+      v: 1,
+      seed,
+      name: String(p.name ?? ''),
+      cert: p.cert,
+      admin: p.admin === true,
+      created: Number(p.created) || Date.now(),
+      backedUpAt: Date.now(),
+    },
+    contacts: cleanContacts(p.contacts),
+    groups,
+    messages: cleanMessages(p.messages, groups),
+    invites: validInvites(p.invites),
+    labels: validLabels(p.labels),
+  };
+}
+
+// ---------- Passkey backup (lib/passkeycrypto.ts): the data blob ----------
+
+/** What a passkey backup's data blob holds: a backup without the seed (the passkey's wrap has it) and without messages. */
+export type PasskeyPayload = Omit<Payload, 'seed' | 'messages'>;
+
+/**
+ * A chat's row as it goes into a passkey backup: no profile photo (size) and
+ * nothing of the last message (content: its text, who sent it, its album;
+ * the unread count goes with it).
+ */
+function leanRow(c: Contact): Contact {
+  const { av: _av, lastText: _lt, lastOut: _lo, lastAl: _la, lastAlN: _ln, ...rest } = c;
+  return { ...rest, lastText: '', unread: 0 };
+}
+
+/** The data blob's JSON: the account (no seed), its chain, contacts, group chats, open invites, member names. Never messages. */
+export function passkeyPayload(id: StoredIdentity, extra: Omit<BackupExtra, 'messages'>): string {
+  const { seed: _s, messages: _m, ...rest } = buildPayload(id, { ...extra, messages: undefined });
+  const lean: PasskeyPayload = { ...rest, contacts: rest.contacts?.map(leanRow), groups: rest.groups?.map(leanRow) };
+  return JSON.stringify(lean);
+}
+
+/** An opened data blob, with the seed its passkey gave: checked and cleaned like a backup file. Throws with a user-facing message. */
+export function parsePasskeyPayload(json: string, seed: Uint8Array): Restored {
+  const damaged = 'This passkey backup is damaged.';
+  let p: PasskeyPayload;
+  try {
+    p = JSON.parse(json) as PasskeyPayload;
+  } catch {
+    throw new Error(damaged);
+  }
+  if (typeof p !== 'object' || p === null) throw new Error(damaged);
+  const rows = (x: unknown) => (Array.isArray(x) ? (x as Contact[]).filter((c) => typeof c === 'object' && c !== null).map(leanRow) : undefined);
+  const r = parsePayload({ ...p, seed: toB64url(seed), messages: undefined, contacts: rows(p.contacts), groups: rows(p.groups) }, damaged);
+  // No backup file was saved by this: the reminder goes by the passkey instead.
+  return { ...r, identity: { ...r.identity, backedUpAt: null } };
 }
 
 export function backupFileName(name: string): string {
@@ -212,27 +284,7 @@ export async function restoreBackup(fileText: string, passphrase: string): Promi
   } catch {
     throw new Error('Wrong passphrase, or the file was changed.');
   }
-  const p = JSON.parse(fromUtf8(plain)) as Payload;
-  const seed = fromB64url(p.seed);
-  const chain = unpackChain(p.fs);
-  if (!seed || seed.length !== 32 || typeof p.cert !== 'string' || !chain) throw new Error('Backup file is damaged.');
-  return {
-    chain,
-    identity: {
-      v: 1,
-      seed,
-      name: String(p.name ?? ''),
-      cert: p.cert,
-      admin: p.admin === true,
-      created: Number(p.created) || Date.now(),
-      backedUpAt: Date.now(),
-    },
-    contacts: cleanContacts(p.contacts),
-    groups: cleanGroups(p.groups),
-    messages: cleanMessages(p.messages, cleanGroups(p.groups)),
-    invites: validInvites(p.invites),
-    labels: validLabels(p.labels),
-  };
+  return parsePayload(JSON.parse(fromUtf8(plain)) as Payload);
 }
 
 const KEY_RE = /^[A-Za-z0-9_-]{43}$/;

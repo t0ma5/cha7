@@ -51,6 +51,18 @@ import {
   type UsageStore,
   sumStore,
   STORE_REPORT_MAX,
+  MAX_PK_DATA_BYTES,
+  MAX_PK_PER_ACCOUNT,
+  MIN_PK_DATA_BYTES,
+  PK_DATA_PUTS_PER_DAY,
+  PK_GETS_PER_MINUTE,
+  PK_ID_RE,
+  PK_META_RE,
+  PK_WRAP_HEADER,
+  PK_WRAP_RE,
+  pkDataSigningBytes,
+  type PkDataResponse,
+  type PkListResponse,
 } from '@cha7/shared';
 import { meteredSql } from './meter.ts';
 import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, stale, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
@@ -59,7 +71,7 @@ const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
 /** Members (not the admin): open invites at once, and new invites per day. */
 /** Bump when migrate() changes. */
-const REGISTRY_SCHEMA = 5;
+const REGISTRY_SCHEMA = 6;
 /** Inbox calls per request or alarm (Workers Free allows 50 subrequests). */
 const FANOUT_BATCH = 40;
 /** A call that keeps failing is dropped after this many tries (the inbox's daily check catches up). */
@@ -189,6 +201,16 @@ export class RegistryDO extends DurableObject<Env> {
     // v5: when a removal was last sent to every inbox again (see resendForget).
     const deletedCols = this.sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('deleted')").toArray();
     if (!deletedCols.some((c) => c.name === 'told')) this.sql.exec('ALTER TABLE deleted ADD COLUMN told INTEGER NOT NULL DEFAULT 0');
+    // v6: passkey backup (shared/src/passkey.ts). Ciphertext only: per passkey
+    // the account seed sealed for it (and its sealed label), per account one
+    // sealed blob of contacts, groups and keys.
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS pkwrap (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, wrap TEXT NOT NULL, meta TEXT NOT NULL, at INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS pkwrap_owner ON pkwrap (owner);
+      CREATE TABLE IF NOT EXISTS pkdata (owner TEXT PRIMARY KEY, data BLOB NOT NULL, at INTEGER NOT NULL);
+    `);
     this.kv.put('schema', REGISTRY_SCHEMA);
   }
 
@@ -234,7 +256,9 @@ export class RegistryDO extends DurableObject<Env> {
     const action = seg[0] === 'api' ? parseApiPath(seg.slice(1)) : null;
     if (!action) return text(404);
     if (action === 'linkget') return req.method === 'GET' ? this.linkGet(new URL(req.url)) : text(405);
+    if (action === 'pkget') return req.method === 'GET' ? this.pkGet(new URL(req.url)) : text(405);
     if (req.method !== 'POST') return text(405);
+    if (action === 'pkdata') return this.pkData(req, new URL(req.url));
     if (action === 'linkput') return this.linkPut(req, new URL(req.url));
     if (action === 'linkdone') return this.linkDone(new URL(req.url));
     const body = await readJsonObject(req, MAX_API_BODY);
@@ -248,6 +272,9 @@ export class RegistryDO extends DurableObject<Env> {
     if (action === 'invites') return this.listInvites(body);
     if (action === 'uninvite') return this.deleteInvite(body);
     if (action === 'usage') return this.usage(body);
+    if (action === 'pkput') return this.pkPut(body);
+    if (action === 'pkdel') return this.pkDel(body);
+    if (action === 'pklist') return this.pkList(body);
     return this.join(action as 'bootstrap' | 'join', body);
   }
 
@@ -337,7 +364,110 @@ export class RegistryDO extends DurableObject<Env> {
     });
   }
 
-  /** RPC from inboxes: is this key a current member? */
+  // ---------- Passkey backup (shared/src/passkey.ts) ----------
+
+  private pkCount(owner: string): number {
+    return this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM pkwrap WHERE owner = ?', owner).one().n;
+  }
+
+  /**
+   * A member replaces their account's sealed data blob (signed headers, binary
+   * body, like a link part). An older or repeated timestamp is refused, so a
+   * recorded request can't put an old blob back. Without a saved passkey only
+   * the upload that starts saving the first one (`first=1`, signed) is taken.
+   */
+  private async pkData(req: Request, url: URL): Promise<Response> {
+    const by = req.headers.get(H_FROM) ?? '';
+    const tsRaw = req.headers.get(H_TS) ?? '';
+    const sig = req.headers.get(H_SIG) ?? '';
+    const first = url.searchParams.get('first') === '1' ? '1' : '';
+    if (!isCanonicalPub(by) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig)) return text(400);
+    const ts = Number(tsRaw);
+    const now = Date.now();
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
+    const body = await readBytesCapped(req, MAX_PK_DATA_BYTES);
+    if (body === null) return text(413);
+    if (body.length < MIN_PK_DATA_BYTES) return text(400);
+    const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
+    if (!(await verifyEd25519(by, sig, pkDataSigningBytes(by, first, ts, hash)))) return text(401);
+    if (!this.isMember(by)) return text(403);
+    const keys = this.pkCount(by);
+    if (!keys && !first) return text(410, 'No passkey is saved for this account.');
+    const old = this.sql.exec<{ at: number }>('SELECT at FROM pkdata WHERE owner = ?', by).toArray()[0];
+    if (old && ts <= old.at) return text(409, 'A newer copy is already stored.');
+    const day = Math.floor(now / DAY_MS);
+    const used = this.kv.get<{ day: number; n: number }>(`pkd:${by}`);
+    const n = used && used.day === day ? used.n : 0;
+    if (n >= PK_DATA_PUTS_PER_DAY) return text(429, 'Too many passkey backup changes today. Try again tomorrow.');
+    this.kv.put(`pkd:${by}`, { day, n: n + 1 });
+    this.sql.exec(
+      'INSERT OR REPLACE INTO pkdata (owner, data, at) VALUES (?, ?, ?)',
+      by, body.buffer.slice(body.byteOffset, body.byteOffset + body.length), ts,
+    );
+    return json(200, { keys } satisfies PkDataResponse);
+  }
+
+  /** A member saves a passkey's wrap (the account seed sealed for that passkey) and its sealed label. The data blob must be there first. */
+  private async pkPut(b: Record<string, unknown>): Promise<Response> {
+    const { id, wrap, meta } = b;
+    if (typeof id !== 'string' || !PK_ID_RE.test(id)) return text(400);
+    if (typeof wrap !== 'string' || !PK_WRAP_RE.test(wrap)) return text(400);
+    if (typeof meta !== 'string' || !PK_META_RE.test(meta)) return text(400);
+    const by = await this.checkSigned(b, 'pkput', [id, wrap, meta], this.memberGate);
+    if (by instanceof Response) return by;
+    const owner = this.sql.exec<{ owner: string }>('SELECT owner FROM pkwrap WHERE id = ?', id).toArray()[0]?.owner;
+    if (owner && owner !== by) return text(409, 'That passkey already holds another account.');
+    if (!owner && this.pkCount(by) >= MAX_PK_PER_ACCOUNT) return text(429, `You have ${MAX_PK_PER_ACCOUNT} passkeys saved. Remove one first.`);
+    if (!this.sql.exec('SELECT 1 FROM pkdata WHERE owner = ?', by).toArray().length) return text(409, 'Nothing to restore is stored yet. Try again.');
+    this.sql.exec('INSERT OR REPLACE INTO pkwrap (id, owner, wrap, meta, at) VALUES (?, ?, ?, ?, ?)', id, by, wrap, meta, Date.now());
+    return noContent();
+  }
+
+  /** A member removes one of their wraps. With the last one the data blob goes too (also when the id was never saved: a save that failed halfway). */
+  private async pkDel(b: Record<string, unknown>): Promise<Response> {
+    const id = b.id;
+    if (typeof id !== 'string' || !PK_ID_RE.test(id)) return text(400);
+    const by = await this.checkSigned(b, 'pkdel', [id], this.memberGate);
+    if (by instanceof Response) return by;
+    this.sql.exec('DELETE FROM pkwrap WHERE id = ? AND owner = ?', id, by);
+    if (!this.pkCount(by)) this.sql.exec('DELETE FROM pkdata WHERE owner = ?', by);
+    return noContent();
+  }
+
+  /** A member's saved passkeys (ids, sealed labels) and when the data blob was last replaced. */
+  private async pkList(b: Record<string, unknown>): Promise<Response> {
+    const by = await this.checkSigned(b, 'pklist', [], this.memberGate);
+    if (by instanceof Response) return by;
+    const keys = this.sql.exec<{ id: string; meta: string; at: number }>('SELECT id, meta, at FROM pkwrap WHERE owner = ? ORDER BY at', by).toArray();
+    const dataAt = this.sql.exec<{ at: number }>('SELECT at FROM pkdata WHERE owner = ?', by).toArray()[0]?.at ?? null;
+    return json(200, { keys: keys.map((k) => ({ id: k.id, meta: k.meta, at: k.at })), dataAt } satisfies PkListResponse);
+  }
+
+  /** Fetches answered this minute (kept in memory: a restart only resets the count). */
+  private pkGets = { min: 0, n: 0 };
+
+  /**
+   * A blank device fetches a wrap and its account's data blob. No login (it
+   * has no account yet): the id is 128 bits made from the passkey's secret,
+   * and both parts are ciphertext that only that passkey opens. Capped per
+   * minute for all callers together, before any row is read; the rows it
+   * does read count against the registry's daily limit like any other call.
+   */
+  private pkGet(url: URL): Response {
+    const id = url.searchParams.get('id') ?? '';
+    if (!PK_ID_RE.test(id)) return text(400);
+    const min = Math.floor(Date.now() / 60_000);
+    if (this.pkGets.min !== min) this.pkGets = { min, n: 0 };
+    if (++this.pkGets.n > PK_GETS_PER_MINUTE) return text(429, 'Too many tries. Wait a minute.');
+    const w = this.sql.exec<{ owner: string; wrap: string }>('SELECT owner, wrap FROM pkwrap WHERE id = ?', id).toArray()[0];
+    const d = w ? this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM pkdata WHERE owner = ?', w.owner).toArray()[0] : undefined;
+    if (!w || !d) return text(404);
+    return new Response(d.data, {
+      status: 200,
+      headers: { ...SAFE_HEADERS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', [PK_WRAP_HEADER]: w.wrap },
+    });
+  }
+
   /** RPC from inboxes: is this key a current member? Also hands over the server settings. */
   async memberCheck(pub: string): Promise<{ ok: boolean; cfg: ServerConfig }> {
     try {
@@ -619,6 +749,10 @@ export class RegistryDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM members WHERE pub = ?', pub);
     this.sql.exec('INSERT OR REPLACE INTO deleted (pub, at) VALUES (?, ?)', pub, Date.now());
     this.kv.delete(`turn:${pub}`); // their TURN fetch counter
+    // Their passkey backup: no passkey brings a removed account back.
+    this.sql.exec('DELETE FROM pkwrap WHERE owner = ?', pub);
+    this.sql.exec('DELETE FROM pkdata WHERE owner = ?', pub);
+    this.kv.delete(`pkd:${pub}`);
     // Their open invites die with them: a removed member can't come back through one.
     this.sql.exec('DELETE FROM invites WHERE created_by = ? AND used_by IS NULL', pub);
     // Inboxes remember "is a member" for a day: tell each one now.

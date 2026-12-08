@@ -9,7 +9,8 @@
 //   ask a public STUN server for the address), BroadcastChannel,
 //   navigator.locks, service worker, its caches (Cache Storage), push,
 //   notifications, folder picker, sendBeacon, WebTransport, shared workers
-//   (they have a network of their own), the badge on the installed app's icon -> gone
+//   (they have a network of their own), the badge on the installed app's icon,
+//   passkeys (navigator.credentials: create and get) -> gone
 // demo/check.mjs fails the build if this file isn't the first thing the demo runs.
 
 import { indexedDB as memIDB, IDBKeyRange as MemKeyRange } from 'fake-indexeddb';
@@ -82,7 +83,8 @@ put(g, 'fetch', demoFetch);
 // Worker stays: video conversion (mediabunny) makes small ones from its own code, which ask nothing of the network.
 const GONE = ['WebSocket', 'EventSource', 'XMLHttpRequest', 'WebTransport', 'SharedWorker', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'BroadcastChannel', 'Notification', 'PushManager', 'showDirectoryPicker', 'showSaveFilePicker'];
 // setAppBadge, clearAppBadge: the number on the icon of the visitor's installed cha7 is not the demo's to set.
-const NAV_GONE = ['serviceWorker', 'locks', 'sendBeacon', 'storage', 'setAppBadge', 'clearAppBadge'];
+// credentials: passkeys (navigator.credentials.create / get) belong to this address, which is the visitor's real cha7 too.
+const NAV_GONE = ['serviceWorker', 'locks', 'sendBeacon', 'storage', 'setAppBadge', 'clearAppBadge', 'credentials'];
 for (const name of GONE) put(g, name, undefined);
 for (const name of NAV_GONE) put(navigator, name, undefined);
 // The real app's offline files (Cache Storage): the app's "remove from this device" empties it.

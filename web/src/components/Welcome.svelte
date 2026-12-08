@@ -3,14 +3,14 @@
   import { isInstalled, isIOS } from '../lib/pwa.ts';
   import { join } from '../lib/api.ts';
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
-  import { MEMBER_LABELS_KEY, restoreBackup } from '../lib/backup.ts';
+  import { restoreBackup } from '../lib/backup.ts';
   import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
   import { fetchLink, forgetLink } from '../lib/link.ts';
   import { saveChain } from '../lib/keys.ts';
   import { cleanContacts, cleanGroups, cleanMessages, unsentFailed } from '../lib/backup.ts';
-  import { MY_INVITES_KEY } from '../lib/api.ts';
+  import { applyRestored } from '../lib/restore.ts';
+  import { passkeyRestored, passkeySupported, pkRestore } from '../lib/passkey.ts';
 
-  /** A message that was still on its way when the backup was made never left: show it as failed (retry). */
   import Icon from './Icon.svelte';
   import { FORGOTTEN_FLAG } from '../lib/chats.svelte.ts';
   import { trapFocus } from '../lib/focus.ts';
@@ -233,28 +233,31 @@
     error = '';
     try {
       if (file.size > 64 * 1024 * 1024) throw new Error('That file is too big to be a cha7 backup.');
-      const r = await restoreBackup(await file.text(), passphrase);
-      for (const c of r.contacts) await putContact(c);
-      for (const g of r.groups) await putContact(g);
-      for (const m of r.messages) {
-        await putMessage(unsentFailed(m));
-        if (!m.out) await markSeen(m.from ?? m.peer, m.id);
-      }
-      // Invites still open when the backup was made: their "hello" is recognised again.
-      if (Object.keys(r.invites).length) await kvSet(MY_INVITES_KEY, r.invites);
-      if (Object.keys(r.labels).length) await kvSet(MEMBER_LABELS_KEY, r.labels);
-      await kvSet('askForgetDevices', true);
-      await saveChain(r.chain); // before the account: it is never here without its rotating keys
-      const id = await saveIdentity(r.identity);
-      // My own "Notes" entry is not a contact the server knows.
-      if (r.contacts.some((c) => c.status !== 'request' && c.pub !== id.pub)) await kvSet('contactsEverSet', true);
-      void forgetLink().catch(() => {}); // a device-link download left unfinished
-      onReady(id);
+      onReady(await applyRestored(await restoreBackup(await file.text(), passphrase)));
     } catch (err) {
       error = err instanceof Error ? err.message : 'Restore failed.';
     } finally {
       busy = false;
     }
+  }
+
+  /** Passkeys exist in this browser: "Restore with passkey" is offered above the file form. */
+  const pkCan = passkeySupported();
+  let pkBusy = $state(false);
+  // "Restore with passkey" (lib/passkey.ts): the browser's passkey call is the
+  // first thing the tap does (Safari refuses it otherwise), so nothing is awaited before it.
+  function doPasskeyRestore() {
+    if (busy) return;
+    busy = pkBusy = true;
+    error = '';
+    pkRestore()
+      .then(async (r) => {
+        const id = await applyRestored(r);
+        await passkeyRestored();
+        onReady(id);
+      })
+      .catch((err) => (error = err instanceof Error ? err.message : 'Restore failed.'))
+      .finally(() => (busy = pkBusy = false));
   }
 </script>
 
@@ -418,6 +421,13 @@
   {#snippet restoreForm()}
     <form class="panel" onsubmit={doRestore}>
       <h2 id="sheet-h">Restore identity</h2>
+      {#if pkCan}
+        <!-- A passkey backup (Settings › Backup): no file, no passphrase. Messages and photos don't come back this way. -->
+        <button type="button" class="pkbtn" onclick={doPasskeyRestore} disabled={busy}>
+          <Icon name="key" /> {pkBusy ? 'Restoring…' : 'Restore with passkey'}
+        </button>
+        <p class="muted small or">or from a backup file:</p>
+      {/if}
       <label for="file">Backup file</label>
       <input
         id="file"
@@ -428,7 +438,7 @@
       />
       <label for="pass">Passphrase</label>
       <input id="pass" type="password" bind:value={passphrase} autocomplete="current-password" required />
-      <button type="submit" disabled={busy || !file || !passphrase}>{busy ? 'Decrypting…' : 'Restore'}</button>
+      <button type="submit" disabled={busy || !file || !passphrase}>{busy && !pkBusy ? 'Decrypting…' : 'Restore'}</button>
       {#if error && landing}<p class="error small" role="alert">{error}</p>{/if}
       {#if invite}
         <button type="button" class="link" onclick={() => (mode = 'join')}>Back to invite</button>
@@ -736,6 +746,16 @@
   /* The quiet ways out under a form ("I already have a backup", "Use a different link"): centered. */
   .panel > button.link {
     align-self: center;
+    text-align: center;
+  }
+  .pkbtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .or {
+    margin: 0;
     text-align: center;
   }
   .step {
