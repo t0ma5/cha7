@@ -262,6 +262,14 @@ In order:
 
 Maybe:
 
+- **Who the waiting data waits for.** The Usage card says how much waits on
+  the server for devices that are offline, and how many devices have been
+  away 7+ days, but not whose. Per member instead: "Jose: 1 device away
+  9 days, 900 envelopes, 12 files", so the admin can ask them to open the
+  app or unlink an old browser. Sizes and counts only (each inbox reports
+  its own, as now). Worth it if waiting data grows again; devices away
+  longer than the server setting are forgotten anyway. Effort: about 30
+  minutes.
 - **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
   Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in

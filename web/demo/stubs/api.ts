@@ -36,7 +36,7 @@ export async function usageToday(me: Identity, _fresh = false): Promise<UsageRes
     lines: USAGE_KEYS.map((key) => ({ key, used: Math.round(FREE_LIMITS[key] * share[key]), limit: FREE_LIMITS[key] })),
     parts: { worker: 0, pages: Math.round(FREE_LIMITS.requests * share.requests), own: 1_210, scripts: [{ name: 'pages-worker--1234567-production', requests: 1_210 }, { name: 'pages-worker--7654321-production', requests: 90 }], ownScript: 'pages-worker--1234567-production' },
     turn: { used: 1_200_000_000, limit: TURN_FREE_BYTES },
-    own: { members: demoMembers(me.pub).length, registryReads: 412, registryReadLimit: config.registryDailyReads, inboxReadLimit: config.inboxDailyReads },
+    own: { members: demoMembers(me.pub).length, registryReads: 412, registryReadLimit: config.registryDailyReads, inboxReadLimit: config.inboxDailyReads, deviceForgetDays: config.deviceForgetDays },
     // In line with the storage share above: mostly photos waiting for a laptop that wasn't opened for a while.
     store: {
       asked: demoMembers(me.pub).length,

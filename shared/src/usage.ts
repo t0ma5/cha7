@@ -50,6 +50,8 @@ export interface UsageOwn {
   registryReadLimit: number;
   /** SQL rows each inbox may read a day (a server setting). */
   inboxReadLimit: number;
+  /** Days after which a device that never connected again is forgotten (a server setting). */
+  deviceForgetDays: number;
 }
 
 export interface UsageResponse {

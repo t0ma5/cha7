@@ -153,7 +153,9 @@
                       <span style:height="{h.written ? Math.max(4, (h.written / top) * 100) : 1}%" title="{hourText(h.at)}: {usageCount(h.written)}"></span>
                     {/each}
                   </div>
-                  {#if peak}<p class="muted small">Busiest hour {hourText(peak.at)}: {usageCount(peak.written)} rows.</p>{/if}
+                  {@const span = allHours(r.hours, usage.at)}
+                  <div class="axis muted small" style:--bars={span.length}><span>{hourText(span[0].at).slice(0, 2)}:00</span><span>{hourText(span[span.length - 1].at).slice(-2)}:00</span></div>
+                  {#if peak}<p class="muted small">Busiest hour {hourText(peak.at)} (your time): {usageCount(peak.written)} rows.</p>{/if}
                 {/if}
                 {#if r.other}
                   <p class="muted small">Other: Durable Objects that are neither, such as the inbox of a removed member.</p>
@@ -218,7 +220,8 @@
           <p class="muted small">
             Envelopes: messages, receipts, reactions, edits, copies for other devices. Each waits until every linked
             device of its owner has it, so a device that never comes back (cleared browser data, an old phone) keeps
-            all of it here, until its owner forgets it in Settings › Devices or Server settings › Devices (below) does.
+            all of it here, until its owner forgets it in Settings › Devices, or the server forgets it after
+            {usage.own.deviceForgetDays ? `${usage.own.deviceForgetDays} days` : 'the days set below'} (Server settings, below).
           </p>
         {:else}
           <p class="muted small">Nothing is waiting: every device has everything.</p>
@@ -327,6 +330,12 @@
     max-width: 14px;
     background: var(--accent);
     border-radius: 2px 2px 0 0;
+  }
+  /* Under the bars: when the first starts and the last ends, local time; as wide as the bars (14 px + 2 px gap each). */
+  .axis {
+    display: flex;
+    justify-content: space-between;
+    max-width: calc(var(--bars, 24) * 16px);
   }
   .busiest .own {
     font-size: 0.75rem;

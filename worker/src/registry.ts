@@ -683,6 +683,7 @@ export class RegistryDO extends DurableObject<Env> {
         registryReads: this.readsToday().n,
         registryReadLimit: cfg.registryDailyReads,
         inboxReadLimit: cfg.inboxDailyReads,
+        deviceForgetDays: cfg.deviceForgetDays,
       },
       store: await this.askInboxes(),
     };
