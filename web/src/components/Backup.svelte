@@ -79,7 +79,7 @@
   <h2><Icon name="download" /> Save a backup</h2>
   <p class="small">
     Your account exists only on this device. If this browser's data is cleared or the device is lost,
-    the backup file is the <strong>only</strong> way back. Nobody, including the admin, can recover it.
+    the backup file is the <strong>only</strong> way back. Nobody can recover it.
   </p>
   <label for="p1">Passphrase (12+ characters, a few random words work well)</label>
   <input id="p1" type="password" bind:value={p1} autocomplete="new-password" required />
@@ -92,8 +92,7 @@
     Include chat history (bigger file; contacts and blocks are always included)
   </label>
   <p class="muted small">
-    Store the file somewhere other than this device (cloud drive, USB stick, email to yourself) and the
-    passphrase in a password manager. Forgetting the passphrase makes the file useless.
+    Forgetting the passphrase makes the file useless.
   </p>
   <button type="submit" disabled={busy || !!problem || !p1 || p1 !== p2}>
     {busy ? 'Encrypting… (a few seconds)' : 'Download backup file'}

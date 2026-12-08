@@ -217,8 +217,7 @@
       {/if}
     {:else if rows}
       <p class="small">
-        Save your account to a passkey in <strong>iCloud Keychain</strong>, <strong>Google Password Manager</strong> or <strong>1Password</strong>. On a new
-        device, tap <strong>Restore with passkey</strong> and your account, contacts and groups are back. No passphrase, no file.
+        <strong>iCloud Keychain</strong>, <strong>Google Password Manager</strong> or <strong>1Password</strong>. No passphrase, no file.
       </p>
     {:else if !listError}
       <p class="muted small">…</p>
@@ -243,8 +242,7 @@
     {#if said}<p class="small" role="status">{said}</p>{/if}
     {#if error}<p class="error small" role="alert">{error}</p>{/if}
     <p class="muted small">
-      Not included: messages, photos and files. Whoever gets into that password manager account can restore your account, so keep it well protected.
-      The server holds only encrypted data. Works on <strong>{host}</strong> only: a passkey belongs to the address it was saved on.
+      Not included in the backup: messages, photos and files. Works on <strong>{location.origin}/</strong> only: a passkey belongs to the address it was saved on.
     </p>
   {/if}
 </section>
@@ -257,6 +255,10 @@
   }
   .pk p {
     margin: 0;
+  }
+  /* Error lines start at the left like the rest of the card (panels center them elsewhere). */
+  .pk p.error {
+    text-align: left;
   }
   .keys {
     list-style: none;
