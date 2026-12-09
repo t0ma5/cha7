@@ -249,6 +249,16 @@ In order:
   of `sw.js`, a Windows build vs a Linux build). Self-hosted instances at
   the same commit serve the same files, so it works for them too. About 3–4
   hours.
+- **Link a device across the server's own addresses.** The same server can
+  answer on several addresses (`cha7.pages.dev`, `cha7.boxtaiwan.com`, any
+  spare domain of the admin's), but each address is a separate site to the
+  browser, with its own storage: opening another one starts empty, and a
+  device link from another address is refused today. Allow device links
+  between the addresses in `ALLOWED_ORIGINS` (refuse any other), so where
+  `pages.dev` is blocked a member opens the other address and links it from
+  their phone in a minute, with chats, contacts and groups. Nobody has to
+  move; passkey backups still belong to the address they were saved on.
+  About 1–2 hours.
 
 Maybe:
 
