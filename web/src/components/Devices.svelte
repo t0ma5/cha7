@@ -1,6 +1,7 @@
 <script lang="ts">
   // My devices: list, link a new one by QR, forget an old one.
   import { onDestroy } from 'svelte';
+  import { deviceLabel } from '@cha7/shared';
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
   import { listAllMessages, listContacts } from '../lib/db.ts';
@@ -80,7 +81,7 @@
       <li>
         <Icon name="device" />
         <span class="dname">
-          {d.id === chats.deviceId ? 'This device' : `Device ${d.id.slice(0, 4)}`}
+          {d.id === chats.deviceId ? 'This device' : deviceLabel(d.id)}
           <span class="muted small">· added {fmt(d.added)} · seen {fmt(d.seen)}{d.push ? ' · push on' : ''}</span>
         </span>
         {#if d.id !== chats.deviceId}

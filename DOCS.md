@@ -1595,6 +1595,27 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   Each such send still costs a request (Pages Function + Durable Object), so
   the app stops itself: once it gets 4001 it remembers that (even across
   reloads), shows a red "Account removed, sorry." in place of the message box, and never connects or sends again.
+- <a id="idle-device"></a>**"Forget it?" for an idle device:** when another device of mine hasn't
+  connected for 3 days or more, my other devices ask on the chat list:
+  "Device ab12 last connected 9 days ago. Messages wait on the server for
+  it. Forget it?" **Forget** asks once more, as in Settings › Devices, then
+  forgets it (below). **Not now** hides the question about that device for
+  3 days (kv `idleSnooze`, on that device only). One device at a time, the
+  one away longest.
+  - *Why:* every message to me stays on the server, a stored row, while
+    one of my devices lacks it, until the server forgets that device
+    after the admin's "Forget a device not seen for" days. I know sooner
+    that an old browser or phone is gone (see [whose it is](#usage-waiting)).
+  - *Never asked:* about this device, a device connected now, or one the
+    server forgets within a day anyway. `seen` is written only on connect,
+    so the `hello` list says which devices are connected now (`on`, from
+    the inbox's open sockets), and when a device connects while my app is
+    open the inbox tells my other devices (`devseen` frame, at most once
+    an hour per device), so a device in use is never called away.
+  - *Cost:* nothing read or written: `on` and `devseen` come from the
+    sockets in memory, the forget days from the cached settings
+    (`forgetDays` in `hello`). Rule: `idleDevice` in `shared/src/devices.ts`
+    (tested in `scripts/idle-test.ts`).
 - **Forget device** (Settings › Devices): the server drops that device's
   queue and remembers its id for a year (`gone` table in the inbox). Its open
   socket is closed with 4003, and any later connect from it is turned away

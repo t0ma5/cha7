@@ -179,7 +179,10 @@ export type ServerFrame =
   | {
       t: 'hello';
       device: string;
-      devices: { id: string; added: number; seen: number; push: boolean }[];
+      /** `on`: connected right now (`seen` is only written on connect). */
+      devices: { id: string; added: number; seen: number; push: boolean; on: boolean }[];
+      /** The server forgets a device not seen for this many days (admin setting). */
+      forgetDays?: number;
       vapid: string;
       maxFile?: number;
       keep?: number;
@@ -192,6 +195,13 @@ export type ServerFrame =
   /** Answer to an `rkeys` frame: 200 stored, 409 refused (keys are there already, or differ); `rk` as in hello, after the change. */
   | { t: 'rkeys'; s: number; rk: RkeyState | null }
   | { t: 'error'; code: string }
+  /**
+   * To my other connected devices when device `id` connects and its "last
+   * seen" was rewritten (a new device, or one last seen over an hour ago):
+   * their list from `hello` would call it away while it is here. Nothing is
+   * read or written for it.
+   */
+  | { t: 'devseen'; id: string; seen: number }
   /**
    * To a device another device of the account forgot, right before the socket
    * is closed with 4003: the signed statement (an UnlinkProof, devices.ts).

@@ -167,7 +167,7 @@ export class FakeServer {
         ws.send(JSON.stringify({ t: 'rkeys', s: status, rk: this.rkState(inbox) }));
       }
     });
-    ws.send(JSON.stringify({ t: 'hello', device, devices: [{ id: device, added: 1, seen: 1, push: false }], vapid: '', maxFile: 10 * 1024 * 1024, keep: 30 * 86_400_000, maxGroup: 10, rk: this.rkState(inbox) }));
+    ws.send(JSON.stringify({ t: 'hello', device, devices: [{ id: device, added: 1, seen: 1, push: false, on: true }], vapid: '', maxFile: 10 * 1024 * 1024, keep: 30 * 86_400_000, maxGroup: 10, rk: this.rkState(inbox) }));
     if (inbox.queue.length) ws.send(JSON.stringify({ t: 'msgs', envs: inbox.queue.map((q) => q.env), ks: inbox.queue.map((q) => q.seq) }));
   }
 

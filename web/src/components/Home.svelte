@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { contactFragment, inviteProof } from '@cha7/shared';
+  import { contactFragment, deviceLabel, idleDevice, idleSnoozed, inviteProof, type IdleSnooze } from '@cha7/shared';
+  import { clockNow } from '../lib/clock.ts';
   import { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
   import { createInvite, deleteAccount, deleteInvite, listInvites, listMembers, removeMember, serverConfig } from '../lib/api.ts';
@@ -290,6 +291,34 @@
     ...(me.admin ? [{ id: 'admin' as const, icon: 'shield' as const, label: 'Admin' }] : []),
   ]);
   const oldDevices = $derived(askForget && chats.devices.some((d) => d.id !== chats.deviceId));
+
+  // ---------- An idle device of mine: forget it? ----------
+  // Every message to me stays on the server while one of my devices lacks it,
+  // until the server forgets that device (the admin's days). I know sooner that
+  // an old browser or phone is gone. From the device list of the connect
+  // (`hello`), nothing else is asked. "Not now" is kept on this device.
+  const IDLE_SNOOZE_KEY = 'idleSnooze';
+  /** Until when the question about each device is hidden (null: not read yet, so nothing shows). */
+  let idleSnooze = $state<IdleSnooze | null>(null);
+  /** The device whose "Forget" was tapped once: the second tap forgets (as in Settings › Devices). */
+  let idleConfirm = $state<string | null>(null);
+  /** Forgotten from the question: gone from it at once, also while the frame still waits for a connection. */
+  let idleDone = $state<string[]>([]);
+  const idle = $derived(
+    idleSnooze === null
+      ? null
+      : idleDevice(chats.devices.filter((d) => !idleDone.includes(d.id)), chats.deviceId, clockNow(), idleSnooze, chats.forgetDays),
+  );
+  function snoozeIdle(id: string) {
+    idleSnooze = idleSnoozed(idleSnooze ?? {}, chats.devices, id, clockNow());
+    idleConfirm = null;
+    void kvSet(IDLE_SNOOZE_KEY, $state.snapshot(idleSnooze)).catch(() => {});
+  }
+  function forgetIdle(id: string) {
+    chats.unlinkDevice(id);
+    idleDone = [...idleDone, id];
+    idleConfirm = null;
+  }
 
   let members = $state<{ pub: string; joined: number; admin: boolean; invitedBy?: string }[] | null>(null);
   let membersError = $state('');
@@ -637,6 +666,7 @@
     kvGet<number>(BACKUP_NOTE_KEY).then((t) => (backupHiddenUntil = typeof t === 'number' ? t : 0), () => (backupHiddenUntil = 0));
     loadPasskeyState().then((s) => (pk = s), () => (pk = null));
     kvGet<boolean>('askForgetDevices').then((v) => (askForget = v === true));
+    kvGet<IdleSnooze>(IDLE_SNOOZE_KEY).then((s) => (idleSnooze = s && typeof s === 'object' ? s : {}), () => (idleSnooze = {}));
     pushWanted().then((w) => (pushOn = w && notifyPermission() === 'granted'));
     const offClick = onNotificationClick((pub) => void openChat(pub));
     persistStorage().then((p) => (persisted = p));
@@ -855,6 +885,21 @@
             askForget = false;
             void kvDel('askForgetDevices');
           }}><Icon name="close" /></button>
+      </div>
+    {/if}
+
+    {#if idle && !oldDevices && view !== 'me' && chats.status !== 'removed'}
+      <!-- A device of mine that hasn't connected for 3 days or more: every message to me waits on the server for it. -->
+      <div class="note two" role="status">
+        {#if idleConfirm === idle.id}
+          <span>Forget {deviceLabel(idle.id)}? The next time it opens cha7, everything on it is wiped and it can't connect again.</span>
+          <button type="button" onclick={() => forgetIdle(idle.id)}>Forget</button>
+          <button type="button" class="ghost" onclick={() => (idleConfirm = null)}>Keep</button>
+        {:else}
+          <span>{deviceLabel(idle.id)} last connected {idle.days} days ago. Messages wait on the server for it. Forget it?</span>
+          <button type="button" onclick={() => (idleConfirm = idle.id)}>Forget</button>
+          <button type="button" class="ghost" onclick={() => snoozeIdle(idle.id)}>Not now</button>
+        {/if}
       </div>
     {/if}
 

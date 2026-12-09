@@ -32,7 +32,7 @@ export class Inbox {
       this.opts.onHello({
         t: 'hello',
         device: this.opts.deviceId(),
-        devices: [{ id: this.opts.deviceId(), added: now - 40 * 86400_000, seen: now, push: false }],
+        devices: [{ id: this.opts.deviceId(), added: now - 40 * 86400_000, seen: now, push: false, on: true }],
         vapid: '',
         maxGroup: 20,
       });

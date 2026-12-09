@@ -599,16 +599,34 @@ async function main() {
     // Note: `open` collects 'msgs' frames; hello is the first frame.
     const A = await openDev(devA);
     check('hello frame lists device and push key', A.hello?.t === 'hello' && A.hello.device === devA && typeof A.hello.vapid === 'string' && A.hello.vapid.length === 87);
+    check('hello: this device is connected now, and how long until the server forgets an idle one', A.hello?.devices?.length === 1 && A.hello.devices[0].on === true && Number.isInteger(A.hello.forgetDays) && A.hello.forgetDays >= 3 && A.hello.forgetDays <= 90, JSON.stringify(A.hello?.forgetDays));
+    // A device that connects is told to my other open devices (their list is from their own connect).
+    const devSeen: any[] = [];
+    A.c.ws.on('message', (d) => {
+      try { const f = JSON.parse(d.toString()); if (f.t === 'devseen') devSeen.push(f); } catch { /* a ping answer */ }
+    });
     const B = await openDev(devB);
     check('second device registered', B.hello?.devices?.length === 2);
+    check('hello: both devices are connected now', B.hello?.devices?.every((d: any) => d.on === true) === true);
+    await new Promise((r) => setTimeout(r, 300));
+    check('the first device is told that the new one connected', devSeen.length === 1 && devSeen[0].id === devB && Math.abs(devSeen[0].seen - Date.now()) < 60_000, JSON.stringify(devSeen));
     await post(m.pub, JSON.stringify(envelope(a, m.pub, 'to both devices')));
     check('both devices get the message', (await A.c.waitFor(1, 2000)) && (await B.c.waitFor(1, 2000)));
     const env0 = A.c.received[0];
     A.c.ws.send(JSON.stringify({ t: 'ack', keys: [ackKey(env0)] }));
     await new Promise((r) => setTimeout(r, 300));
     await close(B.c);
+    await new Promise((r) => setTimeout(r, 300));
+    {
+      // A second tab of the first device: the device that just closed is listed as not connected.
+      const tab = await openDev(devA);
+      const on = (id: string) => tab.hello?.devices?.find((d: any) => d.id === id)?.on;
+      check('hello: a device that is not connected is listed so', on(devA) === true && on(devB) === false, JSON.stringify(tab.hello?.devices));
+      await close(tab.c);
+    }
     const B2 = await openDev(devB);
     await new Promise((r) => setTimeout(r, 500));
+    check('a device back within the hour is not told again (its "seen" was not rewritten)', devSeen.length === 1, String(devSeen.length));
     check('message kept until every device acked', B2.c.received.some((e) => e.id === env0.id));
     B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [ackKey(env0)] }));
     await new Promise((r) => setTimeout(r, 300));

@@ -1071,19 +1071,34 @@ export class InboxDO extends DurableObject<Env> {
     // Survives hibernation; only authenticated sockets are ever accepted.
     server.serializeAttachment({ inbox, since: now, device } satisfies Attachment);
     server.send(JSON.stringify(this.hello(device)));
+    if (up.rowsWritten) {
+      // A new device, or one last seen over an hour ago: my other open devices
+      // hold a list that calls it away. Told over their sockets, nothing read or written.
+      const seen = JSON.stringify({ t: 'devseen', id: device, seen: now } satisfies ServerFrame);
+      for (const s of this.ctx.getWebSockets()) {
+        if (this.deviceOf(s) === device) continue;
+        try {
+          s.send(seen);
+        } catch {
+          // closing
+        }
+      }
+    }
     this.deliverPending(server, device);
     return new Response(null, { status: 101, webSocket: client });
   }
 
   private hello(device: string): ServerFrame {
+    // Who is connected now (from memory, no rows): "seen" is only written on connect.
+    const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
     const devices = this.sql
       .exec<{ id: string; added: number; seen: number; push: number }>(
         'SELECT d.id, d.added, d.seen, (p.device IS NOT NULL) AS push FROM devices d LEFT JOIN push p ON p.device = d.id ORDER BY d.added',
       )
       .toArray()
-      .map((r) => ({ id: r.id, added: r.added, seen: r.seen, push: r.push === 1 }));
+      .map((r) => ({ id: r.id, added: r.added, seen: r.seen, push: r.push === 1, on: online.has(r.id) }));
     return {
-      t: 'hello', device, devices, vapid: this.env.VAPID_PUBLIC ?? '', maxFile: this.cfg().maxFileMB * MB, keep: this.retention(),
+      t: 'hello', device, devices, forgetDays: this.cfg().deviceForgetDays, vapid: this.env.VAPID_PUBLIC ?? '', maxFile: this.cfg().maxFileMB * MB, keep: this.retention(),
       maxGroup: this.cfg().maxGroupSize,
       rk: this.rkState(Date.now()),
       now: Date.now(),

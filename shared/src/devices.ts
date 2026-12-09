@@ -54,6 +54,63 @@ export interface DeviceInfo {
   added: number;
   seen: number;
   push: boolean;
+  /** Connected right now. `seen` is only written on connect, so a device with an open socket can have an old one. */
+  on: boolean;
+}
+
+// ---------- An idle device: ask the owner to forget it ----------
+
+/** A device of mine that hasn't connected for this long (and isn't connected now) is asked about. */
+export const IDLE_ASK_MS = 3 * 24 * 60 * 60 * 1000;
+/** "Not now" hides the question about that device for this long (kept on the device that was asked). */
+export const IDLE_SNOOZE_MS = 3 * 24 * 60 * 60 * 1000;
+/** The server forgets the device by itself within this time: no question. */
+export const IDLE_FORGET_SOON_MS = 24 * 60 * 60 * 1000;
+
+/** Device id -> until when (ms) the question about it is hidden. */
+export type IdleSnooze = Record<string, number>;
+
+/**
+ * Which of my devices to ask about ("forget it?"), or null: the one away
+ * longest among those that are not this device, not connected now, not seen
+ * for IDLE_ASK_MS or more, not put off with "Not now", and not about to be
+ * forgotten by the server anyway (`forgetDays`: the admin's "Forget a device
+ * not seen for"; 0 or unknown: that rule is left out).
+ * `days`: whole days since it last connected.
+ */
+export function idleDevice(
+  devices: readonly DeviceInfo[],
+  self: string,
+  now: number,
+  snooze: IdleSnooze = {},
+  forgetDays = 0,
+): { id: string; seen: number; days: number } | null {
+  let pick: DeviceInfo | null = null;
+  for (const d of devices) {
+    if (d.id === self || d.on) continue;
+    if (!Number.isFinite(d.seen) || d.seen <= 0 || now - d.seen < IDLE_ASK_MS) continue;
+    const until = Object.hasOwn(snooze, d.id) ? snooze[d.id] : 0;
+    if (typeof until === 'number' && until > now) continue;
+    if (forgetDays > 0 && d.seen + forgetDays * 24 * 60 * 60 * 1000 - now <= IDLE_FORGET_SOON_MS) continue;
+    if (!pick || d.seen < pick.seen) pick = d;
+  }
+  return pick && { id: pick.id, seen: pick.seen, days: Math.floor((now - pick.seen) / (24 * 60 * 60 * 1000)) };
+}
+
+/** "Not now" for `id`: the new record, without devices that are gone and waits that are over. */
+export function idleSnoozed(snooze: IdleSnooze, devices: readonly DeviceInfo[], id: string, now: number): IdleSnooze {
+  const out: IdleSnooze = {};
+  for (const d of devices) {
+    const until = Object.hasOwn(snooze, d.id) ? snooze[d.id] : 0;
+    if (typeof until === 'number' && until > now) out[d.id] = until;
+  }
+  out[id] = now + IDLE_SNOOZE_MS;
+  return out;
+}
+
+/** The name the app shows for another device of mine (Settings › Devices and the idle question). */
+export function deviceLabel(id: string): string {
+  return `Device ${id.slice(0, 4)}`;
 }
 
 // ---------- Forget device: the proof ----------

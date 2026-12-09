@@ -37,6 +37,7 @@ import {
   PUSH_HEADER,
   PUSH_RING,
   PUBKEY_RE,
+  DEVICE_RE,
   Pace,
   RETENTION_MS,
   RETRY_HEADER,
@@ -120,6 +121,8 @@ export interface InboxOptions {
   deviceId(): string;
   /** First frame after connecting: my devices and the push key. */
   onHello(f: Extract<ServerFrame, { t: 'hello' }>): void;
+  /** Another device of mine just connected (a new one, or one away for over an hour). */
+  onDevSeen?(id: string, seen: number): void;
   /** Answer to a test push (Settings › Notifications). */
   onPushTest?(f: Extract<ServerFrame, { t: 'pushtest' }>): void;
   /** Keep reconnecting while the page is hidden (background pop-ups are on). */
@@ -794,6 +797,11 @@ export class Inbox {
         await this.keysHello(ws, h).catch(() => diag('keys: could not be stored'));
         this.opts.onHello(h);
       }
+      return;
+    }
+    if (f.t === 'devseen') {
+      const d = frame as { id?: unknown; seen?: unknown };
+      if (typeof d.id === 'string' && DEVICE_RE.test(d.id) && typeof d.seen === 'number' && Number.isFinite(d.seen)) this.opts.onDevSeen?.(d.id, d.seen);
       return;
     }
     if (f.t === 'rkeys') {

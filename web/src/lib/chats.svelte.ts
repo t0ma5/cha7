@@ -290,6 +290,8 @@ export class Chats {
   unreadFrom = $state<string | null>(null);
   /** All devices of this account (from the server), and which one this is. */
   devices = $state<DeviceInfo[]>([]);
+  /** The server forgets a device not seen for this many days (0: not told yet). */
+  forgetDays = $state(0);
   deviceId = '';
   /** Server's Web Push key (empty when push isn't configured). */
   vapid = $state('');
@@ -417,6 +419,7 @@ export class Chats {
       },
       onHello: (h) => {
         this.devices = h.devices;
+        this.forgetDays = typeof h.forgetDays === 'number' && h.forgetDays > 0 ? h.forgetDays : 0;
         if (typeof h.maxFile === 'number' && h.maxFile > 0) {
           this.maxFile = Math.min(MAX_MEDIA_BYTES, h.maxFile);
           void kvSet(MAX_FILE_KEY, this.maxFile).catch(() => {});
@@ -430,6 +433,14 @@ export class Chats {
         this.otherDevices = h.devices.some((d) => d.id !== this.deviceId);
         void kvSet('otherDevices', this.otherDevices);
         void this.refreshPush();
+      },
+      onDevSeen: (id, seen) => {
+        // Another device of mine connected after this one got its list: it is here now, not away.
+        if (id === this.deviceId) return;
+        const known = this.devices.some((d) => d.id === id);
+        this.devices = known
+          ? this.devices.map((d) => (d.id === id ? { ...d, seen: Math.max(d.seen, seen), on: true } : d))
+          : [...this.devices, { id, added: seen, seen, push: false, on: true }];
       },
     }, this.keys);
   }

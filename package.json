@@ -48,7 +48,8 @@
     "test:groupcall": "node scripts/groupcall-test.ts",
     "test:clock": "node scripts/clock-test.ts",
     "test:wait": "node scripts/wait-test.ts",
-    "test:avatar": "node scripts/avatar-test.ts"
+    "test:avatar": "node scripts/avatar-test.ts",
+    "test:idle": "node scripts/idle-test.ts"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",
