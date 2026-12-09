@@ -249,6 +249,9 @@ In order:
   of `sw.js`, a Windows build vs a Linux build). Self-hosted instances at
   the same commit serve the same files, so it works for them too. About 3–4
   hours.
+
+Maybe:
+
 - **The API on its own domain, the site purely static.** Parked: worth it
   when someone floods `cha7.pages.dev/api`, `pages.dev` gets blocked for
   members, or on Workers Paid. Planned in detail (December 2026):
@@ -283,9 +286,6 @@ In order:
     both the old and the new format), the app, then after a week or more the
     forwarders and the old format go. Self-hosting: `setup-instance.mjs
     --api <origin>`; without a domain, the Worker's `workers.dev` address.
-
-Maybe:
-
 - **Who the waiting data waits for.** The Usage card says how much waits on
   the server for devices that are offline, and how many devices have been
   away 7+ days, but not whose. Per member instead: "Jose: 1 device away
