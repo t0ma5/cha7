@@ -1470,12 +1470,28 @@ signed envelopes along and deletes them once they're delivered.
       hundreds a day. An inbox deletes a message
       or file once **every** linked device has it; a device that isn't
       opened keeps everything for it here, until it comes back, until it is
-      forgotten (Server settings › Devices, 30 days by default), or until
+      forgotten (Server settings, "Forget a device not seen for", 30 days
+      by default), or until
       the retention runs out (30 days);
     - **idle devices:** how many devices haven't connected for 7 days or
       more (and aren't online now): usually the reason things wait.
-    Only sizes, counts and one time leave an inbox: no sender, no id, nothing
-    of a message. Cost: one DO request per member and one row read per
+    - <a id="usage-waiting"></a>**whose it is:** one line per member, most bytes waiting first, five at
+      most ("And 2 more members with less"), e.g. "Jose: 1 device away
+      9 days, 900 envelopes (1.2 MB), 12 files (38 MB)". Listed: members
+      whose inbox holds something, or who have a device away 7+ days.
+      The admin can ask them to open the app on that device, or to forget
+      it in Settings › Devices (where each device shows when it was last
+      seen). It matters beyond storage: a device that never comes back makes
+      every message to that member a stored row instead of a free live
+      delivery, and a new device of theirs (a link or a passkey restore)
+      then receives and acknowledges that whole backlog at once (most
+      likely why one such login wrote 2,650 rows in 5 minutes on
+      9 December 2026).
+      Names come from the admin's own member names; the inbox reports
+      counts, sizes and the days since its longest-away device connected,
+      read from the same rows as before (`storeMembers`).
+    Only sizes, counts and one time leave an inbox: no sender, no device id,
+    nothing of a message. Cost: one DO request per member and one row read per
     stored message and file chunk. With more than 40 members it says it
     counted the first 40; an inbox that didn't answer is left out and
     counted ("2 didn't answer"). Code: `sumStore` in `shared/src/usage.ts`

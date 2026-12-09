@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings › Admin › Usage today: Cloudflare's own numbers against the Free
   // plan's limits (shared/src/usage.ts; the registry asks Cloudflare).
-  import { STORE_IDLE_DAYS, usageBytes, usageCount, usageLevel, usagePercentText, usageTurnedAway, type UsageKey, type UsageLine, type UsageResponse } from '@cha7/shared';
+  import { STORE_IDLE_DAYS, usageBytes, usageCount, usageLevel, usagePercentText, usageTurnedAway, type StoreMember, type UsageKey, type UsageLine, type UsageResponse } from '@cha7/shared';
   import { usageToday } from '../lib/api.ts';
   import type { Identity } from '../lib/identity.ts';
 
@@ -44,6 +44,17 @@
     return 'less than 2 hours ago';
   }
 
+  /** "1 device away 9 days, 900 envelopes (1.2 MB), 12 files (38 MB)": what one member's inbox holds, and for which devices. */
+  function waitText(m: StoreMember): string {
+    return [
+      m.idle ? `${usageCount(m.idle)} ${m.idle === 1 ? 'device' : 'devices'} away ${m.idleDays ? `${m.idle === 1 ? '' : 'up to '}${usageCount(m.idleDays)}` : `${STORE_IDLE_DAYS}+`} days` : '',
+      m.msgs ? `${usageCount(m.msgs)} ${m.msgs === 1 ? 'envelope' : 'envelopes'} (${size(m.msgBytes)})` : '',
+      m.files ? `${usageCount(m.files)} ${m.files === 1 ? 'file' : 'files'} (${size(m.fileBytes)})` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+  }
+
   async function load(fresh = false) {
     busy = true;
     error = '';
@@ -57,6 +68,8 @@
   }
   void load();
 
+  /** By member, most waiting first (an answer kept from before the list was reported has none). */
+  const waiting = $derived(usage?.store?.members ?? []);
   const noNumbers = $derived(!!usage?.setup && usage.lines.every((l) => l.used === null));
   /** Requests cha7's Functions turned away before any inbox, when they are far too many (null: all normal, or not known). */
   const turnedAway = $derived(usage ? usageTurnedAway(usage.parts.own, usage.lines.find((l) => l.key === 'doRequests')?.used ?? null) : null);
@@ -217,6 +230,17 @@
               .join(' and ')}{#if s.oldest}, the oldest from {ago(s.oldest, usage.at)}{/if}.{#if s.idle}{' '}{usageCount(s.idle)}
               {s.idle === 1 ? 'device has' : 'devices have'} not been online for {STORE_IDLE_DAYS}+ days.{/if}
           </p>
+        {/if}
+        {#if waiting.length}
+          <!-- Whose devices it waits for: so the admin can ask them to open the app, or to forget an old device. -->
+          <ul class="who-waits">
+            {#each waiting as m (m.pub)}
+              <li class="small"><span class="who">{nameOf(m.pub)}</span>: {waitText(m)}</li>
+            {/each}
+          </ul>
+          {#if s.more}<p class="muted small">And {usageCount(s.more)} more {s.more === 1 ? 'member' : 'members'} with less.</p>{/if}
+        {/if}
+        {#if s.msgs || s.files}
           <p class="muted small">
             Envelopes: messages, receipts, reactions, edits, copies for other devices. Each waits until every linked
             device of its owner has it, so a device that never comes back (cleared browser data, an old phone) keeps
@@ -224,7 +248,11 @@
             {usage.own.deviceForgetDays ? `${usage.own.deviceForgetDays} days` : 'the days set below'} (Server settings, below).
           </p>
         {:else}
-          <p class="muted small">Nothing is waiting: every device has everything.</p>
+          <p class="muted small">
+            Nothing is waiting: every device has everything.{#if waiting.length}{' '}A device away is forgotten after
+              {usage.own.deviceForgetDays ? `${usage.own.deviceForgetDays} days` : 'the days set below'}, or sooner by its
+              owner in Settings › Devices.{/if}
+          </p>
         {/if}
         {#if s.answered < s.asked || s.asked < usage.own.members}
           <p class="muted small">
@@ -286,6 +314,19 @@
   }
   .store p {
     margin: 0.2rem 0;
+  }
+  /* Whose devices the data waits for: one line per member. */
+  .who-waits {
+    list-style: none;
+    margin: 0.3rem 0;
+    padding: 0;
+  }
+  .who-waits li {
+    padding: 0.1rem 0;
+    overflow-wrap: anywhere;
+  }
+  .who-waits .who {
+    font-weight: 600;
   }
   /* The busiest Pages projects: one row each, the name (long, it may wrap) and its count at the end. */
   .busiest {

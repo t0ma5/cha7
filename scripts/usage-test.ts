@@ -21,6 +21,8 @@ import {
   usageQueries,
   usageTurnedAway,
   sumStore,
+  storeMembers,
+  MAX_USAGE_WAITING,
   type UsageAnswers,
   type UsageKey,
 } from '../shared/src/index.ts';
@@ -215,15 +217,52 @@ check('bytes: the relay allowance', usageBytes(TURN_FREE_BYTES) === '1,000 GB' &
 
 // ---------- What the inboxes hold ----------
 
-const a = { db: 1_000_000, msgs: 3, msgBytes: 9_000, files: 1, fileBytes: 2_000_000, oldest: 5_000, idle: 1 };
-const b = { db: 500_000, msgs: 0, msgBytes: 0, files: 0, fileBytes: 0, oldest: 0, idle: 0 };
-const c = { db: 250_000, msgs: 1, msgBytes: 1_000, files: 2, fileBytes: 3_000_000, oldest: 2_000, idle: 2 };
+const a = { db: 1_000_000, msgs: 3, msgBytes: 9_000, files: 1, fileBytes: 2_000_000, oldest: 5_000, idle: 1, idleDays: 9 };
+const b = { db: 500_000, msgs: 0, msgBytes: 0, files: 0, fileBytes: 0, oldest: 0, idle: 0, idleDays: 0 };
+const c = { db: 250_000, msgs: 1, msgBytes: 1_000, files: 2, fileBytes: 3_000_000, oldest: 2_000, idle: 2, idleDays: 21 };
 const st = sumStore(4, [a, null, b, c]);
 check('store: sums the answers', !!st && st.db === 1_750_000 && st.msgs === 4 && st.msgBytes === 10_000 && st.files === 3 && st.fileBytes === 5_000_000 && st.idle === 3, JSON.stringify(st));
 check('store: counts who was asked and who answered', st?.asked === 4 && st?.answered === 3);
 check('store: oldest is the earliest, an empty inbox (0) does not count', st?.oldest === 2_000);
 check('store: nothing kept anywhere: oldest 0', sumStore(1, [b])?.oldest === 0);
 check('store: nobody answered: null', sumStore(2, [null, null]) === null && sumStore(0, []) === null);
+check('store: the longest any device is away', st?.idleDays === 21 && sumStore(1, [b])?.idleDays === 0);
+
+// ---------- ...and whose devices it waits for ----------
+check('by member: without the owners nothing is listed', st?.members.length === 0 && st?.more === 0);
+const stBy = sumStore(4, [a, null, b, c], ['PA', 'PN', 'PB', 'PC']);
+check(
+  'by member: most bytes waiting first; an inbox with nothing, or without an answer, is left out',
+  stBy?.members.map((m) => m.pub).join() === 'PC,PA' && stBy?.more === 0,
+  JSON.stringify(stBy?.members),
+);
+check(
+  'by member: counts and sizes of that inbox only',
+  JSON.stringify(stBy?.members[1]) === JSON.stringify({ pub: 'PA', msgs: 3, msgBytes: 9_000, files: 1, fileBytes: 2_000_000, idle: 1, idleDays: 9 }),
+  JSON.stringify(stBy?.members[1]),
+);
+check('by member: the totals do not change with it', JSON.stringify({ ...stBy, members: [], more: 0 }) === JSON.stringify(st));
+const empty = { db: 1, msgs: 0, msgBytes: 0, files: 0, fileBytes: 0, oldest: 0 };
+const awayOnly = { ...empty, idle: 1, idleDays: 30 };
+const small = { ...empty, msgs: 2, msgBytes: 500, idle: 0, idleDays: 0 };
+const many = { ...empty, msgs: 9, msgBytes: 500, idle: 0, idleDays: 0 };
+const tie = storeMembers(['AWAY', 'SMALL', 'MANY', 'AWAY2'], [awayOnly, small, many, { ...awayOnly, idleDays: 8 }]);
+check(
+  'by member: a device away with nothing waiting is listed too, last; equal sizes: most things first, then away longest',
+  tie.members.map((m) => m.pub).join() === 'MANY,SMALL,AWAY,AWAY2',
+  JSON.stringify(tie.members),
+);
+const crowd = storeMembers(
+  Array.from({ length: 12 }, (_, i) => `P${i}`),
+  Array.from({ length: 12 }, (_, i) => ({ ...empty, msgs: 1, msgBytes: i < 10 ? 100 * (i + 1) : 0, idle: 0, idleDays: 0 })),
+);
+check(`by member: the ${MAX_USAGE_WAITING} with the most, the rest counted`, MAX_USAGE_WAITING === 5 && crowd.members.map((m) => m.pub).join() === 'P9,P8,P7,P6,P5' && crowd.more === 7, JSON.stringify(crowd));
+check('by member: equal in all: by key, so the order never jumps', storeMembers(['B', 'A'], [small, small]).members.map((m) => m.pub).join() === 'A,B');
+// An inbox still running older code gives no days; junk numbers count as 0, never NaN or negative.
+const old = storeMembers(['OLD', 'JUNK', ''], [{ ...empty, idle: 1 } as never, { ...empty, msgs: -3, files: NaN, idle: '2', idleDays: Infinity } as never, small]);
+check('by member: no days given -> 0 days, junk -> not listed, no owner -> not listed', JSON.stringify(old) === JSON.stringify({ members: [{ pub: 'OLD', msgs: 0, msgBytes: 0, files: 0, fileBytes: 0, idle: 1, idleDays: 0 }], more: 0 }), JSON.stringify(old));
+check('by member: an old answer does not break the totals', sumStore(1, [{ ...empty, idle: 1 } as never], ['OLD'])?.idleDays === 0);
+check('by member: nothing but counts, sizes and the owner', Object.keys(stBy?.members[0] ?? {}).sort().join() === 'fileBytes,files,idle,idleDays,msgBytes,msgs,pub');
 
 // ---------- rows written by who and by hour ----------
 check('rowsBy: by object and hour', q.rowsBy.includes('durableObjectsPeriodicGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { rowsWritten } dimensions { objectId datetimeHour } }'));

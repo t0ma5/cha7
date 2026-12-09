@@ -624,18 +624,21 @@ export class InboxDO extends DurableObject<Env> {
    */
   async storeReport(): Promise<InboxStore> {
     const db = this.ctx.storage.sql.databaseSize;
-    if (!this.hasSchema) return { db, msgs: 0, msgBytes: 0, files: 0, fileBytes: 0, oldest: 0, idle: 0 };
+    if (!this.hasSchema) return { db, msgs: 0, msgBytes: 0, files: 0, fileBytes: 0, oldest: 0, idle: 0, idleDays: 0 };
     const now = Date.now();
     const m = this.sql.exec<{ n: number; b: number | null; t: number | null }>('SELECT COUNT(*) AS n, SUM(LENGTH(env)) AS b, MIN(seq) / 1000 AS t FROM msgs').one();
     const f = this.sql.exec<{ n: number; b: number | null; t: number | null }>('SELECT COUNT(DISTINCT id) AS n, SUM(size) AS b, MIN(created) AS t FROM blobs').one();
     // "seen" is only written on connect: a device online now is not idle, however old its "seen".
     const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
-    const idle = this.sql
-      .exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', now - STORE_IDLE_DAYS * DAY_MS)
+    // (The same rows as before the days were reported: `seen` comes with each, nothing more is read.)
+    const away = this.sql
+      .exec<{ id: string; seen: number }>('SELECT id, seen FROM devices WHERE seen < ?', now - STORE_IDLE_DAYS * DAY_MS)
       .toArray()
-      .filter((d) => !online.has(d.id)).length;
+      .filter((d) => !online.has(d.id));
+    const idle = away.length;
+    const idleDays = idle ? Math.floor((now - Math.min(...away.map((d) => d.seen))) / DAY_MS) : 0;
     const oldest = Math.min(m.t ?? Infinity, f.t ?? Infinity);
-    return { db, msgs: m.n, msgBytes: m.b ?? 0, files: f.n, fileBytes: f.b ?? 0, oldest: Number.isFinite(oldest) ? Math.floor(oldest) : 0, idle };
+    return { db, msgs: m.n, msgBytes: m.b ?? 0, files: f.n, fileBytes: f.b ?? 0, oldest: Number.isFinite(oldest) ? Math.floor(oldest) : 0, idle, idleDays };
   }
 
   /** Counts one event under `key`; false if over `limit` per minute. */

@@ -286,14 +286,6 @@ Maybe:
     both the old and the new format), the app, then after a week or more the
     forwarders and the old format go. Self-hosting: `setup-instance.mjs
     --api <origin>`; without a domain, the Worker's `workers.dev` address.
-- **Who the waiting data waits for.** The Usage card says how much waits on
-  the server for devices that are offline, and how many devices have been
-  away 7+ days, but not whose. Per member instead: "Jose: 1 device away
-  9 days, 900 envelopes, 12 files", so the admin can ask them to open the
-  app or unlink an old browser. Sizes and counts only (each inbox reports
-  its own, as now). Worth it if waiting data grows again; devices away
-  longer than the server setting are forgotten anyway. Effort: about 30
-  minutes.
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Notes. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable

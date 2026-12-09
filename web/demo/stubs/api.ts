@@ -48,6 +48,13 @@ export async function usageToday(me: Identity, _fresh = false): Promise<UsageRes
       fileBytes: 38_000_000,
       oldest: Date.now() - 9.5 * DAY_MS,
       idle: 1,
+      idleDays: 9,
+      // Whose: one member's laptop holds nearly all of it; the others were only offline for a bit.
+      members: [
+        { pub: demoMembers(me.pub).find((m) => m.pub !== me.pub)?.pub ?? me.pub, msgs: 41, msgBytes: 371_000, files: 8, fileBytes: 35_500_000, idle: 1, idleDays: 9 },
+        { pub: me.pub, msgs: 5, msgBytes: 39_000, files: 1, fileBytes: 2_500_000, idle: 0, idleDays: 0 },
+      ],
+      more: 0,
     },
     rows: demoRows(me.pub, Math.round(FREE_LIMITS.rowsWritten * share.rowsWritten)),
   };

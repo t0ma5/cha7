@@ -120,21 +120,76 @@ export interface InboxStore {
   oldest: number;
   /** Devices not seen for STORE_IDLE_DAYS or more, and not online now. */
   idle: number;
+  /** Whole days since the longest-away of them last connected (0: none is away). */
+  idleDays: number;
 }
 
-/** All inboxes together. `asked`: how many were asked (all members, at most STORE_REPORT_MAX); `answered`: how many answered. */
+/** The members listed under what waits, at most. */
+export const MAX_USAGE_WAITING = 5;
+
+/** One member's inbox on the Usage card: whose devices the data waits for. Counts and sizes only. */
+export interface StoreMember {
+  pub: string;
+  msgs: number;
+  msgBytes: number;
+  files: number;
+  fileBytes: number;
+  idle: number;
+  idleDays: number;
+}
+
+/**
+ * All inboxes together. `asked`: how many were asked (all members, at most
+ * STORE_REPORT_MAX); `answered`: how many answered. `idleDays`: the longest
+ * any device is away. `members`: whose inbox holds something or has a device
+ * away, most waiting first, at most MAX_USAGE_WAITING; `more`: how many
+ * such members the list leaves out.
+ */
 export interface UsageStore extends InboxStore {
   asked: number;
   answered: number;
+  members: StoreMember[];
+  more: number;
 }
 
-/** Adds the inboxes' answers up (an inbox that didn't answer is left out). */
-export function sumStore(asked: number, parts: (InboxStore | null)[]): UsageStore | null {
+/**
+ * By member: the inboxes that hold something for a device, or have a device
+ * away STORE_IDLE_DAYS or more. `pubs[i]` is the owner of `parts[i]`. Most
+ * bytes waiting first, then most things, then the device away longest. A
+ * number an inbox didn't give counts as 0.
+ */
+export function storeMembers(pubs: string[], parts: (InboxStore | null)[]): { members: StoreMember[]; more: number } {
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+  const all: StoreMember[] = [];
+  parts.forEach((p, i) => {
+    const pub = pubs[i];
+    if (!p || typeof pub !== 'string' || !pub) return;
+    const m: StoreMember = { pub, msgs: n(p.msgs), msgBytes: n(p.msgBytes), files: n(p.files), fileBytes: n(p.fileBytes), idle: n(p.idle), idleDays: n(p.idleDays) };
+    if (m.msgs || m.files || m.idle) all.push(m);
+  });
+  all.sort(
+    (x, y) =>
+      y.msgBytes + y.fileBytes - (x.msgBytes + x.fileBytes) ||
+      y.msgs + y.files - (x.msgs + x.files) ||
+      y.idleDays - x.idleDays ||
+      y.idle - x.idle ||
+      (x.pub < y.pub ? -1 : x.pub > y.pub ? 1 : 0),
+  );
+  return { members: all.slice(0, MAX_USAGE_WAITING), more: Math.max(0, all.length - MAX_USAGE_WAITING) };
+}
+
+/**
+ * Adds the inboxes' answers up (an inbox that didn't answer is left out).
+ * `pubs`: the owner of each part, in the same order, for the list by member.
+ */
+export function sumStore(asked: number, parts: (InboxStore | null)[], pubs: string[] = []): UsageStore | null {
   const got = parts.filter((p): p is InboxStore => !!p);
   if (!got.length) return null;
   const sum = (k: keyof InboxStore) => got.reduce((n, p) => n + (Number.isFinite(p[k]) ? p[k] : 0), 0);
   const olds = got.map((p) => p.oldest).filter((t) => t > 0);
   return {
+    ...storeMembers(pubs, parts),
+    idleDays: got.reduce((n, p) => Math.max(n, Number.isFinite(p.idleDays) ? p.idleDays : 0), 0),
     asked,
     answered: got.length,
     db: sum('db'),

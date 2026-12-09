@@ -1708,6 +1708,30 @@ async function main() {
     check('settings reset to defaults', reset.status === 200 && reset.json?.config?.senderReadShare === 10 && reset.json?.config?.inboxDailyReads === 300_000);
   }
 
+  // ---------- Usage card: what waits, and for whose devices ----------
+  {
+    const usageReq = (u: User, fresh = '1') => {
+      const ts = Date.now();
+      const nonce = toB64url(randomBytes(16));
+      return api('usage', { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes('usage', [fresh], ts, nonce)), fresh });
+    };
+    // A new member whose app was never opened: what the admin sends waits in their inbox.
+    const w = user();
+    w.cert = (await api('join', joinBody(w, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    check('usage: a message for a closed app is taken', (await post(w.pub, JSON.stringify(envelope(admin, w.pub, 'waits')), admin.cert)) === 202);
+    check('usage: a member who is not the admin is refused', (await usageReq(w)).status === 403);
+    const us = await usageReq(admin);
+    const store = us.json?.store as { msgs: number; idleDays: number; more: number; members: Record<string, unknown>[] } | null;
+    check('usage: the admin gets what the inboxes hold', us.status === 200 && !!store && store.msgs >= 1 && Array.isArray(store.members), JSON.stringify(us.json?.store));
+    const mine = store?.members.find((m) => m.pub === w.pub);
+    const listed = store?.members ?? [];
+    // (This inbox holds one small envelope: with more than five fuller ones it is counted in `more` instead.)
+    check('usage: by member: the inbox that holds it is listed, or counted', mine ? mine.msgs === 1 && Number(mine.msgBytes) > 0 && mine.idle === 0 && mine.idleDays === 0 : (store?.more ?? 0) > 0, JSON.stringify(store));
+    check('usage: by member: five at most, most bytes waiting first', listed.length <= 5 && listed.every((m, i) => i === 0 || Number(listed[i - 1].msgBytes) + Number(listed[i - 1].fileBytes) >= Number(m.msgBytes) + Number(m.fileBytes)), JSON.stringify(listed));
+    check('usage: by member: nothing but the owner, counts and sizes', listed.every((m) => Object.keys(m).sort().join() === 'fileBytes,files,idle,idleDays,msgBytes,msgs,pub'), JSON.stringify(listed[0]));
+    check('usage: no device was away for days in this run', store?.idleDays === 0 && listed.every((m) => m.idle === 0));
+  }
+
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);
   process.exit(failures === 0 ? 0 : 1);
 }

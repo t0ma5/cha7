@@ -666,6 +666,7 @@ export class RegistryDO extends DurableObject<Env> {
       Array.isArray(cached.parts?.scripts) &&
       !!cached.turn &&
       cached.store !== undefined &&
+      (cached.store === null || Array.isArray(cached.store.members)) &&
       cached.rows !== undefined &&
       now - cached.at < (fresh ? USAGE_FRESH_MS : USAGE_REUSE_MS) &&
       Math.floor(cached.at / DAY_MS) === Math.floor(now / DAY_MS)
@@ -714,7 +715,8 @@ export class RegistryDO extends DurableObject<Env> {
           .catch(() => null),
       ),
     );
-    const store = sumStore(pubs.length, parts);
+    // By member too (whose devices the data waits for): worked out from the same answers, nothing more is asked.
+    const store = sumStore(pubs.length, parts, pubs);
     if (store) store.db += this.ctx.storage.sql.databaseSize;
     return store;
   }
