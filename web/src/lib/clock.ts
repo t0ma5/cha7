@@ -27,7 +27,7 @@
 // it. Old rotating keys are still only deleted right after the inbox accepted
 // a connect (keys.ts `prune`), now signed with this clock.
 
-import { CLOCK_HEADER, CLOCK_STEP_MS, CLOCK_TELL_MS, ClockEstimate, Refusals, serverTime } from '@cha7/shared';
+import { CLOCK_HEADER, CLOCK_STEP_MS, CLOCK_TELL_MS, ClockEstimate, Holds, Refusals, scopeOf, serverTime } from '@cha7/shared';
 import { diag } from './diag.ts';
 
 const est = new ClockEstimate();
@@ -49,7 +49,7 @@ export function clockRestore(offset: unknown): void {
   if (est.offset) diag(`clock: starting with the remembered correction of ${secs(est.offset)}`);
 }
 
-/** Called when the correction changes, and when the app stops or starts asking a server that refuses it. */
+/** Called when the correction changes, when the app stops or starts asking a server that refuses it, and when a wait the server asked for begins or ends. */
 export function onClock(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
@@ -110,6 +110,123 @@ export function syncClock(): Promise<boolean> {
   return syncing;
 }
 
+// ---------- Told to wait ----------
+
+/**
+ * Until when the server asked this device to leave an inbox or an action
+ * alone (shared/src/wait.ts). A request for one of those is not sent.
+ */
+const holds = new Holds();
+/** What was last handed out for saving (see `heldDump`). */
+let heldSaved = '{}';
+
+/** Thrown for a request that was not sent: the server asked to wait, until `until` (the device clock). */
+export class HeldError extends Error {
+  readonly until: number;
+  constructor(until: number) {
+    super(heldText(until));
+    this.until = until;
+  }
+}
+
+/** "14:32" on this device's clock (with the day, if that is not today). */
+function heldTime(until: number): string {
+  const d = new Date(until);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? time : `${time} (${d.toLocaleDateString([], { weekday: 'short' })})`;
+}
+
+/** What the person is told about a wait. */
+export const heldText = (until: number): string => `The server asked this device to wait until ${heldTime(until)}.`;
+
+/** Until when requests to `url`'s inbox or action are held back by themselves (0: they aren't, or a person's try is open). */
+export function heldUntil(url: string): number {
+  const scope = scopeOf(url);
+  const now = Date.now();
+  return scope && holds.wait(scope, now) > 0 ? holds.until(scope, now) : 0;
+}
+
+/** The same, whether or not a person's try is open: for what the person is told. */
+export function heldTill(url: string): number {
+  const scope = scopeOf(url);
+  return scope ? holds.until(scope, Date.now()) : 0;
+}
+
+/**
+ * A person did something that needs `url`'s inbox or action (sent to them,
+ * came back to the app, tapped "Try again"): the next request there goes,
+ * once, if the last try is a minute old. True if a try was opened.
+ */
+export function resumeHeld(url: string, why: string): boolean {
+  const scope = scopeOf(url);
+  if (!scope || !holds.resume(scope, Date.now())) return false;
+  diag(`wait: one try may go (${why})`);
+  return true;
+}
+
+/**
+ * A request to `url` is about to go another way than `heldFetch` (the inbox's
+ * WebSocket). 0: go (a person's try, if that is why, is used up now). Else:
+ * don't, it is held until then.
+ */
+export function heldGo(url: string): number {
+  const scope = scopeOf(url);
+  const now = Date.now();
+  return !scope || holds.pass(scope, now) ? 0 : holds.until(scope, now);
+}
+
+/** The server said to wait in another way than an HTTP answer (a WebSocket close 1013 `wait N`). Returns until when. */
+export function holdFor(url: string, seconds: number): number {
+  const scope = scopeOf(url);
+  if (!scope) return 0;
+  const until = holds.hold(scope, seconds, Date.now());
+  diag(`wait: told to wait ${Math.round(seconds)} s`);
+  tell();
+  return until;
+}
+
+/** The server took this device again (the inbox said hello): a wait there was is over. */
+export function heldOver(url: string): void {
+  const scope = scopeOf(url);
+  if (scope && holds.clear(scope)) tell();
+}
+
+/** The waits worth keeping over a reload (kv "holds"), or null if nothing changed since the last call. */
+export function heldDump(): Record<string, number> | null {
+  const d = holds.dump(Date.now());
+  const s = JSON.stringify(d);
+  if (s === heldSaved) return null;
+  heldSaved = s;
+  return d;
+}
+
+/** The waits remembered from last time. */
+export function heldRestore(saved: unknown): void {
+  holds.restore(saved, Date.now());
+  heldSaved = JSON.stringify(holds.dump(Date.now()));
+}
+
+/**
+ * fetch for /inbox/* and /api/*. A target the server asked to leave alone is
+ * not asked: HeldError, no request. `person`: someone is waiting for this
+ * very request (a tap, not a retry the app makes by itself), so it may go
+ * once a minute all the same; the answer says whether the wait is over.
+ * The answer's `Retry-After` starts (or renews) a wait; one without ends it.
+ */
+export async function heldFetch(url: string, init?: RequestInit, person = false): Promise<Response> {
+  const scope = scopeOf(url);
+  if (!scope) return fetch(url, init);
+  const now = Date.now();
+  if (person) holds.resume(scope, now);
+  if (!holds.pass(scope, now)) throw new HeldError(holds.until(scope, now));
+  const res = await fetch(url, init);
+  const was = holds.until(scope, Date.now());
+  const until = holds.note(scope, res.headers, Date.now());
+  if (until) diag(`wait: ${res.status}, told to wait ${Math.round((until - Date.now()) / 1000)} s`);
+  if (until || was) tell();
+  return res;
+}
+
 // ---------- Signed requests ----------
 
 /**
@@ -145,7 +262,8 @@ export function resumeSigned(why: string): void {
  *
  * `gated`: a request the app makes by itself, again and again (key lookups
  * and files of the outbox). Not sent (RefusedError) while the server keeps
- * refusing this device.
+ * refusing this device, nor (HeldError) while the server asked to wait. One
+ * that is not gated is a person's: it gets one try a minute during a wait.
  */
 export async function signedFetch(make: (ts: number) => { url: string; init?: RequestInit }, gated = false): Promise<Response> {
   if (gated && signedRefusals.stopped) {
@@ -159,7 +277,7 @@ export async function signedFetch(make: (ts: number) => { url: string; init?: Re
     const used = est.offset;
     const sent = Date.now();
     const { url, init } = make(sent + used);
-    const res = await fetch(url, init);
+    const res = await heldFetch(url, init, !gated);
     noteReply(res, sent, Date.now());
     if (res.status !== 401) {
       if (signedRefusals.ok()) {

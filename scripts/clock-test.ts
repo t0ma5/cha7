@@ -172,7 +172,7 @@ g.fetch = async (url: string, init?: { headers?: Record<string, string> }) => {
   if (off) return new Response(null, { status: 401, headers: server === 'time' ? { [CLOCK_HEADER]: String(real) } : { Date: new Date(real).toUTCString() } });
   return new Response(null, { status: 200, headers: { Date: new Date(real).toUTCString() } });
 };
-const { RefusedError, clockKnown, clockNow, clockOffset, clockRestore, clockTell, noteTime, onClock, resumeSigned, signedFetch, signedRefusals, syncClock } = await import(
+const { HeldError, RefusedError, clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldUntil, noteTime, onClock, resumeSigned, signedFetch, signedRefusals, syncClock } = await import(
   '../web/src/lib/clock.ts'
 );
 const req = (ts: number) => ({ url: '/inbox/x/key', init: { headers: { ts: String(ts) } } });
@@ -263,6 +263,31 @@ check('app: nothing known -> the device clock', clockOffset() === 0 && !clockKno
   await signedFetch(req, true);
   await signedFetch(req, true);
   check('app: ...for every request', calls.length === 2);
+}
+{
+  // A refusal that says how long to wait (shared/src/wait.ts; scripts/wait-test.ts has the rest):
+  // a gated call to that inbox makes no request until then, and is no refusal to count.
+  const inbox = `/inbox/${'W'.repeat(43)}`;
+  const key = (ts: number) => ({ url: `${inbox}/key`, init: { headers: { ts: String(ts) } } });
+  const plain = g.fetch;
+  let wait: string | null = '600';
+  g.fetch = async (url: string, init?: { headers?: Record<string, string> }) => {
+    calls.push({ url, ts: Number(init?.headers?.ts ?? NaN) });
+    real += 40;
+    return new Response(null, { status: wait ? 429 : 200, headers: { Date: new Date(real).toUTCString(), ...(wait ? { 'Retry-After': wait } : {}) } });
+  };
+  calls.length = 0;
+  const first = await signedFetch(key, true);
+  check('held: the refusal with a wait comes back as it is', first.status === 429 && calls.length === 1 && heldUntil(`${inbox}/key`) > Date.now());
+  let thrown = 0;
+  for (let i = 0; i < 50; i++) await signedFetch(key, true).catch((e: unknown) => (thrown += e instanceof HeldError ? 1 : 0));
+  check('held: a gated call makes no request while the wait runs (50 tries)', thrown === 50 && calls.length === 1, `${thrown}, ${calls.length}`);
+  check('held: that is not the server refusing this device', !signedRefusals.stopped && signedRefusals.n === 0);
+  check('held: another inbox is asked as before', (await signedFetch(req, true)).status === 429 && calls.length === 2 && calls[1].url === '/inbox/x/key');
+  real += 11 * 60_000; // the wait (and its few extra seconds) is over
+  wait = null;
+  check('held: after the wait, one request by itself', (await signedFetch(key, true)).status === 200 && calls.length === 3 && heldUntil(`${inbox}/key`) === 0);
+  g.fetch = plain;
 }
 {
   clockRestore(-5 * HOUR);

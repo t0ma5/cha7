@@ -7,7 +7,9 @@
 // (one database transaction, one screen update), then acked with one frame.
 // Requests are what the Free plan runs out of first, so: sync copies for my
 // other devices go over the open socket (20 frames = 1 request), and several
-// envelopes to one inbox go in one POST.
+// envelopes to one inbox go in one POST. And where the server says how long
+// to wait (an inbox over its daily limit, too many connects a minute), it is
+// left alone until then: no connect, no send (lib/clock.ts `heldFetch`).
 //
 // Rotating keys (forward secrecy, see e2e.ts and keys.ts): every envelope is
 // sealed to the rotating keys of the recipient (X25519 and ML-KEM-768) and
@@ -18,7 +20,7 @@
 // published over the socket that is open anyway, about once a week.
 
 import { diag } from './diag.ts';
-import { RefusedError, clockNow, clockOffset, noteTime, signedFetch, syncClock } from './clock.ts';
+import { HeldError, RefusedError, clockNow, clockOffset, heldFetch, heldGo, heldOver, heldText, heldTill, heldUntil, holdFor, noteTime, resumeHeld, signedFetch, syncClock } from './clock.ts';
 import {
   CLOCK_STEP_MS,
   GIVE_UP_MS,
@@ -40,6 +42,7 @@ import {
   RETRY_HEADER,
   Refusals,
   authSigningBytes,
+  closeWait,
   envelopeSigningBytes,
   parseEnvelope,
   randomBytes,
@@ -66,12 +69,16 @@ import type { EpochKeys, KeyRing, Next } from './keys.ts';
  */
 export type Status = 'connecting' | 'online' | 'offline' | 'removed' | 'forgotten' | 'unproven';
 
-/** `retryable`: no network or server trouble, try again later. Otherwise give up. */
+/**
+ * `retryable`: no network or server trouble, try again later. Otherwise give up.
+ * `until`: not sent at all, the server asked to leave that inbox alone until then (see `heldError`).
+ */
 export class SendError extends Error {
   constructor(
     message: string,
     readonly retryable: boolean,
     readonly status = 0,
+    readonly until = 0,
   ) {
     super(message);
   }
@@ -352,7 +359,15 @@ export class Inbox {
       }
       return;
     }
-    if (this.refusals.stopped) {
+    if (heldTill(this.own)) {
+      // The server said until when to leave this inbox alone. A person is
+      // here: one try, if the last one is a minute old. Else the wait stays.
+      resumeHeld(this.own, 'a person is here');
+      if (heldUntil(this.own)) {
+        if (!this.timer) this.waitHeld();
+        return;
+      }
+    } else if (this.refusals.stopped) {
       // The server keeps turning this device away. A person is here: one more
       // try, if the last one is a minute old. Else the long wait stays.
       if (!this.refusals.resume(now)) {
@@ -472,8 +487,45 @@ export class Inbox {
     }, this.refusals.wait(Date.now()) || GIVE_UP_MS);
   }
 
+  /** My own inbox, as the waits are kept (lib/clock.ts): the server may ask to leave it alone for a while. */
+  private get own(): string {
+    return `/inbox/${this.me.pub}/ws`;
+  }
+
+  /** Is `to`'s inbox left alone right now because the server asked for it? (Nothing is sent there; a flush skips it.) */
+  held(to: string): number {
+    return heldUntil(`/inbox/${to}/send`);
+  }
+
+  /**
+   * The server said how long to leave this inbox alone (over its daily
+   * limit: until 00:00 UTC; too many connects: until the next minute). No
+   * connect before that: each one would cost a request and be turned away.
+   * Then one try, like any other. A person coming back gets one sooner (`poke`).
+   */
+  private waitHeld(): void {
+    const wait = Math.max(1000, heldTill(this.own) - Date.now());
+    diag(`wait: no connect for ${Math.round(wait / 1000)} s (the server asked)`);
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.closed || this.ws) return;
+      if (!navigator.onLine || (document.hidden && !this.opts.keepAliveHidden?.())) {
+        diag('parked (hidden or offline)');
+        this.parked = true; // poke() on "visible" / "online" tries
+        return;
+      }
+      this.connect();
+    }, wait);
+  }
+
   private connect(): void {
     if (this.ended) return;
+    // Told to wait: no request. (0: nothing is held, or this is the one try a person got.)
+    if (heldGo(this.own)) {
+      this.opts.onStatus('offline');
+      return this.waitHeld();
+    }
     this.opts.onStatus('connecting');
     this.connectAt = performance.now();
     this.connectWall = Date.now();
@@ -581,9 +633,14 @@ export class Inbox {
         return;
       }
       this.opts.onStatus('offline');
-      // 1013 "try again later": the inbox is over its daily limit. Go slow at once.
-      if (ev.code === 1013) this.attempt = Math.max(this.attempt, SLOW_AFTER_ATTEMPTS);
+      // 1013 "try again later" with `wait N`: the inbox says for how long (it is over its daily
+      // limit, or this was one connect too many this minute). Kept also if the app is stopped now.
+      const wait = closeWait(ev.code, ev.reason);
+      if (wait !== null) holdFor(this.own, wait);
+      // 1013 without that (Cloudflare's own): go slow at once.
+      else if (ev.code === 1013) this.attempt = Math.max(this.attempt, SLOW_AFTER_ATTEMPTS);
       if (this.closed) return;
+      if (wait !== null) return this.waitHeld();
       // Never opened: turned away by the server (a wrong clock?), or the server wasn't reached.
       if (!opened) void this.refusedConnect(used);
       else this.scheduleReconnect();
@@ -731,6 +788,8 @@ export class Inbox {
         diag('refused: connected again');
         this.opts.onRefused?.(false);
       }
+      // Taken again: a wait the server had asked for is over (a person's try, after the admin raised a limit).
+      heldOver(this.own);
       if (typeof h.device === 'string' && Array.isArray(h.devices) && typeof h.vapid === 'string') {
         await this.keysHello(ws, h).catch(() => diag('keys: could not be stored'));
         this.opts.onHello(h);
@@ -934,6 +993,8 @@ export class Inbox {
    * requests a day per person.
    */
   askAgain(why: string, to?: string): void {
+    // Writing to someone whose inbox the server asked to leave alone: a person's one try a minute.
+    if (to !== undefined) resumeHeld(`/inbox/${to}/send`, why);
     const now = Date.now();
     let n = 0;
     for (const [pub, none] of to === undefined ? this.noKey : [[to, this.noKey.get(to)] as const]) {
@@ -970,6 +1031,7 @@ export class Inbox {
       );
     } catch (e) {
       if (e instanceof RefusedError) throw refusedError();
+      if (e instanceof HeldError) throw heldError(e.until);
       throw new SendError('No connection.', true);
     }
     if (res.status !== 200 && res.status !== 404) throw statusError(res.status);
@@ -1026,6 +1088,10 @@ export class Inbox {
    */
   async sendMany(to: string, items: Outgoing[]): Promise<(SendError | null)[]> {
     const out: (SendError | null)[] = items.map(() => null);
+    // The server asked to leave that inbox alone: nothing is sealed or asked, it all waits.
+    // (Not for my own inbox while its socket is open: sync copies go over that.)
+    const held = to === this.me.pub && this.ws?.readyState === WebSocket.OPEN ? 0 : this.held(to);
+    if (held) return items.map(() => heldError(held));
     const envs: { i: number; env: Envelope; push: boolean; ring: boolean }[] = [];
     // Sealed now, to the newest key known for them: nothing sealed earlier waits in the outbox.
     let keys: { their: RKey; mine: RKey };
@@ -1125,7 +1191,7 @@ export class Inbox {
     if (this.ended) return all(new SendError('Account removed, sorry.', false, 403));
     let res: Response;
     try {
-      res = await fetch(`/inbox/${to}/send`, {
+      res = await heldFetch(`/inbox/${to}/send`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1135,7 +1201,8 @@ export class Inbox {
         },
         body: JSON.stringify(envs.length === 1 ? envs[0] : envs),
       });
-    } catch {
+    } catch (e) {
+      if (e instanceof HeldError) return all(heldError(e.until));
       return all(new SendError('No connection.', true));
     }
     // 429 with a reason: not "too fast" but this sender's daily share of their inbox is used up (it works again after 00:00 UTC).
@@ -1183,6 +1250,13 @@ const needsUpdateError = () => new SendError('They need to update cha7. It goes 
  * server (503), and goes out once a request is accepted again.
  */
 export const refusedError = () => new SendError("The server keeps refusing this device. Check its date and time. It goes out by itself once that works.", true, 503);
+
+/**
+ * A request that was not sent: the server said until when to leave that
+ * inbox alone (lib/clock.ts `heldFetch`). It waits in the outbox, costs no
+ * request and is not a failure: it goes out by itself after that time.
+ */
+export const heldError = (until: number) => new SendError(`${heldText(until)} It goes out by itself then.`, true, 503, until);
 
 /** Server answer for one envelope: 202 = accepted (null), anything else = its SendError. */
 export function outcome(status: number): SendError | null {

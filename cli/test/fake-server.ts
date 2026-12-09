@@ -64,6 +64,13 @@ export class FakeServer {
   refused: string[] = [];
   /** Key lookups answered, per inbox. */
   keyGets = new Map<string, number>();
+  /** Sends to this inbox are answered 429 with `Retry-After: <seconds>` (a limit that ends then). */
+  wait = new Map<string, number>();
+  /** Connects to this inbox are taken and closed at once with 1013 `wait <seconds>` (the inbox is over its daily limit). */
+  closeWait = new Map<string, number>();
+  /** What got here, per inbox: POSTs to /send, and connects that were signed right. */
+  sends = new Map<string, number>();
+  connects = new Map<string, number>();
   private server: http.Server;
   private seq = Date.now() * 1000;
 
@@ -82,6 +89,13 @@ export class FakeServer {
       if (!ok || !route || !inbox) {
         this.refused.push(`ws ${origin === this.base ? 401 : 403}`);
         socket.end(`HTTP/1.1 ${origin === this.base ? 401 : 403} Refused\r\n\r\n`);
+        return;
+      }
+      this.connects.set(route.inbox, (this.connects.get(route.inbox) ?? 0) + 1);
+      const wait = this.closeWait.get(route.inbox);
+      if (wait !== undefined) {
+        this.refused.push('ws 1013');
+        wss.handleUpgrade(req, socket, head, (ws) => ws.close(1013, `wait ${wait}`));
         return;
       }
       wss.handleUpgrade(req, socket, head, (ws) => this.onSocket(route.inbox, inbox, ws, q.get('d')!));
@@ -164,9 +178,9 @@ export class FakeServer {
     const url = new URL(req.url ?? '/', this.base);
     const seg = url.pathname.split('/').filter(Boolean);
     const h = (name: string) => String(req.headers[name.toLowerCase()] ?? '');
-    const end = (status: number, text = '') => {
+    const end = (status: number, text = '', more: Record<string, string> = {}) => {
       if (status >= 400) this.refused.push(`${req.method} ${seg.slice(0, 1).join('/')}/${seg[seg.length - 1]} ${status}`);
-      res.writeHead(status, { 'Content-Type': text.startsWith('{') ? 'application/json' : 'text/plain' }).end(text);
+      res.writeHead(status, { 'Content-Type': text.startsWith('{') ? 'application/json' : 'text/plain', ...more }).end(text);
     };
 
     if (seg[0] === 'api' && seg[1] === 'join' && req.method === 'POST') {
@@ -194,6 +208,9 @@ export class FakeServer {
     }
 
     if (route.action === 'send' && req.method === 'POST') {
+      this.sends.set(route.inbox, (this.sends.get(route.inbox) ?? 0) + 1);
+      const wait = this.wait.get(route.inbox);
+      if (wait !== undefined) return end(429, '', { 'Retry-After': String(wait) });
       const env = parseEnvelope(JSON.parse(Buffer.from(body).toString('utf8')));
       if (!env || env.to !== route.inbox) return end(400);
       if (h(MEMBER_HEADER) !== CERT) return end(403);

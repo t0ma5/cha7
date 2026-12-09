@@ -13,7 +13,7 @@ declare module 'ws' {
     constructor(url: string, options?: { headers?: Record<string, string>; handshakeTimeout?: number });
     readonly readyState: number;
     send(data: string): void;
-    close(code?: number): void;
+    close(code?: number, reason?: string): void;
     terminate(): void;
     on(event: 'open', cb: () => void): this;
     on(event: 'message', cb: (data: RawData, isBinary: boolean) => void): this;

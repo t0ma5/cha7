@@ -100,12 +100,12 @@ import {
 } from './db.ts';
 import { MY_INVITES_KEY, relayAllowanceGone, turnServers } from './api.ts';
 import { verify, type Identity, type StoredIdentity } from './identity.ts';
-import { Inbox, SendError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
+import { Inbox, SendError, heldError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
 import { passkeyStale } from './passkey.ts';
 import { RANK, batchNeeds, blankContact, chatLine, displayName, lastLine, pinnable, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
 import { diag } from './diag.ts';
-import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, onClock, resumeSigned, signedRefusals, syncClock } from './clock.ts';
+import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, syncClock } from './clock.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import {
   acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberColour, memberCopy, memberName, otherMembers, ownName, sysPreview, sysRow,
@@ -137,6 +137,8 @@ const upload: typeof uploadChunks = (...a) => holding('upload', () => uploadChun
 const PENDING_RECEIPTS_KEY = 'pendingReceipts';
 /** kv: what is added to this device's clock to get the server's time (ms; lib/clock.ts). */
 const CLOCK_KEY = 'clockOffset';
+/** Until when the server asked this device to leave an inbox or an action alone (lib/clock.ts): only waits of more than 2 minutes. */
+const HOLDS_KEY = 'holds';
 /** Shared uploads of forwarded files this device finished (ids on the server), newest last. */
 const SHARED_UPLOADS_KEY = 'sharedUploads';
 const SHARED_UPLOADS_KEPT = 100;
@@ -266,6 +268,8 @@ export class Chats {
   clockOff = $state(0);
   /** The server turned this device away five times in a row: the app stopped trying by itself (lib/clock.ts, `Inbox.refused`). */
   refused = $state(false);
+  /** The server asked this device to leave its own inbox alone until then (0: it didn't). The device clock. */
+  held = $state(0);
   /** For five minutes nothing got to the server though the device is online: a network that blocks it (`Inbox.notReached`). */
   unreachable = $state(false);
   /** Messages written but not yet taken by the server. */
@@ -534,6 +538,8 @@ export class Chats {
     // The clock correction from last time, so the first connect is signed right.
     // Then the server's time is asked for (a plain file: no Function request).
     clockRestore(await kvGet<number>(CLOCK_KEY).catch(() => undefined));
+    // And the waits the server asked for: a reload must not make the app ask again before they are over.
+    heldRestore(await kvGet<unknown>(HOLDS_KEY).catch(() => undefined));
     this.clockSaved = clockOffset();
     this.offClock ??= onClock(() => this.clockChanged());
     this.clockChanged();
@@ -576,12 +582,16 @@ export class Chats {
   /**
    * Signed requests are only accepted within 2 minutes of the server's time.
    * The app corrects a device clock that is off (lib/clock.ts); here is what
-   * the person is told. Called when the correction changes, and when the app
-   * stops or starts asking a server that keeps refusing it.
+   * the person is told. Called when the correction changes, when the app
+   * stops or starts asking a server that keeps refusing it, and when a wait
+   * the server asked for begins or ends.
    */
   private clockChanged(): void {
     this.clockOff = clockTell();
     this.refused = this.inbox.refused || signedRefusals.stopped;
+    this.held = heldTill(`/inbox/${this.me.pub}/ws`);
+    const holds = heldDump();
+    if (holds) void kvSet(HOLDS_KEY, holds).catch(() => {});
     // Remembered: the next start signs with it at once, before any answer came.
     if (clockOffset() !== this.clockSaved) {
       this.clockSaved = clockOffset();
@@ -593,6 +603,8 @@ export class Chats {
 
   /** What the notice says while the server keeps turning this device away ('' if it doesn't). */
   get refusedNote(): string {
+    // The server said how long to wait (this inbox is over its daily limit, most often): no connect until then.
+    if (this.held && this.status !== 'online' && this.status !== 'connecting') return heldText(this.held);
     if (!this.refused) return '';
     // No answer ever told the time: the clock can't be corrected, and it is the usual reason.
     if (!clockKnown()) return "Can't connect: check this device's date and time.";
@@ -2996,7 +3008,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // I am writing to them now: if they had no keys when last asked, their inbox is asked again at once.
     for (const p of c.group ? otherMembers(c.group, this.me.pub) : notes ? [] : [msg.peer]) this.inbox.askAgain('sending', p);
     // And if the app had stopped asking a server that kept refusing it: sending is a reason to try once.
-    if (this.refused) {
+    if (this.refused || this.held) {
       resumeSigned('sending');
       this.inbox.poke();
     }
@@ -3400,6 +3412,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       if (this.inbox.ended) throw new SendError('Account removed, sorry.', false, 403);
       // A file forwarded to several chats: the first of its messages uploads it, for all of them.
       if (!m.src || !(await this.sharedUploaded(m.src))) {
+        // The server asked to leave that inbox alone: the upload would not be sent, so nothing is encrypted for it.
+        const held = this.inbox.held(m.at === this.me.pub ? this.me.pub : msg.peer);
+        if (held) throw heldError(held);
         const data = await getMedia(m.id);
         if (!data) throw new SendError('The file is no longer on this device.', false);
         const chunks = encryptChunks(ref, new Uint8Array(await data.arrayBuffer()));
@@ -3652,8 +3667,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
             }
             if (waitsForKeys(err)) {
               // Nothing failed: they have no keys yet. It waits (or, a profile photo, leaves the outbox).
+              // Or the server asked to leave their inbox alone until a time: it waits too, and nothing was sent.
               busy.add(peer);
-              await items[k].waiting?.();
+              if (!err.until) await items[k].waiting?.();
               continue;
             }
             if (err.retryable) {
@@ -3670,7 +3686,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         };
         const keys = await this.outbox();
         if (had < 0) had = keys.length;
-        for (const key of waitingLast(keys, (p) => this.inbox.waits(p))) {
+        for (const key of waitingLast(keys, (p) => this.inbox.waits(p) || !!this.inbox.held(p))) {
           const parsed = parseOutboxKey(key);
           const peer = parsed?.peer;
           if (peer && busy.has(peer)) continue;
@@ -3696,7 +3712,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
               this.error = e.message;
               continue;
             }
-            this.flushFailed = true;
+            // (Held back because the server asked to wait: not a failure, the retries of the rest stay short.)
+            if (!(e instanceof SendError && e.until)) this.flushFailed = true;
             if (e instanceof SendError && e.retryable && e.status > 0 && peer) {
               // A group message's upload goes to my own inbox: it is that, not the member's inbox, that said "later".
               if (parsed?.type === 'gmessage') stuck.add(`${parsed.gid} ${parsed.id}`);

@@ -101,7 +101,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - **One registry.** A single Durable Object (`RegistryDO`) handles the admin, invites, members and removals.
 - **Rotating daily keys.** Each message is sealed with a one-time key to a key of the recipient that changes every day; old keys are deleted. This is forward secrecy in a light version. See [Rotating keys](DOCS.md#rotating-keys).
 - **Invite-only.** Any member can make an invite link (within limits the admin sets); joining gives a membership certificate. See [Invites](DOCS.md#invites).
-- **Built for the free plan.** Live chats write nothing to the database, a message waiting for a closed phone is [one row](DOCS.md#one-row), and malformed requests never wake a Durable Object. See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
+- **Built for the free plan.** Live chats write nothing to the database, a message waiting for a closed phone is [one row](DOCS.md#one-row), malformed requests never wake a Durable Object, and an app the server [tells to wait](DOCS.md#wait) asks nothing until then. See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
 - **Honest about limits.** The server still sees who talks to whom and when. See [Known limits](DOCS.md#known-limits).
 
 ![Under the hood: the app on each device, the Pages site, one InboxDO per account, one RegistryDO, the TURN relay and push services](docs/diagrams/under-the-hood.svg)
@@ -249,30 +249,6 @@ In order:
   of `sw.js`, a Windows build vs a Linux build). Self-hosted instances at
   the same commit serve the same files, so it works for them too. About 3–4
   hours.
-- **Link a device across the server's own addresses.** The same server can
-  answer on several addresses (`cha7.pages.dev`, `cha7.boxtaiwan.com`, any
-  spare domain of the admin's), but each address is a separate site to the
-  browser, with its own storage: opening another one starts empty, and a
-  device link from another address is refused today. Allow device links
-  between the addresses in `ALLOWED_ORIGINS` (refuse any other), so where
-  `pages.dev` is blocked a member opens the other address and links it from
-  their phone in a minute, with chats, contacts and groups. Nobody has to
-  move; passkey backups still belong to the address they were saved on.
-  About 1–2 hours.
-- **The server tells an app to back off.** When an inbox or the registry
-  sees one device asking again and again (refused, over a limit, a wrong
-  clock), its answer carries "wait until T", and the app's and CLI's
-  network code holds every call to that server until then, instead of
-  retrying until the daily cap. A modified client can ignore it, but every
-  honest one stops at once: the device with the wrong clock that sent
-  19,600 requests on 4 December 2026 would have stopped after a few. About
-  1–2 hours.
-- **Turn junk away before an inbox wakes.** The forwarders already refuse
-  malformed requests without waking a Durable Object. They also keep, in
-  memory, a short list of keys that just failed (a bad signature, not a
-  member, removed), so a repeat is refused there too: it still counts as a
-  Functions request, but no Durable Object request and no database rows.
-  About 1–2 hours.
 
 Maybe:
 
@@ -318,8 +294,6 @@ Maybe:
   its own, as now). Worth it if waiting data grows again; devices away
   longer than the server setting are forgotten anyway. Effort: about 30
   minutes.
-- **Memory: measure.** Heap snapshots in Chrome, Web Inspector on a Mac for
-  Safari (the fixes themselves are done, see [Memory on phones](DOCS.md#memory)).
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Notes. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable

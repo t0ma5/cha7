@@ -81,6 +81,26 @@ check('what may replace a waiting entry: reactions, their sync copies, profile p
 check('"no keys there" waits for keys', waitsForKeys({ retryable: true, status: 404 }));
 check('no network, 429, 5xx, 507 and 410 do not', [0, 429, 500, 503, 507, 410].every((status) => !waitsForKeys({ retryable: true, status })));
 check('a 404 that is final is not waiting', !waitsForKeys({ retryable: false, status: 404 }));
+// Not sent because the server asked to leave that inbox alone until a time: it waits, nothing failed.
+check('held back until a time is waiting, not a failure', waitsForKeys({ retryable: true, status: 503, until: Date.now() + 3600_000 }));
+check('a busy server without such a time is a failure as before', !waitsForKeys({ retryable: true, status: 503, until: 0 }) && !waitsForKeys({ retryable: true, status: 503 }));
+{
+  // An outbox with nothing but held entries: looked at once a minute (no request: lib/clock.ts), and the delay stays short.
+  const held = { retryable: true, status: 503, until: Date.now() + 3600_000 };
+  let delay = RETRY_MAX_MS;
+  let ok = true;
+  for (let i = 0; i < 20; i++) {
+    const n = nextRetry(3, !waitsForKeys(held), delay);
+    ok &&= n.wait === WAIT_LOOK_MS && n.delay === RETRY_MIN_MS;
+    delay = n.delay;
+  }
+  check('held entries never raise the delay: a failure to another inbox is retried in 5 s', ok && nextRetry(4, true, delay).wait === RETRY_MIN_MS);
+  // And a flush goes to held inboxes last, like to those without keys.
+  const a = 'A'.repeat(43);
+  const h = 'H'.repeat(43);
+  const order = waitingLast([messageKey(h, 'm1'), messageKey(a, 'm2'), ctrlKey(h, 'c3'), messageKey(a, 'm4')], (p) => p === h);
+  check('a held inbox comes last in a flush', order.join('|') === [messageKey(a, 'm2'), messageKey(a, 'm4'), messageKey(h, 'm1'), ctrlKey(h, 'c3')].join('|'));
+}
 
 check('nothing queued: no retry, and the delay is short again', JSON.stringify([nextRetry(0, false, RETRY_MAX_MS).wait, nextRetry(0, true, RETRY_MAX_MS).delay]) === JSON.stringify([null, RETRY_MIN_MS]));
 {

@@ -47,6 +47,7 @@
     "test:callvideo": "node scripts/callvideo-test.ts",
     "test:groupcall": "node scripts/groupcall-test.ts",
     "test:clock": "node scripts/clock-test.ts",
+    "test:wait": "node scripts/wait-test.ts",
     "test:avatar": "node scripts/avatar-test.ts"
   },
   "devDependencies": {

@@ -33,8 +33,8 @@ import {
   type BlobRef,
 } from '@cha7/shared';
 import type { Identity } from './identity.ts';
-import { SendError, refusedError } from './inbox.ts';
-import { RefusedError, signedFetch } from './clock.ts';
+import { SendError, heldError, refusedError } from './inbox.ts';
+import { HeldError, RefusedError, signedFetch } from './clock.ts';
 
 export const MAX_IMAGE_SIDE = 1600;
 const THUMB_SIDE = 40;
@@ -448,6 +448,7 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
       );
     } catch (e) {
       if (e instanceof RefusedError) throw refusedError();
+      if (e instanceof HeldError) throw heldError(e.until);
       throw new SendError('No connection.', true);
     }
     if (res.status === 202) continue;

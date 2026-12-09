@@ -29,7 +29,7 @@ import { kvDel, kvGet, kvSet, type Contact, type Message } from './db.ts';
 import type { Chain } from './e2e.ts';
 import { packChain, unpackChain } from './keys.ts';
 import { carryOnce } from './once.ts';
-import { signedFetch } from './clock.ts';
+import { HeldError, heldFetch, signedFetch } from './clock.ts';
 
 /** v2: carries the chain of rotating keys (e2e.ts), so the new device reads and rotates like the old one. v1 is refused. */
 const BUNDLE_VERSION = 2;
@@ -225,7 +225,10 @@ export async function createLink(
         },
         body,
       },
-    })).catch(() => null);
+    })).catch((e: unknown) => {
+      if (e instanceof HeldError) throw e; // not sent: the server asked to wait (the message says until when)
+      return null;
+    });
     if (!res || !res.ok) throw new Error(res ? `Upload failed (${res.status}).` : 'No connection.');
   }
   return { link: `${location.origin}/#link=${id}.${qrSecret}`, code, exp: Date.now() + LINK_TTL_MS, left: all.length - kept };
@@ -353,7 +356,10 @@ async function download(id: string, store: LinkStore): Promise<Uint8Array> {
       i === 0
         ? 'Check it and try again. (If it then says the link was used, make a new one.)'
         : 'Check it and try again: the download goes on where it stopped.';
-    const res = await fetch(`/api/linkget?id=${id}&part=${i}`).catch(() => null);
+    const res = await heldFetch(`/api/linkget?id=${id}&part=${i}`, undefined, true).catch((e: unknown) => {
+      if (e instanceof HeldError) throw new LinkError(e.message, true);
+      return null;
+    });
     if (!res) throw new LinkError(`No connection. ${again}`, true);
     if (res.status === 404) {
       await forgetLink(store);
@@ -410,7 +416,7 @@ export async function fetchLink(id: string, qrSecret: string, code: string, stor
   // Linked: forget the copy here and remove what is left on the server right
   // away (its one download is used up anyway).
   await forgetLink(store);
-  await fetch(`/api/linkdone?id=${id}`, { method: 'POST' }).catch(() => {});
+  await heldFetch(`/api/linkdone?id=${id}`, { method: 'POST' }, true).catch(() => {});
   return {
     identity: { ...b.identity, seed, v: 1 },
     chain,

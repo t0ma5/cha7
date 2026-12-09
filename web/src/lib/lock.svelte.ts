@@ -24,7 +24,7 @@ import {
 } from '@cha7/shared';
 import { LOCK_DROP_KEY, LOCK_KEY, kvDel, kvGet, kvSet, kvUpdate, recryptAll, setDbKey, wipeLocal } from './db.ts';
 import type { Identity } from './identity.ts';
-import { signedFetch } from './clock.ts';
+import { HeldError, heldFetch, signedFetch } from './clock.ts';
 import { bioError, bytesOf, forgetPasskey, prfInput, prfMissing, prfOf } from './webauthn.ts';
 import { bioWrapKey, newDbKey, panicLocalHash, pinProof, pinStretch, pinWrapKey, sameBytes, unwrapDbKey, wrapDbKey } from './lockcrypto.ts';
 
@@ -172,8 +172,10 @@ async function post(pub: string, body: LockRequest | ((ts: number) => LockReques
     // A signed change is built for the time it is signed with (lib/clock.ts); an unlock try carries no time.
     if (typeof body === 'function') return await signedFetch((ts) => req(body(ts)));
     const r = req(body);
-    return await fetch(r.url, r.init);
-  } catch {
+    // (A person typed the PIN: one try a minute also while the server said to wait.)
+    return await heldFetch(r.url, r.init, true);
+  } catch (e) {
+    if (e instanceof HeldError) throw e; // not sent: the message says until when
     throw new Offline();
   } finally {
     clearTimeout(timer);

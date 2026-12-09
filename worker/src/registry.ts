@@ -64,6 +64,9 @@ import {
   pkDataSigningBytes,
   type PkDataResponse,
   type PkListResponse,
+  WAIT_AUTH_S,
+  untilMidnight,
+  untilNextMinute,
 } from '@cha7/shared';
 import { meteredSql } from './meter.ts';
 import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, stale, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
@@ -221,7 +224,7 @@ export class RegistryDO extends DurableObject<Env> {
     // "usage" so they can see why; inboxes' membership checks (RPC) are not
     // counted against it.
     if (action !== 'config' && action !== 'usage' && this.readsToday().n >= this.config().registryDailyReads)
-      return text(503, 'The server reached its daily limit. It works again after 00:00 UTC.');
+      return text(503, 'The server reached its daily limit. It works again after 00:00 UTC.', untilMidnight(Date.now()));
     try {
       return await this.route(req);
     } finally {
@@ -306,8 +309,8 @@ export class RegistryDO extends DurableObject<Env> {
     const body = await readBytesCapped(req, LINK_PART_BYTES + 64);
     if (body === null) return text(413);
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
-    if (!(await verifyEd25519(by, sig, linkPutSigningBytes(id, part, total, ts, hash)))) return text(401);
-    if (!this.isMember(by)) return text(403);
+    if (!(await verifyEd25519(by, sig, linkPutSigningBytes(id, part, total, ts, hash)))) return text(401, '', WAIT_AUTH_S);
+    if (!this.isMember(by)) return text(403, '', WAIT_AUTH_S);
     this.sql.exec('DELETE FROM linkdrop WHERE exp < ?', now);
     const owner = this.sql.exec<{ owner: string }>('SELECT owner FROM linkdrop WHERE id = ? LIMIT 1', id).toArray()[0]?.owner;
     if (owner && owner !== by) return text(409);
@@ -390,8 +393,8 @@ export class RegistryDO extends DurableObject<Env> {
     if (body === null) return text(413);
     if (body.length < MIN_PK_DATA_BYTES) return text(400);
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
-    if (!(await verifyEd25519(by, sig, pkDataSigningBytes(by, first, ts, hash)))) return text(401);
-    if (!this.isMember(by)) return text(403);
+    if (!(await verifyEd25519(by, sig, pkDataSigningBytes(by, first, ts, hash)))) return text(401, '', WAIT_AUTH_S);
+    if (!this.isMember(by)) return text(403, '', WAIT_AUTH_S);
     const keys = this.pkCount(by);
     if (!keys && !first) return text(410, 'No passkey is saved for this account.');
     const old = this.sql.exec<{ at: number }>('SELECT at FROM pkdata WHERE owner = ?', by).toArray()[0];
@@ -399,7 +402,7 @@ export class RegistryDO extends DurableObject<Env> {
     const day = Math.floor(now / DAY_MS);
     const used = this.kv.get<{ day: number; n: number }>(`pkd:${by}`);
     const n = used && used.day === day ? used.n : 0;
-    if (n >= PK_DATA_PUTS_PER_DAY) return text(429, 'Too many passkey backup changes today. Try again tomorrow.');
+    if (n >= PK_DATA_PUTS_PER_DAY) return text(429, 'Too many passkey backup changes today. Try again tomorrow.', untilMidnight(now));
     this.kv.put(`pkd:${by}`, { day, n: n + 1 });
     this.sql.exec(
       'INSERT OR REPLACE INTO pkdata (owner, data, at) VALUES (?, ?, ?)',
@@ -459,7 +462,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (!PK_ID_RE.test(id)) return text(400);
     const min = Math.floor(Date.now() / 60_000);
     if (this.pkGets.min !== min) this.pkGets = { min, n: 0 };
-    if (++this.pkGets.n > PK_GETS_PER_MINUTE) return text(429, 'Too many tries. Wait a minute.');
+    if (++this.pkGets.n > PK_GETS_PER_MINUTE) return text(429, 'Too many tries. Wait a minute.', untilNextMinute(Date.now()));
     const w = this.sql.exec<{ owner: string; wrap: string }>('SELECT owner, wrap FROM pkwrap WHERE id = ?', id).toArray()[0];
     const d = w ? this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM pkdata WHERE owner = ?', w.owner).toArray()[0] : undefined;
     if (!w || !d) return text(404);
@@ -532,7 +535,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
-    if (!(await verifyEd25519(by, sig, adminSigningBytes(action, fields, ts, nonce)))) return text(401);
+    if (!(await verifyEd25519(by, sig, adminSigningBytes(action, fields, ts, nonce)))) return text(401, '', WAIT_AUTH_S);
     // Non-members never get to write a nonce row (but see deleteSelf's gate).
     const stop = gate(by);
     if (stop) return stop;
@@ -542,8 +545,8 @@ export class RegistryDO extends DurableObject<Env> {
     return by;
   }
 
-  private adminGate = (by: string): Response | null => (this.isMember(by)?.admin ? null : text(403));
-  private memberGate = (by: string): Response | null => (this.isMember(by) ? null : text(403));
+  private adminGate = (by: string): Response | null => (this.isMember(by)?.admin ? null : text(403, '', WAIT_AUTH_S));
+  private memberGate = (by: string): Response | null => (this.isMember(by) ? null : text(403, '', WAIT_AUTH_S));
 
   // ---------- P2P chat: TURN relay credentials ----------
 
@@ -565,7 +568,7 @@ export class RegistryDO extends DurableObject<Env> {
     const key = `turn:${by}`;
     const used = this.kv.get<{ day: number; n: number }>(key);
     const n = used && used.day === day ? used.n : 0;
-    if (n >= TURN_PER_MEMBER_PER_DAY) return text(429, 'Too many P2P chats today. Try again tomorrow.');
+    if (n >= TURN_PER_MEMBER_PER_DAY) return text(429, 'Too many P2P chats today. Try again tomorrow.', untilMidnight(Date.now()));
     this.kv.put(key, { day, n: n + 1 });
     let res: Response;
     try {
@@ -960,7 +963,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (expectKind === 'bootstrap' ? !BOOTSTRAP_RE.test(secret) : !REDEEM_RE.test(secret)) return text(400);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
-    if (!(await verifyEd25519(pub, sig, joinSigningBytes(expectKind, secret, pub, ts)))) return text(401);
+    if (!(await verifyEd25519(pub, sig, joinSigningBytes(expectKind, secret, pub, ts)))) return text(401, '', WAIT_AUTH_S);
 
     // Same generic answer for every reason a secret is refused.
     const refused = () => text(403, 'Invite is invalid, expired or already used.');
@@ -1027,9 +1030,9 @@ export class RegistryDO extends DurableObject<Env> {
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
     // Signature first: otherwise 403 vs 401 would tell outsiders which keys are members.
-    if (!(await verifyEd25519(by, sig, adminSigningBytes('invite', [hash], ts, nonce)))) return text(401);
+    if (!(await verifyEd25519(by, sig, adminSigningBytes('invite', [hash], ts, nonce)))) return text(401, '', WAIT_AUTH_S);
     const creator = this.isMember(by);
-    if (!creator) return text(403);
+    if (!creator) return text(403, '', WAIT_AUTH_S);
     this.sql.exec('DELETE FROM nonces WHERE exp < ?', now);
     if (this.sql.exec('INSERT OR IGNORE INTO nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS).rowsWritten === 0)
       return text(401);
@@ -1052,7 +1055,7 @@ export class RegistryDO extends DurableObject<Env> {
         .one();
       if (mine.open >= cfg.memberOpenInvites)
         return text(429, `You have ${cfg.memberOpenInvites} open invites. Wait until one is used or expires.`);
-      if (mine.day >= cfg.memberInvitesPerDay) return text(429, 'Daily invite limit reached. Try again tomorrow.');
+      if (mine.day >= cfg.memberInvitesPerDay) return text(429, 'Daily invite limit reached. Try again tomorrow.', untilMidnight(now));
     }
     const exp = now + Math.min(INVITE_TTL_MS * 5, cfg.inviteDays * DAY_MS);
     // A replay of the same signed request inserts the same hash: ignored.

@@ -8,7 +8,7 @@ import type { Incoming, InboxOptions, Outgoing, Taken } from '../../src/lib/inbo
 import { SendError } from '../../src/lib/inbox.ts';
 import { hub } from '../hub.ts';
 
-export { SendError, outcome, refusedError } from '../../src/lib/inbox.ts';
+export { SendError, heldError, outcome, refusedError } from '../../src/lib/inbox.ts';
 export type { Incoming, InboxOptions, KeyState, Outgoing, Status, Taken } from '../../src/lib/inbox.ts';
 
 export class Inbox {
@@ -46,6 +46,10 @@ export class Inbox {
   /** Nobody in the demo waits for keys. */
   waits(_to: string): boolean {
     return false;
+  }
+  /** Nor is anyone told to wait: there is no server. */
+  held(_to: string): number {
+    return 0;
   }
   askAgain(_why: string, _to?: string): void {}
 

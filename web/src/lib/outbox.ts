@@ -102,12 +102,15 @@ export const RETRY_MAX_MS = 60_000;
 export const WAIT_LOOK_MS = 60_000;
 
 /**
- * Does this failed send only wait for the other side's keys (they have none
- * published, or their app is from before hybrid sealing)? Nothing is wrong
- * with the network or the server then: such an entry must not slow down the
- * retries of everything else.
+ * Does this failed send only wait: for the other side's keys (they have none
+ * published, or their app is from before hybrid sealing), or because the
+ * server asked this device to leave that inbox alone until a time (`until`;
+ * the request was not even sent)? Nothing is wrong with the network or the
+ * server then: such an entry must not slow down the retries of everything
+ * else, and is not a failure to count.
  */
-export const waitsForKeys = (err: { retryable: boolean; status: number }): boolean => err.retryable && err.status === 404;
+export const waitsForKeys = (err: { retryable: boolean; status: number; until?: number }): boolean =>
+  err.retryable && (err.status === 404 || !!err.until);
 
 /**
  * When the outbox is tried again by itself after a flush. `left`: entries

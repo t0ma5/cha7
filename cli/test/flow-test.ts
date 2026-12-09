@@ -375,7 +375,51 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   check('no lock or temp files left', fs.readdirSync(home).filter((f) => f.startsWith('default.json')).join() === 'default.json');
 }
 
-check('the bot sent nothing the test did not expect to be refused', server.refused.every((x) => /key 404|join 403|send 410/.test(x)), server.refused.join(' | '));
+// ---------- told to wait ----------
+// (Last: the waits stay in the state file for 10 minutes.)
+
+{
+  // Cat's inbox answers 429 with `Retry-After: 600` (the bot is over a limit there that ends then).
+  server.wait.set(third.pub, 600);
+  const sends = () => server.sends.get(third.pub) ?? 0;
+  const keyGets = () => server.keyGets.get(third.pub) ?? 0;
+  const before = sends();
+  const first = await cha7(['send', '--to', third.pub, 'too much']);
+  check('send refused with a wait -> exit 1, one request', first.code === 1 && sends() === before + 1 && take(third).length === 0, first.err);
+  const keys = keyGets();
+  const second = await cha7(['send', '--to', third.pub, 'again']);
+  check('the next send (a new run) makes no request to that inbox: the wait is in the state file', second.code === 1 && sends() === before + 1 && keyGets() === keys, second.err);
+  check('...and says that the server asked to wait', /asked to wait/.test(second.err) && !second.err.includes('again'), second.err);
+  // The server would take it again: still nothing is asked before the time is up.
+  server.wait.delete(third.pub);
+  const third3 = await cha7(['send', '--to', third.pub, 'once more']);
+  check('nothing is asked before the time is up, whatever the server would say now', third3.code === 1 && sends() === before + 1 && take(third).length === 0, third3.err);
+  const ok = await cha7(['send', '--to', 'me', 'others still go']);
+  check('another inbox is not held', ok.code === 0 && take(owner).some((x) => x.payload?.t === 'text' && x.payload.text === 'others still go'), ok.err);
+  const text = fs.readFileSync(path.join(home, 'default.json'), 'utf8');
+  check('the state file still shows nothing readable', !text.includes(third.pub) && !text.includes('holds'));
+
+  // The bot's own inbox is over its daily limit: the connect is taken and closed with 1013 `wait 600`.
+  server.closeWait.set(bot, 600);
+  const connects = () => server.connects.get(bot) ?? 0;
+  const c0 = connects();
+  const r1 = await cha7(['read']);
+  check('a connect closed with a wait -> exit 1, says so', r1.code === 1 && connects() === c0 + 1 && /asked to wait until \d\d:\d\d/.test(r1.err), r1.err);
+  server.closeWait.delete(bot);
+  const r2 = await cha7(['read']);
+  check('the next run does not connect at all', r2.code === 1 && connects() === c0 + 1 && /asked to wait/.test(r2.err), r2.err);
+  // `cha7 listen` waits for the time instead of connecting every few seconds.
+  let log = '';
+  const child: ChildProcess = spawn(process.execPath, [DIST, 'listen', '--run', `'${process.execPath}' -e 0 {text}`, '--quiet', '--json'], { env: { ...env, CHA7_DEBUG: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stdout!.on('data', (d) => (log += d));
+  child.stderr!.on('data', (d) => (log += d));
+  const next = await waitFor(() => /next connect in (\d+) s/.exec(log));
+  check('listen: the next connect is set for when the wait is over, not for a few seconds', !!next && Number(next[1]) > 500 && Number(next[1]) <= 630 && connects() === c0 + 1, log);
+  child.kill('SIGINT');
+  await new Promise((r) => child.once('close', r));
+}
+
+check('the bot sent nothing the test did not expect to be refused', server.refused.every((x) => /key 404|join 403|send 410|send 429|ws 1013/.test(x)), server.refused.join(' | '));
 server.close();
 fs.rmSync(home, { recursive: true, force: true });
 console.log(failures === 0 ? '\nAll CLI flow tests passed.' : `\n${failures} FAILED`);

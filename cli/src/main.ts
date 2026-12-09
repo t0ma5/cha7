@@ -21,7 +21,7 @@ import {
 import { newSeed, pubFromSeed, signWith } from '../../web/src/lib/identity.ts';
 import { listedMembers } from '../../web/src/lib/groups.ts';
 import { HELP, parseArgs, type Parsed } from './args.ts';
-import { Bot, sleep } from './client.ts';
+import { Bot, HeldError, loadHolds, saveHolds, sleep } from './client.ts';
 import { CliError, warn } from './errors.ts';
 import { listen } from './listen.ts';
 import { baseName, parseDuration } from './orders.ts';
@@ -143,6 +143,9 @@ async function cmdJoin(p: Parsed): Promise<number> {
   const secret = await inviteRedeem(action.token);
   const ts = Date.now();
   const req: JoinRequest = { kind: 'invite', secret, pub, ts, sig: signWith(seed, joinSigningBytes('invite', secret, pub, ts)) };
+  // Not asked again while the server said to wait (a signature it does not take: 15 minutes).
+  const holds = loadHolds(store);
+  if (!holds.pass('/api/join', Date.now())) throw new HeldError(holds.until('/api/join', Date.now()));
   let res: Response;
   try {
     res = await fetch(`${server}/api/join`, {
@@ -155,6 +158,8 @@ async function cmdJoin(p: Parsed): Promise<number> {
   } catch {
     throw new CliError(`No connection to ${server}.`, 1);
   }
+  holds.note('/api/join', res.headers, Date.now());
+  saveHolds(store, holds);
   if (!res.ok) {
     const body = (await res.text().catch(() => '')).slice(0, 200);
     if (res.status === 403) throw new CliError('This invite is invalid, expired or already used. Ask for a new one.', 1);

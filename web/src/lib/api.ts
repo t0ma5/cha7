@@ -31,7 +31,7 @@ import {
 } from '@cha7/shared';
 import { pubFromSeed, signWith, type Identity } from './identity.ts';
 import { kvUpdate } from './db.ts';
-import { clockNow, signedFetch } from './clock.ts';
+import { HeldError, clockNow, heldFetch, signedFetch } from './clock.ts';
 
 /** Invites I created that weren't answered yet: proof -> expiry. Kept on this device only. */
 export type MyInvites = Record<string, number>;
@@ -49,7 +49,9 @@ async function post<T>(path: string, body: (ts: number) => unknown, expectJson =
       url: path,
       init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(ts)) },
     }));
-  } catch {
+  } catch (e) {
+    // Not sent: the server asked this device to wait (the message says until when).
+    if (e instanceof HeldError) throw e;
     throw new Error('No connection. Check your internet and try again.');
   }
   if (res.ok) return (expectJson ? await res.json() : undefined) as T;
@@ -218,7 +220,8 @@ async function pkPost(make: (ts: number) => { url: string; init: RequestInit }):
   let res: Response;
   try {
     res = await signedFetch(make);
-  } catch {
+  } catch (e) {
+    if (e instanceof HeldError) throw new PkApiError(429, e.message);
     throw new PkApiError(0, PK_OFFLINE);
   }
   if (!res.ok) throw await pkRefused(res);
@@ -269,8 +272,10 @@ export async function pkList(me: Identity): Promise<PkListResponse> {
 export async function pkGet(id: string): Promise<{ wrap: string; data: Uint8Array } | null> {
   let res: Response;
   try {
-    res = await fetch(`/api/pkget?id=${id}`, { cache: 'no-store' });
-  } catch {
+    // (A person asked for it: one try a minute also while the server said to wait.)
+    res = await heldFetch(`/api/pkget?id=${id}`, { cache: 'no-store' }, true);
+  } catch (e) {
+    if (e instanceof HeldError) throw new PkApiError(429, e.message);
     throw new PkApiError(0, PK_OFFLINE);
   }
   if (res.status === 404) return null;

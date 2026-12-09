@@ -9,13 +9,18 @@
 //    with the membership certificate; 410 -> the key is looked up again;
 //  - files: encrypted in chunks (web/src/lib/blobcrypt.ts) and uploaded like
 //    the app does (1:1: to the recipient's inbox; group: once, to my own,
-//    with the readers).
+//    with the readers);
+//  - waiting: where the server says how long to leave an inbox alone
+//    (shared/src/wait.ts), nothing is sent there until then. Waits of more
+//    than 2 minutes are kept in the state file, so the next `cha7 send`
+//    doesn't ask again either.
 //
 // The account seed is only ever in memory and in the encrypted state file.
 
 import WebSocket from 'ws';
 import {
   FILE_MIME,
+  Holds,
   H_FROM,
   H_READERS,
   H_SIG,
@@ -37,13 +42,16 @@ import {
   blobPutSigningBytes,
   blobSharePutSigningBytes,
   cleanFileName,
+  closeWait,
   envelopeSigningBytes,
   fromB64url,
   isTtl,
   parseEnvelope,
   randomBytes,
   rkeyGetSigningBytes,
+  retryAfter,
   rkeyWithoutPq,
+  scopeOf,
   toB64url,
   utf8,
   type ClientFrame,
@@ -65,6 +73,8 @@ import type { OutboxItem, Store } from './state.ts';
 type RKey = EpochKeys;
 /** Not a server answer: their published keys have no ML-KEM key (an app from before hybrid sealing). */
 const NEEDS_UPDATE = 426;
+/** Not a server answer either: nothing was sent, the server asked earlier to leave that inbox alone for a while. */
+const HELD = 1013;
 type AckKey = { from: string; id: string; k?: number };
 
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -87,6 +97,7 @@ export function sendFailure(status: number): string {
   if (status === 404) return 'They have no key published yet (they must open cha7 once).';
   if (status === 410) return 'Their key changed; try again.';
   if (status === NEEDS_UPDATE) return 'They need to update cha7.';
+  if (status === HELD) return 'The server asked to wait. Nothing was sent; try again later.';
   if (status === 413) return 'Too big for the server.';
   if (status === 429) return 'Sending too fast, or their file space is full. Try again later.';
   if (status === 507) return 'Their inbox is full.';
@@ -94,13 +105,55 @@ export function sendFailure(status: number): string {
   return `Send failed (${status}).`;
 }
 
-const retryable = (status: number): boolean => status === 0 || status === 429 || status === 410 || status === 404 || status === NEEDS_UPDATE || status >= 500;
+const retryable = (status: number): boolean => status === 0 || status === HELD || status === 429 || status === 410 || status === 404 || status === NEEDS_UPDATE || status >= 500;
+
+// ---------- Told to wait ----------
+
+/** Where the waits are kept in the state file (`kv`): target -> until. */
+const HOLDS_KEY = 'holds';
+
+/** The waits the server asked for, as an earlier run left them. */
+export function loadHolds(store: Store): Holds {
+  const holds = new Holds();
+  holds.restore(store.data.kv[HOLDS_KEY], Date.now());
+  return holds;
+}
+
+/** Keeps the waits of more than 2 minutes for the next run (written only when they changed). */
+export function saveHolds(store: Store, holds: Holds): void {
+  const now = holds.dump(Date.now());
+  if (JSON.stringify(now) === JSON.stringify(store.data.kv[HOLDS_KEY] ?? {})) return;
+  try {
+    store.update((d) => void (Object.keys(now).length ? (d.kv[HOLDS_KEY] = now) : delete d.kv[HOLDS_KEY]));
+  } catch {
+    // the state file can't be written now: the wait still holds for this run
+  }
+}
+
+/** What the person (or the log) is told about a request that was not sent. */
+export function heldLine(until: number): string {
+  const d = new Date(until);
+  const p = (n: number) => String(n).padStart(2, '0');
+  const mins = Math.max(1, Math.round((until - Date.now()) / 60_000));
+  return `The server asked to wait until ${p(d.getHours())}:${p(d.getMinutes())} (about ${mins} min). Nothing was sent.`;
+}
+
+/** Thrown for a request that was not sent because the server asked to wait. */
+export class HeldError extends CliError {
+  until: number;
+  constructor(until: number) {
+    super(heldLine(until), 1);
+    this.until = until;
+  }
+}
 
 export class Bot {
   readonly store: Store;
   readonly pub: string;
   private seed: Uint8Array;
   private keys: KeyRing;
+  /** Until when the server asked to leave an inbox alone (also from earlier runs). */
+  private holds: Holds;
   private ws: WebSocket | null = null;
   /** Frames are handled one at a time, in order. */
   private chain: Promise<void> = Promise.resolve();
@@ -123,6 +176,7 @@ export class Bot {
     this.keys = keys;
     this.seed = seed;
     this.pub = pubFromSeed(seed);
+    this.holds = loadHolds(store);
   }
 
   static async load(store: Store): Promise<Bot> {
@@ -152,9 +206,13 @@ export class Bot {
 
   // ---------- HTTP ----------
 
+  /** Not sent (HeldError) while the server asked to leave that inbox alone. Its answer starts a wait, or ends one. */
   private async http(path: string, init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array<ArrayBuffer> }, timeout = HTTP_TIMEOUT_MS): Promise<Response> {
+    const scope = scopeOf(path);
+    if (scope && !this.holds.pass(scope, Date.now())) throw new HeldError(this.holds.until(scope, Date.now()));
+    let res: Response;
     try {
-      return await fetch(this.d.server + path, {
+      res = await fetch(this.d.server + path, {
         method: init.method ?? 'GET',
         headers: { Origin: this.d.server, ...init.headers },
         body: init.body,
@@ -164,6 +222,30 @@ export class Bot {
     } catch {
       throw new CliError(`No connection to ${this.d.server}.`, 1);
     }
+    if (scope) {
+      const until = this.holds.note(scope, res.headers, Date.now());
+      if (until) debug(`told to wait ${Math.round((until - Date.now()) / 1000)} s (${res.status})`);
+      saveHolds(this.store, this.holds);
+    }
+    return res;
+  }
+
+  /** My own inbox, as the waits are kept. */
+  private get own(): string {
+    return `/inbox/${this.pub}`;
+  }
+
+  /** How long the server asked to leave the bot's own inbox alone (ms; 0: it didn't). No connect before that. */
+  get heldMs(): number {
+    return this.holds.wait(this.own, Date.now());
+  }
+
+  /** The server said to wait, for the bot's own inbox (a refused or closed connection). */
+  private holdOwn(seconds: number): number {
+    const until = this.holds.hold(this.own, seconds, Date.now());
+    debug(`told to wait ${Math.round(seconds)} s before the next connect`);
+    saveHolds(this.store, this.holds);
+    return until;
   }
 
   // ---------- The socket ----------
@@ -171,6 +253,8 @@ export class Bot {
   /** Connects and waits until the inbox said hello and this device's rotating keys are in order. */
   connect(): Promise<void> {
     if (!this.d.cert) return Promise.reject(new CliError('Not set up. Run: cha7 join <invite link>', 2));
+    // Told to wait (by this run or an earlier one): no connect, it would only be turned away again.
+    if (this.heldMs > 0) return Promise.reject(new HeldError(this.holds.until(this.own, Date.now())));
     this.close();
     const ts = Date.now();
     const nonce = toB64url(randomBytes(16));
@@ -203,6 +287,10 @@ export class Bot {
       ws.on('unexpected-response', (_req, res) => {
         const s = res.statusCode ?? 0;
         res.resume();
+        // The answer may say for how long (15 minutes for a signature the server does not take).
+        const h = res.headers['retry-after'];
+        const wait = retryAfter({ get: () => (typeof h === 'string' ? h : null) });
+        if (wait !== null) this.holdOwn(wait);
         done(
           new CliError(
             s === 401
@@ -217,10 +305,14 @@ export class Bot {
         );
       });
       ws.on('error', () => done(new CliError(`No connection to ${this.d.server}.`, 1)));
-      ws.on('close', (code) => {
+      ws.on('close', (code, reason) => {
         // A socket this side closed itself (or replaced) says nothing.
         const current = this.ws === ws;
         if (current) this.ws = null;
+        // 1013 `wait N`: the inbox is over its daily limit, or this was one connect too many this minute.
+        const wait = current ? closeWait(code, reason.toString()) : null;
+        const until = wait === null ? 0 : this.holdOwn(wait);
+        if (until && !settled) return done(new HeldError(until));
         if (settled) {
           if (current) this.onClose?.(code);
           return;
@@ -448,6 +540,7 @@ export class Bot {
         their = (await this.keys.peer(to, now)) ?? (await this.lookup(to));
       } catch (e) {
         if (e instanceof SendFailed) return e.status;
+        if (e instanceof HeldError) return HELD;
         throw e;
       }
       // My ML-KEM key of this epoch rides along until their inbox took one envelope with it.
@@ -634,12 +727,17 @@ export class Bot {
       const item = this.d.outbox.find((x) => !this.tried.has(x.id));
       if (!item) return;
       this.tried.add(item.id);
+      // Their inbox is to be left alone for now: not sent, and not counted as a try.
+      if (this.holds.wait(`/inbox/${item.to}`, now) > 0) {
+        debug(`queued ${item.payload.t} waits (the server asked to wait)`);
+        continue;
+      }
       let status = 0;
       try {
         // Tried before, in this run or (queued before it began) maybe in an earlier one that never got to note it.
         status = await this.sendOne(item.to, item.id, item.ts, item.payload, item.push, item.tries > 0 || item.ts < this.startedAt);
-      } catch {
-        status = 0;
+      } catch (e) {
+        status = e instanceof HeldError ? HELD : 0;
       }
       const drop = status === 202 || !retryable(status) || item.tries + 1 >= OUTBOX_MAX_TRIES || now - item.ts > OUTBOX_KEEP_MS;
       if (status !== 202) debug(`queued ${item.payload.t} not sent (${status})${drop ? ', given up' : ''}`);

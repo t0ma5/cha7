@@ -14,6 +14,7 @@ import { MEMBER_HEADER } from './membership.ts';
 import { MAX_LOCK_BODY } from './lock.ts';
 import { MAX_PK_DATA_BYTES, PK_ID_RE } from './passkey.ts';
 import { CLOCK_HEADER } from './clock.ts';
+import { WAIT_AUTH_S, WAIT_HEADER } from './wait.ts';
 import { AUTH_SKEW_MS, MAX_BATCH_BODY_BYTES, NONCE16_RE, PUBKEY_RE, SIG_RE, type ApiAction, type InboxRoute } from './protocol.ts';
 
 /** Registry JSON bodies are small (signed actions, joins). */
@@ -23,12 +24,14 @@ const CERT_RE = /^[A-Za-z0-9_-]{43}$/;
 /**
  * The answer for a request refused here. A 401 says what time it is on the
  * server: a device whose clock is wrong reads it and signs again with the
- * right time, instead of being refused for ever (clock.ts).
+ * right time, instead of being refused for ever (clock.ts). Every other
+ * refusal says to wait 15 minutes (wait.ts): a request that is malformed now
+ * will be malformed the next time too.
  */
 export function refuse(status: number, now = Date.now()): Response {
   return new Response(null, {
     status,
-    headers: { 'X-Content-Type-Options': 'nosniff', ...(status === 401 ? { [CLOCK_HEADER]: String(now) } : {}) },
+    headers: { 'X-Content-Type-Options': 'nosniff', ...(status === 401 ? { [CLOCK_HEADER]: String(now) } : { [WAIT_HEADER]: String(WAIT_AUTH_S) }) },
   });
 }
 

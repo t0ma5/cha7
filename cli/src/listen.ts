@@ -352,7 +352,8 @@ export async function listen(bot: Bot, o: ListenOpts): Promise<number> {
     if (stopping) break;
     // Start the backoff from scratch only after a connection that stayed up.
     if (up && Date.now() - up > 10_000) attempt = 0;
-    const wait = up && Date.now() - up > REFRESH_MS - 60_000 ? 0 : backoff(attempt++);
+    // Never before the time the server asked to wait until (an inbox over its daily limit: 00:00 UTC).
+    const wait = Math.max(bot.heldMs, up && Date.now() - up > REFRESH_MS - 60_000 ? 0 : backoff(attempt++));
     debug(`next connect in ${Math.round(wait / 1000)} s`);
     await Promise.race([sleep(wait), stopped]);
   }

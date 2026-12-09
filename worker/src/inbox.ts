@@ -31,6 +31,10 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import {
+  WAIT_AUTH_S,
+  untilMidnight,
+  untilNextMinute,
+  waitReason,
   DAY_MS,
   MB,
   CHUNK_BYTES,
@@ -260,6 +264,20 @@ const utcDay = (now = Date.now()) => Math.floor(now / 86_400_000);
 /** A number in [0, 1), for the budget's sampled count (not a secret, but nobody should be able to predict it). */
 const rand01 = () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296;
 const OVER_BUDGET = 'You reached the daily limit for this inbox. It takes your messages again after 00:00 UTC.';
+
+/**
+ * A connect that is turned away for a reason with a known end (the inbox is
+ * over its daily limit, too many connects this minute). A refused upgrade
+ * carries nothing a browser shows the app, so the socket is taken and closed
+ * at once with the wait as the reason: `wait <seconds>` (shared/src/wait.ts).
+ * A plain pair, never handed to the Durable Object: no hibernation, no row.
+ */
+function refuseWs(waitS: number): Response {
+  const pair = new WebSocketPair();
+  pair[1].accept();
+  pair[1].close(1013, waitReason(waitS));
+  return new Response(null, { status: 101, webSocket: pair[0] });
+}
 
 /** An answer to an unlock try: always 200 and never cached. */
 const lockAnswer = (r: LockOpenResponse) =>
@@ -687,19 +705,19 @@ export class InboxDO extends DurableObject<Env> {
     const readers = parseReaders(req.headers.get(H_READERS), inbox);
     if (readers === null || (readers && from !== inbox)) return text(400);
     const signed = readers ? blobSharePutSigningBytes(inbox, id, idx, total, ts, hash, readers) : blobPutSigningBytes(inbox, id, idx, total, ts, hash);
-    if (!(await verifyEd25519(from, sig, signed))) return text(401);
-    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
+    if (!(await verifyEd25519(from, sig, signed))) return text(401, '', WAIT_AUTH_S);
+    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403, '', WAIT_AUTH_S);
     // Blocked by the owner, or past today's read budget: turned away before a row is read.
     // Blocked gets the same answer as a stored chunk: blocked senders learn nothing.
     const gate = this.gateFor(from, inbox);
     if (gate === 'blocked') return text(202);
-    if (gate === 'over') return text(429, OVER_BUDGET);
+    if (gate === 'over') return text(429, OVER_BUDGET, untilMidnight(now));
     const who = from === inbox ? null : from;
     if (this.as(who, () => this.owner()) !== inbox) return text(202); // inactive inbox: write nothing
     // Removed or deleted: dropped with the usual answer, so an ex-member can't
     // tell active accounts from inactive ones (audit L7).
     if (!(await this.memberOk(from))) return text(202);
-    if (!this.rateOk(`blob:${from}`, BLOB_RATE_PER_MINUTE)) return text(429);
+    if (!this.rateOk(`blob:${from}`, BLOB_RATE_PER_MINUTE)) return text(429, '', untilNextMinute(Date.now()));
     let stored = false;
     // One synchronous piece: its rows are counted for the sender.
     const status = this.as(who, () => {
@@ -755,8 +773,8 @@ export class InboxDO extends DurableObject<Env> {
     if (Math.abs(Date.now() - ts) > AUTH_SKEW_MS) return stale(Date.now());
     const from = req.headers.get(H_FROM);
     if (from !== null && from !== inbox) return this.readerGet(req, inbox, from, id, idx, ts, nonce, sig);
-    if (!(await verifyEd25519(inbox, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401);
-    if (this.owner() !== inbox) return text(401);
+    if (!(await verifyEd25519(inbox, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401, '', WAIT_AUTH_S);
+    if (this.owner() !== inbox) return text(401, '', WAIT_AUTH_S);
     const row = this.sql.exec<{ data: ArrayBuffer }>('SELECT data FROM blobs WHERE id = ? AND idx = ?', id, idx).toArray()[0];
     if (!row) return text(404);
     return new Response(row.data, {
@@ -775,17 +793,17 @@ export class InboxDO extends DurableObject<Env> {
     req: Request, inbox: string, from: string, id: string, idx: number, ts: number, nonce: string, sig: string,
   ): Promise<Response> {
     if (!PUBKEY_RE.test(from)) return text(400);
-    if (!(await verifyEd25519(from, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401);
-    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
+    if (!(await verifyEd25519(from, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401, '', WAIT_AUTH_S);
+    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403, '', WAIT_AUTH_S);
     // Past today's read budget: turned away before a row is read.
-    if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET);
+    if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET, untilMidnight(Date.now()));
     // The reader list first (one row): only a real reader can make this inbox ask the registry about them.
     const share = this.as(from, () =>
       this.owner() !== inbox ? undefined : this.sql.exec<{ got: number }>('SELECT got FROM blob_share WHERE id = ? AND reader = ?', id, from).toArray()[0],
     );
     if (!share) return text(404);
     if (!(await this.memberOk(from))) return text(404);
-    if (!this.rateOk(`bget:${from}`, BLOB_RATE_PER_MINUTE)) return text(429);
+    if (!this.rateOk(`bget:${from}`, BLOB_RATE_PER_MINUTE)) return text(429, '', untilNextMinute(Date.now()));
     // Synchronous pieces, so the rows are counted for the reader (shareSettle reads before its first await).
     let settling: Promise<void> | undefined;
     const row = this.as(from, () => {
@@ -853,7 +871,13 @@ export class InboxDO extends DurableObject<Env> {
 
   async fetch(req: Request): Promise<Response> {
     // Daily read cap: a runaway inbox stops itself, never the whole app.
-    if (this.overReadCap()) return text(503, 'This inbox reached its daily limit. It works again after 00:00 UTC.');
+    // The answer says for how long (to 00:00 UTC), so no app asks again before that.
+    if (this.overReadCap()) {
+      const wait = untilMidnight(Date.now());
+      // A connect can't carry a header the browser shows the app: the wait goes in a close (see refuseWs).
+      if (req.headers.get('Upgrade')?.toLowerCase() === 'websocket' && req.method === 'GET' && new URL(req.url).pathname.endsWith('/ws')) return refuseWs(wait);
+      return text(503, 'This inbox reached its daily limit. It works again after 00:00 UTC.', wait);
+    }
     try {
       return await this.route(req);
     } finally {
@@ -995,7 +1019,7 @@ export class InboxDO extends DurableObject<Env> {
 
     const origin = req.headers.get('Origin') ?? '';
     const allowed = this.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim());
-    if (!allowed.includes(origin)) return text(403);
+    if (!allowed.includes(origin)) return text(403, '', WAIT_AUTH_S);
     const tsRaw = url.searchParams.get('ts') ?? '';
     const nonce = url.searchParams.get('n') ?? '';
     const sig = url.searchParams.get('s') ?? '';
@@ -1005,12 +1029,14 @@ export class InboxDO extends DurableObject<Env> {
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
 
     // Verify first, so unauthenticated callers cannot write anything.
-    if (!(await verifyEd25519(inbox, sig, authSigningBytes(inbox, origin, ts, nonce)))) return text(401);
-    if (this.owner() !== inbox) return text(401); // not a member (yet)
+    // (A plain 401, not a socket closed with a wait: the app tells it from "no network" another way, see lib/inbox.ts `refusedConnect`.)
+    if (!(await verifyEd25519(inbox, sig, authSigningBytes(inbox, origin, ts, nonce)))) return text(401, '', WAIT_AUTH_S);
+    if (this.owner() !== inbox) return text(401, '', WAIT_AUTH_S); // not a member (yet)
     // Each connect costs requests and rows: a reconnect loop can't burn the
     // quota. Counted only after the signature, so strangers without the key
     // can't use up the owner's connects (or write anything here).
-    if (!this.rateOk('connect', this.cfg().connectsPerMinute)) return text(429);
+    // Over the limit: told to wait for the next minute (see refuseWs), nothing written.
+    if (!this.rateOk('connect', this.cfg().connectsPerMinute)) return refuseWs(untilNextMinute(now));
 
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
     const ins = this.sql.exec('INSERT OR IGNORE INTO auth_nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS);
@@ -1122,12 +1148,12 @@ export class InboxDO extends DurableObject<Env> {
     const ts = Number(tsRaw);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
-    if (!(await verifyEd25519(from, sig, rkeyGetSigningBytes(inbox, from, ts)))) return text(401);
-    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
-    if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET);
+    if (!(await verifyEd25519(from, sig, rkeyGetSigningBytes(inbox, from, ts)))) return text(401, '', WAIT_AUTH_S);
+    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403, '', WAIT_AUTH_S);
+    if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET, untilMidnight(now));
     // No such inbox, or the asker was removed: nothing to hand out.
     if (this.as(from === inbox ? null : from, () => this.owner()) !== inbox || !(await this.memberOk(from))) return text(404);
-    if (!this.rateOk(`key:${from}`, KEY_LOOKUPS_PER_MINUTE)) return text(429);
+    if (!this.rateOk(`key:${from}`, KEY_LOOKUPS_PER_MINUTE)) return text(429, '', untilNextMinute(now));
     const r = currentRkey(this.rkeys(), now);
     if (!r) return text(404);
     return new Response(JSON.stringify(r), {
@@ -1185,7 +1211,7 @@ export class InboxDO extends DurableObject<Env> {
         .toArray()[0];
       // An id nobody registered: nothing is counted or written.
       if (!row) return lockAnswer({ r: 'gone' });
-      if (!this.rateOk(`lock:${r.id}`, LOCK_OPENS_PER_MINUTE)) return text(429);
+      if (!this.rateOk(`lock:${r.id}`, LOCK_OPENS_PER_MINUTE)) return text(429, '', untilNextMinute(now));
       const step = lockOpenStep(row, hash, tokHash, freshHash);
       if (step.r === 'wiped') {
         // The panic PIN: the record goes, and the device is forgotten as by "Forget device".
@@ -1209,9 +1235,9 @@ export class InboxDO extends DurableObject<Env> {
 
     // Set, panic PIN, remove: signed by the account key, each request good once.
     if (Math.abs(now - r.ts) > AUTH_SKEW_MS) return stale(now);
-    if (!(await verifyEd25519(inbox, r.sig, lockSigningBytes(inbox, r)))) return text(401);
-    if (this.owner() !== inbox) return text(401);
-    if (!this.rateOk('lockset', LOCK_CHANGES_PER_MINUTE)) return text(429);
+    if (!(await verifyEd25519(inbox, r.sig, lockSigningBytes(inbox, r)))) return text(401, '', WAIT_AUTH_S);
+    if (this.owner() !== inbox) return text(401, '', WAIT_AUTH_S);
+    if (!this.rateOk('lockset', LOCK_CHANGES_PER_MINUTE)) return text(429, '', untilNextMinute(now));
     const proof = r.op === 'set' ? await sha256b64(r.proof) : '';
     const panic = r.op !== 'del' && r.panic !== null ? await sha256b64(r.panic) : null;
     // A new record's first token (hashed here: nothing is awaited once the tables are touched).
@@ -1717,7 +1743,7 @@ export class InboxDO extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (this.overReadCap()) {
       try {
-        ws.close(1013, 'daily limit'); // "try again later": the app backs off
+        ws.close(1013, waitReason(untilMidnight(Date.now()))); // "try again later", and for how long: the app waits
       } catch {
         // closing
       }
@@ -1966,13 +1992,13 @@ export class InboxDO extends DurableObject<Env> {
     const envs = raw.map((x) => parseEnvelope(x));
     const from = envs[0]?.from;
     if (!from || envs.some((e) => e !== null && e.from !== from)) return text(400);
-    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403);
+    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403, '', WAIT_AUTH_S);
     const dropped = () => (batch ? json(200, { s: envs.map(() => 202) }) : text(202));
     // Blocked by the owner, or past today's read budget: turned away before a row is read.
     // Blocked gets the usual answer (they learn nothing); over budget is 429, the sender's app tries again later.
     const gate = this.gateFor(from, inbox);
     if (gate === 'blocked') return dropped();
-    if (gate === 'over') return text(429, OVER_BUDGET);
+    if (gate === 'over') return text(429, OVER_BUDGET, untilMidnight(Date.now()));
     /** Whose rows these are: the sender's, or nobody's for the owner's own devices. */
     const who = from === inbox ? null : from;
     // Inactive inbox: answer like any other send, write nothing.
@@ -2001,6 +2027,9 @@ export class InboxDO extends DurableObject<Env> {
     // `wake`: some device isn't in front, or didn't ack (`missed`): worth a push, stored or not.
     let wake = false;
     const missed = new Set<string>();
+    // Over the sender's sends per minute: the answer says to wait for the next minute. (A full inbox answers 429 too,
+    // without a wait: nobody knows when the owner opens the app.)
+    let fast = false;
     // Started in one synchronous piece (each runs up to its first await), so the rows are counted for the sender.
     const started = this.as(who, () =>
       envs.map((env, i) => {
@@ -2009,7 +2038,9 @@ export class InboxDO extends DurableObject<Env> {
           wake = true;
           for (const d of m) missed.add(d);
         };
-        return this.rateOk(from) ? this.acceptEnv(env, now, undefined, onWake, retry, state) : 429;
+        if (this.rateOk(from)) return this.acceptEnv(env, now, undefined, onWake, retry, state);
+        fast = true;
+        return 429;
       }),
     );
     // Dev log only: what the send read before it waits (a live delivery's ack is the next event to flush).
@@ -2029,7 +2060,8 @@ export class InboxDO extends DurableObject<Env> {
     // it), and connected ones that didn't ack in time (frozen phones). The
     // sender marks real messages; receipts, edits and self-sync don't push.
     if (push && wake) this.ctx.waitUntil(this.pushAll(now, missed, ring));
-    return batch ? json(200, { s: out }) : text(out[0]);
+    const wait = fast ? untilNextMinute(Date.now()) : undefined;
+    return batch ? json(200, { s: out }, wait) : text(out[0], '', out[0] === 429 ? wait : undefined);
   }
 
   /**

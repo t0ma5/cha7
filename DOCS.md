@@ -3556,6 +3556,40 @@ that file). The start page's **How it works** opens it.
   returning and similar moments force a reconnect at most once every
   30 s. A device the server keeps refusing costs about 100 requests a day
   at most (`Refusals`, `Pace` in `shared/src/clock.ts`).
+- <a id="wait"></a>**The server says how long to wait:** a refusal whose end the server
+  knows says it, in seconds: `Retry-After` on an HTTP answer, `wait <seconds>`
+  as the reason of a WebSocket close 1013.
+  - **When:** an inbox or the registry over its daily read limit, a sender
+    over today's budget, a member over a daily count (passkey backup changes,
+    P2P chats, invites): until 00:00 UTC. A per-minute limit (connects, sends,
+    file parts, key lookups, unlocks): until the next minute. A bad signature
+    or certificate, a non-member, a wrong origin: 15 minutes.
+  - **Never on:** a wrong clock (the 401 with the server's time, signed again
+    at once), a refused invite, 404, the silent 202 answers, a full inbox
+    (nobody knows when its owner opens the app).
+  - **Per target, not per server:** the app leaves only that inbox
+    (`/inbox/<key>`) or that registry action (`/api/<action>`) alone. One
+    contact's full inbox never stops messages to others; the invite limit
+    never stops a passkey backup.
+  - **No request while waiting:** the outbox keeps the message as "sending"
+    without counting a failure. Only for your own inbox the banner says "The
+    server asked this device to wait until 14:32." A person's action (send,
+    "Try again", coming back to the app) gets one try a minute, so a raised
+    limit works at once.
+  - **Waits stay right:** seconds, not a time of day, so a wrong device clock
+    still waits the right time. Each app adds up to 5% (at most 5 minutes)
+    so not every app comes back at 00:00:00. A wait is 1 s to 25 h, whatever
+    a server says. Waits over 2 minutes survive a reload (kv `holds`); the
+    CLI keeps them in its state file, so `cha7 send` from cron honours them.
+  - **The server keeps nothing for this:** the wait comes from counters that
+    exist anyway and the clock; no row is written. A refused connect is
+    taken and closed at once (a browser can't read a refused upgrade), never
+    handed to the Durable Object.
+  - **Why:** before, an app refused until midnight asked again every minute:
+    up to 1,440 Workers and 1,440 Durable Object requests a day per inbox
+    and sender, each refused. Now one. A modified app can ignore it; every
+    honest one stops (`Holds` in `shared/src/wait.ts`, `heldFetch` in
+    `web/src/lib/clock.ts`).
 - <a id="not-reached"></a>**Can't reach the server:** five connects in a row that never reached
   the server, over at least 5 minutes, with the device online, show "Can't
   reach the server. Try another network or VPN." (and "N waiting to send."
@@ -3801,6 +3835,11 @@ implementation.
   than 28 are left. A bot that did not run for weeks still has every key
   (the chain) and publishes from today on. It then sends its `contacts`
   frame: the owner as `accepted`, members of its groups as `group`.
+- **Waits:** a `Retry-After` answer or a close 1013 `wait N` holds that inbox
+  or action like in the app ([the server says how long to wait](#wait)).
+  The bot has no person's try: `cha7 send` to a held inbox sends nothing
+  and says until when, `listen` reconnects after the longer of its own back-off and the
+  wait, and the outbox skips held inboxes without counting a try.
 - **Send:** sealed to the recipient's rotating key: the one learned from
   their envelopes (kept in the state file), else `GET /inbox/<pub>/key`
   (signature and expiry checked). Signed, `POST /inbox/<pub>/send` with the
@@ -3947,6 +3986,10 @@ What keeps usage low:
   receipts wait 3 s (group receipts up to 60 s) so a burst gets one receipt
   and a quick reply carries it; a file forwarded to several chats is
   [uploaded once](#forward-once).
+- **Refusals say how long:** an app refused until 00:00 UTC waits until then
+  instead of asking every minute (up to 1,440 refused requests a day per
+  inbox and sender before, one now; see [the server says how long to
+  wait](#wait)).
 - **Rotating keys cost almost nothing:** an account's keys are published 35
   days ahead in one WebSocket frame, about once a week (one KV write; a new
   account signs 36 keys once, the inbox checks them once). A sender gets a

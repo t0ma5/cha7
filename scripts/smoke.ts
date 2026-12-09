@@ -45,6 +45,9 @@ import {
   PK_GETS_PER_MINUTE,
   PK_WRAP_HEADER,
   pkDataSigningBytes,
+  WAIT_HEADER,
+  closeWait,
+  untilMidnight,
 } from '../shared/src/index.ts';
 import { makeWrap, openData, openMeta, openWrap, sealData, sealMeta } from '../web/src/lib/passkeycrypto.ts';
 import { decryptPush } from '../worker/src/webpush.ts';
@@ -210,6 +213,46 @@ async function post(to: string, body: string, cert: string | null = senderCert):
   });
   await res.arrayBuffer();
   return res.status;
+}
+
+/** The same send, with the wait the answer asks for (`Retry-After`, shared/src/wait.ts; null: none). */
+async function postWait(to: string, body: string, cert: string): Promise<{ status: number; wait: string | null }> {
+  const res = await fetch(`${BASE}/inbox/${to}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGIN, [MEMBER_HEADER]: cert }, body });
+  await res.arrayBuffer();
+  return { status: res.status, wait: res.headers.get(WAIT_HEADER) };
+}
+/** Is this a wait to the next minute (1 to 60 s)? */
+const toNextMinute = (wait: string | null) => wait !== null && /^\d+$/.test(wait) && Number(wait) >= 1 && Number(wait) <= 60;
+/** Is this a wait to 00:00 UTC, give or take 5 s? */
+const toMidnight = (wait: string | null) => wait !== null && /^\d+$/.test(wait) && Math.abs(Number(wait) - untilMidnight(Date.now())) <= 5;
+/** Per-minute limits count in whole minutes: a burst that must stay in one waits here if the minute is nearly over. */
+const earlyInMinute = async (left = 15_000) => {
+  const rest = 60_000 - (Date.now() % 60_000);
+  if (rest < left) await new Promise((r) => setTimeout(r, rest + 200));
+};
+
+/**
+ * One connect, told apart: 'open' (the inbox said hello), the HTTP status of a
+ * refused upgrade (with its wait), or the close of a socket that was taken
+ * and closed at once.
+ */
+function connectOnce(url: string): Promise<{ r: 'open' } | { r: 'http'; status: number; wait: string | null; now: string | null } | { r: 'closed'; code: number; reason: string }> {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(url, { headers: { Origin: ORIGIN } });
+    let hello = false;
+    ws.on('message', (d) => {
+      if (!d.toString().startsWith('{"t":"hello"')) return;
+      hello = true;
+      ws.close(1000);
+    });
+    ws.on('unexpected-response', (_req, res) => {
+      res.resume();
+      const h = (name: string) => (typeof res.headers[name] === 'string' ? (res.headers[name] as string) : null);
+      resolve({ r: 'http', status: res.statusCode ?? 0, wait: h('retry-after'), now: h('cha7-now') });
+    });
+    ws.on('error', () => resolve({ r: 'http', status: 0, wait: null, now: null }));
+    ws.on('close', (code, reason) => resolve(hello ? { r: 'open' } : { r: 'closed', code, reason: reason.toString() }));
+  });
 }
 
 const status = (p: Promise<unknown>) => p.then(() => 'open', (e: Error) => e.message);
@@ -385,13 +428,30 @@ async function main() {
 
   // In parallel: with hold-and-forward each send may wait up to 1.5 s for acks,
   // and a sequential burst would cross a minute boundary (fixed windows).
-  const burst = await Promise.all(
+  await earlyInMinute();
+  const burstAll = await Promise.all(
     Array.from({ length: RATE_PER_MINUTE + 5 }, (_, i) =>
-      post(admin.pub, JSON.stringify(envelope(c, admin.pub, `burst ${i}`)), c.cert),
+      postWait(admin.pub, JSON.stringify(envelope(c, admin.pub, `burst ${i}`)), c.cert),
     ),
   );
+  const burst = burstAll.map((r) => r.status);
   const got429 = burst.includes(429);
   check(`rate limit: >${RATE_PER_MINUTE}/min from one sender -> 429`, got429);
+  // The server tells an app to back off (shared/src/wait.ts): the limit counts in whole minutes, so until the next one.
+  const fast = burstAll.filter((r) => r.status === 429);
+  check('rate limit: the 429 says to wait for the next minute (Retry-After, 1 to 60 s)', fast.length > 0 && fast.every((r) => toNextMinute(r.wait)), fast[0]?.wait ?? 'none');
+  check('...and what was taken says nothing about waiting', burstAll.filter((r) => r.status === 202).every((r) => r.wait === null));
+  {
+    // Several envelopes in one request: the statuses are in the body, the wait on the answer.
+    const res = await fetch(`${BASE}/inbox/${admin.pub}/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, [MEMBER_HEADER]: c.cert },
+      body: JSON.stringify([envelope(c, admin.pub, 'batch 1'), envelope(c, admin.pub, 'batch 2')]),
+    });
+    const s = ((await res.json().catch(() => null)) as { s?: number[] } | null)?.s ?? [];
+    // (Skipped if the minute turned in between: then they were simply taken.)
+    check('rate limit: a batch over the limit carries the wait too', !s.includes(429) || toNextMinute(res.headers.get(WAIT_HEADER)), `${s.join()} ${res.headers.get(WAIT_HEADER)}`);
+  }
 
   const membersReq = signedReq(admin, 'members', []);
   const ml = await api('members', membersReq);
@@ -842,7 +902,7 @@ async function main() {
     const list = (u: User) => api('pklist', sgn(u, 'pklist', []));
     const get = async (id: string) => {
       const r = await fetch(`${BASE}/api/pkget?id=${id}`);
-      return { status: r.status, wrap: r.headers.get(PK_WRAP_HEADER) ?? '', cache: r.headers.get('cache-control') ?? '', data: new Uint8Array(await r.arrayBuffer()) };
+      return { status: r.status, wait: r.headers.get(WAIT_HEADER), wrap: r.headers.get(PK_WRAP_HEADER) ?? '', cache: r.headers.get('cache-control') ?? '', data: new Uint8Array(await r.arrayBuffer()) };
     };
     const newKey = (u: PkUser) => {
       const prf = randomBytes(32);
@@ -938,12 +998,21 @@ async function main() {
       // pkget is capped per minute for all callers together (last: it shuts pkget for the rest of this minute).
       let hit = 0;
       let before = 0;
+      let wait: string | null = null;
+      let plain = true;
       for (let i = 0; i < 2 * PK_GETS_PER_MINUTE + 10 && !hit; i++) {
-        const s = (await get(toB64url(randomBytes(16)))).status;
-        if (s === 429) hit = i + 1;
-        else if (s === 404) before++;
+        const g = await get(toB64url(randomBytes(16)));
+        const s = g.status;
+        if (s === 429) {
+          hit = i + 1;
+          wait = g.wait;
+        } else if (s === 404) {
+          before++;
+          plain &&= g.wait === null;
+        }
       }
       check('pkget: over 60 a minute -> 429', hit > 0 && before <= PK_GETS_PER_MINUTE, `${before} answered, then 429 at ${hit}`);
+      check('pkget: the 429 says to wait for the next minute; a 404 says nothing', toNextMinute(wait) && plain, String(wait));
     }
   }
   // ---------- Audit quick wins ----------
@@ -1320,6 +1389,20 @@ async function main() {
     const own = await status(open(wsUrl(x)));
     check('forged connects refused, owner still connects', bad.every((r) => r === '401') && own === 'open', `${own}`);
   }
+  {
+    // Too many connects in a minute (30): the next ones are taken and closed at once with 1013 `wait N`
+    // (a refused upgrade can't tell a browser anything), N to the next minute. Nothing is written for them.
+    const y = user();
+    y.cert = (await api('join', joinBody(y, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+    await earlyInMinute();
+    const all = await Promise.all(Array.from({ length: 36 }, () => connectOnce(wsUrl(y))));
+    const opened = all.filter((r) => r.r === 'open').length;
+    const told = all.filter((r) => r.r === 'closed');
+    const waits = told.map((r) => (r.r === 'closed' ? closeWait(r.code, r.reason) : null));
+    check('connect burst: 30 a minute are served', opened === 30, `${opened} open, ${told.length} closed, ${all.length - opened - told.length} other`);
+    check('connect burst: the rest are closed with 1013 "wait N", N to the next minute', told.length === 6 && waits.every((w) => w !== null && w >= 1 && w <= 60), JSON.stringify(told[0] ?? null));
+    check('connect burst: none is a bare HTTP refusal', all.every((r) => r.r !== 'http'), JSON.stringify(all.find((r) => r.r === 'http') ?? null));
+  }
   // ---------- Rotating keys (forward secrecy): published by the owner, handed to members ----------
   {
     const x = user();
@@ -1393,6 +1476,37 @@ async function main() {
       check('...signed again with that time -> 200', again.status === 200);
       const forged = await lookup(Date.now(), b);
       check('a 401 for a wrong signature (the time was right) carries no Cha7-Now', forged.status === 401 && forged.headers.get('Cha7-Now') === null);
+      // Told to wait (shared/src/wait.ts): a wrong signature will be wrong the next time too, so 15 minutes.
+      // A wrong clock is not told to wait: the app signs again at once with the time it was given.
+      check('a 401 for a wrong signature says to wait 15 minutes (Retry-After: 900)', forged.headers.get(WAIT_HEADER) === '900', String(forged.headers.get(WAIT_HEADER)));
+      check('a 401 for a wrong clock says the time, and nothing about waiting', off.headers.get(WAIT_HEADER) === null && again.headers.get(WAIT_HEADER) === null);
+      {
+        // The same on a connect: a plain 401 (no socket), with the wait or the time.
+        const forger = user();
+        const badSig = await connectOnce(wsUrl(forger).replace(`/inbox/${forger.pub}/`, `/inbox/${x.pub}/`));
+        check('connect with a wrong signature: a plain 401, wait 15 minutes, no Cha7-Now', badSig.r === 'http' && badSig.status === 401 && badSig.wait === '900' && badSig.now === null, JSON.stringify(badSig));
+        const late = wsUrl(x).replace(/ts=\d+/, `ts=${Date.now() - 3600_000}`);
+        const stale = await connectOnce(late);
+        check('connect with a wrong clock: 401 with Cha7-Now, no wait', stale.r === 'http' && stale.status === 401 && stale.wait === null && Math.abs(Number(stale.now) - Date.now()) < 10_000, JSON.stringify(stale));
+      }
+      {
+        // Refused before any inbox wakes (the forwarder): the same 15 minutes. Answers that must tell nothing say nothing.
+        const noCert = await fetch(`${BASE}/inbox/${x.pub}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGIN }, body: JSON.stringify(envelope(a, x.pub, 'no cert')) });
+        await noCert.arrayBuffer();
+        check('a send without a certificate (refused by the forwarder): 403, wait 15 minutes', noCert.status === 403 && noCert.headers.get(WAIT_HEADER) === '900', `${noCert.status} ${noCert.headers.get(WAIT_HEADER)}`);
+        const badCert = await postWait(x.pub, JSON.stringify(envelope(a, x.pub, 'bad cert')), b.cert);
+        check('a send with a certificate that is not the sender\'s: 403, wait 15 minutes', badCert.status === 403 && badCert.wait === '900', JSON.stringify(badCert));
+        const none = user();
+        const ts = Date.now();
+        const gone = await fetch(`${BASE}/inbox/${none.pub}/key`, { headers: { [H_FROM]: a.pub, [H_TS]: String(ts), [H_SIG]: a.sign(rkeyGetSigningBytes(none.pub, a.pub, ts)), [MEMBER_HEADER]: a.cert } });
+        await gone.arrayBuffer();
+        check('no such inbox: 404, nothing about waiting', gone.status === 404 && gone.headers.get(WAIT_HEADER) === null);
+        const dropped = await postWait(none.pub, JSON.stringify(envelope(a, none.pub, 'to nobody')), a.cert);
+        check('a send that is dropped (no such inbox): 202 like any other, nothing about waiting', dropped.status === 202 && dropped.wait === null, JSON.stringify(dropped));
+        const join = await fetch(`${BASE}/api/join`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(joinBody(none, 'invite', toB64url(randomBytes(32)))) });
+        await join.arrayBuffer();
+        check('join with an invite that is not there: 403, nothing about waiting', join.status === 403 && join.headers.get(WAIT_HEADER) === null, `${join.status} ${join.headers.get(WAIT_HEADER)}`);
+      }
       check('hello carries the server time', typeof hello?.now === 'number' && Math.abs(hello.now - Date.now()) < 60_000, String(hello?.now));
     }
     check('key lookup without a certificate -> 403', (await getKey(a, x.pub, { cert: null })).status === 403);
@@ -1535,7 +1649,7 @@ async function main() {
         headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: from.cert, Origin: ORIGIN },
         body: JSON.stringify(envelope(from, x.pub, text)),
       });
-      return { status: res.status, text: await res.text() };
+      return { status: res.status, text: await res.text(), wait: res.headers.get(WAIT_HEADER) };
     };
     // The owner accepts both, so every message is stored (rows read and written for each).
     const xc = await open(wsUrl(x));
@@ -1543,7 +1657,7 @@ async function main() {
     await new Promise((r) => setTimeout(r, 300));
     await close(xc);
     let sent = 0;
-    let over: { status: number; text: string } | null = null;
+    let over: { status: number; text: string; wait: string | null } | null = null;
     while (sent < 500 && !over) {
       const r = await send(hog, `hog ${sent}`);
       sent++;
@@ -1552,13 +1666,18 @@ async function main() {
     }
     check('a sender past the read budget gets 429', over?.status === 429 && /daily limit/i.test(over.text), `after ${sent} sends: ${over?.status} ${over?.text ?? ''}`);
     check('and stays refused', (await send(hog, 'again')).status === 429);
-    check('another sender still gets through', (await send(other, 'hello')).status === 202);
+    // The budget is a day's: the answer says to wait until 00:00 UTC, so the sender's app asks once, not every minute.
+    check('the 429 says to wait until 00:00 UTC (Retry-After, within 5 s)', toMidnight(over?.wait ?? null), `${over?.wait} vs ${untilMidnight(Date.now())}`);
+    {
+      const ok = await send(other, 'hello');
+      check('another sender still gets through', ok.status === 202 && ok.wait === null);
+    }
     // Other requests of the same sender are refused too, before anything is read.
     {
       const ts = Date.now();
       const res = await fetch(`${BASE}/inbox/${x.pub}/key`, { headers: { [H_FROM]: hog.pub, [H_TS]: String(ts), [H_SIG]: hog.sign(rkeyGetSigningBytes(x.pub, hog.pub, ts)), [MEMBER_HEADER]: hog.cert } });
       await res.arrayBuffer();
-      check('key lookup by the sender over budget -> 429', res.status === 429, String(res.status));
+      check('key lookup by the sender over budget -> 429, wait until 00:00 UTC', res.status === 429 && toMidnight(res.headers.get(WAIT_HEADER)), `${res.status} ${res.headers.get(WAIT_HEADER)}`);
       const blobId = toB64url(randomBytes(16));
       const chunk = randomBytes(64);
       const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', chunk)));
@@ -1568,7 +1687,7 @@ async function main() {
         body: chunk,
       });
       await put.arrayBuffer();
-      check('upload by the sender over budget -> 429', put.status === 429, String(put.status));
+      check('upload by the sender over budget -> 429, wait until 00:00 UTC', put.status === 429 && toMidnight(put.headers.get(WAIT_HEADER)), `${put.status} ${put.headers.get(WAIT_HEADER)}`);
     }
     // The owner is not limited by it, and gets what was stored before the budget ran out.
     const back = await open(wsUrl(x));

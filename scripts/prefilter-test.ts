@@ -1,7 +1,7 @@
 // Unit test for shared/src/prefilter.ts: junk is refused before any Durable
 // Object, well-formed requests pass. Run: node scripts/prefilter-test.ts
 
-import { MEMBER_HEADER, H_FROM, H_SIG, H_TS, H_NONCE, H_READERS, MAX_PK_DATA_BYTES, prefilterApi, prefilterInbox, type InboxRoute } from '../shared/src/index.ts';
+import { CLOCK_HEADER, MEMBER_HEADER, H_FROM, H_SIG, H_TS, H_NONCE, H_READERS, MAX_PK_DATA_BYTES, WAIT_AUTH_S, WAIT_HEADER, prefilterApi, prefilterInbox, refuse, retryAfter, type InboxRoute } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -91,6 +91,18 @@ for (const a of ['pkput', 'pkdel', 'pklist'] as const) {
   check(`api: ${a} POST passes`, prefilterApi(a, req(`/api/${a}`, { method: 'POST', body: '{}' }), now) === null);
   check(`api: ${a} GET -> 405`, prefilterApi(a, req(`/api/${a}`), now) === 405);
   check(`api: ${a} declared body over 4 KB -> 413`, prefilterApi(a, req(`/api/${a}`, { method: 'POST', headers: { 'Content-Length': '5000' } }), now) === 413);
+}
+
+// What a refusal says (shared/src/wait.ts): wait 15 minutes, except the 401, which tells the time instead
+// (a device with a wrong clock signs again at once: it must not be told to wait).
+for (const status of [400, 403, 405, 413, 426]) {
+  const r = refuse(status, now);
+  check(`refuse ${status}: wait 15 minutes, no server time`, r.status === status && r.headers.get(WAIT_HEADER) === String(WAIT_AUTH_S) && retryAfter(r.headers) === 900 && r.headers.get(CLOCK_HEADER) === null);
+}
+{
+  const r = refuse(401, now);
+  check('refuse 401: the server time, and no wait', r.status === 401 && r.headers.get(CLOCK_HEADER) === String(now) && r.headers.get(WAIT_HEADER) === null && retryAfter(r.headers) === null);
+  check('refuse: never sniffed, no body', [400, 401, 403].every((s) => refuse(s, now).headers.get('X-Content-Type-Options') === 'nosniff' && refuse(s, now).body === null));
 }
 
 if (failures) {
