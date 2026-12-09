@@ -189,12 +189,16 @@ export class Holds {
     return true;
   }
 
-  /** The waits worth keeping (more than 2 minutes left): target -> until. */
-  dump(now: number): Record<string, number> {
-    const out: Record<string, number> = {};
+  /**
+   * The waits worth keeping (more than 2 minutes left): target -> [until,
+   * last try]. The last try is kept too, so a reload is not a new try: a
+   * person still gets one a minute, not one per reload.
+   */
+  dump(now: number): Record<string, [number, number]> {
+    const out: Record<string, [number, number]> = {};
     for (const k of [...this.map.keys()]) {
       const h = this.get(k, now);
-      if (h && h.until - now > WAIT_KEEP_MS) out[k] = h.until;
+      if (h && h.until - now > WAIT_KEEP_MS) out[k] = [h.until, h.tried];
     }
     return out;
   }
@@ -202,16 +206,18 @@ export class Holds {
   /**
    * Takes back what `dump` gave, after a reload. Whatever is over, further
    * away than 25 hours (the clock was changed meanwhile), or not a wait at
-   * all is dropped. A wait noted since the start stays as it is.
+   * all is dropped. A wait noted since the start stays as it is. A last try
+   * in the future (the clock was set back) counts as long ago.
    */
   restore(saved: unknown, now: number): void {
     if (typeof saved !== 'object' || saved === null || Array.isArray(saved)) return;
-    for (const [scope, until] of Object.entries(saved as Record<string, unknown>)) {
+    for (const [scope, v] of Object.entries(saved as Record<string, unknown>)) {
       if (this.map.size >= MAX_HOLDS) return;
-      if (typeof until !== 'number' || !Number.isFinite(until) || scopeOf(scope) !== scope || this.map.has(scope)) continue;
+      if (!Array.isArray(v) || v.length !== 2 || scopeOf(scope) !== scope || this.map.has(scope)) continue;
+      const [until, tried] = v as unknown[];
+      if (typeof until !== 'number' || !Number.isFinite(until) || typeof tried !== 'number' || !Number.isFinite(tried)) continue;
       if (until <= now || until - now > WAIT_MAX_S * 1000) continue;
-      // (No try is known: a person who is here may try at once.)
-      this.map.set(scope, { until, tried: 0, open: false });
+      this.map.set(scope, { until, tried: tried > now ? 0 : tried, open: false });
     }
   }
 }

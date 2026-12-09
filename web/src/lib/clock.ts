@@ -192,7 +192,7 @@ export function heldOver(url: string): void {
 }
 
 /** The waits worth keeping over a reload (kv "holds"), or null if nothing changed since the last call. */
-export function heldDump(): Record<string, number> | null {
+export function heldDump(): Record<string, [number, number]> | null {
   const d = holds.dump(Date.now());
   const s = JSON.stringify(d);
   if (s === heldSaved) return null;

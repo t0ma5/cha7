@@ -3579,7 +3579,8 @@ that file). The start page's **How it works** opens it.
   - **Waits stay right:** seconds, not a time of day, so a wrong device clock
     still waits the right time. Each app adds up to 5% (at most 5 minutes)
     so not every app comes back at 00:00:00. A wait is 1 s to 25 h, whatever
-    a server says. Waits over 2 minutes survive a reload (kv `holds`); the
+    a server says. Waits over 2 minutes survive a reload (kv `holds`), with
+    the time of the last try, so a reload is not a new try; the
     CLI keeps them in its state file, so `cha7 send` from cron honours them.
   - **The server keeps nothing for this:** the wait comes from counters that
     exist anyway and the clock; no row is written. A refused connect is

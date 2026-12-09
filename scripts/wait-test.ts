@@ -114,28 +114,48 @@ const B = `/inbox/${other}`;
   h.hold(B, 60, t); // to the next minute: not worth keeping
   h.hold('/api/turn', WAIT_KEEP_MS / 1000 + 1, t);
   const saved = h.dump(t);
-  check('dump: only waits of more than 2 minutes', JSON.stringify(Object.keys(saved).sort()) === JSON.stringify(['/api/turn', A].sort()) && saved[A] === t + HOUR);
+  check('dump: only waits of more than 2 minutes', JSON.stringify(Object.keys(saved).sort()) === JSON.stringify(['/api/turn', A].sort()) && saved[A][0] === t + HOUR && saved[A][1] === t);
   check('dump: what is over is not in it', Object.keys(h.dump(t + 2 * HOUR)).length === 0);
   const again = new Holds(() => 0);
   again.restore(JSON.parse(JSON.stringify(saved)), t + 60_000);
   check('restore: held as before', again.wait(A, t + 60_000) === HOUR - 60_000 && !again.pass(A, t + 60_000) && again.wait(B, t + 60_000) === 0);
-  check('restore: a person may try at once (no try is known)', again.resume(A, t + 60_000) && again.pass(A, t + 60_000) && !again.pass(A, t + 60_000));
+  check('restore: a person may try once the last try is a minute old', again.resume(A, t + 60_000) && again.pass(A, t + 60_000) && !again.pass(A, t + 60_000));
+  // A reload is not a new try: the last one is kept.
+  const soon = new Holds(() => 0);
+  soon.restore(JSON.parse(JSON.stringify(saved)), t + 30_000);
+  check('restore: a reload right after a try gets no new one', !soon.resume(A, t + 30_000) && !soon.pass(A, t + 30_000) && soon.resume(A, t + 60_000));
+  // The clock was set back: the last try lies in the future, so it counts as long ago.
+  const back = new Holds(() => 0);
+  back.restore({ [A]: [t + HOUR, t + 10 * 60_000] }, t);
+  check('restore: a last try in the future does not block a person', back.resume(A, t) && back.pass(A, t));
   const late = new Holds(() => 0);
   late.restore(saved, t + 2 * HOUR);
   check('restore: what is over is dropped', late.wait(A, t + 2 * HOUR) === 0 && Object.keys(late.dump(t + 2 * HOUR)).length === 0);
   // The clock was changed while the app was closed: a wait further away than any server may ask for.
   const far = new Holds(() => 0);
-  far.restore({ [A]: t + 26 * HOUR, [B]: t + 24 * HOUR }, t);
+  far.restore({ [A]: [t + 26 * HOUR, t], [B]: [t + 24 * HOUR, t] }, t);
   check('restore: further away than 25 hours is dropped', far.wait(A, t) === 0 && far.wait(B, t) === 24 * HOUR);
   const junk = new Holds(() => 0);
-  junk.restore({ '/version.json': t + HOUR, [`${A}/send`]: t + HOUR, 'x': t + HOUR, [B]: 'soon', '/api/join': Infinity, '/api/turn': NaN }, t);
+  junk.restore(
+    {
+      '/version.json': [t + HOUR, t],
+      [`${A}/send`]: [t + HOUR, t],
+      'x': [t + HOUR, t],
+      [B]: 'soon',
+      '/api/join': [Infinity, t],
+      '/api/turn': [t + HOUR, NaN],
+      '/api/pkget': t + HOUR,
+      '/api/invite': [t + HOUR],
+    },
+    t,
+  );
   junk.restore(null, t);
   junk.restore('holds', t);
   junk.restore([t + HOUR], t);
   check('restore: junk is ignored', Object.keys(junk.dump(t)).length === 0 && junk.pass(A, t) && junk.pass(B, t));
   const kept = new Holds(() => 0);
   kept.hold(A, 600, t);
-  kept.restore({ [A]: t + 5 * HOUR }, t);
+  kept.restore({ [A]: [t + 5 * HOUR, t] }, t);
   check('restore: nothing is put over a wait noted since the start', kept.until(A, t) === t + 600_000);
 }
 {
@@ -237,16 +257,16 @@ const held = async (p: Promise<unknown>) => p.then(() => 0, (e: unknown) => (e i
 {
   // Over a reload: kv "holds".
   const first = heldDump();
-  check('app: the long waits are handed out for saving', !!first && first['/api/turn'] > real && Object.keys(first).length === 1, JSON.stringify(first));
+  check('app: the long waits are handed out for saving', !!first && first['/api/turn'][0] > real && Object.keys(first).length === 1, JSON.stringify(first));
   check('app: nothing changed -> nothing to save', heldDump() === null);
   holdFor(mine, 30);
   check('app: a short wait is not saved', heldDump() === null);
   holdFor(mine, 3600);
   const second = heldDump();
-  check('app: a new long one is', !!second && second[`/inbox/${pub}`] > real);
+  check('app: a new long one is', !!second && second[`/inbox/${pub}`][0] > real);
   heldOver(mine);
   check('app: ...and its end too', Object.keys(heldDump() ?? { x: 1 }).join() === '/api/turn');
-  heldRestore({ [`/inbox/${other}`]: real + 2 * HOUR, [`/inbox/${pub}`]: real + 40 * HOUR, junk: 5 });
+  heldRestore({ [`/inbox/${other}`]: [real + 2 * HOUR, real], [`/inbox/${pub}`]: [real + 40 * HOUR, real], junk: 5 });
   check('app: restored: held without a request; too far away or junk: dropped', (await held(heldFetch(send))) === real + 2 * HOUR && heldGo(mine) === 0 && heldDump() === null);
 }
 
