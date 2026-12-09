@@ -259,6 +259,20 @@ In order:
   their phone in a minute, with chats, contacts and groups. Nobody has to
   move; passkey backups still belong to the address they were saved on.
   About 1–2 hours.
+- **The server tells an app to back off.** When an inbox or the registry
+  sees one device asking again and again (refused, over a limit, a wrong
+  clock), its answer carries "wait until T", and the app's and CLI's
+  network code holds every call to that server until then, instead of
+  retrying until the daily cap. A modified client can ignore it, but every
+  honest one stops at once: the device with the wrong clock that sent
+  19,600 requests on 4 December 2026 would have stopped after a few. About
+  1–2 hours.
+- **Turn junk away before an inbox wakes.** The forwarders already refuse
+  malformed requests without waking a Durable Object. They also keep, in
+  memory, a short list of keys that just failed (a bad signature, not a
+  member, removed), so a repeat is refused there too: it still counts as a
+  Functions request, but no Durable Object request and no database rows.
+  About 1–2 hours.
 
 Maybe:
 
