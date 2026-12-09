@@ -249,16 +249,40 @@ In order:
   of `sw.js`, a Windows build vs a Linux build). Self-hosted instances at
   the same commit serve the same files, so it works for them too. About 3–4
   hours.
-- **Rate limit in front of the site (with your own domain).** A Pages
-  Function counts toward the free plan's 100,000 daily requests the moment
-  it starts, even when it refuses the request at once, so nothing in the
-  app's code can stop a device or a bot stuck in a loop from spending them.
-  Cloudflare's free rate-limiting rule can, but only on your own domain,
-  not on `pages.dev`: for example "more than 60 requests a minute from one
-  IP to `/inbox/*` or `/api/*`: block for 10 minutes". Your own domain also
-  helps where a whole country's providers block `pages.dev` (as in Turkey
-  in December 2026). Steps for it in the self-hosting guide, and a check in
-  `setup-instance.mjs` that says when an instance runs without one.
+- **The API on its own domain, the site purely static.** Parked: worth it
+  when someone floods `cha7.pages.dev/api`, `pages.dev` gets blocked for
+  members, or on Workers Paid. Planned in detail (December 2026):
+  - **What it is:** the app and docs stay on `cha7.pages.dev`; every call
+    goes to the Worker on a route of a spare domain of your own
+    (`api.example.org/api/*` and `/inbox/*`, no homepage). The Pages
+    Functions forwarders are deleted, so a flood against `pages.dev` hits
+    static files and costs nothing. Nobody moves: accounts, chats and
+    passkeys belong to the app's address, which stays.
+  - **No extra cost from the second domain.** A cross-origin call with a
+    custom header, a binary content type or PUT makes the browser send an
+    OPTIONS check first, an extra request each time (cached per URL, in
+    Safari for 10 minutes at most). So every call becomes a "simple"
+    request: GET or POST only, no custom headers (their values go in the
+    query string), bodies as text or as bytes with no content type, no
+    cookies. Shared request builders can't express a header, and a test
+    scans the code for any. The Worker never answers an OPTIONS, and a free
+    firewall rule blocks them at the edge, so a slip shows as a failed call
+    instead of quietly doubling requests. Signatures don't change.
+  - **Honest Free limits:** one rate-limiting rule, counted per IP, a
+    10-second window and a 10-second block, matching on path only ("60 a
+    minute, block 10 minutes" needs a paid plan). A device in a loop at 40
+    requests per 10 s still gets ~170,000 a day: the rule slows a loop, it
+    doesn't stop one. Five free firewall rules can drop wrong methods,
+    paths and origins on that domain before the Worker runs. A challenge
+    page breaks cross-origin calls, so Bot Fight Mode and "Under attack"
+    stay off on that zone. Real use costs what it costs today.
+  - **Also gained:** an installed app keeps working when `pages.dev` is
+    blocked and the API domain isn't, and if the API domain gets blocked a
+    route on another one plus a deploy moves everyone in minutes.
+  - **Effort:** about 28–35 hours, in three deploys: the Worker (reads
+    both the old and the new format), the app, then after a week or more the
+    forwarders and the old format go. Self-hosting: `setup-instance.mjs
+    --api <origin>`; without a domain, the Worker's `workers.dev` address.
 
 Maybe:
 
