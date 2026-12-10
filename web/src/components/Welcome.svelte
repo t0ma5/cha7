@@ -529,7 +529,7 @@
         <li>
           <span class="fi"><Icon name="key" /></span>
           <h3>Your backup, your key</h3>
-          <p>One encrypted file and a passphrase only you know, saved by hand or by itself to a folder. Nobody can recover it for you, not even the admin.</p>
+          <p>Save your account to a passkey in your password manager (iCloud Keychain, Google Password Manager, 1Password) and restore it with one tap, or to an encrypted file with a passphrase only you know. Nobody can recover it for you, not even the admin.</p>
         </li>
         <li>
           <span class="fi"><Icon name="group" /></span>
