@@ -16,7 +16,7 @@ import {
   type LinkStore,
 } from '../web/src/lib/link.ts';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { LINK_TTL_MS, MAX_LINK_PARTS, PROTOCOL_VERSION, epochOf, linkReadGraceMs, randomBytes, toB64url } from '../shared/src/index.ts';
+import { LINK_TTL_MS, MAX_LINK_PARTS, PROTOCOL_VERSION, deviceLabel, epochOf, linkReadGraceMs, randomBytes, toB64url, type DeviceNames } from '../shared/src/index.ts';
 import type { Identity } from '../web/src/lib/identity.ts';
 import type { Message } from '../web/src/lib/db.ts';
 import { newChain, open as openEnvelope, rotatingKeys, rotatingPub, seal, signRkey, verifyRkey, type Chain } from '../web/src/lib/e2e.ts';
@@ -156,8 +156,12 @@ check('grace: nonsense counts as one part', linkReadGraceMs(0) === 3 * 60_000 &&
   // Random text barely compresses: about 2.5 MB, so the bundle needs 3 parts.
   const history: Message[] = Array.from({ length: 3400 }, (_, i) => ({ peer, id: toB64url(randomBytes(16)), out: i % 2 === 0, text: toB64url(randomBytes(750)), ts: 1000 + i, status: 'seen' }));
   const chain = newChain(Date.now());
+  // The names of my devices, as the old device keeps them (one entry is junk: it must not arrive).
+  const devA = 'd'.repeat(22);
+  const devB = 'e'.repeat(22);
+  const devNames = { [devA]: { auto: 'Chrome on Windows', autoAt: 100, name: 'Work\u0000 laptop', at: 200 }, [devB]: { auto: 'Safari on iPhone', autoAt: 300 }, junk: { name: 'x', at: 1 } } as unknown as DeviceNames;
   const open = async () => {
-    const made = await createLink(me, chain, [{ pub: peer, name: 'Bea', alias: '', status: 'accepted', added: 1, lastTs: 0, lastText: '', unread: 0 }], history);
+    const made = await createLink(me, chain, [{ pub: peer, name: 'Bea', alias: 'Bea from work', status: 'accepted', added: 1, lastTs: 0, lastText: '', unread: 0 }], history, devNames);
     const [id, key] = made.link.split('#link=')[1].split('.');
     return { id, key, code: made.code, left: made.left };
   };
@@ -183,6 +187,9 @@ check('grace: nonsense counts as one part', linkReadGraceMs(0) === 3 * 60_000 &&
     const r = await fetchLink(l.id, l.key, l.code, store);
     check('right code after a wrong one: no request but "done"', calls.join() === 'done', calls.join());
     check('the bundle arrives whole', r.messages.length === history.length && r.messages.at(-1)?.text === history.at(-1)?.text && r.contacts.length === 1 && Buffer.from(r.identity.seed).equals(Buffer.from(me.seed)));
+    check('a contact\'s name on this device comes along', r.contacts[0]?.alias === 'Bea from work');
+    check('the names of my devices come along: the typed one and each device\'s own, cleaned', r.devices[devA]?.name === 'Work laptop' && r.devices[devA].at === 200 && r.devices[devA].auto === 'Chrome on Windows' && r.devices[devB]?.auto === 'Safari on iPhone' && Object.keys(r.devices).length === 2);
+    check('...so the new device shows them at once', deviceLabel(devA, r.devices) === 'Work laptop' && deviceLabel(devB, r.devices) === 'Safari on iPhone');
     check('the chain of rotating keys comes along (same keys on the new device)', r.chain.e === chain.e && rotatingPub(r.chain, chain.e + 3) === rotatingPub(chain, chain.e + 3));
     check('the new device has the same ML-KEM keys and opens new (hybrid) messages', rotatingKeys(r.chain, chain.e + 3)!.pub.m === rotatingKeys(chain, chain.e + 3)!.pub.m && opensNew(r.identity.seed, chain, r.chain) && !opensNew(r.identity.seed, chain, newChain(Date.now())));
     check('success clears the kept download', m.size === 0, [...m.keys()].join());

@@ -4,7 +4,7 @@ import { cleanMessages, createBackup, createBackupWithKey, deriveBackupKey, rest
 import { AUTO_KEEP, agoText, autoBackupDue, autoBackupMayRetry, autoBackupName, autoBackupPrune, isAutoBackup, isAutoBackupName } from '../web/src/lib/autobackup.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { PROTOCOL_VERSION, epochOf, randomBytes, toB64url } from '../shared/src/index.ts';
+import { PROTOCOL_VERSION, deviceLabel, epochOf, randomBytes, toB64url } from '../shared/src/index.ts';
 import { newChain, open as openEnvelope, rotatingKeys, rotatingPub, seal, signRkey, verifyRkey, type Chain } from '../web/src/lib/e2e.ts';
 
 /** A message sealed (hybrid) to the keys the account has published for today: does the chain `restored` open it? */
@@ -70,6 +70,27 @@ const withInv = await restoreBackup(
   pass,
 );
 check('open invites restored, expired and malformed dropped', Object.keys(withInv.invites).join() === open);
+
+// The names of my devices ride in a backup, like the names I gave contacts.
+{
+  const dev = 'd'.repeat(22);
+  const other = 'e'.repeat(22);
+  const devices = {
+    [dev]: { auto: 'Chrome on Windows', autoAt: 100, name: 'Work\u0000 laptop', at: 200 },
+    [other]: { auto: 'Safari on iPhone', autoAt: 300 },
+    short: { name: 'bad id', at: 5 },
+    ['f'.repeat(22)]: { name: 'no time' },
+  } as never;
+  const named: Contact[] = [{ ...contacts[0], alias: 'Bea from work' }];
+  const back = await restoreBackup(await (await createBackup(id, pass, { chain, contacts: named, devices })).text(), pass);
+  check('a contact\'s name on this device is in the backup', back.contacts[0].alias === 'Bea from work');
+  check('device names are in the backup: the typed one and the device\'s own', back.devices[dev]?.name === 'Work laptop' && back.devices[dev].at === 200 && back.devices[dev].auto === 'Chrome on Windows' && back.devices[other]?.auto === 'Safari on iPhone');
+  check('...the label comes out the same after a restore', deviceLabel(dev, back.devices) === 'Work laptop' && deviceLabel(other, back.devices) === 'Safari on iPhone');
+  check('...checked and cleaned like everything else in the file', Object.keys(back.devices).sort().join() === [dev, other].join());
+  check('a backup without device names restores with none', Object.keys(r.devices).length === 0 && Object.keys(noHist.devices).length === 0);
+  const auto = await restoreBackup(await createBackupWithKey(id, await deriveBackupKey(pass), { chain, contacts, devices }).text(), pass);
+  check('an automatic backup carries them too', auto.devices[dev]?.name === 'Work laptop');
+}
 
 // Reactions in a backup or device link: only the six, else the field is dropped (the message stays).
 {

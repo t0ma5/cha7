@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { contactFragment, deviceLabel, idleDevice, idleSnoozed, inviteProof, type IdleSnooze } from '@cha7/shared';
+  import { contactFragment, idleDevice, idleSnoozed, inviteProof, type IdleSnooze } from '@cha7/shared';
   import { clockNow } from '../lib/clock.ts';
   import { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
@@ -892,11 +892,11 @@
       <!-- A device of mine that hasn't connected for 3 days or more: every message to me waits on the server for it. -->
       <div class="note two" role="status">
         {#if idleConfirm === idle.id}
-          <span>Forget {deviceLabel(idle.id)}? The next time it opens cha7, everything on it is wiped and it can't connect again.</span>
+          <span>Forget {chats.deviceName(idle.id)}? The next time it opens cha7, everything on it is wiped and it can't connect again.</span>
           <button type="button" onclick={() => forgetIdle(idle.id)}>Forget</button>
           <button type="button" class="ghost" onclick={() => (idleConfirm = null)}>Keep</button>
         {:else}
-          <span>{deviceLabel(idle.id)} last connected {idle.days} days ago. Messages wait on the server for it. Forget it?</span>
+          <span>{chats.deviceName(idle.id)} last connected {idle.days} days ago. Messages wait on the server for it. Forget it?</span>
           <button type="button" onclick={() => (idleConfirm = idle.id)}>Forget</button>
           <button type="button" class="ghost" onclick={() => snoozeIdle(idle.id)}>Not now</button>
         {/if}

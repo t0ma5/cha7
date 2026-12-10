@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { AUTH_SKEW_MS, groupSigningBytes, randomBytes, toB64url, type GroupState, type Payload } from '../../shared/src/index.ts';
+import { AUTH_SKEW_MS, cliDeviceName, groupSigningBytes, randomBytes, toB64url, type GroupState, type Payload } from '../../shared/src/index.ts';
 import { COMMANDS, HELP, parseArgs } from '../src/args.ts';
 import { CliError } from '../src/errors.ts';
 import { sniffImage } from '../src/image.ts';
@@ -242,6 +242,15 @@ check('times', parseDuration('10m') === 600_000 && parseDuration('90') === 90_00
   check('intake: a disappearing message past its time is not kept', !d.inbox.some((m) => m.text === 'late'));
   applyIncoming(d, me.pub, item(owner.pub, null), NOW, fx);
   check('intake: an unknown type is dropped', d.inbox.length === 2);
+  {
+    // The name of a device of the bot's own account (a sync item from its own key): taken, nothing kept, nothing to do.
+    const before = JSON.stringify({ ...d, seen: 0 });
+    const fx2 = noEffects();
+    const name = item(me.pub, { t: 'sync', op: 'devname', peer: me.pub, dev: 'd'.repeat(22), name: 'Chrome on Windows', auto: true, at: NOW });
+    check('intake: a device name from the account\'s other device is taken and ignored', applyIncoming(d, me.pub, name, NOW, fx2) === true && JSON.stringify({ ...d, seen: 0 }) === before && JSON.stringify(fx2) === JSON.stringify(noEffects()));
+    check('intake: ...and not twice', applyIncoming(d, me.pub, name, NOW, fx2) === false);
+    check('the command line names itself after the system, never the machine', /^cha7 CLI( on (Windows|Mac|Linux|Android))?$/.test(cliDeviceName(process.platform)) && !cliDeviceName(process.platform).toLowerCase().includes(os.hostname().toLowerCase()));
+  }
 
   // Groups: into one only by the owner.
   d = state();

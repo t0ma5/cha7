@@ -19,6 +19,7 @@
 
 import WebSocket from 'ws';
 import {
+  DEVICE_RE,
   FILE_MIME,
   Holds,
   H_FROM,
@@ -42,10 +43,12 @@ import {
   blobPutSigningBytes,
   blobSharePutSigningBytes,
   cleanFileName,
+  cliDeviceName,
   closeWait,
   envelopeSigningBytes,
   fromB64url,
   isTtl,
+  mustTellDeviceName,
   parseEnvelope,
   randomBytes,
   rkeyGetSigningBytes,
@@ -160,6 +163,8 @@ export class Bot {
   private busy = 0;
   private lastFrameAt = 0;
   private alone = true;
+  /** The account's other devices, by the inbox's last hello. */
+  private others: string[] = [];
   /** `msgs` frames that came before the rotating keys were confirmed. */
   private early: string[] = [];
   private readyDone: ((e: Error | null) => void) | null = null;
@@ -404,6 +409,9 @@ export class Bot {
     if (f.t === 'hello') {
       const now = Date.now();
       this.alone = !Array.isArray(f.devices) || f.devices.length <= 1;
+      this.others = (Array.isArray(f.devices) ? f.devices : [])
+        .map((x) => (x as { id?: unknown } | null)?.id)
+        .filter((id): id is string => typeof id === 'string' && DEVICE_RE.test(id) && id !== this.d.device);
       const keep = typeof f.keep === 'number' && f.keep > 0 ? Math.min(RETENTION_MS, f.keep) : RETENTION_MS;
       const maxFile = typeof f.maxFile === 'number' && f.maxFile > 0 ? Math.min(MAX_MEDIA_BYTES, f.maxFile) : MAX_MEDIA_BYTES;
       if (this.d.keep !== keep || this.d.maxFile !== maxFile) this.store.update((d) => void ((d.keep = keep), (d.maxFile = maxFile)));
@@ -435,7 +443,26 @@ export class Bot {
     const early = this.early;
     this.early = [];
     for (const raw of early) await this.onFrame(ws, raw);
+    this.tellName();
     this.readyDone?.(null);
+  }
+
+  /**
+   * Tells the account's other devices what this one is: "cha7 CLI on Linux"
+   * (the system only: never the host name, the user or a path). One sync item
+   * to the bot's own inbox, queued once, and again only when a device is
+   * listed that wasn't told. Nothing when the bot is the account's only device.
+   */
+  private tellName(): void {
+    const name = cliDeviceName(process.platform);
+    const others = this.others;
+    if (!mustTellDeviceName(this.d.toldName, name, others)) return;
+    const at = Date.now();
+    const payload: Payload = { t: 'sync', op: 'devname', peer: this.pub, dev: this.d.device, name, auto: true, at };
+    this.store.update((d) => {
+      d.outbox.push({ id: toB64url(randomBytes(16)), ts: at, to: this.pub, payload, push: false, tries: 0 });
+      d.toldName = { name, ids: others };
+    });
   }
 
   private contactsFrame(): ClientFrame {
@@ -530,14 +557,16 @@ export class Bot {
    * `retry`: this id may have reached their inbox before (RETRY_HEADER: the inbox then looks for the copy it may hold).
    */
   private async sendOne(to: string, id: string, ts: number, payload: Payload, push: boolean, retry = false): Promise<number> {
-    if (!PUBKEY_RE.test(to) || to === this.pub) return 400;
+    // To the bot's own inbox only what is for its account's other devices (a sync item).
+    if (!PUBKEY_RE.test(to) || (to === this.pub && payload.t !== 'sync')) return 400;
     for (let attempt = 0; ; attempt++) {
       const now = Date.now();
       const mine = this.keys.ready ? this.keys.mine(now) : null;
       if (!mine) throw new CliError("The bot's keys are not set up. Try again.", 1);
       let their: RKey;
       try {
-        their = (await this.keys.peer(to, now)) ?? (await this.lookup(to));
+        // To the bot's own inbox: sealed to its own key of today (as the app does), no lookup.
+        their = to === this.pub ? mine : ((await this.keys.peer(to, now)) ?? (await this.lookup(to)));
       } catch (e) {
         if (e instanceof SendFailed) return e.status;
         if (e instanceof HeldError) return HELD;

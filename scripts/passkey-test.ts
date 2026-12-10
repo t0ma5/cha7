@@ -171,6 +171,14 @@ check('payload: the account, the chain, invites and member names are in', raw.na
   check('parse: contacts with their flags, the block list too', r.contacts.length === 2 && bea?.alias === 'B' && bea.pinned === true && bea.verified === true && bea.ttl === 3600 && r.contacts.some((c) => c.pub === blocked && c.status === 'blocked'));
   check('parse: no last text, no photo, nothing unread', bea?.lastText === '' && bea.unread === 0 && bea.av === undefined && bea.lastOut === undefined && bea.lastTs === 50);
   check('parse: no messages, invites and member names back', r.messages.length === 0 && Object.keys(r.invites).length === 1 && r.labels[friend] === 'Bea from work');
+  check('parse: a payload without device names gives none', Object.keys(r.devices).length === 0);
+}
+{
+  // The names of my devices ride along, like the names I gave contacts.
+  const dev = 'd'.repeat(22);
+  const withNames = passkeyPayload(me, { chain, contacts, devices: { [dev]: { auto: 'Chrome on Windows', autoAt: 5, name: 'Work laptop', at: 9 }, bad: { name: 'x', at: 1 } } as never });
+  const r = parsePasskeyPayload(withNames, seed);
+  check('device names are in the passkey payload and come back cleaned', r.devices[dev]?.name === 'Work laptop' && r.devices[dev].auto === 'Chrome on Windows' && Object.keys(r.devices).length === 1 && r.contacts.find((c) => c.pub === friend)?.alias === 'B');
 }
 {
   // A blob that carries more than it should (only its owner can make one, but still): cleaned like a backup file.

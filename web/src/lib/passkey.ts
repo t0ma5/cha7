@@ -9,7 +9,7 @@
 // app lock's): one saved on another address of the same server does not show
 // up here.
 
-import { randomBytes, toB64url, fromB64url } from '@cha7/shared';
+import { DEVICE_NAMES_KEY, cleanDeviceNames, randomBytes, toB64url, fromB64url } from '@cha7/shared';
 import { MEMBER_LABELS_KEY, parsePasskeyPayload, passkeyPayload, type Restored } from './backup.ts';
 import { MY_INVITES_KEY, PkApiError, pkData, pkDel, pkGet, pkList, pkPut, type MyInvites } from './api.ts';
 import { kvDel, kvGet, kvSet, kvUpdate, listContacts } from './db.ts';
@@ -215,6 +215,7 @@ async function buildData(me: Identity): Promise<{ json: string; hash: string }> 
     contacts: await listContacts(),
     invites: (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? undefined,
     labels: (await kvGet<Record<string, string>>(MEMBER_LABELS_KEY)) ?? undefined,
+    devices: cleanDeviceNames(await kvGet<unknown>(DEVICE_NAMES_KEY)),
   });
   return { json, hash: dataHash(json) };
 }

@@ -6,7 +6,7 @@
 import { batchNeeds, emptyState, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
-import { DELETE_WINDOW_MS, EDIT_WINDOW_MS, RETENTION_MS, decodePayload, encodePayload, type Payload } from '../shared/src/index.ts';
+import { DELETE_WINDOW_MS, DEVICE_NAMES_KEY, EDIT_WINDOW_MS, RETENTION_MS, decodePayload, deviceLabel, encodePayload, type DeviceNames, type Payload } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -365,6 +365,64 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   const p = d.run([env(ME, { t: 'sync', op: 'want', peer: ANN, id: 'w1' }), env(ME, { t: 'sync', op: 'ready', peer: ANN, id: 'w1' }), env(ME, { t: 'sync', op: 'ready', peer: ANN, id: 'nope' })]);
   check('"want" and "ready" write only seen markers', p.writes.rows.length === 0 && p.writes.seen.length === 3);
   check('"want" shares the file, "ready" downloads it (the old error cleared)', kinds(p) === 'share,fetch' && eff(p, 'fetch')[0].msg.media?.error === undefined);
+}
+
+// ---------- the names of my devices (sync item `devname`) ----------
+{
+  const DEV = 'devAAAAAAAAAAAAAAAAAAA';
+  const DEV2 = 'devBBBBBBBBBBBBBBBBBBB';
+  const dn = (dev: string, name: string, auto: boolean, at: number, peer = ME): Payload => ({ t: 'sync', op: 'devname', peer, dev, name, auto, at });
+  const names = (d: Db) => (d.kv.get(DEVICE_NAMES_KEY) ?? {}) as DeviceNames;
+  const d = fresh(contact(ME, 'accepted', { name: 'Notes' }), contact(ANN, 'accepted'));
+  const needs = batchNeeds([env(ME, dn(DEV, 'Chrome on Windows', true, NOW - 5000))], d.ctx);
+  check('device name: only the kept names are read (no rows, no chat)', needs.write && needs.stores.includes('kv') && needs.kv.join() === DEVICE_NAMES_KEY && needs.rows.length === 0 && needs.last.length === 0);
+  const p = d.run([env(ME, dn(DEV, 'Chrome on Windows', true, NOW - 5000))]);
+  check('device name: a device\'s own name is kept on this device', names(d)[DEV]?.auto === 'Chrome on Windows' && names(d)[DEV].autoAt === NOW - 5000 && deviceLabel(DEV, names(d)) === 'Chrome on Windows');
+  check('...the screen is told, nothing else happens (no row, no contact, no frame for the server)', kinds(p) === 'devnames' && eff(p, 'devnames')[0].names[DEV].auto === 'Chrome on Windows' && p.writes.rows.length === 0 && p.writes.contacts.length === 0 && p.writes.seen.length === 1 && d.of(ME).length === 0);
+  // A rename on another device, then an older one that arrives late, and one for a device this one doesn't know.
+  const q = d.run([
+    env(ME, dn(DEV, 'Work laptop', false, NOW - 4000)),
+    env(ME, dn(DEV, 'Older name', false, NOW - 4500)),
+    env(ME, dn(DEV2, 'Safari on iPhone', true, NOW - 3000)),
+  ]);
+  check('device name: a name I typed beats the device\'s own', deviceLabel(DEV, names(d)) === 'Work laptop' && names(d)[DEV].auto === 'Chrome on Windows');
+  check('device name: the newest wins, whatever the order they arrive in', names(d)[DEV].name === 'Work laptop' && names(d)[DEV].at === NOW - 4000);
+  check('device name: kept for a device not known here (it may be listed later)', deviceLabel(DEV2, names(d)) === 'Safari on iPhone');
+  check('device name: one update of the screen per batch, with every change', eff(q, 'devnames').length === 1 && Object.keys(eff(q, 'devnames')[0].names).length === 2 && q.writes.kv.length === 1);
+  const before = d.dump();
+  const same = d.run([env(ME, dn(DEV, 'Older still', false, NOW - 9000))]);
+  check('device name: an older one changes nothing but the seen marker', same.effects.length === 0 && same.writes.kv.length === 0 && names(d)[DEV].name === 'Work laptop' && d.dump() !== before);
+  d.run([env(ME, dn(DEV, 'From the future', false, NOW + 3600_000))]);
+  check('device name: a time ahead of this device counts as now', names(d)[DEV].name === 'From the future' && names(d)[DEV].at === NOW);
+  d.run([env(ME, dn(DEV, '', false, NOW + 7200_000))]);
+  check('device name: an equal time does not take a name away; a later batch can', names(d)[DEV].name === 'From the future');
+  d.ctx = { ...d.ctx, now: NOW + 10 };
+  d.run([env(ME, dn(DEV, '', false, NOW + 5))]);
+  check('device name: taken away, the device\'s own name shows again', names(d)[DEV].name === '' && deviceLabel(DEV, names(d)) === 'Chrome on Windows');
+  d.ctx = { ...d.ctx, now: NOW };
+  // Not from my own key, or not filed under my own key: nothing.
+  const kept = JSON.stringify(names(d));
+  const forged = d.run([env(ANN, dn(DEV, 'Hacked', false, NOW)), env(BOB, dn(DEV2, 'Hacked', true, NOW)), env(ME, dn(DEV, 'Wrong chat', false, NOW, ANN))]);
+  check('device name: only my own key can name my devices', JSON.stringify(names(d)) === kept && forged.effects.length === 0 && forged.writes.kv.length === 0 && !d.contacts.has(BOB));
+  // The same envelope again (a replay): nothing.
+  const again = env(ME, dn(DEV, 'Replayed', false, NOW - 1));
+  d.run([again]);
+  const replay = d.run([again]);
+  check('device name: a replayed envelope is dropped', replay.writes.seen.length === 0 && replay.effects.length === 0);
+  // Junk kept on the device is cleaned as the next name comes in.
+  const j = fresh(contact(ME, 'accepted'));
+  j.kv.set(DEVICE_NAMES_KEY, { [DEV]: { name: 'Lap\u0000top', at: 5 }, junk: 'x', [DEV2]: 7 });
+  j.run([env(ME, dn(DEV2, 'Firefox on Linux', true, NOW - 10))]);
+  check('device name: a damaged record on the device is cleaned with the next change', Object.keys(names(j)).sort().join() === [DEV, DEV2].sort().join() && names(j)[DEV].name === 'Laptop' && names(j)[DEV2].auto === 'Firefox on Linux');
+  // With other messages in one batch: each does its own thing.
+  const m = fresh(contact(ME, 'accepted'), contact(ANN, 'accepted'));
+  const mixed = m.run([text(ANN, 'hi'), env(ME, dn(DEV, 'Edge on Android', true, NOW - 10)), env(ME, syncMsg(ANN, 'mine1', 'sent elsewhere'))]);
+  check('device name: rides in a batch with other messages', m.of(ANN).length === 2 && names(m)[DEV].auto === 'Edge on Android' && eff(mixed, 'devnames').length === 1 && mixed.writes.seen.length === 3);
+  // What the wire parser hands on is what the planner takes.
+  const wire = decodePayload(encodePayload(dn(DEV, '  Kitchen‮ tablet ', false, NOW - 1)));
+  const w = fresh(contact(ME, 'accepted'));
+  w.run([env(ME, wire)]);
+  check('device name: cleaned on the way in', names(w)[DEV].name === 'Kitchen tablet');
 }
 
 // ---------- hello (joined with my invite) ----------

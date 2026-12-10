@@ -2,6 +2,7 @@
 // (File System Access API: Chrome and Edge) and the database. What is kept
 // and when a backup is due is in autobackup.ts.
 
+import { DEVICE_NAMES_KEY, cleanDeviceNames } from '@cha7/shared';
 import { MEMBER_LABELS_KEY, createBackupWithKey, deriveBackupKey } from './backup.ts';
 import { AUTO_BACKUP_DIR_KEY, AUTO_BACKUP_KEY, autoBackupDue, autoBackupMayRetry, autoBackupName, autoBackupPrune, isAutoBackup, type AutoBackup, type AutoEvery } from './autobackup.ts';
 import { kvDel, kvGet, kvSet, kvUpdate, listAllMessages, listContacts } from './db.ts';
@@ -171,6 +172,7 @@ async function runOnce(force: boolean): Promise<AutoResult> {
       messages: cfg.history ? await listAllMessages() : undefined,
       invites: (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? undefined,
       labels: (await kvGet<Record<string, string>>(MEMBER_LABELS_KEY)) ?? undefined,
+      devices: cleanDeviceNames(await kvGet<unknown>(DEVICE_NAMES_KEY)),
     });
     const name = autoBackupName(now);
     // Written to a temporary file by the browser and swapped in on close: a crash half-way leaves the old file.

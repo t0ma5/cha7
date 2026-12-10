@@ -69,6 +69,16 @@ check('sync react and react do not replace each other', !replacesQueued({ t: 'sy
 check('only reactions replace: an edit never does', !replacesQueued({ t: 'edit', id, text: 'b' }, { t: 'edit', id, text: 'a' }));
 check('a missing older payload is not replaced', !replacesQueued({ t: 'react', id, e: '👍' }, undefined));
 
+// A device's name: only the newest of its kind (typed, or the device's own) waits for my inbox.
+{
+  const dev = 'd'.repeat(22);
+  const dn = (name: string, auto: boolean, d = dev) => ({ t: 'sync' as const, op: 'devname' as const, peer, dev: d, name, auto, at: 5 });
+  check('a newer name for a device replaces an unsent older one', mayReplaceQueued(dn('B', false)) && replacesQueued(dn('B', false), dn('A', false)) && replacesQueued(dn('Edge on Windows', true), dn('Chrome on Windows', true)));
+  check('a typed name and the device\'s own name do not replace each other', !replacesQueued(dn('B', false), dn('Chrome on Windows', true)) && !replacesQueued(dn('Chrome on Windows', true), dn('B', false)));
+  check('a name for another device is kept', !replacesQueued(dn('B', false), dn('A', false, 'e'.repeat(22))));
+  check('a device name replaces nothing else', !replacesQueued(dn('B', false), { t: 'sync', op: 'react', peer, id, e: '👍' }) && !replacesQueued({ t: 'sync', op: 'react', peer, id, e: '👍' }, dn('B', false)));
+}
+
 // My profile photo: only the newest one waits for an inbox (the caller matches the inbox).
 const photo = (at: number, img = 'AAAA') => ({ t: 'avatar' as const, at, img });
 check('a newer profile photo replaces one still waiting', replacesQueued(photo(2), photo(1)));

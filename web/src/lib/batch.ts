@@ -28,15 +28,19 @@ import {
   CALL_MIN_RING_MS,
   CALL_RING_MS,
   DELETE_WINDOW_MS,
+  DEVICE_NAMES_KEY,
   EDIT_WINDOW_MS,
   P2P_SIGNAL_TTL_MS,
   RETENTION_MS,
+  applyDeviceName,
   blobKey,
+  cleanDeviceNames,
   cleanName,
   judgeGroupState,
   validMentions,
   type AvatarPayload,
   type ClientFrame,
+  type DeviceNames,
   type GroupCallPayload,
   type GroupJoinPayload,
   type GroupState,
@@ -239,6 +243,8 @@ export type Effect =
   | { t: 'share'; peer: string; id: string }
   /** Tell my other devices about this contact. */
   | { t: 'syncContact'; pub: string }
+  /** Another device of mine named a device (itself, or one I renamed there): the names as they are now. */
+  | { t: 'devnames'; names: DeviceNames }
   /** Someone joined a group I own: tell them its disappearing-messages timer. */
   | { t: 'gtimer'; g: string; who: string }
   /** A chat with this contact began on this device (they joined with my invite): it gets my default timer, if I set one. */
@@ -290,6 +296,7 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
   let write = false;
   let media = false;
   let hello = false;
+  let devname = false;
   const row = (peer: string, id: string) => rows.set(rowKey(peer, id), [peer, id]);
   for (const m of items) {
     const p = m.payload;
@@ -304,6 +311,11 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
     write = true;
     if (p.t === 'sync') {
       if (m.from !== ctx.me) continue;
+      // A device's name: only the names kept on this device are read (and written).
+      if (p.op === 'devname') {
+        devname = true;
+        continue;
+      }
       if (p.op === 'msg') {
         row(p.peer, p.msg.id);
         // A reply: is the quoted message a view-once one? (See Planner.quote.)
@@ -341,14 +353,14 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
     }
   }
   return {
-    stores: write ? ['messages', 'seen', 'contacts', ...(media ? ['media'] : []), ...(hello ? ['kv'] : [])] : ['seen', 'contacts'],
+    stores: write ? ['messages', 'seen', 'contacts', ...(media ? ['media'] : []), ...(hello || devname ? ['kv'] : [])] : ['seen', 'contacts'],
     write,
     seen: [...seen.values()],
     rows: [...rows.values()],
     last: [...last],
     unread: [...unread],
     files: [...files],
-    kv: hello ? [ctx.invitesKey] : [],
+    kv: [...(hello ? [ctx.invitesKey] : []), ...(devname ? [DEVICE_NAMES_KEY] : [])],
   };
 }
 
@@ -1113,6 +1125,19 @@ class Planner {
   private sync(p: SyncPayload, m: Incoming): void {
     const peer = p.peer;
     const { me, now } = this.ctx;
+    if (p.op === 'devname') {
+      // The name of one of my devices: the newest wins (devices.ts). Kept for a
+      // device this one doesn't know yet too; nothing for the server, no row, no chat.
+      if (peer !== me) return;
+      const next = applyDeviceName(cleanDeviceNames(this.s.kv.get(DEVICE_NAMES_KEY)), p, now);
+      if (!next) return;
+      this.s.kv.set(DEVICE_NAMES_KEY, next);
+      this.kv.add(DEVICE_NAMES_KEY);
+      // One per batch is enough: the last one has every change.
+      this.effects = this.effects.filter((e) => e.t !== 'devnames');
+      this.effects.push({ t: 'devnames', names: next });
+      return;
+    }
     if (peer === me) {
       // My notes chat: its messages and their changes sync, and the name I gave
       // it. From a `contact` op only the alias is taken: no status, no name,

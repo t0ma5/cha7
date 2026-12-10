@@ -77,7 +77,8 @@ check('a "seen" that is no time: nothing', idleDevice([me, { ...dev(OLD, 0), see
 }
 
 // ---------- the name ----------
-check('the name is the one Settings > Devices shows', deviceLabel(OLD) === 'Device oldB');
+check('no name known: "Device" and the start of its id', deviceLabel(OLD) === 'Device oldB');
+check('the name is the one Settings > Devices shows: the one I typed, else the device\'s own', deviceLabel(OLD, { [OLD]: { auto: 'Safari on iPhone', autoAt: now } }) === 'Safari on iPhone' && deviceLabel(OLD, { [OLD]: { auto: 'Safari on iPhone', autoAt: now, name: 'Old phone', at: now } }) === 'Old phone');
 
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');
 process.exit(failures ? 1 : 0);

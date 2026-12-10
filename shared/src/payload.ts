@@ -7,6 +7,7 @@ import { BLOB_ID_RE, MAX_CHUNKS, MAX_MEDIA_BYTES } from './blob.ts';
 import { HANDOFF_EPOCH, MKEY_RE, XKEY_RE } from './rkey.ts';
 import { FILE_MIME, cleanFileName } from './filename.ts';
 import { isAvatar } from './avatar.ts';
+import { DEVICE_RE, MAX_DEVICE_NAME_CHARS, cleanDeviceName } from './devices.ts';
 import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_GROUP_VER, MAX_MENTIONS, parseGroupState, type GroupState } from './groups.ts';
 
 /** A quoted message (reply). The snippet travels along, so it shows even if the original is gone. */
@@ -348,7 +349,13 @@ export type SyncPayload =
   /** I marked this chat as unread (opening it on any device takes the mark away again: `read`). */
   | { t: 'sync'; op: 'unread'; peer: string }
   /** I pinned a message in this chat (`id`), or unpinned (no `id`); see PinPayload. */
-  | { t: 'sync'; op: 'pinmsg'; peer: string; id?: string; at: number };
+  | { t: 'sync'; op: 'pinmsg'; peer: string; id?: string; at: number }
+  /**
+   * The name of one of my devices (`dev`: its id): the one it gave itself
+   * (`auto`: true, e.g. "Chrome on Windows") or one I typed (`auto`: false; ''
+   * takes it away again). `peer`: my own key. The newest `at` wins (devices.ts).
+   */
+  | { t: 'sync'; op: 'devname'; peer: string; dev: string; name: string; auto: boolean; at: number };
 
 /** The media part of a synced message: the payload without what the message row carries itself. */
 export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions' | 'once' | 'ttl' | 'al'>;
@@ -895,6 +902,15 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
     case 'chat':
       if (typeof o.pin !== 'boolean' || typeof o.arch !== 'boolean') return null;
       return { t: 'sync', op: 'chat', peer, pin: o.pin, arch: o.arch };
+    case 'devname': {
+      if (inGroup) return null; // filed under my own key
+      if (typeof o.dev !== 'string' || !DEVICE_RE.test(o.dev)) return null;
+      if (typeof o.name !== 'string' || o.name.length > MAX_DEVICE_NAME_CHARS * 4 || typeof o.auto !== 'boolean') return null;
+      if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
+      const name = cleanDeviceName(o.name);
+      if (o.auto && !name) return null; // a device always has a name for itself
+      return { t: 'sync', op: 'devname', peer, dev: o.dev, name, auto: o.auto, at: o.at };
+    }
   }
   return null;
 }

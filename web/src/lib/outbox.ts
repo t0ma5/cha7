@@ -87,11 +87,15 @@ export function replacesQueued(newer: Payload, older: Payload | undefined | null
   if (newer.t === 'sync' && newer.op === 'react')
     return older.t === 'sync' && older.op === 'react' && older.peer === newer.peer && older.id === newer.id;
   if (newer.t === 'avatar') return older.t === 'avatar';
+  // A device's name: only the newest of its kind (typed, or the device's own) goes to my other devices.
+  if (newer.t === 'sync' && newer.op === 'devname')
+    return older.t === 'sync' && older.op === 'devname' && older.dev === newer.dev && older.auto === newer.auto;
   return false;
 }
 
 /** Can a newly queued payload replace an older one at all (is `replacesQueued` worth asking)? */
-export const mayReplaceQueued = (p: Payload): boolean => p.t === 'react' || p.t === 'avatar' || (p.t === 'sync' && p.op === 'react');
+export const mayReplaceQueued = (p: Payload): boolean =>
+  p.t === 'react' || p.t === 'avatar' || (p.t === 'sync' && (p.op === 'react' || p.op === 'devname'));
 
 // ---------- Trying again ----------
 

@@ -2,6 +2,7 @@
 // passkey backup both end in. Opening and checking the backup happens before
 // (backup.ts `restoreBackup`, passkey.ts `pkRestore`); this only writes.
 
+import { DEVICE_NAMES_KEY } from '@cha7/shared';
 import { MEMBER_LABELS_KEY, unsentFailed, type Restored } from './backup.ts';
 import { MY_INVITES_KEY } from './api.ts';
 import { kvSet, markSeen, putContact, putMessage } from './db.ts';
@@ -20,6 +21,8 @@ export async function applyRestored(r: Restored): Promise<Identity> {
   // Invites still open when the backup was made: their "hello" is recognised again.
   if (Object.keys(r.invites).length) await kvSet(MY_INVITES_KEY, r.invites);
   if (Object.keys(r.labels).length) await kvSet(MEMBER_LABELS_KEY, r.labels);
+  // The names of my devices (this one is new: it names itself at its first start).
+  if (Object.keys(r.devices).length) await kvSet(DEVICE_NAMES_KEY, r.devices);
   await kvSet('askForgetDevices', true);
   await saveChain(r.chain); // before the account: it is never here without its rotating keys
   const id = await saveIdentity(r.identity);

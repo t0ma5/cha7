@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { cleanName, parseFragment, type FragmentAction } from '@cha7/shared';
+  import { DEVICE_NAMES_KEY, cleanName, parseFragment, type FragmentAction } from '@cha7/shared';
   import { isInstalled, isIOS } from '../lib/pwa.ts';
   import { join } from '../lib/api.ts';
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
@@ -142,6 +142,8 @@
         // A group message is remembered under its sender, like when it was received.
         await markSeen(m.from ?? m.peer, m.id);
       }
+      // The names of my other devices (this one names itself at its first start).
+      if (Object.keys(r.devices).length) await kvSet(DEVICE_NAMES_KEY, r.devices);
       await kvSet('askForgetDevices', true);
       await saveChain(r.chain); // before the account: it is never here without its rotating keys
       const id = await saveIdentity(r.identity);

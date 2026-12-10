@@ -108,9 +108,155 @@ export function idleSnoozed(snooze: IdleSnooze, devices: readonly DeviceInfo[], 
   return out;
 }
 
-/** The name the app shows for another device of mine (Settings › Devices and the idle question). */
-export function deviceLabel(id: string): string {
-  return `Device ${id.slice(0, 4)}`;
+// ---------- Device names ----------
+//
+// Each device names itself from its platform ("Chrome on Windows", see
+// devicename.ts), and I can give any of my devices a name of my own. Names
+// never reach the server in clear: they travel as a `sync` item
+// (payload.ts, op 'devname') between my devices and are kept on each
+// device, in backups and in a device link.
+
+/** Longest device name, in characters. */
+export const MAX_DEVICE_NAME_CHARS = 40;
+/** Names kept at most (far more than an account has devices): the oldest go first. */
+export const MAX_DEVICE_NAMES = 32;
+/** A name for a device the server doesn't list (yet, or any more) is kept this long. */
+export const DEVICE_NAME_KEEP_MS = 24 * 60 * 60 * 1000;
+/** Where the names are kept on a device (kv), and under which key a backup and a device link carry them. */
+export const DEVICE_NAMES_KEY = 'deviceNames';
+
+/**
+ * What a device knows about the name of one of my devices. `auto`: the name
+ * that device gave itself; `name`: the one I typed ('' once I took it away
+ * again). Each has the time it was set (`autoAt`, `at`): the newest wins.
+ */
+export interface DeviceNameEntry {
+  auto?: string;
+  autoAt?: number;
+  name?: string;
+  at?: number;
+}
+/** Device id -> its names. */
+export type DeviceNames = Record<string, DeviceNameEntry>;
+
+/** One change of a name: what a `sync` item of op 'devname' says. */
+export interface DeviceNameChange {
+  dev: string;
+  name: string;
+  /** true: the name the device gave itself; false: one I typed. */
+  auto: boolean;
+  at: number;
+}
+
+/** A device name is untrusted: no control or format characters, one line, at most MAX_DEVICE_NAME_CHARS. */
+export function cleanDeviceName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const s = raw
+    .normalize('NFC')
+    .replace(/[\t\n\v\f\r\p{Zl}\p{Zp}]+/gu, ' ') // a line break or a tab is a space, not a joint
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return [...s].slice(0, MAX_DEVICE_NAME_CHARS).join('').trim();
+}
+
+const stamp = (x: unknown): number => (typeof x === 'number' && Number.isSafeInteger(x) && x > 0 ? x : 0);
+/** When an entry was last touched. */
+const touched = (e: DeviceNameEntry): number => Math.max(e.at ?? 0, e.autoAt ?? 0);
+
+/** Only well-formed names (from the device's storage, a backup or a device link), cleaned and capped. */
+export function cleanDeviceNames(x: unknown): DeviceNames {
+  const out: DeviceNames = {};
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) return out;
+  const rows: [string, DeviceNameEntry][] = [];
+  for (const [id, v] of Object.entries(x as Record<string, unknown>).slice(0, 1000)) {
+    if (!DEVICE_RE.test(id) || typeof v !== 'object' || v === null) continue;
+    const r = v as Record<string, unknown>;
+    const e: DeviceNameEntry = {};
+    const auto = cleanDeviceName(r.auto);
+    if (auto && stamp(r.autoAt)) {
+      e.auto = auto;
+      e.autoAt = stamp(r.autoAt);
+    }
+    // A name I took away again stays as '' with its time: an older name must not come back.
+    if (typeof r.name === 'string' && stamp(r.at)) {
+      e.name = cleanDeviceName(r.name);
+      e.at = stamp(r.at);
+    }
+    if (e.autoAt || e.at) rows.push([id, e]);
+  }
+  rows.sort((a, b) => touched(b[1]) - touched(a[1]));
+  for (const [id, e] of rows.slice(0, MAX_DEVICE_NAMES)) out[id] = e;
+  return out;
+}
+
+/**
+ * Takes one change. The newest wins, by its time (never one in this device's
+ * future: a clock that runs ahead can't pin a name for good); of two with the
+ * same time, the name that sorts later, so every device ends with the same.
+ * A name for a device this one doesn't know (yet) is kept: its entry in the
+ * device list may come later. Returns the new record, or null if nothing changed.
+ */
+export function applyDeviceName(names: DeviceNames, c: DeviceNameChange, now: number): DeviceNames | null {
+  if (!DEVICE_RE.test(c.dev) || !stamp(c.at)) return null;
+  const name = cleanDeviceName(c.name);
+  if (c.auto && !name) return null; // a device always has a name for itself
+  const at = Math.min(c.at, now);
+  const had: DeviceNameEntry = Object.hasOwn(names, c.dev) ? names[c.dev] : {};
+  const [oldName, oldAt] = c.auto ? [had.auto, had.autoAt ?? 0] : [had.name, had.at ?? 0];
+  if (at < oldAt || (at === oldAt && name <= (oldName ?? ''))) return null;
+  const next: DeviceNames = { ...names, [c.dev]: c.auto ? { ...had, auto: name, autoAt: at } : { ...had, name, at } };
+  const ids = Object.keys(next);
+  if (ids.length <= MAX_DEVICE_NAMES) return next;
+  // Too many: the ones untouched longest go (never the one just set).
+  ids.sort((a, b) => touched(next[b]) - touched(next[a]));
+  const out: DeviceNames = { [c.dev]: next[c.dev] };
+  for (const id of ids) if (Object.keys(out).length < MAX_DEVICE_NAMES) out[id] = next[id];
+  return out;
+}
+
+/**
+ * The names without those of devices that are gone: not in the server's
+ * list (`ids`) and not touched for DEVICE_NAME_KEEP_MS (a name can arrive
+ * before the list names its device). Returns null if nothing goes.
+ */
+export function pruneDeviceNames(names: DeviceNames, ids: readonly string[], now: number): DeviceNames | null {
+  const out: DeviceNames = {};
+  let cut = false;
+  for (const [id, e] of Object.entries(names)) {
+    if (ids.includes(id) || now - touched(e) < DEVICE_NAME_KEEP_MS) out[id] = e;
+    else cut = true;
+  }
+  return cut ? out : null;
+}
+
+/**
+ * The name the app shows for a device of mine, everywhere (Settings ›
+ * Devices, the idle question, "Forget …?"): the name I gave it, else the
+ * name it gave itself, else "Device " and the first 4 characters of its id.
+ */
+export function deviceLabel(id: string, names: DeviceNames = {}): string {
+  const e = Object.hasOwn(names, id) ? names[id] : undefined;
+  return cleanDeviceName(e?.name) || cleanDeviceName(e?.auto) || `Device ${id.slice(0, 4)}`;
+}
+
+/**
+ * What a device remembers about telling my other devices its own name: the
+ * name it told, and whom. It tells again only when the name changed or a
+ * device is listed that wasn't told.
+ */
+export interface DeviceNameTold {
+  name: string;
+  ids: string[];
+}
+export const DEVICE_NAME_TOLD_KEY = 'deviceNameTold';
+
+/** Must this device tell its own name (`auto`) now? `others`: my other devices, by the server's list. */
+export function mustTellDeviceName(told: unknown, auto: string, others: readonly string[]): boolean {
+  if (!auto || others.length === 0) return false;
+  const t = told as DeviceNameTold | null | undefined;
+  if (typeof t !== 'object' || t === null || t.name !== auto || !Array.isArray(t.ids)) return true;
+  return others.some((id) => !t.ids.includes(id));
 }
 
 // ---------- Forget device: the proof ----------

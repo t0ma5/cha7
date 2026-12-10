@@ -14,6 +14,7 @@ import {
   LINK_PART_BYTES,
   LINK_TTL_MS,
   MAX_LINK_PARTS,
+  cleanDeviceNames,
   concat,
   fromB64url,
   fromUtf8,
@@ -23,6 +24,7 @@ import {
   randomBytes,
   toB64url,
   utf8,
+  type DeviceNames,
 } from '@cha7/shared';
 import type { Identity, StoredIdentity } from './identity.ts';
 import { kvDel, kvGet, kvSet, type Contact, type Message } from './db.ts';
@@ -42,6 +44,8 @@ interface Bundle {
   contacts: Contact[];
   /** Group chats (their rows, with the signed state). Optional: a bundle may have none. */
   groups?: Contact[];
+  /** The names of my devices (theirs and the ones I typed), so the new device shows them at once. Optional: there may be none. */
+  devices?: DeviceNames;
   messages: Message[];
 }
 
@@ -74,6 +78,8 @@ export interface LinkResult {
   contacts: Contact[];
   groups: Contact[];
   messages: Message[];
+  /** Checked and cleaned (devices.ts `cleanDeviceNames`). */
+  devices: DeviceNames;
 }
 
 /** Room for the (gzipped) bundle: every part, minus nonce, tag and some slack. */
@@ -184,6 +190,7 @@ export async function createLink(
   chain: Chain,
   contacts: Contact[],
   messages: Message[],
+  devices: DeviceNames = {},
 ): Promise<{ link: string; code: string; exp: number; left: number }> {
   const { pub: _p, sign: _s, xSecret: _x, seed, ...rest } = me;
   // Media files stay on this device; the new one shows them as unavailable.
@@ -196,6 +203,7 @@ export async function createLink(
   const base: Omit<Bundle, 'messages'> = {
     v: BUNDLE_VERSION, identity: { ...rest, seed: toB64url(seed) }, fs: packChain(chain),
     contacts: contacts.filter((c) => !c.group), groups: contacts.filter((c) => !!c.group),
+    ...(Object.keys(devices).length ? { devices: cleanDeviceNames(devices) } : {}),
   };
   // Profile photos don't shrink: with very many contacts they alone could fill the link. Past half
   // of it they stay behind (a backup carries them; a contact's comes again when they change it).
@@ -423,5 +431,6 @@ export async function fetchLink(id: string, qrSecret: string, code: string, stor
     contacts: Array.isArray(b.contacts) ? b.contacts : [],
     groups: Array.isArray(b.groups) ? b.groups : [],
     messages: Array.isArray(b.messages) ? b.messages : [],
+    devices: cleanDeviceNames(b.devices),
   };
 }

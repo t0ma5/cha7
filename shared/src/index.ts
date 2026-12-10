@@ -8,6 +8,7 @@ export * from './payload.ts';
 export * from './avatar.ts';
 export * from './blob.ts';
 export * from './devices.ts';
+export * from './devicename.ts';
 export * from './lock.ts';
 export * from './passkey.ts';
 export * from './prefilter.ts';

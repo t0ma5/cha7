@@ -71,6 +71,10 @@ export class FakeServer {
   /** What got here, per inbox: POSTs to /send, and connects that were signed right. */
   sends = new Map<string, number>();
   connects = new Map<string, number>();
+  /** Other devices the hello lists for every account (ids), besides the one that connects. */
+  extraDevices: string[] = [];
+  /** Every envelope taken, in order. */
+  accepted: Envelope[] = [];
   private server: http.Server;
   private seq = Date.now() * 1000;
 
@@ -128,6 +132,7 @@ export class FakeServer {
     const inbox = this.inboxes.get(env.to);
     if (!inbox) return;
     const item = { seq: ++this.seq, env };
+    this.accepted.push(env);
     inbox.queue.push(item);
     for (const ws of inbox.sockets) ws.send(JSON.stringify({ t: 'msgs', envs: [env], ks: [item.seq] }));
   }
@@ -167,7 +172,8 @@ export class FakeServer {
         ws.send(JSON.stringify({ t: 'rkeys', s: status, rk: this.rkState(inbox) }));
       }
     });
-    ws.send(JSON.stringify({ t: 'hello', device, devices: [{ id: device, added: 1, seen: 1, push: false, on: true }], vapid: '', maxFile: 10 * 1024 * 1024, keep: 30 * 86_400_000, maxGroup: 10, rk: this.rkState(inbox) }));
+    const devices = [{ id: device, added: 1, seen: 1, push: false, on: true }, ...this.extraDevices.map((id) => ({ id, added: 1, seen: 1, push: false, on: false }))];
+    ws.send(JSON.stringify({ t: 'hello', device, devices, vapid: '', maxFile: 10 * 1024 * 1024, keep: 30 * 86_400_000, maxGroup: 10, rk: this.rkState(inbox) }));
     if (inbox.queue.length) ws.send(JSON.stringify({ t: 'msgs', envs: inbox.queue.map((q) => q.env), ks: inbox.queue.map((q) => q.seq) }));
   }
 

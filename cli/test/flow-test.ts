@@ -11,10 +11,12 @@ import { randomBytes as nodeRandom } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import {
+  PROTOCOL_VERSION,
   RKEY_AHEAD,
   blobAD,
   chunkNonce,
   currentRkey,
+  envelopeSigningBytes,
   epochOf,
   fromB64url,
   inviteFragment,
@@ -28,7 +30,10 @@ import {
   type Envelope,
   type Payload,
 } from '../../shared/src/index.ts';
-import { verify } from '../../web/src/lib/identity.ts';
+import { signWith, verify } from '../../web/src/lib/identity.ts';
+import { openDetailed, seal } from '../../web/src/lib/e2e.ts';
+import { KeyRing } from '../../web/src/lib/keys.ts';
+import { openState } from '../src/state.ts';
 import { FakeServer } from './fake-server.ts';
 import { Peer } from './peer.ts';
 
@@ -373,6 +378,51 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   await new Promise((r) => quiet.once('close', r));
   check('listen --quiet: nothing on stop either', !take(owner).some((x) => x.payload?.t === 'text' && x.payload.text.includes('listening')));
   check('no lock or temp files left', fs.readdirSync(home).filter((f) => f.startsWith('default.json')).join() === 'default.json');
+}
+
+// ---------- the device's name, for the account's other devices ----------
+
+{
+  const toSelf = () => server.accepted.filter((e) => e.from === bot && e.to === bot);
+  check('alone on its account, the bot told nobody its name (nothing was ever sent to its own inbox)', toSelf().length === 0);
+  // The account gets another device (the server lists it in its hello).
+  const phone = toB64url(randomBytes(16));
+  server.extraDevices = [phone];
+  const r1 = await cha7(['read']);
+  const sent = toSelf();
+  check('with another device listed, one envelope goes to its own inbox', r1.code === 0 && sent.length === 1, r1.err);
+  // Opened with the bot's own keys (from its state file): what does it say?
+  const state = (await openState(fs.readFileSync(path.join(home, 'default.json'), 'utf8'), PASS)).data;
+  const seed = fromB64url(state.seed)!;
+  const ring = new KeyRing({ seed, pub: bot }, { get: async <T>(k: string) => state.kv[k] as T | undefined, set: async () => {}, del: async () => {} });
+  await ring.load();
+  const p = sent[0] ? openDetailed(seed, bot, sent[0], (e) => ring.secretFor(e)).payload : null;
+  const want = process.platform === 'win32' ? 'cha7 CLI on Windows' : process.platform === 'darwin' ? 'cha7 CLI on Mac' : process.platform === 'linux' ? 'cha7 CLI on Linux' : 'cha7 CLI';
+  check('it is a sync item with the device\'s own name: "cha7 CLI on <system>"', p?.t === 'sync' && p.op === 'devname' && p.peer === bot && p.dev === state.device && p.auto === true && p.name === want && p.at > 0, JSON.stringify(p));
+  // Nothing of the machine: the name is exactly the one above (no host name, no user, no path), and the item has no other field.
+  check('...and nothing else: only the fields of a name item', !!p && Object.keys(p).sort().join() === 'at,auto,dev,name,op,peer,t');
+  const usual = new Set(server.accepted.filter((e) => e.to !== bot).flatMap((e) => Object.keys(e)));
+  check('the server saw only an ordinary envelope (no name in clear, no new field)', !!sent[0] && !JSON.stringify(sent[0]).includes('cha7 CLI') && !JSON.stringify(sent[0]).includes(want) && Object.keys(sent[0]).every((k) => usual.has(k)));
+  // Told once: the next runs send nothing more, and the bot's own copy (it comes back from this stand-in server) does no harm.
+  const r2 = await cha7(['read']);
+  const r3 = await cha7(['read', '--json']);
+  check('told once: later runs send no name again', r2.code === 0 && r3.code === 0 && toSelf().length === 1, r2.err + r3.err);
+  check('a name item arriving at the bot is taken and dropped (nothing for `cha7 read`)', !r2.out.includes('devname') && !r3.out.includes('devname') && !r3.out.includes('cha7 CLI'));
+  // A name another device of the account sends (as the app does) is ignored without harm.
+  const their = currentRkey(server.inboxes.get(bot)!.rkeys, Date.now())!;
+  const head = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: bot, to: bot, ts: Date.now(), k: their.e, re: their.e, rk: their.x };
+  const unsigned = seal(seed, head, their, { t: 'sync', op: 'devname', peer: bot, dev: phone, name: 'Safari on iPhone', auto: true, at: Date.now() });
+  server.accept({ ...unsigned, sig: signWith(seed, envelopeSigningBytes(unsigned)) });
+  const r4 = await cha7(['read', '--json']);
+  check('a name from another device of the account: taken, acked, nothing shown', r4.code === 0 && !r4.out.includes('Safari on iPhone') && server.inboxes.get(bot)!.queue.every((q) => q.env.from !== bot), r4.err);
+  // One more device appears: it is told too (one more envelope), and then no more.
+  server.extraDevices = [phone, toB64url(randomBytes(16))];
+  const r5 = await cha7(['read']);
+  const r6 = await cha7(['read']);
+  check('a device that was not told yet: one more envelope, then none', r5.code === 0 && r6.code === 0 && toSelf().length === 3, `${toSelf().length}`);
+  server.extraDevices = [];
+  const r7 = await cha7(['read']);
+  check('alone again: nothing is sent', r7.code === 0 && toSelf().length === 3);
 }
 
 // ---------- told to wait ----------

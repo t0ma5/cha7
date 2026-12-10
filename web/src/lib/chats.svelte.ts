@@ -46,6 +46,20 @@ import {
   type UnsignedGroupState,
   type ClientFrame,
   type DeviceInfo,
+  DEVICE_NAMES_KEY,
+  DEVICE_NAME_TOLD_KEY,
+  applyDeviceName,
+  autoDeviceName,
+  cleanDeviceName,
+  cleanDeviceNames,
+  deviceLabel,
+  mustTellDeviceName,
+  pruneDeviceNames,
+  type DeviceNameChange,
+  type DeviceNameTold,
+  type DeviceNames,
+  type PlatformHints,
+  type UaData,
   type P2pPayload,
   type Payload,
   type Reaction,
@@ -248,6 +262,13 @@ const AVATAR_TINTS = 8;
 export const MAX_FORWARD_CHATS = 3;
 export const MAX_FORWARD_MESSAGES = 30;
 
+/** What this browser says about itself, for the device's own name ("Chrome on Windows"; shared/src/devicename.ts). */
+function platformHints(): PlatformHints {
+  if (typeof navigator === 'undefined') return {};
+  const n = navigator as Navigator & { userAgentData?: UaData | null; brave?: unknown };
+  return { ua: n.userAgent, uaData: n.userAgentData ?? null, touch: n.maxTouchPoints, brave: !!n.brave };
+}
+
 export class Chats {
   status = $state<Status>('connecting');
   /**
@@ -293,6 +314,14 @@ export class Chats {
   /** The server forgets a device not seen for this many days (0: not told yet). */
   forgetDays = $state(0);
   deviceId = '';
+  /**
+   * The names of my devices: the one each gave itself ("Chrome on Windows") and
+   * the ones I typed. Kept on this device (and in backups and a device link);
+   * my other devices get them as encrypted sync items, the server never sees one.
+   */
+  deviceNames = $state<DeviceNames>({});
+  /** The name this device gives itself (from its browser and system). */
+  private ownName = '';
   /** Server's Web Push key (empty when push isn't configured). */
   vapid = $state('');
 
@@ -433,6 +462,7 @@ export class Chats {
         this.otherDevices = h.devices.some((d) => d.id !== this.deviceId);
         void kvSet('otherDevices', this.otherDevices);
         void this.refreshPush();
+        this.later(() => this.devicesListed());
       },
       onDevSeen: (id, seen) => {
         // Another device of mine connected after this one got its list: it is here now, not away.
@@ -441,6 +471,8 @@ export class Chats {
         this.devices = known
           ? this.devices.map((d) => (d.id === id ? { ...d, seen: Math.max(d.seen, seen), on: true } : d))
           : [...this.devices, { id, added: seen, seen, push: false, on: true }];
+        // A device this one never told its name to.
+        if (!known) this.later(() => this.tellDeviceName());
       },
     }, this.keys);
   }
@@ -516,6 +548,7 @@ export class Chats {
       this.deviceId = toB64url(randomBytes(16));
       await kvSet('deviceId', this.deviceId);
     }
+    await this.loadDeviceNames().catch(() => {});
     this.otherDevices = (await kvGet<boolean>('otherDevices')) === true;
     this.readReceipts = (await kvGet<boolean>(READ_RECEIPTS_KEY)) === true;
     this.groupReadReceipts = (await kvGet<boolean>(GROUP_READ_RECEIPTS_KEY)) === true;
@@ -995,6 +1028,7 @@ export class Chats {
         else if (e.t === 'gtimer') this.later(() => this.tellTimer(e.g, e.who));
         else if (e.t === 'started') this.later(() => this.startTimer(e.pub, true));
         else if (e.t === 'avatar') this.later(() => this.shareAvatar());
+        else if (e.t === 'devnames') this.deviceNames = e.names;
         else this.later(() => this.syncContact(e.pub));
       } catch {
         // one failed pop-up or frame must not stop the rest
@@ -1070,6 +1104,81 @@ export class Chats {
     if (c && c.status !== 'request') {
       await this.syncOut({ t: 'sync', op: 'contact', peer: pub, status: c.status, name: c.name, alias: c.alias });
     }
+  }
+
+  // ---------- Device names ----------
+
+  /** The name shown for a device of mine: the one I typed, else the one it gave itself, else "Device ab12". */
+  deviceName(id: string): string {
+    return deviceLabel(id, this.deviceNames);
+  }
+
+  /** The names as this device keeps them (also what a device link and a backup carry). */
+  private async keptDeviceNames(): Promise<DeviceNames> {
+    return cleanDeviceNames(await kvGet<unknown>(DEVICE_NAMES_KEY).catch(() => undefined));
+  }
+
+  /** At the start: the kept names, and this device's own name, noted when it is new or changed (another browser, say). */
+  private async loadDeviceNames(): Promise<void> {
+    this.ownName = autoDeviceName(platformHints());
+    this.deviceNames = await this.keptDeviceNames();
+    if (this.deviceNames[this.deviceId]?.auto !== this.ownName) await this.setDeviceName(this.deviceId, this.ownName, true);
+  }
+
+  /** Notes a name on this device, as the newest. Returns the change (for my other devices), or null if nothing changed. */
+  private async setDeviceName(dev: string, name: string, auto: boolean): Promise<DeviceNameChange | null> {
+    const kept = await this.keptDeviceNames();
+    const had = Object.hasOwn(kept, dev) ? kept[dev] : undefined;
+    const at = Math.max(clockNow(), ((auto ? had?.autoAt : had?.at) ?? 0) + 1);
+    const change: DeviceNameChange = { dev, name: cleanDeviceName(name), auto, at };
+    const next = applyDeviceName(kept, change, at);
+    if (!next) return null;
+    await kvSet(DEVICE_NAMES_KEY, next);
+    this.deviceNames = next;
+    return change;
+  }
+
+  /**
+   * Names one of my devices (this one too), like renaming a contact: the name
+   * I type beats the one the device gave itself, on all my devices. Empty (or
+   * the device's own name): my name for it goes, its own shows again.
+   */
+  async renameDevice(id: string, name: string): Promise<void> {
+    const had = Object.hasOwn(this.deviceNames, id) ? this.deviceNames[id] : undefined;
+    const typed = cleanDeviceName(name);
+    const n = typed === (had?.auto ?? '') ? '' : typed;
+    if ((had?.name ?? '') === n) return;
+    const change = await this.setDeviceName(id, n, false);
+    if (change) await this.syncOut({ t: 'sync', op: 'devname', peer: this.me.pub, ...change });
+  }
+
+  /** The server listed my devices: names of devices long gone are dropped, and this device's name is told where it is due. */
+  private async devicesListed(): Promise<void> {
+    const ids = this.devices.map((d) => d.id);
+    if (!ids.includes(this.deviceId)) return; // no list of mine
+    const cut = pruneDeviceNames(await this.keptDeviceNames(), ids, clockNow());
+    if (cut) {
+      await kvSet(DEVICE_NAMES_KEY, cut);
+      this.deviceNames = cut;
+    }
+    await this.tellDeviceName();
+  }
+
+  /**
+   * Tells my other devices this device's own name: once, and again only when
+   * the name changed or a device is listed that wasn't told (one sync item;
+   * a name I typed for this device rides behind it). Nothing with one device.
+   */
+  private async tellDeviceName(): Promise<void> {
+    const others = this.devices.filter((d) => d.id !== this.deviceId).map((d) => d.id);
+    if (!mustTellDeviceName(await kvGet<unknown>(DEVICE_NAME_TOLD_KEY).catch(() => undefined), this.ownName, others)) return;
+    const e = (await this.keptDeviceNames())[this.deviceId];
+    if (!e?.auto || !e.autoAt || e.auto !== this.ownName) return;
+    const me = this.me.pub;
+    await this.queueControl(me, { t: 'sync', op: 'devname', peer: me, dev: this.deviceId, name: e.auto, auto: true, at: e.autoAt }, false);
+    if (e.name && e.at) await this.queueControl(me, { t: 'sync', op: 'devname', peer: me, dev: this.deviceId, name: e.name, auto: false, at: e.at }, false);
+    await kvSet(DEVICE_NAME_TOLD_KEY, { name: this.ownName, ids: others } satisfies DeviceNameTold);
+    await this.flushOutbox();
   }
 
   // ---------- Push ----------

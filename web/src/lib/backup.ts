@@ -11,7 +11,7 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanFileName, cleanName, fromB64url, fromUtf8, isAvatar, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanDeviceNames, cleanFileName, cleanName, type DeviceNames, fromB64url, fromUtf8, isAvatar, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, GroupInfo, GroupInvite, MemberState, Message, SysLine } from './db.ts';
 import type { Chain } from './e2e.ts';
@@ -53,6 +53,8 @@ export interface Payload {
   invites?: Record<string, number>;
   /** Admin only: names I gave members (key -> name), on my devices only. */
   labels?: Record<string, string>;
+  /** The names of my devices (the ones they gave themselves and the ones I typed), like the names I gave contacts. */
+  devices?: DeviceNames;
 }
 
 export interface Restored {
@@ -63,6 +65,7 @@ export interface Restored {
   messages: Message[];
   invites: Record<string, number>;
   labels: Record<string, string>;
+  devices: DeviceNames;
 }
 
 /** Where the admin's names for members are kept (this device, and backups). */
@@ -141,6 +144,7 @@ export interface BackupExtra {
   messages?: Message[];
   invites?: Record<string, number>;
   labels?: Record<string, string>;
+  devices?: DeviceNames;
 }
 
 export async function createBackup(id: StoredIdentity, passphrase: string, extra: BackupExtra): Promise<Blob> {
@@ -177,6 +181,7 @@ export function buildPayload(id: StoredIdentity, extra: BackupExtra): Payload {
     messages: extra.messages?.filter((m) => m.exp === undefined || m.exp > Date.now()).map(carryOnce),
     invites: extra.invites,
     labels: extra.labels,
+    devices: extra.devices && Object.keys(extra.devices).length ? extra.devices : undefined,
   };
 }
 
@@ -207,6 +212,7 @@ export function parsePayload(p: Payload, damaged = 'Backup file is damaged.'): R
     messages: cleanMessages(p.messages, groups),
     invites: validInvites(p.invites),
     labels: validLabels(p.labels),
+    devices: cleanDeviceNames(p.devices),
   };
 }
 

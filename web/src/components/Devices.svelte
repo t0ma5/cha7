@@ -1,7 +1,7 @@
 <script lang="ts">
   // My devices: list, link a new one by QR, forget an old one.
   import { onDestroy } from 'svelte';
-  import { deviceLabel } from '@cha7/shared';
+  import { MAX_DEVICE_NAME_CHARS } from '@cha7/shared';
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
   import { listAllMessages, listContacts } from '../lib/db.ts';
@@ -24,6 +24,23 @@
   let left = $state(0);
   let confirmForget = $state<string | null>(null);
   let timer: ReturnType<typeof setInterval> | null = null;
+
+  // ---------- A device's name: tap it to change it (like a contact's name on this device) ----------
+  let renaming = $state<string | null>(null);
+  let renameText = $state('');
+  function startRename(id: string) {
+    renaming = id;
+    // The name I typed, if any; the device's own name is the placeholder.
+    renameText = chats.deviceNames[id]?.name ?? '';
+    confirmForget = null;
+  }
+  async function saveName(e: SubmitEvent, id: string) {
+    e.preventDefault();
+    renaming = null;
+    await chats.renameDevice(id, renameText).catch(() => {});
+  }
+  /** What the field shows while empty: the name the device gave itself (what an empty name falls back to). */
+  const ownNameOf = (id: string) => chats.deviceNames[id]?.auto || `Device ${id.slice(0, 4)}`;
 
   // ---------- Connection log (see lib/diag.ts) ----------
   let logOpen = $state(false);
@@ -51,7 +68,7 @@
     try {
       const chain = await loadChain();
       if (!chain) throw new Error('This device has no keys yet. Open cha7 on your other device once, then try again.');
-      link = await createLink(me, chain, await listContacts(), await listAllMessages());
+      link = await createLink(me, chain, await listContacts(), await listAllMessages(), $state.snapshot(chats.deviceNames));
       tickDown();
       if (timer) clearInterval(timer);
       timer = setInterval(tickDown, 1000);
@@ -81,11 +98,31 @@
       <li>
         <Icon name="device" />
         <span class="dname">
-          {d.id === chats.deviceId ? 'This device' : deviceLabel(d.id)}
-          <span class="muted small">· added {fmt(d.added)} · seen {fmt(d.seen)}{d.push ? ' · push on' : ''}</span>
+          {#if renaming === d.id}
+            <form class="rename" onsubmit={(e) => saveName(e, d.id)}>
+              <!-- svelte-ignore a11y_autofocus -->
+              <input
+                bind:value={renameText}
+                maxlength={MAX_DEVICE_NAME_CHARS}
+                placeholder={ownNameOf(d.id)}
+                aria-label="Name for this device"
+                autofocus
+                onkeydown={(e) => e.key === 'Escape' && (renaming = null)}
+              />
+              <button type="submit" class="ghost">Save</button>
+              <button type="button" class="ghost" onclick={() => (renaming = null)}>Cancel</button>
+            </form>
+          {:else}
+            <button type="button" class="nbtn" title="Rename this device" onclick={() => startRename(d.id)}>
+              <span>{d.id === chats.deviceId ? `This device · ${chats.deviceName(d.id)}` : chats.deviceName(d.id)}</span>
+              <Icon name="edit" />
+            </button>
+          {/if}
+          <span class="muted small">added {fmt(d.added)} · seen {fmt(d.seen)}{d.push ? ' · push on' : ''}</span>
         </span>
-        {#if d.id !== chats.deviceId}
+        {#if d.id !== chats.deviceId && renaming !== d.id}
           {#if confirmForget === d.id}
+            <span class="small ask">Forget {chats.deviceName(d.id)}?</span>
             <button type="button" class="ghost danger" onclick={() => (chats.unlinkDevice(d.id), (confirmForget = null))}>Forget</button>
             <button type="button" class="ghost" onclick={() => (confirmForget = null)}>Keep</button>
           {:else}
@@ -98,6 +135,8 @@
     {/each}
   </ul>
   <p class="muted small">
+    Tap a device's name to change it. Names are kept on your devices only, encrypted on the way between them: the
+    server never sees one.
     “Forget” removes that device: the next time it opens cha7, everything on it is wiped and it can't
     connect again. Only cha7 itself obeys that: every device holds the account key, so if a device is stolen,
     make a new account.
@@ -191,6 +230,49 @@
     flex: 1;
     min-width: 0;
     font-weight: 600;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .dname .muted {
+    font-weight: 400;
+  }
+  /* The name is the rename button: plain text with a small pencil. */
+  .nbtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 2px 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+  }
+  .nbtn span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .nbtn :global(svg) {
+    flex: none;
+    width: 0.75em;
+    height: 0.75em;
+    opacity: 0.55;
+  }
+  .rename {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+  }
+  .rename input {
+    flex: 1;
+    min-width: 8em;
+  }
+  .ask {
+    flex-basis: 100%;
   }
   .danger {
     color: var(--danger) !important;

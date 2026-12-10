@@ -12,7 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { scrypt } from 'node:crypto';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { fromB64url, fromUtf8, randomBytes, toB64url, utf8, type Payload } from '@cha7/shared';
+import { fromB64url, fromUtf8, randomBytes, toB64url, utf8, type DeviceNameTold, type Payload } from '@cha7/shared';
 import type { Contact } from '../../web/src/lib/db.ts';
 import { CliError } from './errors.ts';
 
@@ -81,6 +81,8 @@ export interface BotState {
   /** From the inbox's last hello: largest file (bytes) and retention (ms). */
   maxFile?: number;
   keep?: number;
+  /** The name this device told the account's other devices ("cha7 CLI on Linux"), and which of them: it is told once. */
+  toldName?: DeviceNameTold;
 }
 
 export function blankState(o: { server: string; name: string; seed: Uint8Array }): BotState {

@@ -1595,9 +1595,35 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   Each such send still costs a request (Pages Function + Durable Object), so
   the app stops itself: once it gets 4001 it remembers that (even across
   reloads), shows a red "Account removed, sorry." in place of the message box, and never connects or sends again.
+- <a id="device-names"></a>**Device names:** each device names itself from its browser and system
+  ("Chrome on Windows", "Safari on iPhone", "Edge on Android", "Firefox on
+  Linux"; the CLI is "cha7 CLI on Windows"; `navigator.userAgentData` where
+  there is one, else the user agent, `shared/src/devicename.ts`). In
+  Settings › Devices I can rename any of my devices, this one too ("Work
+  laptop"); a name I typed beats the automatic one, and clearing it brings
+  the automatic one back. Settings › Devices, the [idle-device
+  question](#idle-device) and "Forget …?" all show the name, else "Device
+  ab12" (the start of the device id), as for a device that never ran this
+  version.
+  - *Never on the server in clear:* a name travels to my other devices as
+    an encrypted `sync` item (`op: 'devname'`, `dev`, `name`, `auto`,
+    `at`), like a contact's "name on this device". The typed name and the
+    automatic one are each last-writer-wins by `at` (clamped to the
+    receiver's clock). Names are at most 40 characters, one line, control
+    and format characters removed (`cleanDeviceName`); a name for a device
+    the server doesn't list is kept for a day (it may be new), then dropped.
+    Kept in kv `deviceNames`, and carried in file, automatic and passkey
+    backups and in a device link, so a new device shows the names at once.
+  - *When it is sent:* a device announces its own name once, again only
+    when it changes or a new device of mine appears; a rename is one item.
+    No new server state or frame; with all my devices online, 0 rows.
+  - *Limits:* a browser can't name the model ("Chrome on Android", not
+    "Pixel 8"), and an installed app shares the browser's name (its storage
+    is the browser's). A device that never opens this version keeps
+    "Device ab12" until I rename it.
 - <a id="idle-device"></a>**"Forget it?" for an idle device:** when another device of mine hasn't
   connected for 3 days or more, my other devices ask on the chat list:
-  "Device ab12 last connected 9 days ago. Messages wait on the server for
+  "Chrome on Windows last connected 9 days ago. Messages wait on the server for
   it. Forget it?" **Forget** asks once more, as in Settings › Devices, then
   forgets it (below). **Not now** hides the question about that device for
   3 days (kv `idleSnooze`, on that device only). One device at a time, the
