@@ -1616,6 +1616,11 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     backups and in a device link, so a new device shows the names at once.
   - *When it is sent:* a device announces its own name once, again only
     when it changes or a new device of mine appears; a rename is one item.
+    A device whose own name is new to me (it announces for the first time)
+    gets mine again, once: it may have missed it, as a phone still on the
+    app before names did (it took the item without reading it). The answer
+    tells it nothing new, so it never goes back and forth
+    (`newDeviceNames`, `untold`).
     No new server state or frame; with all my devices online, 0 rows.
   - *Limits:* a browser can't name the model ("Chrome on Android", not
     "Pixel 8"), and an installed app shares the browser's name (its storage

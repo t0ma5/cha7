@@ -54,6 +54,8 @@ import {
   cleanDeviceNames,
   deviceLabel,
   mustTellDeviceName,
+  newDeviceNames,
+  untold,
   pruneDeviceNames,
   type DeviceNameChange,
   type DeviceNameTold,
@@ -1028,7 +1030,12 @@ export class Chats {
         else if (e.t === 'gtimer') this.later(() => this.tellTimer(e.g, e.who));
         else if (e.t === 'started') this.later(() => this.startTimer(e.pub, true));
         else if (e.t === 'avatar') this.later(() => this.shareAvatar());
-        else if (e.t === 'devnames') this.deviceNames = e.names;
+        else if (e.t === 'devnames') {
+          const fresh = newDeviceNames(this.deviceNames, e.names, this.deviceId);
+          this.deviceNames = e.names;
+          // A device telling its name for the first time may have missed mine: it gets it again (once).
+          if (fresh.length) this.later(() => this.tellDeviceNameTo(fresh));
+        }
         else this.later(() => this.syncContact(e.pub));
       } catch {
         // one failed pop-up or frame must not stop the rest
@@ -1179,6 +1186,13 @@ export class Chats {
     if (e.name && e.at) await this.queueControl(me, { t: 'sync', op: 'devname', peer: me, dev: this.deviceId, name: e.name, auto: false, at: e.at }, false);
     await kvSet(DEVICE_NAME_TOLD_KEY, { name: this.ownName, ids: others } satisfies DeviceNameTold);
     await this.flushOutbox();
+  }
+
+  /** Tells these devices my name again (they just told me theirs, perhaps for the first time). */
+  private async tellDeviceNameTo(ids: string[]): Promise<void> {
+    const t = untold(await kvGet<unknown>(DEVICE_NAME_TOLD_KEY).catch(() => undefined), ids);
+    if (t) await kvSet(DEVICE_NAME_TOLD_KEY, t);
+    await this.tellDeviceName();
   }
 
   // ---------- Push ----------
