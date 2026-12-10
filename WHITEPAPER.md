@@ -331,7 +331,12 @@ inbox, sealed like any message.
   10-minute, download-once drop.
 - **Forgetting a device** is signed by the account key, and a forgotten
   device wipes itself only on that signed statement, never on the server's
-  word alone.
+  word alone. A device away 3 days or more is offered for forgetting on the
+  owner's other devices ([details](DOCS.md#idle-device)): until it is
+  forgotten, everything sent to the account waits on the server for it.
+- **Device names** ("Chrome on Windows", or one the owner types) travel only
+  as `sync` envelopes between the owner's devices
+  ([details](DOCS.md#device-names)); the server never sees them.
 
 ### 6.3 Backups
 
@@ -401,10 +406,11 @@ instance (with access to its Cloudflare account) and Cloudflare itself.
 |---|---|
 | Which account sends to which, and when | Message text, captions, reactions, receipts' content |
 | Envelope and file sizes (not padded) | Photos, voice, video, files (encrypted chunks only) |
-| IP addresses of connecting devices | Names (of people, chats or groups) |
+| IP addresses of connecting devices | Names (of people, devices, chats or groups) |
 | Each member's devices, and their contact states (accepted, blocked, shares a group) | Group names, member lists, who owns a group |
 | When a device is online | Disappearing timers, view-once flags, pins, verified marks |
 | Who invited whom (shown to the admin) | Invite tokens, link codes, backup passphrases |
+| Per member, how much waits for their devices and how long one has been away (counts and sizes, shown to the admin) | Which messages wait, or from whom |
 | Group traffic patterns (one sender to M − 1 inboxes at once) and group-file readers | Call audio and P2P chat data (TURN relays see encrypted packets and IPs) |
 | Whether a push is a message or a call | The account key or any message key |
 
