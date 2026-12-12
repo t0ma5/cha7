@@ -4091,7 +4091,6 @@
     color: var(--text);
     text-align: left;
     padding: 2px 6px;
-    margin-left: -6px;
     border-radius: var(--radius-ctl);
     font-weight: 400;
     /* The name as large as the messages under it (a button is smaller by default). */
