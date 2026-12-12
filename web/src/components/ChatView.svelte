@@ -2999,7 +2999,6 @@
           </div>
           <p class="muted small">
             New messages are deleted from every device this long after they were sent, photos and files too.
-            Either of you can change it. It can't stop a screenshot or a copy.
           </p>
         </div>
         {/if}
