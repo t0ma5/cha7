@@ -2739,11 +2739,12 @@
           aria-controls="chat-menu"
           onclick={() => (menu = !menu)}>
           <span class="name">{#if grp}<Icon name="group" />{/if}<span class="nm">{displayName(c)}</span>{#if c.verified && !grp}<span class="vtick"><Icon name="verified" label="Safety number verified" /></span>{/if}<Icon name="down" /></span>
-          <span class="sub">
-            <Icon name="lock" />
-            {#if notes}only on your devices{:else if gOut}{gOut === 'left' ? 'you left' : gOut === 'removed' ? 'you were removed' : 'invited'}{:else if grp}{gMembers.length} members · encrypted{:else}encrypted{/if}
-            {#if c.ttl && !gOut}<span class="subttl" title="Disappearing messages"><Icon name="timer" label="Disappearing messages" /> {ttlLabel(c.ttl)}</span>{/if}
-          </span>
+          {#if gOut || grp || (c.ttl && !gOut)}
+            <span class="sub">
+              {#if gOut}{gOut === 'left' ? 'you left' : gOut === 'removed' ? 'you were removed' : 'invited'}{:else if grp}{gMembers.length} members{/if}
+              {#if c.ttl && !gOut}<span class="subttl" title="Disappearing messages"><Icon name="timer" label="Disappearing messages" /> {ttlLabel(c.ttl)}</span>{/if}
+            </span>
+          {/if}
         </button>
         <!-- Wide screens: the tools side by side. Phones: one ⋯ button with a list (too many icons for the width). -->
         <div class="tools">
@@ -2801,7 +2802,8 @@
       <div class="page" id="chat-menu" role="dialog" aria-modal="true" aria-label="Chat info" use:trapFocus>
         <header>
           <button type="button" class="icon-btn" aria-label="Close" onclick={() => (menu = false)}><Icon name="back" /></button>
-          <div class="pagetitle">{displayName(c)}{#if c.verified && !grp}<span class="vtick"><Icon name="verified" label="Safety number verified" /></span>{/if}</div>
+          <!-- The title closes it too, like the chat's title opened it. -->
+          <button type="button" class="pagetitle pageclose" aria-label="Close chat info" onclick={() => (menu = false)}>{displayName(c)}{#if c.verified && !grp}<span class="vtick"><Icon name="verified" label="Safety number verified" /></span>{/if}</button>
         </header>
         <div class="pagebody">
       {#if error || chatError}<p class="error" role="alert">{error || chatError}</p>{/if}
@@ -3003,6 +3005,13 @@
         {/if}
         <div class="sect">
           <div class="row">
+            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
+            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
+          </div>
+          <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
+        </div>
+        <div class="sect">
+          <div class="row">
             <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
             <button type="button" disabled={importBusy} onclick={() => tgInput?.click()}>Import Telegram</button>
           </div>
@@ -3032,13 +3041,6 @@
             </div>
           {/if}
         </div>
-        <div class="sect">
-          <div class="row">
-            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
-            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
-          </div>
-          <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
-        </div>
         <div class="seg dangerrow">
           {#if confirmClear}
             <button type="button" class="danger" onclick={clearHistory}>Yes, clear history</button>
@@ -3067,8 +3069,8 @@
           <code class="safety">{#each safety.split(' ') as g, i}{#if i}{' '}{/if}<span>{g}</span>{/each}</code>
           {#if safetyQr}<Qr text={safetyQr} label="Safety number as a QR code" />{/if}
           <p class="muted small">
-            Ask {displayName(c)} to open this screen. If both numbers match, nobody swapped your contact links.
-            {#if canScan}Together in person? Scan the code on their screen and cha7 compares the numbers for you.{/if}
+            Compare this number with {displayName(c)}'s screen. If they match, nobody is listening in between.
+            {#if canScan}Together? Scan their code instead.{/if}
           </p>
           <div class="row">
             {#if canScan && safetyQr}
@@ -4093,6 +4095,8 @@
     margin-left: -6px;
     border-radius: var(--radius-ctl);
     font-weight: 400;
+    /* The name as large as the messages under it (a button is smaller by default). */
+    font-size: 1rem;
   }
   button.title:hover {
     background: var(--panel-2);
@@ -4225,7 +4229,8 @@
     right: 0;
     top: calc(100% + 6px);
     z-index: 7;
-    min-width: 190px;
+    /* As wide as its longest item, no wider. */
+    width: max-content;
     display: flex;
     flex-direction: column;
     padding: 6px;
@@ -4245,6 +4250,7 @@
     color: var(--text);
     text-align: left;
     font-size: 0.95rem;
+    white-space: nowrap;
   }
   .toolsmenu button:hover,
   .toolsmenu button:focus-visible {
@@ -4255,6 +4261,20 @@
   }
   .stamps {
     font-variant-numeric: tabular-nums;
+  }
+  /* Chat info's title is a button that closes it: no button look. */
+  button.pageclose {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    background: none;
+    color: var(--text);
+    padding: 4px 6px;
+    margin-left: -6px;
+    text-align: left;
+  }
+  button.pageclose:hover {
+    background: var(--panel-2);
   }
   .pagetitle {
     font-weight: 700;
