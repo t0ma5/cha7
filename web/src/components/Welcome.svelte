@@ -507,9 +507,9 @@
           <p>One link from a member creates your account and connects you to them. Strangers can't get in.</p>
         </li>
         <li>
-          <span class="fi"><Icon name="key" /></span>
-          <h3>Your backup, your key</h3>
-          <p>Save your account to a passkey in your password manager (iCloud Keychain, Google Password Manager, 1Password) and restore it with 1 tap, or to an encrypted file with your own passphrase. Nobody can recover it for you.</p>
+          <span class="fi"><Icon name="fingerprint" /></span>
+          <h3>Verify who you talk to</h3>
+          <p>Compare safety numbers once, or scan each other's QR code, to be sure nobody swapped a key in between.</p>
         </li>
         <li>
           <span class="fi"><Icon name="mic" /></span>
@@ -527,9 +527,9 @@
           <p>Push says only "New message" or "Incoming call": no name, no text, so your lock screen tells nobody anything.</p>
         </li>
         <li>
-          <span class="fi"><Icon name="fingerprint" /></span>
-          <h3>Verify who you talk to</h3>
-          <p>Compare safety numbers once, or scan each other's QR code, to be sure nobody swapped a key in between.</p>
+          <span class="fi"><Icon name="key" /></span>
+          <h3>Your backup, your key</h3>
+          <p>One encrypted file and a passphrase only you know, saved by hand or by itself to a folder. Nobody can recover it for you, not even the admin.</p>
         </li>
         <li>
           <span class="fi"><Icon name="group" /></span>
@@ -568,7 +568,7 @@
         </li>
         <li>
           <span class="fi"><Icon name="terminal" /></span>
-          <h3>CLI for AI agents and scripts</h3>
+          <h3>A bot for your scripts and AI agents</h3>
           <p>
             The <a href="https://github.com/t0ma5/cha7/blob/main/DOCS.md#cli" target="_blank" rel="noopener noreferrer">cha7 command line</a>
             gives a script or an AI agent (Claude Code, Codex, Gemini) its own account: it reports when a job is

@@ -249,26 +249,7 @@ export interface DeviceNameTold {
   name: string;
   ids: string[];
 }
-// (v2: every device tells its name once more after this changed: the first
-// announcements reached devices still on an app that couldn't read them.)
-export const DEVICE_NAME_TOLD_KEY = 'deviceNameTold2';
-
-/**
- * My other devices whose own name is new here (or changed) in `next`. One
- * that tells its name for the first time may have missed mine (it was on an
- * older app, say): it gets mine again. That one learns nothing new from it,
- * so the answer goes once, never back and forth.
- */
-export function newDeviceNames(prev: DeviceNames, next: DeviceNames, self: string): string[] {
-  return Object.keys(next).filter((id) => id !== self && !!next[id].auto && (!Object.hasOwn(prev, id) || prev[id].auto !== next[id].auto));
-}
-
-/** The record of whom I told, without `ids`: they are told again. */
-export function untold(told: unknown, ids: readonly string[]): DeviceNameTold | null {
-  const t = told as DeviceNameTold | null | undefined;
-  if (typeof t !== 'object' || t === null || typeof t.name !== 'string' || !Array.isArray(t.ids)) return null;
-  return { name: t.name, ids: t.ids.filter((id) => !ids.includes(id)) };
-}
+export const DEVICE_NAME_TOLD_KEY = 'deviceNameTold';
 
 /** Must this device tell its own name (`auto`) now? `others`: my other devices, by the server's list. */
 export function mustTellDeviceName(told: unknown, auto: string, others: readonly string[]): boolean {

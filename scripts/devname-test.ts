@@ -18,9 +18,7 @@ import {
   deviceLabel,
   encodePayload,
   mustTellDeviceName,
-  newDeviceNames,
   pruneDeviceNames,
-  untold,
   type DeviceNames,
   type Payload,
   type UaData,
@@ -248,22 +246,6 @@ const T = 1_800_000_000_000;
   check('the name changed: tell', mustTellDeviceName({ name: 'Edge on Windows', ids: [B] }, name, [B]));
   check('a device that was not told: tell', mustTellDeviceName({ name, ids: [B] }, name, [B, C]));
   check('no name: nothing', !mustTellDeviceName(undefined, '', [B]));
-}
-{
-  // A device that tells its name for the first time may have missed mine (it ran an older app): it gets mine again, once.
-  const me = 'me000000';
-  const ph = 'ph000000';
-  const lp = 'lp000000';
-  const prev: DeviceNames = { [me]: { auto: 'Brave on Windows', autoAt: 1 } };
-  const next: DeviceNames = { ...prev, [ph]: { auto: 'Brave on Android', autoAt: 2 } };
-  check('answer: a device whose name is new here', JSON.stringify(newDeviceNames(prev, next, me)) === JSON.stringify([ph]));
-  check('answer: the same name again: no answer (never back and forth)', newDeviceNames(next, next, me).length === 0);
-  check('answer: never to myself', newDeviceNames({}, next, me).every((id) => id !== me));
-  check('answer: a changed name counts as new', newDeviceNames(next, { ...next, [ph]: { auto: 'Chrome on Android', autoAt: 3 } }, me).join() === ph);
-  check('answer: a typed name alone is not an announcement', newDeviceNames(prev, { ...prev, [lp]: { name: 'Work', at: 4 } }, me).length === 0);
-  const t = untold({ name: 'Brave on Windows', ids: [ph, lp] }, [ph]);
-  check('answer: that device is told again', !!t && t.ids.join() === lp && mustTellDeviceName(t, 'Brave on Windows', [ph, lp]));
-  check('answer: nothing kept yet: nothing to take back', untold(undefined, [ph]) === null && untold({ ids: 5 }, [ph]) === null);
 }
 
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');
