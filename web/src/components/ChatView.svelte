@@ -4269,7 +4269,6 @@
     background: none;
     color: var(--text);
     padding: 4px 6px;
-    margin-left: -6px;
     text-align: left;
   }
   button.pageclose:hover {
