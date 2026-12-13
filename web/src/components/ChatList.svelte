@@ -275,6 +275,7 @@
   /* All / Unread / Groups: small pills under the search field. */
   .tabs {
     display: flex;
+    justify-content: center;
     gap: 6px;
     margin: 0 0 6px;
   }

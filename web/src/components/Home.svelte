@@ -840,9 +840,10 @@
         {#if lock.on}
           <button type="button" class="icon-btn" aria-label="Lock now" title="Lock now" onclick={lockNow}><Icon name="lock" /></button>
         {/if}
-        <button type="button" class="icon-btn" aria-label="Add contact" title="Add contact" aria-pressed={view === 'add'} onclick={() => show('add')}><Icon name="add-user" /></button>
-        <button type="button" class="icon-btn" aria-label="New group" title="New group" aria-pressed={view === 'group'} onclick={() => show('group')}><Icon name="group" /></button>
-        <button type="button" class="icon-btn" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="gear" /></button>
+        <!-- Wide screens only: phones have Add and Settings in the tab bar, and New group on the Add page. -->
+        <button type="button" class="icon-btn wide-only" aria-label="Add contact" title="Add contact" aria-pressed={view === 'add'} onclick={() => show('add')}><Icon name="add-user" /></button>
+        <button type="button" class="icon-btn wide-only" aria-label="New group" title="New group" aria-pressed={view === 'group'} onclick={() => show('group')}><Icon name="group" /></button>
+        <button type="button" class="icon-btn wide-only" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="gear" /></button>
       </div>
     </header>
 
@@ -1543,7 +1544,7 @@
     display: flex;
     border-top: 1px solid var(--border);
     background: var(--panel);
-    padding: 4px 8px max(4px, env(safe-area-inset-bottom));
+    padding: 2px 8px max(2px, env(safe-area-inset-bottom));
   }
   .tabbar button {
     flex: 1;
@@ -1555,7 +1556,7 @@
     color: var(--muted);
     font-size: 0.7rem;
     font-weight: 600;
-    padding: 6px 0 4px;
+    padding: 4px 0 2px;
   }
   .tabbar button[aria-pressed='true'] {
     color: var(--text);
@@ -1565,7 +1566,7 @@
     display: grid;
     place-items: center;
     width: 54px;
-    height: 28px;
+    height: 26px;
     border-radius: 8px;
     font-size: 1.1rem;
     transition: background-color 0.15s ease;
@@ -1664,8 +1665,11 @@
       display: none;
     }
   }
+  /* Phones: Add and Settings are in the tab bar (New group on the Add page);
+     "Lock now" stays up here. (After the base .side-actions rule would win
+     over it, so the hiding is per button.) */
   @media (max-width: 879px) {
-    .side-actions {
+    .side-actions .wide-only {
       display: none;
     }
   }
