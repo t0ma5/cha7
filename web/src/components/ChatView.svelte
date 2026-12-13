@@ -2068,14 +2068,62 @@
   }
 
   async function jumpTo(id: string, smooth = true) {
-    const el = log?.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    const el = log?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
     if (!el) {
       error = 'That message is no longer here.';
       return;
     }
-    el.scrollIntoView({ block: 'center', behavior: smooth ? 'smooth' : 'auto' });
-    flashId = id;
-    setTimeout(() => (flashId = null), 1200);
+    landOn(el, id, smooth);
+  }
+
+  /** How long a message someone jumped to stays ringed, from when it is in view. */
+  const FLASH_MS = 2000;
+  /** While a jump lands: nothing else moves the list (see landOn). */
+  const LANDING_MS = 1200;
+  let flashTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Scrolls message `el` (id `id`) to the middle and rings it once it is there.
+   * Nothing may move the list meanwhile: on a phone the keyboard closing (the
+   * tap on a quote takes the focus from the message box) or older messages
+   * paging in set the scroll position, and that cancels a smooth scroll
+   * halfway. So the list counts as settling (no paging, no keeping the
+   * bottom) until the jump has landed. Smooth only for a short way; further
+   * than a screen it jumps straight there. The ring starts when the message
+   * is in view, not when the scroll starts.
+   */
+  function landOn(el: HTMLElement, id: string, smooth: boolean) {
+    const list = log;
+    if (!list) return;
+    stick = false;
+    settleUntil = Date.now() + LANDING_MS;
+    const box = list.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const far = Math.abs(r.top + r.height / 2 - (box.top + box.height / 2)) > list.clientHeight;
+    const glide = smooth && !far;
+    el.scrollIntoView({ block: 'center', behavior: glide ? 'smooth' : 'auto' });
+    const ring = () => {
+      if (flashTimer) clearTimeout(flashTimer);
+      flashId = id;
+      flashTimer = setTimeout(() => {
+        flashTimer = null;
+        if (flashId === id) flashId = null;
+      }, FLASH_MS);
+    };
+    if (!glide) {
+      requestAnimationFrame(ring);
+      return;
+    }
+    // At the end of the smooth scroll ('scrollend'; older browsers: a short wait).
+    let done = false;
+    const end = () => {
+      if (done) return;
+      done = true;
+      list.removeEventListener('scrollend', end);
+      ring();
+    };
+    list.addEventListener('scrollend', end);
+    setTimeout(end, 700);
   }
 
   /**
@@ -2249,9 +2297,7 @@
       return;
     }
     error = '';
-    el.scrollIntoView({ block: 'center', behavior: how === 'here' ? 'smooth' : 'auto' });
-    flashId = id;
-    setTimeout(() => (flashId = null), 1200);
+    landOn(el, id, how === 'here');
   }
 
   /** Empties the search field and keeps the cursor in it. */
@@ -4402,7 +4448,9 @@
     /* The scrollbar sits at the window's edge, and my bubbles keep the same
        gap on the right as theirs have on the left. */
     margin: 0 calc(-1 * var(--pane-x, 0px)) 0 0;
-    padding: 4px var(--pane-x, 0px) 4px 0;
+    /* 3px on the left: the ring around a message someone jumped to (2px,
+       outside the bubble) would be cut off where their messages start. */
+    padding: 4px var(--pane-x, 0px) 4px 3px;
     display: flex;
     flex-direction: column;
     gap: 6px;
