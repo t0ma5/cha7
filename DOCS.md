@@ -1714,7 +1714,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   derives
   `key (32 bytes), nonce (24) = HKDF-SHA256(X25519(one-time, recipient's
   rotating X25519 key of epoch k) || ML-KEM shared secret || X25519(sender's
-  account key, recipient's account key), info = cha7-msgkey-v4 | from | to |
+  account key, recipient's account key), info = cha7-msgkey-v5 | from | to |
   k | one-time public key | ML-KEM ciphertext | rotating X25519 public key |
   rotating ML-KEM public key)`. Opening needs both the X25519 and the ML-KEM
   secret of that epoch, so an envelope recorded today stays closed to a
@@ -1727,7 +1727,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   the time, nothing recorded helps), and calls and P2P chat media (WebRTC's
   own DTLS; their session descriptions are sealed like any envelope).
   Cost: ~0.4 ms per seal or open; an envelope is about 1.5 KB larger.
-- **Envelope** (version 4) `{v, id, from, to, ts, k, ek, kc, re, rk, rm?, ct, sig}`:
+- **Envelope** (version 5) `{v, id, from, to, ts, k, ek, kc, re, rk, rm?, ct, sig}`:
   `k` = the epoch of the recipient's rotating key it is sealed to, `ek` = the
   sender's one-time public key, `kc` = the ML-KEM ciphertext (1,088 bytes),
   `re` / `rk` = the sender's own current rotating X25519 key and its epoch,
@@ -1735,11 +1735,37 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   see below; `rm` is 1.2 KB, so it rides along only until the contact's
   inbox has taken an envelope that carried it, once per contact and epoch,
   and only on the first envelope of a batch). `ct` =
-  XChaCha20-Poly1305(key, nonce, AD = `cha7-aead-v4 | v | id | from | to | ts
-  | k | ek | kc | re | rk | rm`); `sig` = Ed25519 over canonical, length-prefixed bytes
+  XChaCha20-Poly1305(key, nonce, AD = `cha7-aead-v5 | v | id | from | to | ts
+  | k | ek | kc | re | rk | rm`) of the **padded** payload (next point); `sig` = Ed25519 over canonical, length-prefixed bytes
   of every field (context `cha7-msg-v1`): this, as before, is what proves who
-  sent it. Versions 1 to 3 are refused by the server and by the apps (an
-  old envelope still waiting is acked as unreadable). The app checks every
+  sent it. Versions 1 to 4 are refused by the server and by the apps (an
+  old envelope still waiting is acked as unreadable).
+- <a id="padding"></a>**Size padding:** before it is sealed, the payload is framed as
+  `[its length, 4 bytes big-endian][payload][zeros]` up to the smallest of
+  six sizes: 512, 1,024, 2,048, 4,096, 8,192 or 14,340 bytes (the largest
+  payload plus the length). The frame is inside the cipher, so the length
+  and the zeros are encrypted and authenticated like the payload: nobody can
+  change or probe them, and encrypted zeros look like anything else. The
+  server sees only those six sizes: every receipt, reaction, delete, key
+  frame and text up to about 400 Latin letters is the same 2,549-character
+  envelope, so it can no longer tell a "read" from a "yes" from a short
+  message. The server refuses a `ct` of any other length; the recipient
+  refuses a frame whose length doesn't belong to its size or whose padding
+  isn't zeros, so one payload has exactly one frame (`padPlain`,
+  `unpadPlain` in `shared/src/protocol.ts`, tested in
+  `scripts/padding-test.ts`).
+  - *Why 512 as the smallest:* the ML-KEM ciphertext already makes every
+    envelope about 1.9 KB, so 512 adds about 0.6 KB (+30% for a receipt or
+    a short text; a 2,000-letter text gains almost nothing, a 10 KB one
+    +35%), and 200 small envelopes still fit one delivery frame (512 KB),
+    so a backlog costs no extra reads. A 1 KB floor would add 1.3 KB to
+    nearly every envelope and break that. Rows written don't change, only
+    the bytes in each row.
+  - *Files are not padded:* a file's chunks are fixed size except the last
+    one, so the server sees about how big a file is (chunk count and the
+    last chunk's size). Padding the last chunk would change the file format
+    and the space quotas and could nearly double what a small file stores.
+  - Idea from COCOON's bucket padding (MIT). The app checks every
   Ed25519 signature strictly (RFC 8032, `zip215: false`), like the server's
   WebCrypto, so the two never disagree about an odd signature.
 - **Payloads** (inside `ct`): `text` (+ reply quote), `media`, `edit`,
@@ -1760,7 +1786,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 - <a id="group-chats-protocol"></a>**Group chats** (code: `shared/src/groups.ts`, `web/src/lib/groups.ts`,
   the group parts of `web/src/lib/batch.ts` and `chats.svelte.ts`).
   - *Pairwise fan-out, no sender keys.* A group message is the same payload
-    sealed once per member (today's v4 envelopes: one-time key, rotating
+    sealed once per member (today's v5 envelopes: one-time key, rotating
     key, forward secret, post-quantum) and POSTed to each member's inbox, plus one `sync`
     copy for my own devices. The payloads `text`, `media`, `edit`, `delete`,
     `react` and `receipt` carry `g`, the group id (16 random bytes,
@@ -4393,8 +4419,10 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     device link needs both devices updated.
 - <a id="limits-metadata"></a>**Metadata: content is hidden, the traffic around it is not.**
   - **What the server (and Cloudflare, which runs it) sees:** which account
-    key sends to which, when, and how big each envelope or file is (sizes
-    are not padded). The IP address of every device that connects. Each
+    key sends to which, when, and roughly how big things are: an
+    envelope's size is one of six [padded sizes](#padding) (so receipts,
+    reactions and short texts look alike, but a long text still looks long),
+    and a file's size to within one chunk. The IP address of every device that connects. Each
     member's contact states (accepted, blocked, group) and devices. When a
     recipient is online, from how fast deliveries are answered. For groups,
     see [Group chats › Known limits](#group-chats): one message leaving for

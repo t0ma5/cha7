@@ -30,6 +30,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 **Privacy & security**
 - End-to-end encryption for text, photos, videos, audio, files, receipts and sync between your devices.
 - [Post-quantum](DOCS.md#post-quantum): every message is sealed with X25519 and ML-KEM-768 together, so messages recorded today stay safe from a future quantum computer.
+- [Size padding](DOCS.md#padding): every message is padded to one of six sizes before it is sealed, so the server can't tell a "read" receipt from a short message.
 - [Forward secrecy, light version](DOCS.md#rotating-keys): keys rotate daily and old ones are deleted.
 - [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared; in person, [scan the other phone's code](DOCS.md#safety-qr) and cha7 compares for you.
 - [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
@@ -365,7 +366,7 @@ Maybe:
   `ADMIN_BOOTSTRAP`, VAPID keys; TURN optional) so the button prompts for
   them, and Durable Object bindings with default names. A big change to how
   cha7 is hosted.
-- **Deniable messages (envelope version 4).** Today every envelope is
+- **Deniable messages (a new envelope version).** Today every envelope is
   signed by the sender, so a recipient whose modified app keeps the signed
   envelopes (or a server that logs them, if the recipient's keys leak
   later) can prove who wrote a message. The plan: sign only the outside

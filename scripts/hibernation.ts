@@ -6,13 +6,19 @@
 import WebSocket from 'ws';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
+  AEAD_TAG_BYTES,
   MEMBER_HEADER,
   PROTOCOL_VERSION,
   authSigningBytes,
+  concat,
   envelopeSigningBytes,
+  fromB64url,
+  fromUtf8,
   joinSigningBytes,
+  padPlain,
   randomBytes,
   toB64url,
+  unpadPlain,
   utf8,
 } from '../shared/src/index.ts';
 
@@ -58,7 +64,8 @@ const got = new Promise<string>((resolve) =>
     const f = JSON.parse(s);
     if (f.t === 'msgs') {
       ws.send(JSON.stringify({ t: 'ack', keys: f.envs.map((e: { from: string; id: string }) => ({ from: e.from, id: e.id })) }));
-      resolve(Buffer.from(f.envs[0].ct, 'base64url').toString());
+      const frame = fromB64url(f.envs[0].ct) ?? new Uint8Array();
+      resolve(fromUtf8(unpadPlain(frame.subarray(0, Math.max(0, frame.length - AEAD_TAG_BYTES))) ?? new Uint8Array()));
     }
   }),
 );
@@ -78,7 +85,8 @@ const unsigned = {
   kc: toB64url(randomBytes(1088)),
   re: Math.floor(Date.now() / 86_400_000),
   rk: toB64url(randomBytes(32)),
-  ct: toB64url(utf8('after hibernation')),
+  // Padded like a real payload, with 16 bytes where the cipher's tag would be: the server takes no other length.
+  ct: toB64url(concat([padPlain(utf8('after hibernation')), new Uint8Array(AEAD_TAG_BYTES)])),
 };
 const send = await fetch(`${BASE}/inbox/${pub}/send`, {
   method: 'POST',

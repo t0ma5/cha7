@@ -6,22 +6,24 @@ import { concat, utf8 } from './bytes.ts';
 import { HANDOFF_EPOCH, MAX_RKEYS, MCT_RE, MKEY_RE, XKEY_RE, epochOf, parseRkey, rkeyExpiry, type Rkey, type RkeyState } from './rkey.ts';
 
 /**
- * v4: hybrid. Sealed with a one-time X25519 key of the sender and an
- * ML-KEM-768 encapsulation, both to the recipient's rotating keys (forward
- * secrecy, see rkey.ts): an envelope recorded today stays shut for a quantum
- * computer too. v3 (X25519 only), v2 (one static key per pair) and v1
- * (plaintext) are rejected.
+ * v5: v4 with the payload padded to a few fixed sizes before it is sealed
+ * (see "Size padding" below), so the size of an envelope no longer tells a
+ * receipt from a text. v4: hybrid. Sealed with a one-time X25519 key of the
+ * sender and an ML-KEM-768 encapsulation, both to the recipient's rotating
+ * keys (forward secrecy, see rkey.ts): an envelope recorded today stays shut
+ * for a quantum computer too. v4 (not padded), v3 (X25519 only), v2 (one
+ * static key per pair) and v1 (plaintext) are rejected.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /** Signature contexts. Every signature is over context + canonical fields,
  *  so an auth signature can never be replayed as a message signature. */
 export const CTX_AUTH = 'cha7-auth-v1';
 export const CTX_MSG = 'cha7-msg-v1';
 /** Associated data for message encryption. */
-export const CTX_AEAD = 'cha7-aead-v4';
+export const CTX_AEAD = 'cha7-aead-v5';
 /** HKDF info prefix for the per-message key. */
-export const CTX_KDF = 'cha7-msgkey-v4';
+export const CTX_KDF = 'cha7-msgkey-v5';
 
 /** Ed25519 public key, 32 bytes as base64url (43 chars). Also the inbox id. */
 export const PUBKEY_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -39,15 +41,92 @@ export const MAX_TEXT_BYTES = 10 * 1024;
 /** Max encoded payload (JSON) before encryption. JSON escaping can grow text. */
 export const MAX_PAYLOAD_BYTES = 14 * 1024;
 /** Hard cap on an HTTP body, checked before parsing. Room for a 10 KB text
- *  after encryption + base64url + envelope fields. The largest envelope is
- *  22.8 KB: 19.2 KB of `ct`, 3 KB of ML-KEM (`kc`, `rm`), 0.6 KB for the rest. */
+ *  after padding + encryption + base64url + envelope fields. The largest
+ *  envelope is 22.8 KB: 19.2 KB of `ct`, 3 KB of ML-KEM (`kc`, `rm`), 0.6 KB
+ *  for the rest. */
 export const MAX_BODY_BYTES = 24 * 1024;
 /** One POST may carry several envelopes to the same inbox (a backlog, receipts
  *  with a reply): one request instead of many. */
 export const MAX_BATCH = 16;
 export const MAX_BATCH_BODY_BYTES = MAX_BATCH * MAX_BODY_BYTES;
-/** Max length of the base64url ciphertext field. */
-export const MAX_CT_CHARS = 20 * 1024;
+
+// ---------- Size padding ----------
+//
+// The server sees how long `ct` is. Unpadded, that told a receipt from a
+// short text from a long one. So the payload is framed before it is sealed:
+//
+//   [ length of the payload, 4 bytes big-endian ][ payload ][ zeros ]
+//
+// up to the smallest of a few fixed sizes ("buckets") it fits in. The whole
+// frame is inside the cipher (XChaCha20-Poly1305): the length and the zeros
+// are encrypted and authenticated with the payload, so nobody can change or
+// probe them (no padding oracle), and encrypted zeros look like anything
+// else. Zeros, not random bytes: nothing is compressed before or after
+// sealing, they cost no randomness, and the recipient can check them.
+//
+// Buckets: 512 bytes, then doubling, and the last one is the largest payload
+// (14 KB) plus the length. 512 holds every receipt, reaction, delete, key
+// frame and a text up to about 400 Latin letters (half as many Cyrillic
+// ones), so those all look alike; it adds about 0.6 KB to an envelope of
+// 1.9 to 2 KB (the ML-KEM ciphertext is most of that): 2,549 characters, and
+// 200 of those still fit one delivery frame of the inbox (512 KB), so a
+// backlog costs no extra reads. A floor of 1 KB would add 1.3 KB to nearly
+// every envelope and break that.
+
+/** Bytes of the length in front of a padded payload. */
+export const PAD_LEN_BYTES = 4;
+/** The smallest padded size. */
+export const PAD_MIN_BYTES = 512;
+/** The largest padded size: the largest payload and its length. */
+export const MAX_PADDED_BYTES = MAX_PAYLOAD_BYTES + PAD_LEN_BYTES;
+/** Every size a padded payload can have, smallest first: 512, 1024, 2048, 4096, 8192, 14340. */
+export const PAD_BUCKETS: readonly number[] = (() => {
+  const out: number[] = [];
+  for (let b = PAD_MIN_BYTES; b < MAX_PADDED_BYTES; b *= 2) out.push(b);
+  out.push(MAX_PADDED_BYTES);
+  return out;
+})();
+
+/** The padded size of a payload of `n` bytes, or null if it is over MAX_PAYLOAD_BYTES (or no length at all). */
+export function padBucket(n: number): number | null {
+  if (!Number.isInteger(n) || n < 0) return null;
+  for (const b of PAD_BUCKETS) if (n + PAD_LEN_BYTES <= b) return b;
+  return null;
+}
+
+/** Payload bytes -> the padded frame that gets sealed. Throws if the payload is too long. */
+export function padPlain(plain: Uint8Array): Uint8Array<ArrayBuffer> {
+  const size = padBucket(plain.length);
+  if (size === null) throw new Error('Message is too long.');
+  const out = new Uint8Array(size); // zeros
+  new DataView(out.buffer).setUint32(0, plain.length, false);
+  out.set(plain, PAD_LEN_BYTES);
+  return out;
+}
+
+/**
+ * A padded frame -> the payload bytes, or null if anything is off: not one of
+ * the sizes, a length that doesn't fit, a payload that belongs in another
+ * size, or padding that isn't zeros. Strict, so one payload has exactly one
+ * frame.
+ */
+export function unpadPlain(padded: Uint8Array): Uint8Array | null {
+  if (!PAD_BUCKETS.includes(padded.length)) return null;
+  const n = new DataView(padded.buffer, padded.byteOffset, padded.byteLength).getUint32(0, false);
+  if (padBucket(n) !== padded.length) return null;
+  const end = PAD_LEN_BYTES + n;
+  for (let i = end; i < padded.length; i++) if (padded[i] !== 0) return null;
+  return padded.subarray(PAD_LEN_BYTES, end);
+}
+
+/** Bytes the cipher adds to what it seals (the Poly1305 tag). */
+export const AEAD_TAG_BYTES = 16;
+/** Length of the base64url text of `bytes` bytes (no "=" at the end). */
+const b64Chars = (bytes: number): number => Math.ceil((bytes * 4) / 3);
+/** Every length the base64url ciphertext field can have: one per padded size. Anything else is refused. */
+export const CT_CHARS: readonly number[] = PAD_BUCKETS.map((b) => b64Chars(b + AEAD_TAG_BYTES));
+/** Max length of the base64url ciphertext field (19,142). */
+export const MAX_CT_CHARS = CT_CHARS[CT_CHARS.length - 1];
 /** Allowed clock skew for auth tokens. */
 export const AUTH_SKEW_MS = 2 * 60 * 1000;
 /** Undelivered messages are deleted after this, at the latest (the admin can set less: `keep` in the hello frame). */
@@ -109,7 +188,7 @@ export interface Envelope {
    * it a contact goes on using the keys it holds.
    */
   rm?: string;
-  /** XChaCha20-Poly1305 ciphertext of the JSON payload, base64url. */
+  /** XChaCha20-Poly1305 ciphertext of the padded JSON payload (padPlain), base64url: one of CT_CHARS long. */
   ct: string;
   /** Ed25519 signature over envelopeSigningBytes, base64url. */
   sig: string;
@@ -162,7 +241,8 @@ export function parseEnvelope(x: unknown): Envelope | null {
   if (typeof re!== 'number' || !Number.isSafeInteger(re) || re <= HANDOFF_EPOCH) return null;
   if (typeof rk !== 'string' || !XKEY_RE.test(rk)) return null;
   if (rm !== undefined && (typeof rm !== 'string' || !MKEY_RE.test(rm))) return null;
-  if (typeof ct!== 'string' || ct.length === 0 || ct.length > MAX_CT_CHARS || !/^[A-Za-z0-9_-]+$/.test(ct)) return null;
+  // Only the padded sizes: an envelope that isn't padded is refused like an old version.
+  if (typeof ct!== 'string' || !CT_CHARS.includes(ct.length) || !/^[A-Za-z0-9_-]+$/.test(ct)) return null;
   if (typeof sig !== 'string' || !SIG_RE.test(sig)) return null;
   return { v, id, from, to, ts, k, ek, kc, re, rk, ...(rm === undefined ? {} : { rm }), ct, sig };
 }

@@ -114,7 +114,7 @@ const secretsOf = (c: Chain) => (k: number) => rotatingKeys(c, k);
 {
   const env = sealed();
   check('round trip', open(b.seed, b.pub, env, secretsOf(chainB))?.t === 'text');
-  check('the envelope has the v4 shape', env.v === 4 && parseEnvelope(env) !== null && parseEnvelope({ ...env, v: 3 }) === null && parseEnvelope({ ...env, nonce: 'x' }) === null && parseEnvelope({ ...env, kc: undefined }) === null && parseEnvelope({ ...env, rm: 'short' }) === null);
+  check('the envelope has the v5 shape', env.v === 5 && parseEnvelope(env) !== null && parseEnvelope({ ...env, v: 3 }) === null && parseEnvelope({ ...env, v: 4 }) === null && parseEnvelope({ ...env, nonce: 'x' }) === null && parseEnvelope({ ...env, kc: undefined }) === null && parseEnvelope({ ...env, rm: 'short' }) === null);
   check('the wrong rotating key fails', open(b.seed, b.pub, env, secretsOf(newChain(NOW))) === null);
   check('the right rotating key with another account key fails', open(a.seed, b.pub, env, secretsOf(chainB)) === null);
   check('the account key alone opens nothing (what a stolen account key gets)', open(b.seed, b.pub, env, () => null) === null);

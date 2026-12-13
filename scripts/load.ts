@@ -75,6 +75,9 @@ import {
   H_TS,
   MEMBER_HEADER,
   PROTOCOL_VERSION,
+  AEAD_TAG_BYTES,
+  MAX_PADDED_BYTES,
+  padBucket,
   adminSigningBytes,
   authSigningBytes,
   blobGetSigningBytes,
@@ -177,11 +180,12 @@ function env(from: U, to: string, bytes: number) {
   // The server never decrypts: random bytes stand for the one-time and the rotating key.
   const epoch = Math.floor(Date.now() / 86_400_000);
   const h = { v: PROTOCOL_VERSION, id: toB64url(randomBytes(16)), from: from.pub, to, ts: Date.now(), k: epoch, ek: toB64url(randomBytes(32)), kc: toB64url(randomBytes(1088)), re: epoch, rk: toB64url(randomBytes(32)) };
-  const u = { ...h, ct: toB64url(randomBytes(bytes)) };
+  // Like the app: the payload is padded to one of a few sizes before it is sealed (the server takes no other length).
+  const u = { ...h, ct: toB64url(randomBytes((padBucket(bytes) ?? MAX_PADDED_BYTES) + AEAD_TAG_BYTES)) };
   return { ...u, sig: from.sign(envelopeSigningBytes(u)) };
 }
 
-/** One POST with one or more envelopes (sizes in bytes of ciphertext). */
+/** One POST with one or more envelopes (sizes in bytes of payload, before padding). */
 async function send(from: U, to: string, sizes: number[], push: boolean) {
   const envs = sizes.map((n) => env(from, to, n));
   const r = await fetch(`${BASE}/inbox/${to}/send`, {

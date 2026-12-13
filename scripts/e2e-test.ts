@@ -1,7 +1,7 @@
 // Unit test for web/src/lib/e2e.ts. Run: node scripts/e2e-test.ts
 
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { MAX_BODY_BYTES, PROTOCOL_VERSION, epochOf, parseEnvelope, parseRkey, randomBytes, rkeyWithoutPq, toB64url, type Envelope, type Payload } from '../shared/src/index.ts';
+import { MAX_BODY_BYTES, MAX_CT_CHARS, PROTOCOL_VERSION, epochOf, parseEnvelope, parseRkey, randomBytes, rkeyWithoutPq, toB64url, type Envelope, type Payload } from '../shared/src/index.ts';
 import { newChain, open, rotatingKeys, seal, sealBytes, signRkey, verifyRkey, type PubKeys } from '../web/src/lib/e2e.ts';
 
 let failures = 0;
@@ -52,7 +52,7 @@ check('two envelopes with the same text share nothing', (() => {
 // Hybrid sealing: X25519 and ML-KEM-768 together.
 {
   const b64 = (s: string) => Buffer.from(s, 'base64url');
-  check('envelope carries an ML-KEM ciphertext of 1088 bytes', b64(e.kc).length === 1088 && e.v === 4);
+  check('envelope carries an ML-KEM ciphertext of 1088 bytes', b64(e.kc).length === 1088 && e.v === 5);
   check('published ML-KEM key is 1184 bytes', b64(b.keys.m).length === 1184);
   const kc = b64(e.kc);
   kc[100] ^= 1;
@@ -104,7 +104,7 @@ check('two envelopes with the same text share nothing', (() => {
   check('stripped announced ML-KEM key fails (AD)', open(b.seed, b.pub, stripped, b.secretFor) === null && parseEnvelope(stripped) !== null);
   check('envelope without it parses, old format (no ML-KEM ciphertext) does not', parseEnvelope(e) !== null && (() => {
     const { kc: _kc, ...v3 } = e;
-    return parseEnvelope(v3) === null && parseEnvelope({ ...v3, v: 3 }) === null && parseEnvelope({ ...e, v: 3 }) === null;
+    return parseEnvelope(v3) === null && parseEnvelope({ ...v3, v: 3 }) === null && parseEnvelope({ ...e, v: 3 }) === null && parseEnvelope({ ...e, v: 4 }) === null;
   })());
 
   // Sizes: the largest payload, with the announced key, still fits one request body.
@@ -113,9 +113,10 @@ check('two envelopes with the same text share nothing', (() => {
   const sdp = { ...seal(a.seed, { ...head(a, b), rm: a.keys.m }, b.keys, { t: 'p2p', kind: 'offer', sid: 'S'.repeat(22), sdp: lines }), sig: 'x'.repeat(86) };
   console.log(`      sizes: short text ${JSON.stringify(e).length} chars, with rm ${JSON.stringify(told).length}, 10 KB text with rm ${JSON.stringify(big).length}, largest SDP with rm ${JSON.stringify(sdp).length}`);
   check('10 KB text and the largest SDP, with the announced key, fit one body (24 KB)', JSON.stringify(big).length <= MAX_BODY_BYTES && JSON.stringify(sdp).length <= MAX_BODY_BYTES && parseEnvelope(big) !== null && parseEnvelope(sdp) !== null);
-  // The worst case the cipher text cap allows (14 KB payload) fits too.
-  const worst = JSON.stringify(big).length - big.ct.length + Math.ceil(((14 * 1024 + 16) * 4) / 3);
-  check('largest possible envelope fits one body', worst <= MAX_BODY_BYTES);
+  // A 10 KB text is padded to the largest size already (14 KB payload + its length): the worst case the cipher text cap allows.
+  const worst = JSON.stringify(big).length - big.ct.length + MAX_CT_CHARS;
+  check('largest possible envelope fits one body', big.ct.length === MAX_CT_CHARS && worst <= MAX_BODY_BYTES);
+  check('a short text is padded to the smallest size', b64(e.ct).length === 512 + 16);
 
   // Speed: a group send to 10 members, and a backlog of 200 (keys worked out once, as the key ring does).
   const members = Array.from({ length: 10 }, user);

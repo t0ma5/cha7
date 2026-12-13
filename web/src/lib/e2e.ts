@@ -30,7 +30,10 @@
 // computers, ML-KEM-768 against a quantum computer too, so envelopes recorded
 // now can't be opened later with one ("harvest now, decrypt later").
 //
-// Cipher: XChaCha20-Poly1305, associated data = the envelope header. The
+// Cipher: XChaCha20-Poly1305, associated data = the envelope header. What is
+// sealed is the payload padded to one of a few fixed sizes (padPlain in
+// shared/src/protocol.ts), so the server can't tell a receipt from a text by
+// its size. The
 // one-time secret is dropped after sealing, so the sender can't open its own
 // message later, and the recipient can't once the chain has moved past epoch
 // k: a stolen account key (or a whole stolen device) opens nothing sealed
@@ -50,7 +53,9 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 import {
+  AEAD_TAG_BYTES,
   CTX_KDF,
+  PAD_BUCKETS,
   PAYLOAD_TYPES,
   aeadAD,
   canonical,
@@ -60,9 +65,11 @@ import {
   epochOf,
   fromB64url,
   fromUtf8,
+  padPlain,
   randomBytes,
   rkeySigningBytes,
   toB64url,
+  unpadPlain,
   utf8,
   type Envelope,
   type EnvelopeHeader,
@@ -254,7 +261,8 @@ export function sealBytes(mySeed: Uint8Array, h: SealHeader, to: PubKeys, plain:
   // Nobody, the sender included, can derive this key again.
   once.secret.fill(0);
   kem.sharedSecret.fill(0);
-  return { ...head, ct: toB64url(xchacha20poly1305(key, nonce, aeadAD(head)).encrypt(plain)) };
+  // Padded to one of a few sizes first, so the envelope's size says little about what is in it.
+  return { ...head, ct: toB64url(xchacha20poly1305(key, nonce, aeadAD(head)).encrypt(padPlain(plain))) };
 }
 
 /** My keys for the epoch an envelope names (`k`), or null if I don't have them (any more). */
@@ -293,18 +301,20 @@ export function openDetailed(mySeed: Uint8Array, myPub: string, env: Envelope, s
   const ct = fromB64url(env.ct);
   const kc = fromB64url(env.kc);
   const mine = secretFor(env.k);
-  if (!mine || !ct || ct.length < 17 || !kc || kc.length !== KEM_CT_BYTES) return none;
-  let plain: Uint8Array;
+  if (!mine || !ct || !PAD_BUCKETS.includes(ct.length - AEAD_TAG_BYTES) || !kc || kc.length !== KEM_CT_BYTES) return none;
+  let padded: Uint8Array;
   try {
     // A changed `kc` still decapsulates, to a secret nobody else has: the cipher below then refuses.
     const kem = ml_kem768.decapsulate(kc, mine.m);
     const { key, nonce } = messageKey(dh(mine.x, env.ek), kem, accountSecret(mySeed, env.from), env, mine.pub);
     kem.fill(0);
-    plain = xchacha20poly1305(key, nonce, aeadAD(env)).decrypt(ct);
+    padded = xchacha20poly1305(key, nonce, aeadAD(env)).decrypt(ct);
   } catch {
     return none;
   }
-  return readPlain(plain);
+  // The padding is checked only after the cipher accepted the whole frame: nothing to probe.
+  const plain = unpadPlain(padded);
+  return plain ? readPlain(plain) : none;
 }
 
 /** Decrypts an envelope addressed to me. Returns null if anything is off. */

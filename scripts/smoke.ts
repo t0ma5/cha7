@@ -6,9 +6,14 @@
 import WebSocket from 'ws';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
+  AEAD_TAG_BYTES,
   MAX_BATCH_BODY_BYTES,
   MEMBER_HEADER,
+  PAD_MIN_BYTES,
   PROTOCOL_VERSION,
+  concat,
+  padPlain,
+  unpadPlain,
   adminSigningBytes,
   authSigningBytes,
   unlinkSigningBytes,
@@ -174,11 +179,12 @@ function envelope(from: User, to: string, text: string, k = epochOf(Date.now()))
     k,
     // The server never decrypts, so the smoke test can send the payload bytes
     // as-is, with random bytes for the one-time key, the ML-KEM ciphertext and the rotating key.
+    // Padded like the app does, with 16 bytes where the cipher's tag would be: the server takes no other length.
     ek: toB64url(randomBytes(32)),
     kc: toB64url(randomBytes(1088)),
     re: epochOf(Date.now()),
     rk: toB64url(randomBytes(32)),
-    ct: toB64url(encodePayload({ t: 'text', text, name: 'smoke' })),
+    ct: toB64url(concat([padPlain(encodePayload({ t: 'text', text, name: 'smoke' })), new Uint8Array(AEAD_TAG_BYTES)])),
   };
   return { ...unsigned, sig: from.sign(envelopeSigningBytes(unsigned)) };
 }
@@ -322,8 +328,10 @@ async function main() {
   const e1 = envelope(a, b.pub, 'hello from A');
   check('send -> 202', (await post(b.pub, JSON.stringify(e1))) === 202);
   check('B receives live', await bConn.waitFor(1, 3000), `got ${bConn.received.length}`);
-  const p0 = decodePayload(fromB64url(bConn.received[0]?.ct ?? '') ?? new Uint8Array());
+  const f0 = fromB64url(bConn.received[0]?.ct ?? '') ?? new Uint8Array();
+  const p0 = decodePayload(unpadPlain(f0.subarray(0, Math.max(0, f0.length - AEAD_TAG_BYTES))) ?? new Uint8Array());
   check('payload intact', p0?.t === 'text' && p0.text === 'hello from A');
+  check('the envelope is the protocol version with padding, in the smallest size', bConn.received[0]?.v === 5 && f0.length === PAD_MIN_BYTES + AEAD_TAG_BYTES);
 
   // Duplicate is accepted (202) but not delivered again
   check('duplicate -> 202', (await post(b.pub, JSON.stringify(e1))) === 202);
@@ -349,8 +357,17 @@ async function main() {
   }
 
   // Rejections
-  const tampered = { ...envelope(a, b.pub, 'x'), ct: toB64url(utf8('changed')) };
+  // Another ciphertext of the same (padded) length: only the signature tells.
+  const tampered = { ...envelope(a, b.pub, 'x'), ct: envelope(a, b.pub, 'changed').ct };
   check('tampered envelope -> 400', (await post(b.pub, JSON.stringify(tampered))) === 400);
+  {
+    // Signed and well-formed, but the ciphertext has a length no padded payload has (what an app before padding sent).
+    const { sig: _s, ...u } = envelope(a, b.pub, 'x');
+    const bare = { ...u, ct: toB64url(encodePayload({ t: 'text', text: 'x', name: 'smoke' })) };
+    check('envelope that is not padded -> 400', (await post(b.pub, JSON.stringify({ ...bare, sig: a.sign(envelopeSigningBytes(bare)) }))) === 400);
+    const v4 = { ...u, v: 4 };
+    check('old v4 (not padded) envelope -> 400', (await post(b.pub, JSON.stringify({ ...v4, sig: a.sign(envelopeSigningBytes(v4)) }))) === 400);
+  }
   check('envelope for another inbox -> 400', (await post(a.pub, JSON.stringify(envelope(a, b.pub, 'x')))) === 400);
   {
     const old = { ...envelope(a, b.pub, 'x'), v: 1 };

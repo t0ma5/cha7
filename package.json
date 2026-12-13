@@ -18,6 +18,7 @@
     "build:cli": "node cli/build.mjs",
     "test:cli": "node cli/build.mjs && node cli/test/cli-test.ts && node cli/test/flow-test.ts",
     "test:e2e": "node scripts/e2e-test.ts",
+    "test:padding": "node scripts/padding-test.ts",
     "test:fs": "node scripts/fs-test.ts",
     "test:backup": "node scripts/backup-test.ts",
     "test:swipe": "node scripts/swipe-test.ts",
