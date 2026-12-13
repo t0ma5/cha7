@@ -425,6 +425,10 @@
   audio {
     display: none;
   }
+  /* Focus rings inside the buttons: outside, the video right under the top row covers their lower edge. */
+  .icon-btn:focus-visible {
+    outline-offset: -2px;
+  }
   /* Over everything, the photo viewer included: a call can't be missed. */
   .callscreen {
     position: fixed;

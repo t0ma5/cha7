@@ -339,6 +339,10 @@
     background: var(--panel-2);
     box-shadow: inset 3px 0 0 var(--green);
   }
+  /* The focus ring inside the row: outside it, the list's edge would cut it off on the right. */
+  .row:focus-visible {
+    outline-offset: -2px;
+  }
   .avatar {
     width: 44px;
     height: 44px;
