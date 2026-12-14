@@ -357,6 +357,12 @@ Maybe:
   search, received files saved to a folder. The app's `batch.ts` on a file
   store instead of IndexedDB, so the logic is shared, not copied. The
   linked-device part is also the base for any later desktop client.
+  **Live only, so it costs the server nothing while closed:** the inbox
+  never stores envelopes for it. On start it catches up from rows still
+  stored for my other devices and from an online device of mine; until
+  then a chat shows a "messages may be missing" line. About 165–240 hours
+  (100–135 for a text-only first version). Planned in detail:
+  [docs/plans/tui.md](docs/plans/tui.md).
 - **Deploy to Cloudflare button** in the repo. Cloudflare's button deploys
   Workers only (not Pages) and doesn't fully support monorepos (the
   subfolder must build on its own, but `web/` and `worker/` share
@@ -364,8 +370,11 @@ Maybe:
   from the same Worker (replacing Pages and its Functions prefilter), one
   self-contained build, secrets declared in `.dev.vars.example` (`CERT_KEY`,
   `ADMIN_BOOTSTRAP`, VAPID keys; TURN optional) so the button prompts for
-  them, and Durable Object bindings with default names. A big change to how
-  cha7 is hosted.
+  them, and Durable Object bindings with default names. The live instance
+  stays on Pages (moving it would change its address and members' data);
+  button instances are one Worker serving the app and the API, with two
+  secrets to type. About 12–17 hours. Planned in detail:
+  [docs/plans/deploy-button.md](docs/plans/deploy-button.md).
 - **Deniable messages (a new envelope version).** Today every envelope is
   signed by the sender, so a recipient whose modified app keeps the signed
   envelopes (or a server that logs them, if the recipient's keys leak
