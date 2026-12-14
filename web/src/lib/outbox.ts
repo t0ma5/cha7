@@ -147,3 +147,202 @@ export function waitingLast(keys: string[], waits: (peer: string) => boolean): s
   }
   return last.length ? [...first, ...last] : keys;
 }
+
+// ---------- Lanes ----------
+// The outbox is flushed in two lanes that run side by side:
+//   'own'    everything for my own inbox (the sync copies for my other
+//            devices). The server answers such a copy only once my other
+//            connected devices have it, or after a wait of up to 1.5 s.
+//   'peers'  everything for anyone else's inbox.
+// So a copy the server holds for my devices never keeps a message, an edit
+// or a reaction for someone else waiting behind it. Within a lane nothing
+// changes: one flush at a time, entries in the order queued (per inbox).
+
+export type Lane = 'own' | 'peers';
+export const LANES: readonly Lane[] = ['peers', 'own'];
+
+/**
+ * The lane of an outbox key: by the inbox it is sent to, whatever it is (a
+ * message, a control, a receipt, a member's copy of a group message). `me`:
+ * my own key. A key that cannot be read goes with 'peers' (one lane drops it).
+ *
+ * A group message's copy counts by its member, also when its file is uploaded
+ * to my own inbox first: that upload is a plain request my inbox answers at
+ * once, not a copy it holds for my other devices.
+ */
+export const laneOf = (key: string, me: string): Lane => (parseOutboxKey(key)?.peer === me ? 'own' : 'peers');
+
+/** One lane's entries, in the order queued. */
+export const laneKeys = (keys: string[], lane: Lane, me: string): string[] => keys.filter((k) => laneOf(k, me) === lane);
+
+/** What the flush needs to know of a failed send (see SendError in lib/inbox.ts). */
+export interface SendFailure {
+  retryable: boolean;
+  status: number;
+  until?: number;
+}
+
+/** One outbox entry made ready: what goes to which inbox, and what to do after. */
+export interface OutboxJob<O, E> {
+  peer: string;
+  out: O;
+  done: () => Promise<void>;
+  failed: (err: E) => Promise<void>;
+  /** Their inbox has no keys to seal to. Without this the entry simply stays queued until it has. */
+  waiting?: () => Promise<void>;
+}
+
+export interface FlushDeps<O, E extends SendFailure> {
+  /** The lane's entries as they are queued now, in the order to go through them. */
+  keys: () => Promise<string[]>;
+  /** null = nothing to send now (dropped, or waiting for something). May throw (an upload that failed). */
+  prepare: (key: string) => Promise<OutboxJob<O, E> | null>;
+  /** Several items to one inbox, in order: one result per item (null = sent). */
+  sendMany: (peer: string, outs: O[]) => Promise<(E | null)[]>;
+  /** Anything thrown, as a send error (something unknown: a failure for now, as with no network). */
+  toError: (e: unknown) => E;
+  /** `prepare` failed for good: the entry leaves the outbox and the person is told. */
+  refused: (key: string, err: E) => Promise<void>;
+  /** Most items in one request. */
+  maxBatch: number;
+  /** After each request that sent something (another lane may have waited for it). */
+  sent?: () => void;
+}
+
+export interface PassResult {
+  /** Entries the pass began with. */
+  had: number;
+  /** A send failed for now (no network, a busy inbox): not one that only waits for keys. */
+  failed: boolean;
+  /** No network (or the like): the flush ends here, the retry timer takes over. */
+  stopped: boolean;
+}
+
+/**
+ * Goes through one lane's entries once, oldest first. Neighbouring items for
+ * the same inbox go in one request. An inbox that said "later" (429, 5xx), has
+ * no keys or is held is skipped for the rest of the pass, the others still
+ * get theirs; only "no network" (status 0) stops the pass.
+ */
+export async function flushPass<O, E extends SendFailure>(d: FlushDeps<O, E>): Promise<PassResult> {
+  let failed = false;
+  const busy = new Set<string>();
+  // Group messages whose file couldn't be uploaded right now: their other members' copies wait too.
+  const stuck = new Set<string>();
+  let run: OutboxJob<O, E>[] = [];
+  /** false = no network: stop, try again when back online. */
+  const send = async (): Promise<boolean> => {
+    const items = run;
+    run = [];
+    if (!items.length) return true;
+    const peer = items[0].peer;
+    let res: (E | null)[];
+    try {
+      res = await d.sendMany(peer, items.map((x) => x.out));
+    } catch (e) {
+      const err = d.toError(e);
+      res = items.map(() => err);
+    }
+    let went = false;
+    try {
+      for (let k = 0; k < items.length; k++) {
+        const err = res[k];
+        if (!err) {
+          await items[k].done();
+          went = true;
+          continue;
+        }
+        if (waitsForKeys(err)) {
+          // Nothing failed: they have no keys yet. It waits (or, a profile photo, leaves the outbox).
+          // Or the server asked to leave their inbox alone until a time: it waits too, and nothing was sent.
+          busy.add(peer);
+          if (!err.until) await items[k].waiting?.();
+          continue;
+        }
+        if (err.retryable) {
+          failed = true;
+          if (err.status > 0) {
+            busy.add(peer);
+            continue;
+          }
+          return false;
+        }
+        await items[k].failed(err);
+      }
+    } finally {
+      if (went) d.sent?.();
+    }
+    return true;
+  };
+  const keys = await d.keys();
+  const result = (stopped: boolean): PassResult => ({ had: keys.length, failed, stopped });
+  for (const key of keys) {
+    const parsed = parseOutboxKey(key);
+    const peer = parsed?.peer;
+    if (peer && busy.has(peer)) continue;
+    if (parsed?.type === 'gmessage' && stuck.has(`${parsed.gid} ${parsed.id}`)) continue;
+    // A different inbox, or a full batch: send what we have first (keeps order per inbox).
+    if (run.length && (peer !== run[0].peer || run.length >= d.maxBatch)) {
+      if (!(await send())) return result(true);
+    }
+    if (peer && busy.has(peer)) continue;
+    let p: OutboxJob<O, E> | null;
+    try {
+      p = await d.prepare(key);
+    } catch (e) {
+      // e.g. a media upload that failed: same rules as a failed send
+      const err = d.toError(e);
+      if (!err.retryable) {
+        await d.refused(key, err);
+        continue;
+      }
+      // (Held back because the server asked to wait: not a failure, the retries of the rest stay short.)
+      if (!err.until) failed = true;
+      if (err.status > 0 && peer) {
+        // A group message's upload goes to my own inbox: it is that, not the member's inbox, that said "later".
+        if (parsed?.type === 'gmessage') stuck.add(`${parsed.gid} ${parsed.id}`);
+        else busy.add(peer);
+        continue;
+      }
+      return result(true);
+    }
+    if (p) run.push(p);
+  }
+  return result(!(await send()));
+}
+
+/** One lane's flush: is one running, and was it asked to go round again meanwhile? */
+export interface LaneState {
+  flushing: boolean;
+  again: boolean;
+}
+
+/**
+ * Flushes one lane, one flush at a time: asked again while it runs, it goes
+ * round once more when done (what was queued meanwhile leaves then) and this
+ * call returns at once. `end`: what the flush began with and whether a send
+ * failed for now, also when it broke off.
+ */
+export async function flushLane<O, E extends SendFailure>(
+  st: LaneState, d: FlushDeps<O, E>, end?: (r: { had: number; failed: boolean }) => void,
+): Promise<void> {
+  if (st.flushing) {
+    st.again = true;
+    return;
+  }
+  st.flushing = true;
+  let had = -1;
+  let failed = false;
+  try {
+    do {
+      st.again = false;
+      const r = await flushPass(d);
+      if (had < 0) had = r.had;
+      failed ||= r.failed;
+      if (r.stopped) break;
+    } while (st.again);
+  } finally {
+    st.flushing = false;
+    end?.({ had, failed });
+  }
+}

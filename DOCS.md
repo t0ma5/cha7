@@ -550,6 +550,18 @@ signed envelopes along and deletes them once they're delivered.
   `web/src/lib/outbox.ts`). A newer profile photo replaces an older one
   still queued for the same person. The diagnostics log (Settings) has an
   `outbox:` line when the outcome changes.
+  - <a id="outbox-lanes"></a>*Two lanes:* what goes to my own inbox (the copies for my other
+    devices) and what goes to everyone else are sent side by side, each in
+    order (`laneOf`, `flushLane` in `web/src/lib/outbox.ts`). The server
+    holds a copy for my own devices until they confirm it (up to 1.5 s for a
+    frozen phone, see [one row](#one-row)); in one lane that wait held up
+    every message behind it, so a chat opened while news waited, or an
+    edit or reaction, reached the other person up to 1.5 s late. Now an
+    edit, reaction or delete queues the other person's copy first; pin,
+    archive, mark unread, verify, mark read and the other copies for my
+    devices only queue and return at once. A copy of a sent message waits
+    for that message to leave (the other lane wakes it). Each lane keeps its
+    own retry timer and log line (`outbox (my devices): …`).
 - Enter sends on computers (Shift+Enter for a new line, and never while an
   input method is composing a word); on phones Enter is a new line and the
   send button sends. Tapping Send keeps the keyboard open (the button never
@@ -3767,6 +3779,13 @@ that file). The start page's **How it works** opens it.
   the app compares its clock with the server's and says so if it is off.
 - Sizes are checked before anything is queued (10 KB text, 2 KB caption), so
   nothing is "sent" that the other app would refuse.
+- <a id="long-text"></a>**A text over 10 KB becomes a file:** sending it asks "Too long for one
+  message (N KB). Send it as a text file?" **Send as file** sends it as
+  `note.txt` the way a picked file goes (within the admin's file size limit,
+  with a reply quote or View once if those were set); the draft is cleared
+  only once the file is queued. **Cancel**, or changing the text, keeps the
+  draft. In every chat, groups and Notes too. Editing a message past 10 KB
+  and P2P chat still refuse (`web/src/lib/longtext.ts`).
 - A message of an unknown type from a contact (sent by a newer app) is not
   acked: it waits on the server and the app asks to be reloaded. At most 20
   per contact wait, and none longer than 7 days, so a modified app can't park

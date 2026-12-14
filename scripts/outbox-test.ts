@@ -1,7 +1,8 @@
 // Unit test for web/src/lib/outbox.ts. Run: node scripts/outbox-test.ts
 
 import {
-  RETRY_MAX_MS, RETRY_MIN_MS, WAIT_LOOK_MS, countQueued, countQueuedBy, ctrlKey, groupKey, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
+  LANES, RETRY_MAX_MS, RETRY_MIN_MS, WAIT_LOOK_MS, countQueued, countQueuedBy, ctrlKey, flushLane, flushPass, groupKey, laneKeys, laneOf, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
+  type FlushDeps, type Lane, type LaneState, type SendFailure,
 } from '../web/src/lib/outbox.ts';
 
 let failures = 0;
@@ -150,6 +151,168 @@ check('nothing queued: no retry, and the delay is short again', JSON.stringify([
   check('then the waiting inbox, its own entries still in order (a group copy counts by its member)', order.slice(4).join('|') === [ctrlKey(w, 'p1'), messageKey(w, 'm2'), ctrlKey(w, 'p3'), groupKey(gid, 'g1', w)].join('|'));
   check('nobody waits: the outbox as it is', waitingLast(keys, () => false) === keys);
   check('nothing is lost or doubled, and a key that cannot be read stays where it is', waitingLast(['', ...keys], (p) => p === w).length === keys.length + 1 && waitingLast(['', ...keys], (p) => p === w)[0] === '');
+}
+
+// ---------- lanes ----------
+// What goes to my own inbox is flushed in its own lane, side by side with everything else.
+{
+  const me = 'M'.repeat(43);
+  const a = 'A'.repeat(43);
+  const b = 'B'.repeat(43);
+  check('for my own inbox: the own lane, whatever the entry is', [ctrlKey(me, 'c1'), messageKey(me, 'm1'), receiptKey(me, 'read', ['x']), receiptKey(me, 'read', ['x'], gid), groupKey(gid, 'g1', me)].every((k) => laneOf(k, me) === 'own'));
+  check('for anyone else: the lane for peers', [ctrlKey(a, 'c1'), messageKey(a, 'm1'), receiptKey(a, 'delivered', ['x']), receiptKey(a, 'read', ['x'], gid)].every((k) => laneOf(k, me) === 'peers'));
+  check('a group copy counts by its member (its file may be uploaded to my inbox, the copy is not for it)', laneOf(groupKey(gid, 'g1', a), me) === 'peers' && laneOf(groupKey(gid, 'g1', b), me) === 'peers');
+  check('a key that cannot be read goes with the peers (one lane drops it)', laneOf('', me) === 'peers' && laneOf('ctrl', me) === 'peers' && laneOf(`rcpt ${me} soon x`, me) === 'peers');
+  check('a chat about me in someone else\'s inbox is theirs: only the inbox counts', laneOf(ctrlKey(a, me), me) === 'peers' && laneOf(groupKey(me.slice(0, 22), 'g1', a), me) === 'peers');
+  const mixed = [ctrlKey(me, 's1'), messageKey(a, 'm1'), ctrlKey(me, 's2'), ctrlKey(a, 'e1'), messageKey(b, 'm2'), ctrlKey(me, 's3')];
+  check('each lane keeps the order queued', laneKeys(mixed, 'own', me).join('|') === [ctrlKey(me, 's1'), ctrlKey(me, 's2'), ctrlKey(me, 's3')].join('|') && laneKeys(mixed, 'peers', me).join('|') === [messageKey(a, 'm1'), ctrlKey(a, 'e1'), messageKey(b, 'm2')].join('|'));
+  check('every entry is in exactly one lane', LANES.length === 2 && LANES.reduce((n, l) => n + laneKeys(['', ...mixed], l, me).length, 0) === mixed.length + 1);
+
+  // The flush itself, with an outbox in memory and a fake inbox: my own inbox
+  // answers late (the server holds a copy until my other devices have it).
+  type Fail = SendFailure & { message: string };
+  const fail = (retryable: boolean, status: number, until = 0): Fail => ({ retryable, status, until, message: 'no' });
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const world = (o: {
+    box: string[];
+    /** How long my own inbox takes to answer. */
+    selfMs?: number;
+    /** What an inbox answers (default: sent). */
+    answer?: (peer: string, key: string) => Fail | null;
+    /** An entry that waits for another one to have left the outbox. */
+    after?: Record<string, string>;
+    /** What making an entry ready throws. */
+    thrown?: (key: string) => unknown;
+  }) => {
+    const t0 = Date.now();
+    const w = {
+      box: [...o.box],
+      /** Each request: to whom, what, and when it was handed over. */
+      sends: [] as { peer: string; keys: string[]; at: number }[],
+      /** When each entry was done (sent and out of the outbox). */
+      done: {} as Record<string, number>,
+      refused: [] as string[],
+      ends: { own: [] as { had: number; failed: boolean }[], peers: [] as { had: number; failed: boolean }[] },
+      st: { own: { flushing: false, again: false }, peers: { flushing: false, again: false } } as Record<Lane, LaneState>,
+      deps: (lane: Lane): FlushDeps<string, Fail> => ({
+        keys: async () => laneKeys(w.box, lane, me),
+        prepare: async (key) => {
+          const t = o.thrown?.(key);
+          if (t) throw t;
+          const wait = o.after?.[key];
+          if (wait && w.box.includes(wait)) return null;
+          const drop = async () => {
+            w.box = w.box.filter((k) => k !== key);
+          };
+          return {
+            peer: parseOutboxKey(key)!.peer,
+            out: key,
+            done: async () => {
+              await drop();
+              w.done[key] = Date.now() - t0;
+            },
+            failed: drop,
+          };
+        },
+        sendMany: async (peer, outs) => {
+          w.sends.push({ peer, keys: outs, at: Date.now() - t0 });
+          if (peer === me && o.selfMs) await sleep(o.selfMs);
+          return outs.map((k) => o.answer?.(peer, k) ?? null);
+        },
+        toError: (e) => (e && typeof e === 'object' && 'retryable' in e ? (e as Fail) : fail(true, 0)),
+        refused: async (key) => {
+          w.refused.push(key);
+          w.box = w.box.filter((k) => k !== key);
+        },
+        maxBatch: 20,
+        ...(lane === 'peers' ? { sent: () => void w.flush('own') } : {}),
+      }),
+      flush: (lane: Lane) => flushLane(w.st[lane], w.deps(lane), (r) => w.ends[lane].push(r)),
+    };
+    return w;
+  };
+
+  {
+    // My own inbox holds its answer for 300 ms; a message and an edit for someone else are queued behind the copy.
+    const sync = ctrlKey(me, 's1');
+    const w = world({ box: [sync, messageKey(a, 'm1'), ctrlKey(a, 'e1'), messageKey(b, 'm2')], selfMs: 300 });
+    const own = w.flush('own');
+    const t0 = Date.now();
+    await w.flush('peers');
+    const peersMs = Date.now() - t0;
+    check('a held copy for my own inbox does not delay a send to a peer', peersMs < 150 && w.done[messageKey(a, 'm1')] < 150 && w.done[messageKey(b, 'm2')] < 150 && w.done[sync] === undefined && w.box.join() === sync);
+    check('a peer\'s neighbouring entries still go in one request, in the order queued', w.sends.filter((s) => s.peer === a).length === 1 && w.sends.find((s) => s.peer === a)!.keys.join('|') === [messageKey(a, 'm1'), ctrlKey(a, 'e1')].join('|'));
+    await own;
+    check('the held copy is done once my inbox answers', w.done[sync] >= 280 && w.box.length === 0);
+    check('each lane says how its flush ended', w.ends.peers.length === 1 && w.ends.peers[0].had === 3 && !w.ends.peers[0].failed && w.ends.own.length >= 1 && w.ends.own[0].had === 1 && !w.ends.own[0].failed);
+  }
+  {
+    // One flush per lane at a time; asked again while it runs, it goes round once more.
+    const w = world({ box: [ctrlKey(me, 's1'), ctrlKey(me, 's2')], selfMs: 60 });
+    const first = w.flush('own');
+    await sleep(10);
+    w.box.push(ctrlKey(me, 's3'), messageKey(a, 'm1'));
+    const t0 = Date.now();
+    await w.flush('own'); // returns at once: the running flush takes it along
+    check('a second flush of a running lane returns at once', Date.now() - t0 < 40 && w.st.own.again && w.st.own.flushing);
+    await first;
+    const mine = w.sends.filter((s) => s.peer === me).map((s) => s.keys.join('|'));
+    check('what was queued meanwhile leaves in the next round, the lane\'s order kept', mine.join(' / ') === `${ctrlKey(me, 's1')}|${ctrlKey(me, 's2')} / ${ctrlKey(me, 's3')}` && !w.st.own.flushing && !w.st.own.again);
+    check('one flush, one end; the other lane\'s entry is not touched', w.ends.own.length === 1 && w.ends.own[0].had === 2 && w.box.join() === messageKey(a, 'm1'));
+  }
+  {
+    // The copy of a message for my other devices waits until the message itself has left: the peers' lane wakes mine.
+    const copy = ctrlKey(me, 's1');
+    const w = world({ box: [messageKey(a, 'm1'), copy], after: { [copy]: messageKey(a, 'm1') } });
+    await Promise.all([w.flush('own'), w.flush('peers')]);
+    await sleep(20);
+    check('a copy that waits for its message goes right after it, without a retry timer', w.box.length === 0 && w.done[copy] >= w.done[messageKey(a, 'm1')] && w.sends.map((s) => s.peer).join() === [a, me].join());
+  }
+  {
+    // My inbox says "later": that is the own lane's failure only.
+    const w = world({ box: [ctrlKey(me, 's1'), messageKey(a, 'm1'), ctrlKey(me, 's2')], answer: (p) => (p === me ? fail(true, 503) : null) });
+    await Promise.all([w.flush('own'), w.flush('peers')]);
+    await sleep(20);
+    check('a busy inbox of mine fails its own lane, not the peers\' (their retries stay short)', w.ends.own.every((r) => r.failed) && w.ends.peers.every((r) => !r.failed) && w.box.join('|') === [ctrlKey(me, 's1'), ctrlKey(me, 's2')].join('|'));
+    // Held until a time (nothing was sent), or no keys: waiting, not a failure, in either lane.
+    const h = world({ box: [ctrlKey(me, 's1'), messageKey(a, 'm1'), messageKey(b, 'm2')], answer: (p) => (p === me ? fail(true, 503, Date.now() + 60_000) : p === a ? fail(true, 404) : null) });
+    await Promise.all([h.flush('own'), h.flush('peers')]);
+    await sleep(20);
+    check('held or without keys: it waits, no lane counts a failure, the others get theirs', h.ends.own.every((r) => !r.failed) && h.ends.peers.every((r) => !r.failed) && h.box.join('|') === [ctrlKey(me, 's1'), messageKey(a, 'm1')].join('|'));
+  }
+  {
+    // No network stops a lane where it is (the rest is not tried), and says "failed".
+    const w = world({ box: [messageKey(a, 'm1'), messageKey(b, 'm2')], answer: () => fail(true, 0) });
+    w.st.peers.again = false;
+    await w.flush('peers');
+    check('no network: the lane stops at the first request and counts a failure', w.sends.length === 1 && w.ends.peers[0].failed && w.box.length === 2);
+    // Refused for good: only that entry fails, the next ones go.
+    const r = world({ box: [messageKey(a, 'm1'), messageKey(a, 'm2'), messageKey(b, 'm3')], answer: (_p, k) => (k === messageKey(a, 'm1') ? fail(false, 403) : null) });
+    await r.flush('peers');
+    check('refused for good: that entry leaves, nothing counts as failed for now', r.box.length === 0 && !r.ends.peers[0].failed && r.done[messageKey(a, 'm2')] !== undefined && r.done[messageKey(a, 'm1')] === undefined);
+  }
+  {
+    // A group message whose file can't be uploaded now (my inbox said "later"): its other copies wait too, the members' other entries go.
+    const g1a = groupKey(gid, 'g1', a);
+    const g1b = groupKey(gid, 'g1', b);
+    const w = world({ box: [g1a, g1b, messageKey(a, 'm1'), groupKey(gid, 'g2', b)], thrown: (k) => (k === g1a || k === g1b ? fail(true, 503) : null) });
+    let tried = 0;
+    const d = w.deps('peers');
+    const prepare = d.prepare;
+    d.prepare = (k) => (tried++, prepare(k));
+    const res = await flushPass(d);
+    check('a group message stuck on its upload: its other copies are not even tried, the members still get the rest', tried === 3 && res.failed && !res.stopped && w.box.join('|') === [g1a, g1b].join('|'));
+    // The upload held until a time: waiting, not a failure.
+    const h = world({ box: [g1a, messageKey(a, 'm1')], thrown: (k) => (k === g1a ? fail(true, 503, Date.now() + 60_000) : null) });
+    const hr = await flushPass(h.deps('peers'));
+    check('an upload the server asked to hold: no failure, and the member is not skipped for it', !hr.failed && h.box.join() === g1a);
+    // Something that failed for good while being made ready, and something unknown that broke.
+    const x = world({ box: [messageKey(a, 'm1'), messageKey(b, 'm2')], thrown: (k) => (k === messageKey(a, 'm1') ? fail(false, 0) : null) });
+    const xr = await flushPass(x.deps('peers'));
+    const y = world({ box: [messageKey(a, 'm1'), messageKey(b, 'm2')], thrown: (k) => (k === messageKey(a, 'm1') ? new Error('boom') : null) });
+    const yr = await flushPass(y.deps('peers'));
+    check('made ready and refused for good: told and dropped, the next goes; an unknown error stops the pass as a failure', x.refused.join() === messageKey(a, 'm1') && x.box.length === 0 && !xr.failed && yr.failed && yr.stopped && y.box.length === 2 && y.sends.length === 0);
+  }
 }
 
 console.log(failures === 0 ? '\nAll outbox checks passed.' : `\n${failures} failed.`);

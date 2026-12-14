@@ -130,7 +130,8 @@ import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from '.
 import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import {
-  RETRY_MIN_MS, countQueued, countQueuedBy, ctrlKey, groupKey, groupKeyPrefix, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
+  LANES, RETRY_MIN_MS, countQueued, countQueuedBy, ctrlKey, flushLane, groupKey, groupKeyPrefix, laneKeys, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast,
+  type Lane, type LaneState, type OutboxJob,
 } from './outbox.ts';
 import { plainText } from './markdown.ts';
 import { cleanLinks } from './text.ts';
@@ -354,18 +355,22 @@ export class Chats {
   private flushAt = 0;
   /** Saves of `pending`, one after another (the latest state wins). */
   private pendingSave: Promise<void> = Promise.resolve();
-  /** Outbox retry while something is still queued (see `nextRetry` in outbox.ts). */
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** When `retryTimer` fires. */
-  private retryAt = 0;
-  /** The wait the next failed flush gets (5 s, doubling to 1 min; short again once nothing fails). */
-  private retryDelay = RETRY_MIN_MS;
-  /** The flush now running had a send that failed for now (no network, a busy inbox): not one that only waits for keys. */
-  private flushFailed = false;
-  /** What the log last said about a flush (the same line is not written again and again). */
-  private retryNote = '';
-  private flushing = false;
-  private flushAgain = false;
+  /**
+   * The outbox is flushed in two lanes side by side (see `laneOf` in outbox.ts):
+   * what goes to my own inbox, and what goes to anyone else. Each has its own
+   * flush (one at a time, asked again while it runs: once more after), and
+   * its own retry while something of it is still queued (see `nextRetry`):
+   * `timer` and when it fires (`at`), the wait the next failed flush gets
+   * (`delay`: 5 s, doubling to 1 min; short again once nothing fails), and
+   * what the log last said about a flush (`note`: the same line is not
+   * written again and again).
+   */
+  private lanes: Record<Lane, LaneState & { timer: ReturnType<typeof setTimeout> | null; at: number; delay: number; note: string }> = {
+    peers: { flushing: false, again: false, timer: null, at: 0, delay: RETRY_MIN_MS, note: '' },
+    own: { flushing: false, again: false, timer: null, at: 0, delay: RETRY_MIN_MS, note: '' },
+  };
+  /** Chats being marked as read right now (`readAll`): a second call for the same chat joins the first, which then goes round once more. */
+  private reading = new Map<string, { again: boolean; run: Promise<void> }>();
   private downloading = new Set<string>();
   /** Files stored under another id than their row's (`media.src`): the row that loads each one, and its id once the file is on this device (null: it failed). */
   private srcLoads = new Map<string, Promise<string | null>>();
@@ -664,8 +669,11 @@ export class Chats {
   stop(): void {
     this.offClock?.();
     this.offClock = null;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
+    for (const lane of LANES) {
+      const st = this.lanes[lane];
+      if (st.timer) clearTimeout(st.timer);
+      st.timer = null;
+    }
     if (this.onceTimer) clearInterval(this.onceTimer);
     this.onceTimer = null;
     if (this.expireTimer) clearInterval(this.expireTimer);
@@ -1097,9 +1105,14 @@ export class Chats {
 
   // ---------- Self-sync between my devices ----------
 
-  /** Queues a sync item to my own inbox if I have other devices. */
-  private async syncOut(p: SyncPayload): Promise<void> {
-    if (this.multi) await this.queueControl(this.me.pub, p);
+  /**
+   * Queues a sync item to my own inbox if I have other devices. Resolves once
+   * it is queued (kept in the outbox): the send is started but never waited
+   * for, since the server answers only when my other devices have the copy.
+   * `flush` false: only queued, the caller flushes.
+   */
+  private async syncOut(p: SyncPayload, flush = true): Promise<void> {
+    if (this.multi) await this.queueControl(this.me.pub, p, flush);
   }
 
   private async syncContact(pub: string): Promise<void> {
@@ -1367,19 +1380,48 @@ export class Chats {
     this.savePending(); // in the outbox now (a crash in between only sends one twice)
   }
 
-  /** Marks messages in the open chat as read and tells the sender. */
-  private async readAll(pub: string): Promise<void> {
+  /**
+   * Marks messages in the open chat as read and tells the sender. One run per
+   * chat at a time: called again while it runs (opening a chat marks it in the
+   * background, a message may arrive meanwhile), it goes round once more when
+   * done, and both callers wait for the same run. So no receipt and no "read"
+   * copy is made twice, and nothing that arrived meanwhile is left unread.
+   */
+  private readAll(pub: string): Promise<void> {
+    const cur = this.reading.get(pub);
+    if (cur) {
+      cur.again = true;
+      return cur.run;
+    }
+    const st = { again: false, run: Promise.resolve() };
+    this.reading.set(pub, st);
+    st.run = (async () => {
+      try {
+        do {
+          st.again = false;
+          await this.readAllNow(pub);
+        } while (st.again);
+      } finally {
+        this.reading.delete(pub);
+      }
+    })();
+    return st.run;
+  }
+
+  private async readAllNow(pub: string): Promise<void> {
     const c = await getContact(pub);
     if (!c || document.hidden) return;
     if (c.unread || c.group?.mentions || c.marked) {
       const { marked: _mk, ...rest } = c; // "marked as unread" ends when the chat is opened
       await this.save({ ...rest, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
-      // Not waited for: the server holds a copy for my other devices until they confirm it.
-      void this.syncOut({ t: 'sync', op: 'read', peer: pub }).catch(() => {});
+      // Queued (kept in the outbox), not waited for: the server holds a copy for my other devices until they confirm it.
+      await this.syncOut({ t: 'sync', op: 'read', peer: pub });
     }
     if (c.status !== 'accepted') return;
     // Unread rows can be older than the loaded page: mark them in the database.
-    const rows = c.unread || this.messages.some((m) => !m.out && m.status === 'received') ? await markAllSeen(pub) : [];
+    // (The rows on screen count only while they are this chat's: another one may be open by now.)
+    const onScreen = this.active === pub && this.messages.some((m) => !m.out && m.status === 'received');
+    const rows = c.unread || onScreen ? await markAllSeen(pub) : [];
     if (!rows.length) return;
     const set = new Set(rows.map((r) => r.id));
     // (Another chat may be open by now: its rows are left alone.)
@@ -2530,11 +2572,9 @@ export class Chats {
     this.messages = this.hasOlder ? page.slice(page.length - HISTORY_PAGE) : page;
     this.unreadFrom = this.messages.find((m) => !m.out && m.status === 'received')?.id ?? null;
     const shown = ms();
-    // Marked read in the background: it sends the "read" copy to my other
-    // devices, and the server holds that until they confirm it (up to 1.5 s),
-    // so waiting for it made the chat open that much later.
+    // Marked read in the background: the chat shows first.
     void this.readAll(pub)
-      .catch(() => {})
+      .catch((e) => diag('mark read failed: ' + (e instanceof Error ? e.message : String(e))))
       .then(() => diag(`open chat: sweep ${swept} ms, messages on screen ${shown} ms, marked read ${ms()} ms`));
     void this.retryDownloads();
     // View-once messages past their 14 days that the daily sweep hasn't reached yet.
@@ -2801,15 +2841,16 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const updated = { ...cur, text: t, edited: clockNow() };
     await this.store(updated);
     await this.refreshLast(m.peer);
-    // Not sent yet: the queued message simply goes out with the new text.
-    await this.syncOut({ t: 'sync', op: 'edit', peer: m.peer, id: m.id, text: t });
+    // The other side's copy is queued first, then the one for my other devices, then one flush.
     if (isGroupId(m.peer)) {
       // To every member who has it; the copies still waiting go out with the new text. (Mentions stay as sent.)
       for (const p of this.reached(cur)) await this.queueControl(p, { t: 'edit', id: m.id, text: t, g: m.peer }, false);
-      return this.flushOutbox();
+    } else if (m.status !== 'sending' && m.status !== 'failed' && !this.isNotes(m.peer)) {
+      // (Not sent yet: the queued message simply goes out with the new text.)
+      await this.queueControl(m.peer, { t: 'edit', id: m.id, text: t }, false);
     }
-    if (m.status === 'sending' || m.status === 'failed' || this.isNotes(m.peer)) return;
-    await this.queueControl(m.peer, { t: 'edit', id: m.id, text: t });
+    await this.syncOut({ t: 'sync', op: 'edit', peer: m.peer, id: m.id, text: t }, false);
+    await this.flushOutbox();
   }
 
   /** The members a group message of mine was sent to (not the ones it still waits for, or couldn't reach). */
@@ -2828,11 +2869,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     await this.setReaction(m.peer, m.id, 'reactMe', next);
     if (isGroupId(m.peer)) {
       const c = await getContact(m.peer);
-      await this.syncOut({ t: 'sync', op: 'react', peer: m.peer, id: m.id, e: next });
-      if (!c?.group || c.group.out) return; // out of the group: only here
+      // Out of the group: only here (and on my other devices). Else the members' copies are queued first.
       // Someone's message: to every member. Mine: to those who have it (the rest get it right behind their copy).
-      const to = cur.out ? this.reached(cur) : otherMembers(c.group, this.me.pub);
+      const to = !c?.group || c.group.out ? [] : cur.out ? this.reached(cur) : otherMembers(c.group, this.me.pub);
       for (const p of to) await this.queueControl(p, { t: 'react', id: m.id, e: next, g: m.peer }, false);
+      await this.syncOut({ t: 'sync', op: 'react', peer: m.peer, id: m.id, e: next }, false);
       return this.flushOutbox();
     }
     // My own message that hasn't gone out yet (sending or failed): nobody has
@@ -2844,10 +2885,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   /** Tells my other devices and (accepted contacts only) the other side about my reaction. */
   private async sendReaction(peer: string, id: string, e: Reaction | ''): Promise<void> {
-    await this.syncOut({ t: 'sync', op: 'react', peer, id, e });
     const c = await getContact(peer);
-    if (c?.status !== 'accepted' || this.isNotes(peer)) return; // a message request or my notes: only here
-    await this.queueControl(peer, { t: 'react', id, e });
+    // A message request or my notes: only here (and on my other devices). Else the other side's copy is queued first.
+    if (c?.status === 'accepted' && !this.isNotes(peer)) await this.queueControl(peer, { t: 'react', id, e }, false);
+    await this.syncOut({ t: 'sync', op: 'react', peer, id, e }, false);
+    await this.flushOutbox();
   }
 
   /** Stores a reaction on a message (re-read, so it never undoes a newer edit). */
@@ -2951,15 +2993,16 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       // Copies that didn't go out yet never will; whoever has it is asked to remove it.
       await this.dropGroupJobs(m.peer, m.id);
       for (const p of this.reached(cur)) await this.queueControl(p, { t: 'delete', id: m.id, g: m.peer }, false);
-      await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id });
+      await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id }, false);
       return this.flushOutbox();
     }
     const unsent = m.status === 'sending' || m.status === 'failed';
     await this.wipeMessage(m);
     await this.refreshLast(m.peer);
     if (unsent) await this.dropFromOutbox(messageKey(m.peer, m.id));
-    else if (!this.isNotes(m.peer)) await this.queueControl(m.peer, { t: 'delete', id: m.id });
-    await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id });
+    else if (!this.isNotes(m.peer)) await this.queueControl(m.peer, { t: 'delete', id: m.id }, false);
+    await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id }, false);
+    await this.flushOutbox();
   }
 
   // ---------- Sending (outbox) ----------
@@ -3018,7 +3061,10 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     });
     // (One already on its way in a running flush still arrives, before this one.)
     for (const x of stale) await kvDel(`ctrl:${x.id}`);
-    if (flush) await this.flushOutbox();
+    if (!flush) return;
+    // For my own inbox: queued is enough, its lane is started and nobody waits for the server's answer.
+    if (peer === this.me.pub) this.kickOwn();
+    else await this.flushOutbox();
   }
 
   /** My other devices need the file too: upload a copy to my own inbox. */
@@ -3612,14 +3658,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * Turns one outbox key into something to send, with what to do after.
    * null = nothing to send now (dropped, or waiting for its message).
    */
-  private async prepareOutbox(key: string): Promise<{
-    peer: string;
-    out: Outgoing;
-    done: () => Promise<void>;
-    failed: (err: SendError) => Promise<void>;
-    /** Their inbox has no keys to seal to. Without this the entry simply stays queued until it has. */
-    waiting?: () => Promise<void>;
-  } | null> {
+  private async prepareOutbox(key: string): Promise<OutboxJob<Outgoing, SendError> | null> {
     const entry = parseOutboxKey(key);
     if (!entry) {
       await this.dropFromOutbox(key); // a malformed key would block the queue forever
@@ -3758,112 +3797,57 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * being offline, receipts with a reply, a photo's caption). Inboxes that
    * had no keys when last asked come last (in their own order): asking them
    * again never holds up a send to anyone else.
+   *
+   * Two lanes side by side: what goes to my own inbox, and everything else.
+   * Resolves when the lane for everyone else is through; the one for my own
+   * inbox is only started.
    */
   async flushOutbox(): Promise<void> {
     if (this.inbox.ended) return;
-    if (this.flushing) {
-      this.flushAgain = true;
-      return;
-    }
-    this.flushing = true;
-    this.flushFailed = false;
+    const peers = this.flushOne('peers');
+    // What goes to my own inbox has its own lane, and nobody waits for it: the
+    // server answers a copy for my other devices only once they have it (up to 1.5 s).
+    this.kickOwn();
+    await peers;
+  }
+
+  /** Starts a flush of what waits for my own inbox, without waiting for it. */
+  private kickOwn(): void {
+    void this.flushOne('own').catch((e) => diag(`outbox (my devices): flush failed: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
+  /**
+   * One lane's flush (see `flushLane` and `flushPass` in outbox.ts for the
+   * rules: one at a time, in the order queued, an inbox that says "later" is
+   * skipped, no network stops it).
+   */
+  private async flushOne(lane: Lane): Promise<void> {
+    if (this.inbox.ended) return;
     const began = Date.now();
-    let had = -1;
-    try {
-      do {
-        this.flushAgain = false;
-        // Peers whose inbox answered with a retryable server error (429 slow
-        // down, 503 daily limit, any 5xx), or has no keys to seal to: skip
-        // them, keep sending to others. Only "no network" (status 0) stops
-        // the whole flush.
-        const busy = new Set<string>();
-        // Group messages whose file couldn't be uploaded right now: their other members' copies wait too.
-        const stuck = new Set<string>();
-        type Prepared = NonNullable<Awaited<ReturnType<Chats['prepareOutbox']>>>;
-        let run: Prepared[] = [];
-        /** false = no network: stop, try again when back online. */
-        const send = async (): Promise<boolean> => {
-          const items = run;
-          run = [];
-          if (!items.length) return true;
-          const peer = items[0].peer;
-          let res: (SendError | null)[];
-          try {
-            res = await this.inbox.sendMany(peer, items.map((x) => x.out));
-          } catch (e) {
-            res = items.map(() => (e instanceof SendError ? e : new SendError('Send failed.', true)));
-          }
-          for (let k = 0; k < items.length; k++) {
-            const err = res[k];
-            if (!err) {
-              await items[k].done();
-              continue;
-            }
-            if (waitsForKeys(err)) {
-              // Nothing failed: they have no keys yet. It waits (or, a profile photo, leaves the outbox).
-              // Or the server asked to leave their inbox alone until a time: it waits too, and nothing was sent.
-              busy.add(peer);
-              if (!err.until) await items[k].waiting?.();
-              continue;
-            }
-            if (err.retryable) {
-              this.flushFailed = true;
-              if (err.status > 0) {
-                busy.add(peer);
-                continue;
-              }
-              return false;
-            }
-            await items[k].failed(err);
-          }
-          return true;
-        };
-        const keys = await this.outbox();
-        if (had < 0) had = keys.length;
-        for (const key of waitingLast(keys, (p) => this.inbox.waits(p) || !!this.inbox.held(p))) {
-          const parsed = parseOutboxKey(key);
-          const peer = parsed?.peer;
-          if (peer && busy.has(peer)) continue;
-          if (parsed?.type === 'gmessage' && stuck.has(`${parsed.gid} ${parsed.id}`)) continue;
-          // A different inbox, or a full batch: send what we have first (keeps order per inbox).
-          if (run.length && (peer !== run[0].peer || run.length >= MAX_BATCH)) {
-            if (!(await send())) return;
-          }
-          if (peer && busy.has(peer)) continue;
-          let p: Prepared | null;
-          try {
-            p = await this.prepareOutbox(key);
-          } catch (e) {
-            // e.g. a media upload that failed: same rules as a failed send
-            if (e instanceof SendError && !e.retryable) {
-              const m = parseOutboxKey(key);
-              if (m?.type === 'message') {
-                const msg = await getMessage(m.peer, m.id);
-                if (msg) await this.setStatus(msg, 'failed');
-              } else if (m?.type === 'gmessage') await this.setMember(m.gid, m.id, m.peer, 'failed');
-              await this.dropFromOutbox(key);
-              this.errorPeer = m?.type === 'gmessage' ? m.gid : (m?.peer ?? null);
-              this.error = e.message;
-              continue;
-            }
-            // (Held back because the server asked to wait: not a failure, the retries of the rest stay short.)
-            if (!(e instanceof SendError && e.until)) this.flushFailed = true;
-            if (e instanceof SendError && e.retryable && e.status > 0 && peer) {
-              // A group message's upload goes to my own inbox: it is that, not the member's inbox, that said "later".
-              if (parsed?.type === 'gmessage') stuck.add(`${parsed.gid} ${parsed.id}`);
-              else busy.add(peer);
-              continue;
-            }
-            return;
-          }
-          if (p) run.push(p);
-        }
-        if (!(await send())) return;
-      } while (this.flushAgain);
-    } finally {
-      this.flushing = false;
-      void this.scheduleRetry(this.flushFailed, had, began).catch(() => {});
-    }
+    await flushLane<Outgoing, SendError>(
+      this.lanes[lane],
+      {
+        keys: async () => waitingLast(laneKeys(await this.outbox(), lane, this.me.pub), (p) => this.inbox.waits(p) || !!this.inbox.held(p)),
+        prepare: (key) => this.prepareOutbox(key),
+        sendMany: (peer, outs) => this.inbox.sendMany(peer, outs),
+        toError: (e) => (e instanceof SendError ? e : new SendError('Send failed.', true)),
+        refused: async (key, e) => {
+          const m = parseOutboxKey(key);
+          if (m?.type === 'message') {
+            const msg = await getMessage(m.peer, m.id);
+            if (msg) await this.setStatus(msg, 'failed');
+          } else if (m?.type === 'gmessage') await this.setMember(m.gid, m.id, m.peer, 'failed');
+          await this.dropFromOutbox(key);
+          this.errorPeer = m?.type === 'gmessage' ? m.gid : (m?.peer ?? null);
+          this.error = e.message;
+        },
+        maxBatch: MAX_BATCH,
+        // The copy of a message for my other devices waits until the message itself has left
+        // (see `prepareOutbox`): it is looked at again as soon as something did.
+        ...(lane === 'peers' ? { sent: () => this.kickOwn() } : {}),
+      },
+      (r) => void this.scheduleRetry(lane, r.failed, r.had, began).catch(() => {}),
+    );
   }
 
   /**
@@ -3874,32 +3858,34 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * count as failures: they are looked at once a minute and leave the delay
    * short, so the next real failure is retried soon (see `nextRetry`).
    * `failed`: the flush had such a failure. `had`, `began`: what it started
-   * with and when, for the log.
+   * with and when, for the log. Per lane (see `lanes`).
    */
-  private async scheduleRetry(failed: boolean, had: number, began: number): Promise<void> {
-    const left = (await this.outbox()).length;
-    const next = nextRetry(left, failed, this.retryDelay);
-    this.retryDelay = next.delay;
+  private async scheduleRetry(lane: Lane, failed: boolean, had: number, began: number): Promise<void> {
+    const st = this.lanes[lane];
+    // Each lane counts and retries its own entries: a busy inbox of mine never slows the retries to others, nor the other way round.
+    const left = laneKeys(await this.outbox(), lane, this.me.pub).length;
+    const next = nextRetry(left, failed, st.delay);
+    st.delay = next.delay;
     // Nothing to say about a flush of an empty outbox (most of them), and the
     // same outcome again (the look once a minute at waiting entries) is said once.
     const note = had > 0 || left > 0 ? `${had < 0 ? '?' : had} queued, ${left} left (${next.why})` : '';
-    if (note && note !== this.retryNote) {
-      diag(`outbox: ${note} after ${Date.now() - began} ms${next.wait === null ? '' : `, next try in ${Math.round(next.wait / 1000)} s`}`);
+    if (note && note !== st.note) {
+      diag(`outbox${lane === 'own' ? ' (my devices)' : ''}: ${note} after ${Date.now() - began} ms${next.wait === null ? '' : `, next try in ${Math.round(next.wait / 1000)} s`}`);
     }
-    this.retryNote = note;
+    st.note = note;
     if (next.wait === null) {
-      if (this.retryTimer) clearTimeout(this.retryTimer);
-      this.retryTimer = null;
+      if (st.timer) clearTimeout(st.timer);
+      st.timer = null;
       return;
     }
     // A try already set for sooner stays (flushes come often: each message that arrives makes one).
     const at = Date.now() + next.wait;
-    if (this.retryTimer && this.retryAt <= at) return;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryAt = at;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null;
-      void this.flushOutbox();
+    if (st.timer && st.at <= at) return;
+    if (st.timer) clearTimeout(st.timer);
+    st.at = at;
+    st.timer = setTimeout(() => {
+      st.timer = null;
+      void this.flushOne(lane).catch(() => {});
     }, next.wait);
   }
 

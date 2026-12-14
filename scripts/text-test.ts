@@ -6,6 +6,7 @@ import {
   MAX_FORMAT_LINE, SPOILER_MASK, boxesOf, formatText, linksOf, plainText, shownBlocks, spansOf, taskSummary, tidyBlocks, todoText, toggleTask, type Block, type Span,
 } from '../web/src/lib/markdown.ts';
 import { mdFromNode, type HNode } from '../web/src/lib/paste.ts';
+import { NOTE_FILE_NAME, NOTE_FILE_TYPE, longText, noteFile } from '../web/src/lib/longtext.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -652,6 +653,27 @@ check('toggleTask: the rest of the text is untouched', toggleTask('  - [ ]  two 
 check('taskSummary: done of all, named by the first task', JSON.stringify(taskSummary('- [x] a\n- [ ] b\n- [ ] c')) === JSON.stringify({ done: 1, total: 3, first: 'a' }));
 check('taskSummary: a title line names the list', taskSummary('Packing list\n[x] Water\n[ ] Map')?.first === 'Packing list' && taskSummary('Packing list\n[x] Water\n[ ] Map')?.total === 2);
 check('taskSummary: other text is no checklist', taskSummary('hello') === null && taskSummary('- a\n- b') === null && taskSummary('# a\nb\n\n- [ ] c') === null && taskSummary('- [ ] a\n- b') === null);
+
+// ---------- a text too long for one message goes as a text file (lib/longtext.ts) ----------
+{
+  const LIMIT = 10 * 1024;
+  check('longText: a text at the limit fits, nothing is asked', longText('a'.repeat(LIMIT)) === null && longText('hola') === null && longText('') === null);
+  const over = longText('a'.repeat(LIMIT + 1));
+  check('longText: one byte over is offered as a file', over !== null && over.bytes === LIMIT + 1 && over.text.length === LIMIT + 1);
+  check('longText: the question, with the size rounded up (never "10 KB")', over?.ask === 'Too long for one message (11 KB). Send it as a text file?');
+  check('longText: the size is UTF-8 bytes, not characters', longText('ñ'.repeat(LIMIT / 2)) === null && longText('ñ'.repeat(LIMIT / 2 + 1))?.bytes === LIMIT + 2 && longText('😀'.repeat(LIMIT / 4 + 1))?.bytes === LIMIT + 4);
+  check('longText: bigger texts say their size', longText('a'.repeat(300 * 1024))?.ask === 'Too long for one message (300 KB). Send it as a text file?');
+  // Links are cleaned first, as in every message: the file holds what would have been sent.
+  const tracked = `${'a'.repeat(LIMIT - 30)} https://a.example/x?utm_source=news`;
+  check('longText: counted as it would be sent (a text that fits once its links are cleaned is not asked about)', cleanLinks(tracked).length <= LIMIT && tracked.length > LIMIT && longText(tracked) === null);
+  const big = `${'a'.repeat(LIMIT)} https://a.example/x?utm_source=news`;
+  check('longText: the file gets the cleaned text', longText(big)?.text === cleanLinks(big) && !longText(big)!.text.includes('utm_source'));
+  const f = noteFile('año 😀\nline two');
+  check('noteFile: note.txt, text/plain', f.name === 'note.txt' && f.name === NOTE_FILE_NAME && f.type === 'text/plain' && f.type === NOTE_FILE_TYPE);
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  check('noteFile: the text as UTF-8, nothing added (no BOM)', new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) === 'año 😀\nline two' && bytes.length === 18 && f.size === 18);
+  check('noteFile: a long text keeps every byte', noteFile(over!.text).size === LIMIT + 1);
+}
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

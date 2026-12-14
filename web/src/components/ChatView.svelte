@@ -23,6 +23,7 @@
   import type { Message } from '../lib/db.ts';
   import { firstMessageFrom, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { bigEmoji, cleanLinks } from '../lib/text.ts';
+  import { longText, noteFile } from '../lib/longtext.ts';
   import { todoText, toggleTask } from '../lib/markdown.ts';
   import { groupTickText, tickText } from '../lib/receipts.ts';
   import { htmlToMarkdown } from '../lib/paste.ts';
@@ -1622,6 +1623,12 @@
     if (!draft.trim()) return;
     // A todo list (my notes): each line typed becomes a task.
     const text = todoOn && notes ? todoText(draft) : draft;
+    // Too long for one message: nothing is sent or cleared, the composer asks whether it should go as a text file.
+    const long = longText(text);
+    if (long) {
+      longAsk = { pub: c.pub, draft, ask: long.ask };
+      return;
+    }
     todoOn = false;
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
@@ -1634,6 +1641,54 @@
       await chats.send(c.pub, text, reply, false, namedIn(text), once);
     } catch (err) {
       fail(err, 'Send failed.');
+    }
+  }
+
+  // ---------- A text too long for one message ----------
+  // Over 10 KB a text can't go as a message (lib/longtext.ts): the composer
+  // asks, and "Send as file" sends it as note.txt the way a picked file goes.
+
+  /** The question, for the chat and the draft it was asked about. */
+  let longAsk = $state.raw<{ pub: string; draft: string; ask: string } | null>(null);
+  /** Shown only while that draft is still in the box: typing on, or starting an edit, takes the question away. */
+  const longShown = $derived(longAsk && c && longAsk.pub === c.pub && longAsk.draft === draft && !editing ? longAsk : null);
+  let longBusy = $state(false);
+
+  /** "Send as file": the text as note.txt, with the reply quote if one is set. The draft goes only once the file is queued. */
+  async function sendLongAsFile() {
+    const asked = longShown;
+    if (!asked || !c || longBusy) return;
+    const to = c.pub;
+    const long = longText(todoOn && notes ? todoText(asked.draft) : asked.draft);
+    if (!long) {
+      longAsk = null;
+      return;
+    }
+    error = '';
+    chats.error = '';
+    longBusy = true;
+    try {
+      // Like any picked file: its bytes as they are, within the size limit of this instance.
+      const a = fitsHere(fileAttachment(noteFile(long.text)));
+      // Snapshot: a live $state proxy cannot be stored in IndexedDB.
+      const reply = replyTo ? $state.snapshot(replyTo) : undefined;
+      // Only queued here (kept on this device, in the outbox); the upload starts below.
+      await chats.sendMedia(to, a, '', reply, false, undefined, onceOn && canOnce, undefined, false);
+      longAsk = null;
+      onceOn = false;
+      todoOn = false;
+      stick = true;
+      if (draft === asked.draft) {
+        draft = '';
+        replyTo = null;
+        mq = null;
+        void kvDel('draft:' + to);
+      }
+      void chats.flushOutbox().catch(() => {});
+    } catch (err) {
+      fail(err, 'Send failed.');
+    } finally {
+      longBusy = false;
     }
   }
 
@@ -2361,7 +2416,11 @@
     }
     // Anything else goes as it is, as a file that is only ever saved (never shown or played).
     a ??= fileAttachment(f);
-    // The instance's own limit (the admin's setting; 25 MB at most).
+    return fitsHere(a);
+  }
+
+  /** The instance's own limit (the admin's setting; 25 MB at most). Throws with a line for the screen. */
+  function fitsHere<A extends Attachment>(a: A): A {
     if (a.data.size > chats.maxFile)
       throw new Error(`Files can be at most ${Math.round(chats.maxFile / 1048576)} MB here (this one is ${(a.data.size / 1048576).toFixed(1)} MB).`);
     return a;
@@ -3878,6 +3937,14 @@
           <button type="button" onclick={() => videoOffer && void takeFile(videoOffer.file, true)}>Send as a file</button>
         {/if}
         <button type="button" class="x" aria-label="Dismiss" onclick={() => (videoOffer = null)}><Icon name="close" /></button>
+      </div>
+    {/if}
+    {#if longShown}
+      <!-- A text over 10 KB: it can go as a text file (note.txt) instead. The draft stays until the answer. -->
+      <div class="note warn two" role="alert">
+        <span>{longShown.ask}</span>
+        <button type="button" disabled={longBusy} onclick={() => void sendLongAsFile()}>Send as file</button>
+        <button type="button" class="ghost" disabled={longBusy} onclick={() => (longAsk = null)}>Cancel</button>
       </div>
     {/if}
     {#if shrinking !== null}
