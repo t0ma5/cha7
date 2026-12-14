@@ -28,7 +28,7 @@ export function longText(raw: string): LongText | null {
   const bytes = utf8(text).length;
   if (bytes <= MAX_TEXT_BYTES) return null;
   // Rounded up: a text just over the limit never reads "10 KB".
-  return { text, bytes, ask: `Too long for one message (${Math.ceil(bytes / 1024)} KB). Send it as a text file?` };
+  return { text, bytes, ask: `Too long for one message (${Math.ceil(bytes / 1024)} KB).` };
 }
 
 /** The text as a file: UTF-8, `text/plain`, named `note.txt`. */

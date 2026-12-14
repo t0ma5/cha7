@@ -660,9 +660,9 @@ check('taskSummary: other text is no checklist', taskSummary('hello') === null &
   check('longText: a text at the limit fits, nothing is asked', longText('a'.repeat(LIMIT)) === null && longText('hola') === null && longText('') === null);
   const over = longText('a'.repeat(LIMIT + 1));
   check('longText: one byte over is offered as a file', over !== null && over.bytes === LIMIT + 1 && over.text.length === LIMIT + 1);
-  check('longText: the question, with the size rounded up (never "10 KB")', over?.ask === 'Too long for one message (11 KB). Send it as a text file?');
+  check('longText: the question, with the size rounded up (never "10 KB")', over?.ask === 'Too long for one message (11 KB).');
   check('longText: the size is UTF-8 bytes, not characters', longText('ñ'.repeat(LIMIT / 2)) === null && longText('ñ'.repeat(LIMIT / 2 + 1))?.bytes === LIMIT + 2 && longText('😀'.repeat(LIMIT / 4 + 1))?.bytes === LIMIT + 4);
-  check('longText: bigger texts say their size', longText('a'.repeat(300 * 1024))?.ask === 'Too long for one message (300 KB). Send it as a text file?');
+  check('longText: bigger texts say their size', longText('a'.repeat(300 * 1024))?.ask === 'Too long for one message (300 KB).');
   // Links are cleaned first, as in every message: the file holds what would have been sent.
   const tracked = `${'a'.repeat(LIMIT - 30)} https://a.example/x?utm_source=news`;
   check('longText: counted as it would be sent (a text that fits once its links are cleaned is not asked about)', cleanLinks(tracked).length <= LIMIT && tracked.length > LIMIT && longText(tracked) === null);

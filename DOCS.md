@@ -3779,8 +3779,8 @@ that file). The start page's **How it works** opens it.
   the app compares its clock with the server's and says so if it is off.
 - Sizes are checked before anything is queued (10 KB text, 2 KB caption), so
   nothing is "sent" that the other app would refuse.
-- <a id="long-text"></a>**A text over 10 KB becomes a file:** sending it asks "Too long for one
-  message (N KB). Send it as a text file?" **Send as file** sends it as
+- <a id="long-text"></a>**A text over 10 KB becomes a file:** sending it shows "Too long for one
+  message (N KB)." with **Send as file** and **Cancel**. **Send as file** sends it as
   `note.txt` the way a picked file goes (within the admin's file size limit,
   with a reply quote or View once if those were set); the draft is cleared
   only once the file is queued. **Cancel**, or changing the text, keeps the
