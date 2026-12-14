@@ -31,9 +31,11 @@
     doRequests: 'Durable Object requests',
     rowsRead: 'Database rows read',
     rowsWritten: 'Database rows written',
+    duration: 'Durable Object duration (GB-s)',
     storedBytes: 'Stored data',
   };
-  const show = (key: UsageKey, n: number) => (key === 'storedBytes' ? usageBytes(n) : usageCount(n));
+  /** Duration with one decimal while it is small (a quiet day is a few GB-s of 13,000). */
+  const show = (key: UsageKey, n: number) => (key === 'storedBytes' ? usageBytes(n) : key === 'duration' && n < 100 ? n.toFixed(1) : usageCount(n));
   /** A size on the stored-data lines: small ones in KB (a few messages would read "0.0 MB"). */
   const size = (n: number) => (n < 1_000_000 ? `${Math.max(1, Math.round(n / 1000))} KB` : usageBytes(n));
   /** "3 days ago", "5 hours ago", "a few minutes ago": how old the oldest stored thing is. */

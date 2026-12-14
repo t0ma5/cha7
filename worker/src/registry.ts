@@ -149,6 +149,8 @@ export class RegistryDO extends DurableObject<Env> {
   /** The DO's key-value store, counted by the meter like SQL (see meter.ts). */
   private kv: SyncKvStorage;
   private meter: (label: string, note?: string) => unknown;
+  /** Counts rows written outside SQL and KV: a `setAlarm` is one. */
+  private wrote: (n?: number) => void;
   /** Server settings (admin-editable), cached until changed. */
   private cfg: ServerConfig | undefined;
 
@@ -158,6 +160,7 @@ export class RegistryDO extends DurableObject<Env> {
     this.sql = m.sql;
     this.kv = m.kv;
     this.meter = m.flush;
+    this.wrote = m.wrote;
     queueMicrotask(() => this.meter('registry:wake', ''));
     // One KV read per wake instead of re-checking every table (rows read are billed).
     if ((this.kv.get<number>('schema') ?? 0) < REGISTRY_SCHEMA) this.migrate();
@@ -728,7 +731,7 @@ export class RegistryDO extends DurableObject<Env> {
     return m;
   }
 
-  /** One GraphQL query per dataset, all at once (9 subrequests); a failed one is left out. */
+  /** One GraphQL query per dataset, all at once (10 subrequests); a failed one is left out. */
   private async askCloudflare(account: string, token: string, now: number): Promise<UsageAnswers> {
     const answers: UsageAnswers = {};
     await Promise.all(
@@ -844,7 +847,10 @@ export class RegistryDO extends DurableObject<Env> {
       }
     });
     const left = this.sql.exec('SELECT 1 FROM fanout LIMIT 1').toArray().length > 0;
-    if (left) await this.ctx.storage.setAlarm(Date.now() + (failed ? 60_000 : 1_000));
+    if (left) {
+      this.wrote();
+      await this.ctx.storage.setAlarm(Date.now() + (failed ? 60_000 : 1_000));
+    }
   }
 
   async alarm(): Promise<void> {

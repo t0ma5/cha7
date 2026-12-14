@@ -3609,7 +3609,9 @@
                   </div>
                 {/if}
               {:else}
-              {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => openViewer(url, mime, m)} />{/if}
+              <!-- A file with no text: the time and ticks stand on the file's size line, not on a line of their own. -->
+              {#snippet fileTail()}<span class="metarow">{@render meta(m, m, shown, noTime)}</span>{/snippet}
+              {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => openViewer(url, mime, m)} tail={m.media.kind === 'file' && !m.text && showMeta && !(noTime && !shown && !m.exp && !m.imported) ? fileTail : undefined} />{/if}
               {#if m.card}
                 <!-- A shared contact: a name and a button. Nobody is added without a tap on "Add". -->
                 {@const known = contactOf(m.card.pub)}
@@ -3651,7 +3653,7 @@
               {/if}
               <!-- No text to end with (a file, a voice message, a contact, a place, view once, one big emoji): a line of their own. -->
               {#if picOnly}{@render picStat(m, shown)}
-              {:else if showMeta && (!m.text || m.once || big) && !(noTime && !shown && !m.exp && !m.imported)}<span class="metarow">{@render meta(m, m, shown, noTime)}</span>{/if}
+              {:else if showMeta && (!m.text || m.once || big) && !(noTime && !shown && !m.exp && !m.imported) && !(m.media?.kind === 'file' && !m.text && !m.once)}<span class="metarow">{@render meta(m, m, shown, noTime)}</span>{/if}
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
             {#if !selecting}

@@ -37,7 +37,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 const account = '0123456789abcdef0123456789abcdef';
 const now = Date.UTC(2026, 11, 1, 15, 30, 12);
 const q = usageQueries(account, now);
-check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pagesScripts,doRequests,rows,rowsBy,sqlStorage,kvStorage,turn');
+check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pagesScripts,doRequests,rows,duration,rowsBy,sqlStorage,kvStorage,turn');
 check('queries: every one names the account', Object.values(q).every((s) => s.includes(`accounts(filter: {accountTag: "${account}"})`)));
 check(
   'workers: today from 00:00 UTC to now, by script',
@@ -52,6 +52,7 @@ check(
 );
 check('doRequests: today by date', q.doRequests.includes('durableObjectsInvocationsAdaptiveGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { requests } }'));
 check('rows: read and written', q.rows.includes('durableObjectsPeriodicGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { rowsRead rowsWritten } }'));
+check('duration: active time, a query of its own', q.duration.includes('durableObjectsPeriodicGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { activeTime } }') && !q.rows.includes('activeTime'));
 check('storage: from yesterday on', q.sqlStorage.includes('durableObjectsSqlStorageGroups(limit: 1000, filter: {date_geq: "2026-11-30"}) { max { storedBytes } }'));
 check('storage: the documented dataset too', q.kvStorage.includes('durableObjectsStorageGroups(limit: 1000, filter: {date_geq: "2026-11-30"}) { max { storedBytes } }'));
 check('queries: the day is UTC just before midnight', usageQueries(account, Date.UTC(2026, 11, 1, 23, 59, 59)).rows.includes('"2026-12-01"'));
@@ -88,17 +89,24 @@ const full: UsageAnswers = {
   pages: answer('pagesFunctionsInvocationsAdaptiveGroups', [{ sum: { requests: 61_000 } }]),
   doRequests: answer('durableObjectsInvocationsAdaptiveGroups', [{ sum: { requests: 82_345 } }]),
   rows: answer('durableObjectsPeriodicGroups', [{ sum: { rowsRead: 1_250_000, rowsWritten: 99_999 } }]),
+  // 1,520 s of running time in two groups (microseconds): 190 GB-s at 128 MB.
+  duration: answer('durableObjectsPeriodicGroups', [{ sum: { activeTime: 1_000_000_000 } }, { sum: { activeTime: 520_000_000 } }]),
   sqlStorage: answer('durableObjectsSqlStorageGroups', [{ max: { storedBytes: 700_000_000 } }, { max: { storedBytes: 812_000_000 } }]),
   kvStorage: answer('durableObjectsStorageGroups', [{ max: { storedBytes: 5 } }]),
 };
 const used = (a: UsageAnswers) => Object.fromEntries(parseUsage(a).lines.map((l) => [l.key, l.used])) as Record<UsageKey, number | null>;
 const u = used(full);
-check('parse: one line per limit, in order', parseUsage(full).lines.map((l) => l.key).join() === 'requests,doRequests,rowsRead,rowsWritten,storedBytes');
+check('parse: one line per limit, in order', parseUsage(full).lines.map((l) => l.key).join() === 'requests,doRequests,rowsRead,rowsWritten,duration,storedBytes');
 check('parse: every line has its Free plan limit', parseUsage(full).lines.every((l) => l.limit === FREE_LIMITS[l.key]));
 check('parse: requests = all Workers + Pages Functions', u.requests === 120 + 30 + 4000 + 61_000, String(u.requests));
 check('parse: the Worker and the Pages part', parseUsage(full).parts.worker === 150 && parseUsage(full).parts.pages === 61_000);
 check('parse: Durable Object requests', u.doRequests === 82_345);
 check('parse: rows read and written', u.rowsRead === 1_250_000 && u.rowsWritten === 99_999);
+check('parse: duration in GB-s (active time at 128 MB)', u.duration === 190 && FREE_LIMITS.duration === 13_000, String(u.duration));
+check('parse: duration to one decimal', used({ ...full, duration: answer('durableObjectsPeriodicGroups', [{ sum: { activeTime: 30_500_000 } }]) }).duration === 3.8);
+const noDur = used({ ...full, duration: failed });
+check('parse: duration query refused (a field Cloudflare does not know) -> only that line is empty', noDur.duration === null && noDur.rowsWritten === 99_999 && noDur.doRequests === 82_345);
+check('parse: duration never asked -> no number', used({ ...full, duration: undefined }).duration === null);
 check('parse: stored = largest sample of the SQL dataset', u.storedBytes === 812_000_000, String(u.storedBytes));
 
 check('parse: no SQL storage dataset -> the documented one', used({ ...full, sqlStorage: failed }).storedBytes === 5);
@@ -114,6 +122,7 @@ const zeros = used({
   pages: answer('pagesFunctionsInvocationsAdaptiveGroups', []),
   doRequests: answer('durableObjectsInvocationsAdaptiveGroups', []),
   rows: answer('durableObjectsPeriodicGroups', []),
+  duration: answer('durableObjectsPeriodicGroups', []),
   sqlStorage: answer('durableObjectsSqlStorageGroups', []),
 });
 check('parse: nothing happened today -> zeros', Object.values(zeros).every((v) => v === 0), JSON.stringify(zeros));
@@ -182,7 +191,7 @@ check('turn: nothing relayed this month -> 0', parseTurnMonth(turnAnswer([])) ==
 check('turn: query refused or missing -> no number', parseTurnMonth(failed) === null && parseTurnMonth(undefined) === null && parseTurnMonth(turnAnswer([{ sum: { ingressBytes: 5 } }])) === null);
 const withTurn = parseUsage({ ...full, turn: turnAnswer([{ sum: { egressBytes: 812_000_000_000 } }]) });
 check('turn: on the card against 1,000 GB', withTurn.turn.used === 812_000_000_000 && withTurn.turn.limit === TURN_FREE_BYTES && TURN_FREE_BYTES === 1_000_000_000_000);
-check('turn: no answer -> no number, the day\'s lines are still there', parseUsage(full).turn.used === null && parseUsage(full).lines.length === 5);
+check('turn: no answer -> no number, the day\'s lines are still there', parseUsage(full).turn.used === null && parseUsage(full).lines.length === 6);
 check('turn: the other lines do not change with it', JSON.stringify(withTurn.lines) === JSON.stringify(parseUsage(full).lines));
 check('turn: 80% warns, 100% is full', usageLevel(799_999_999_999, TURN_FREE_BYTES) === 'ok' && usageLevel(800_000_000_000, TURN_FREE_BYTES) === 'attn' && usageLevel(TURN_FREE_BYTES, TURN_FREE_BYTES) === 'full');
 check('relay guard: below the allowance video may be relayed', !relayAllowanceUsed(0) && !relayAllowanceUsed(999_999_999_999));

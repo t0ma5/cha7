@@ -18,7 +18,9 @@ export const PROTOCOL_VERSION = 5;
 
 /** Signature contexts. Every signature is over context + canonical fields,
  *  so an auth signature can never be replayed as a message signature. */
-export const CTX_AUTH = 'cha7-auth-v1';
+export const CTX_AUTH = 'cha7-auth-v2';
+/** The answer to a socket's challenge (challengeSigningBytes): its own context, so no other signature can stand in for it. */
+export const CTX_WS_CHALLENGE = 'cha7-ws-challenge-v1';
 export const CTX_MSG = 'cha7-msg-v1';
 /** Associated data for message encryption. */
 export const CTX_AEAD = 'cha7-aead-v5';
@@ -152,13 +154,37 @@ export function canonical(context: string, fields: string[]): Uint8Array {
 // ---------- WebSocket auth ----------
 
 /**
- * The client opens `GET /inbox/<pubkey>/ws?ts=<ms>&n=<nonce>&s=<sig>`.
+ * The client opens `GET /inbox/<pubkey>/ws?ts=<ms>&s=<sig>&d=<device>`.
  * The signature covers the inbox, the page Origin (taken from the request
- * header on the server, so it cannot be swapped), the timestamp and a
- * single-use nonce. Browsers cannot set headers on a WebSocket, hence the URL.
+ * header on the server, so it cannot be swapped), the timestamp and the
+ * device id. Browsers cannot set headers on a WebSocket, hence the URL.
+ *
+ * The URL alone opens nothing: it is good for AUTH_SKEW_MS and nothing is
+ * stored to make it single-use. The inbox takes the socket, sends a random
+ * challenge (`challenge` frame) and waits for it signed (`auth` frame,
+ * challengeSigningBytes) for CHALLENGE_WAIT_MS. Until then the socket gets no
+ * `hello` and no message, its device counts for nothing, and any other frame
+ * closes it. So a copied URL gives whoever has no key a socket that says
+ * one random number and is closed.
  */
-export function authSigningBytes(inbox: string, origin: string, ts: number, nonce: string): Uint8Array {
-  return canonical(CTX_AUTH, [inbox, origin, String(ts), nonce]);
+export function authSigningBytes(inbox: string, origin: string, ts: number, device: string): Uint8Array {
+  return canonical(CTX_AUTH, [inbox, origin, String(ts), device]);
+}
+
+/** A socket's challenge: 32 random bytes, base64url. */
+export const CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
+/** How long a socket may take to answer its challenge. A later answer closes it. */
+export const CHALLENGE_WAIT_MS = 20_000;
+/** A socket closed for its answer: wrong, late, or another frame sent before it. */
+export const CLOSE_AUTH = 4005;
+
+/**
+ * What the app signs to answer a socket's challenge: the inbox, the page
+ * Origin (so an answer made for one server can't be used at another that
+ * holds the same account), the device and the challenge itself.
+ */
+export function challengeSigningBytes(inbox: string, origin: string, device: string, challenge: string): Uint8Array {
+  return canonical(CTX_WS_CHALLENGE, [inbox, origin, device, challenge]);
 }
 
 // ---------- Envelope ----------
@@ -249,10 +275,17 @@ export function parseEnvelope(x: unknown): Envelope | null {
 
 // ---------- WebSocket frames ----------
 
-/** Server -> client. `hello` comes first on every connect. */
+/** Server -> client. `challenge` comes first on every connect, and `hello` once it is answered. */
 export type ServerFrame =
-  /** `ks`: the stored seq of each envelope (0 = pushed live, not stored); echo it in the ack. */
-  | { t: 'msgs'; envs: Envelope[]; ks?: number[] }
+  /** The first frame on a socket: sign it (challengeSigningBytes) and answer with an `auth` frame. Nothing else is taken or sent before. */
+  | { t: 'challenge'; c: string }
+  /**
+   * `ks`: the stored seq of each envelope (0 = pushed live, not stored); echo it in the ack.
+   * `got`: indexes into `envs` of stored envelopes that another device of this
+   * account already has. That device told the sender "delivered": this one
+   * doesn't say it again (a "read" still goes).
+   */
+  | { t: 'msgs'; envs: Envelope[]; ks?: number[]; got?: number[] }
   /** `maxFile`: largest photo, audio or file this inbox's server accepts, in bytes (admin setting).
    *  `keep`: how long undelivered messages and files wait on the server, in ms (admin setting).
    *  `rk`: what this inbox holds of my rotating keys (null: nothing published yet). */
@@ -276,10 +309,10 @@ export type ServerFrame =
   | { t: 'rkeys'; s: number; rk: RkeyState | null }
   | { t: 'error'; code: string }
   /**
-   * To my other connected devices when device `id` connects and its "last
-   * seen" was rewritten (a new device, or one last seen over an hour ago):
-   * their list from `hello` would call it away while it is here. Nothing is
-   * read or written for it.
+   * To my other connected devices whenever device `id` connects: their list
+   * from `hello` would call it away while it is here ("last seen" is written
+   * to storage once a day at most, so this is also the only exact time they
+   * get). Nothing is read or written for it.
    */
   | { t: 'devseen'; id: string; seen: number }
   /**
@@ -313,6 +346,8 @@ export type ContactState = 'accepted' | 'blocked' | 'group';
  * - contact: change one entry; state null removes it (back to stranger).
  */
 export type ClientFrame =
+  /** The answer to the socket's `challenge`: `s` is the signature over challengeSigningBytes. The first frame an app sends. */
+  | { t: 'auth'; s: string }
   | { t: 'ack'; keys: { from: string; id: string; k?: number }[] }
   /** The app went to the background / came back: hidden devices are pushed, and waited for only a short time. */
   | { t: 'away' }
@@ -376,6 +411,7 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   if (typeof x !== 'object' || x === null) return null;
   const o = x as Record<string, unknown>;
 
+  if (o.t === 'auth') return typeof o.s === 'string' && SIG_RE.test(o.s) ? { t: 'auth', s: o.s } : null;
   if (o.t === 'ack') {
     if (!Array.isArray(o.keys) || o.keys.length > MAX_ACK_KEYS) return null;
     const keys: { from: string; id: string; k?: number }[] = [];

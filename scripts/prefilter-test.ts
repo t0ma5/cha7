@@ -20,15 +20,16 @@ const blob: InboxRoute = { inbox: pub, action: 'blob', blobId: id22, idx: 0 };
 const req = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) => new Request(O + path, init);
 const wsReq = (q: string, origin = O) =>
   req(`/inbox/${pub}/ws?${q}`, { headers: { Upgrade: 'websocket', Origin: origin } });
-const goodQ = `ts=${now}&n=${id22}&s=${sig}&d=${id22}`;
+const goodQ = `ts=${now}&s=${sig}&d=${id22}`;
 
 check('ws: well-formed passes', prefilterInbox(ws, wsReq(goodQ), now) === null);
 check('ws: no upgrade -> 426', prefilterInbox(ws, req(`/inbox/${pub}/ws?${goodQ}`), now) === 426);
 check('ws: foreign origin -> 403', prefilterInbox(ws, wsReq(goodQ, 'https://evil.example'), now) === 403);
 check('ws: local dev origin passes', prefilterInbox(ws, wsReq(goodQ, 'http://localhost:5173'), now) === null);
-check('ws: stale ts -> 401', prefilterInbox(ws, wsReq(`ts=${now - 10 * 60_000}&n=${id22}&s=${sig}&d=${id22}`), now) === 401);
-check('ws: missing signature -> 401', prefilterInbox(ws, wsReq(`ts=${now}&n=${id22}&d=${id22}`), now) === 401);
-check('ws: missing device -> 400', prefilterInbox(ws, wsReq(`ts=${now}&n=${id22}&s=${sig}`), now) === 400);
+check('ws: stale ts -> 401', prefilterInbox(ws, wsReq(`ts=${now - 10 * 60_000}&s=${sig}&d=${id22}`), now) === 401);
+check('ws: missing signature -> 401', prefilterInbox(ws, wsReq(`ts=${now}&d=${id22}`), now) === 401);
+check('ws: no nonce in the URL any more (an old app that still sends one passes here, the inbox refuses its signature)', prefilterInbox(ws, wsReq(`${goodQ}&n=${id22}`), now) === null);
+check('ws: missing device -> 400', prefilterInbox(ws, wsReq(`ts=${now}&s=${sig}`), now) === 400);
 
 const cert = { [MEMBER_HEADER]: 'c'.repeat(43), 'Content-Type': 'application/json' };
 check('send: well-formed passes', prefilterInbox(send, req(`/inbox/${pub}/send`, { method: 'POST', headers: cert, body: '{}' }), now) === null);

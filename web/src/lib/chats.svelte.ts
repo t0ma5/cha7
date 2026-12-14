@@ -1018,6 +1018,8 @@ export class Chats {
     for (const e of plan.effects) {
       try {
         if (e.t === 'receipt') {
+          // Another device of mine said "delivered" already: a "read" that would go out as "delivered" (read receipts off) is not sent.
+          if (e.got && receiptOut(e.kind, { read: this.readReceipts, groupRead: this.groupReadReceipts }, !!e.g) === 'delivered') continue;
           this.noteReceipt(e.peer, e.kind, e.id, e.g);
           receipts = true;
         } else if (e.t === 'members') this.tellMembers(e.pubs);

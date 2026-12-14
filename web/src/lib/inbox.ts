@@ -43,6 +43,8 @@ import {
   RETRY_HEADER,
   Refusals,
   authSigningBytes,
+  challengeSigningBytes,
+  CHALLENGE_RE,
   closeWait,
   envelopeSigningBytes,
   parseEnvelope,
@@ -98,6 +100,8 @@ export interface Incoming {
    * on the server for a newer app; from anyone else it is junk.
    */
   payload: Payload | null;
+  /** Another device of mine has it already (the server says so): it told the sender "delivered", this one doesn't again. */
+  got?: true;
 }
 
 /**
@@ -247,6 +251,16 @@ export class Inbox {
   /** How many `unconfirmed` frames were sent before the ping now out (its pong confirms only those). */
   private unconfirmedAtPing = 0;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The socket the inbox has said `hello` on: it answered the challenge, so
+   * frames may go out on it. Before that the inbox closes a socket for any
+   * frame but the answer.
+   */
+  private authed: WebSocket | null = null;
+  /** The current socket, if frames can be sent on it. */
+  private get live(): WebSocket | null {
+    return this.ws && this.ws === this.authed && this.ws.readyState === WebSocket.OPEN ? this.ws : null;
+  }
   /** Contact / file-done / forget frames sent since the last pong: sent again if the connection turns out dead. */
   private unconfirmed: ClientFrame[] = [];
 
@@ -335,8 +349,9 @@ export class Inbox {
    */
   sendFrame(frame: ClientFrame): void {
     const keep = frame.t === 'contact' || frame.t === 'blobdone' || frame.t === 'unlink';
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(frame));
+    const ws = this.live;
+    if (ws) {
+      ws.send(JSON.stringify(frame));
       if (keep && this.unconfirmed.length < 500) this.unconfirmed.push(frame);
       return;
     }
@@ -541,18 +556,20 @@ export class Inbox {
     const used = clockOffset();
     const ts = Date.now() + used;
     let opened = false;
-    const nonce = toB64url(randomBytes(16));
-    const sig = this.me.sign(authSigningBytes(this.me.pub, location.origin, ts, nonce));
+    const device = this.opts.deviceId();
+    const sig = this.me.sign(authSigningBytes(this.me.pub, location.origin, ts, device));
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${location.host}/inbox/${this.me.pub}/ws?ts=${ts}&n=${nonce}&s=${sig}&d=${this.opts.deviceId()}`;
+    const url = `${proto}//${location.host}/inbox/${this.me.pub}/ws?ts=${ts}&s=${sig}&d=${device}`;
     const ws = new WebSocket(url);
     this.ws = ws;
+    this.authed = null;
     if (this.connectTimer) clearTimeout(this.connectTimer);
+    // Until the inbox says hello: the socket must open, and the challenge be answered and taken.
     this.connectTimer = setTimeout(() => {
       this.connectTimer = null;
-      if (this.ws === ws && ws.readyState === WebSocket.CONNECTING) {
-        diag(`connect timed out after ${CONNECT_TIMEOUT_MS / 1000} s`);
-        this.notReached();
+      if (this.ws === ws && this.authed !== ws) {
+        diag(`connect timed out after ${CONNECT_TIMEOUT_MS / 1000} s${opened ? ' (open, but no hello)' : ''}`);
+        if (!opened) this.notReached();
         this.replace(ws, false);
       }
     }, CONNECT_TIMEOUT_MS);
@@ -560,6 +577,26 @@ export class Inbox {
     ws.onopen = () => {
       opened = true;
       this.reached();
+      diag(`open after ${Math.round(performance.now() - this.connectAt)} ms`);
+      // Nothing is sent yet: the inbox sends its challenge first and takes only the answer (see `ready`).
+    };
+    /** The inbox's challenge, signed: the only frame it takes before its hello. Once per socket. */
+    let answered = false;
+    const answer = (data: string) => {
+      if (answered) return;
+      let c: unknown;
+      try {
+        c = (JSON.parse(data) as { c?: unknown }).c;
+      } catch {
+        return;
+      }
+      if (typeof c !== 'string' || !CHALLENGE_RE.test(c) || ws.readyState !== WebSocket.OPEN) return;
+      answered = true;
+      ws.send(JSON.stringify({ t: 'auth', s: this.me.sign(challengeSigningBytes(this.me.pub, location.origin, device, c)) } satisfies ClientFrame));
+    };
+    /** The first hello on this socket: the inbox took the answer, the connection is usable. */
+    const ready = () => {
+      this.authed = ws;
       // The backoff resets only once this socket has stayed up for a while
       // (see onFrame 'hello'): a socket closed right after opening keeps backing off.
       // A new socket starts as "here" on the server.
@@ -569,7 +606,6 @@ export class Inbox {
       this.opts.onStatus('online');
       if (this.connectTimer) clearTimeout(this.connectTimer);
       this.connectTimer = null;
-      diag(`open after ${Math.round(performance.now() - this.connectAt)} ms`);
       this.ping = setInterval(() => this.probe(PONG_WAIT_MS), PING_MS);
       this.opts
         .contactsFrame()
@@ -588,6 +624,12 @@ export class Inbox {
     };
     ws.onmessage = (ev) => {
       if (this.ws === ws) this.lastFrameAt = Date.now();
+      if (typeof ev.data === 'string' && ev.data.startsWith('{"t":"challenge"')) {
+        if (this.ws === ws) answer(ev.data);
+        return;
+      }
+      // Here, not in the frame queue: what waits to be sent goes out before anything else is handled.
+      if (this.ws === ws && this.authed !== ws && answered && typeof ev.data === 'string' && ev.data.startsWith('{"t":"hello"')) ready();
       // The proof that this device was forgotten comes right before the close:
       // checked here, not in the frame queue, so the close handler finds it.
       if (typeof ev.data === 'string' && ev.data.startsWith('{"t":"unlinked"')) {
@@ -617,6 +659,7 @@ export class Inbox {
       this.ping = null;
       this.stopProbe();
       if (this.ws === ws) this.ws = null;
+      if (this.authed === ws) this.authed = null;
       for (const done of this.selfWait.values()) done(0); // fall back to HTTP
       this.selfWait.clear();
       if (ev.code !== 4001 && ev.code !== 4003) {
@@ -812,6 +855,9 @@ export class Inbox {
     if (f.t !== 'msgs' || !Array.isArray(f.envs)) return;
     const began = performance.now();
     const ks = Array.isArray((frame as { ks?: unknown }).ks) ? ((frame as { ks: unknown[] }).ks) : [];
+    // Envelopes another device of mine has already (indexes into the frame): no "delivered" from this one.
+    const gotRaw = (frame as { got?: unknown }).got;
+    const got = new Set(Array.isArray(gotRaw) ? gotRaw.filter((x): x is number => typeof x === 'number') : []);
     // No chain on this device yet: nothing can be opened. Everything stays on
     // the server (no ack) except the handoff this device is waiting for.
     if (!this.keys.ready) return this.awaitHandoff(ws, f.envs, ks);
@@ -855,7 +901,7 @@ export class Inbox {
           continue;
         }
         if (payload || unknown) {
-          items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : clockNow(), payload });
+          items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : clockNow(), payload, ...(got.has(n) ? { got: true as const } : {}) });
           slots.push({ n: acks.length, key });
           acks.push(null);
           continue;
@@ -1098,7 +1144,7 @@ export class Inbox {
     const out: (SendError | null)[] = items.map(() => null);
     // The server asked to leave that inbox alone: nothing is sealed or asked, it all waits.
     // (Not for my own inbox while its socket is open: sync copies go over that.)
-    const held = to === this.me.pub && this.ws?.readyState === WebSocket.OPEN ? 0 : this.held(to);
+    const held = to === this.me.pub && this.live ? 0 : this.held(to);
     if (held) return items.map(() => heldError(held));
     const envs: { i: number; env: Envelope; push: boolean; ring: boolean }[] = [];
     // Sealed now, to the newest key known for them: nothing sealed earlier waits in the outbox.
@@ -1119,7 +1165,7 @@ export class Inbox {
       }
     });
     let rest = envs;
-    if (to === this.me.pub && this.ws?.readyState === WebSocket.OPEN) {
+    if (to === this.me.pub && this.live) {
       const res = await Promise.all(envs.map((e) => this.sendSelf(e.env, this.retried(to, e.env))));
       rest = envs.filter((_, k) => res[k] === 0); // no answer: try HTTP
       envs.forEach((e, k) => {
@@ -1172,8 +1218,8 @@ export class Inbox {
 
   /** `self` frame; resolves with the server's status, or 0 if no answer (use HTTP). */
   private sendSelf(env: Envelope, retry: boolean): Promise<number> {
-    const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(0);
+    const ws = this.live;
+    if (!ws) return Promise.resolve(0);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.selfWait.delete(env.id);

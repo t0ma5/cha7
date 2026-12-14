@@ -14,7 +14,7 @@
   // The file itself is read from the device only while the bubble is near the
   // visible part of the list (lib/near.ts): until then a photo shows its small
   // blurred preview. Far away again, it is let go (chats.holdUrl / releaseUrl).
-  import { flushSync } from 'svelte';
+  import { flushSync, type Snippet } from 'svelte';
   import { cleanFileName } from '@cha7/shared';
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Message } from '../lib/db.ts';
@@ -30,7 +30,10 @@
     onOpenImage,
     noIcon = false,
     tile = false,
+    tail,
   }: {
+    /** A file row: shown at the right end of its size line (the chat puts the time and ticks there). */
+    tail?: Snippet;
     /** A photo as one square of an album's grid: it fills the square, and a tap also does what the links under a single photo do. */
     tile?: boolean;
     chats: Chats;
@@ -252,13 +255,18 @@
   <div class="file" use:near={nearby}>
     {#if !noIcon}<span class="ficon" aria-hidden="true"><Icon name="file" /></span>{/if}
     <span class="fmain">
-      <span class="fname" title={fileName}>{fileName}</span>
-      <span class="muted small">
-        {#if media.error}<Icon name="warn" /> {media.error}{:else if askedDevices}Asked your other devices…{:else if removed}Removed from this device · {sizeLabel}{:else if expired}No longer on the server{:else if media.have || waiting}{sizeLabel}{:else}Loading… · {sizeLabel}{/if}
+      <!-- The name, and Save on its line; saved under its name, never opened in the app. -->
+      <span class="frow">
+        <span class="fname" title={fileName}>{fileName}</span>
+        {#if url}<a class="save" href={url} download={fileName}>Save</a>{/if}
+      </span>
+      <span class="frow">
+        <span class="fstat muted small">
+          {#if media.error}<Icon name="warn" /> {media.error}{:else if askedDevices}Asked your other devices…{:else if removed}Removed from this device · {sizeLabel}{:else if expired}No longer on the server{:else if media.have || waiting}{sizeLabel}{:else}Loading… · {sizeLabel}{/if}
+        </span>
+        {#if tail}{@render tail()}{/if}
       </span>
     </span>
-    <!-- Saved under its name; never opened in the app. -->
-    {#if url}<a class="save" href={url} download={fileName}>Save</a>{/if}
   </div>
 {:else}
   <div class="audio" use:near={nearby}>
@@ -416,11 +424,26 @@
     flex-direction: column;
     gap: 2px;
   }
-  .fname {
-    font-weight: 600;
+  .frow {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    min-width: 0;
+  }
+  .fname,
+  .fstat {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .fname {
+    font-weight: 600;
+  }
+  /* The chat's time and ticks at the end of the size line: never squeezed. */
+  .frow > :global(*:last-child:not(.fstat):not(.fname)) {
+    flex-shrink: 0;
   }
   .save {
     flex-shrink: 0;

@@ -6,6 +6,8 @@
 // call of the synchronous KV API, which is kept in a hidden SQLite table and
 // billed the same way: get = 1 row read (found or not), put = 1 row written,
 // delete = 1 row written, list = 1 row read per entry handed out.
+// Setting an alarm is billed as one row written too: the object says so itself
+// (`wrote`), since the alarm API is not wrapped here.
 //
 // Rows can be counted for someone: `as(who, fn)` runs a synchronous piece of
 // work, and every query or KV call made inside it is marked with `who` (a
@@ -28,6 +30,8 @@ export interface Metered {
   tail: (label: string) => void;
   /** Runs `fn` (synchronous) with its queries counted for `who`; null: for nobody (the owner's own work). */
   as: <T>(who: string | null, fn: () => T) => T;
+  /** Rows written outside SQL and KV (a `setAlarm` is one). */
+  wrote: (n?: number) => void;
 }
 
 export function meteredSql(sql: SqlStorage, kv: SyncKvStorage, env: Env): Metered {
@@ -104,6 +108,9 @@ export function meteredSql(sql: SqlStorage, kv: SyncKvStorage, env: Env): Metere
       } finally {
         current = before;
       }
+    },
+    wrote(n = 1) {
+      kvWritten += n;
     },
     tail(label: string) {
       if (!log) return;

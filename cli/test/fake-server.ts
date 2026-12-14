@@ -17,6 +17,8 @@ import {
   PUSH_HEADER,
   RETRY_HEADER,
   authSigningBytes,
+  challengeSigningBytes,
+  randomBytes,
   blobPutSigningBytes,
   blobSharePutSigningBytes,
   currentRkey,
@@ -89,7 +91,7 @@ export class FakeServer {
       const origin = req.headers.origin ?? '';
       const ok =
         route && inbox && origin === this.base && /^[A-Za-z0-9_-]{22}$/.test(q.get('d') ?? '') &&
-        verify(route.inbox, q.get('s') ?? '', authSigningBytes(route.inbox, origin, Number(q.get('ts')), q.get('n') ?? ''));
+        verify(route.inbox, q.get('s') ?? '', authSigningBytes(route.inbox, origin, Number(q.get('ts')), q.get('d') ?? ''));
       if (!ok || !route || !inbox) {
         this.refused.push(`ws ${origin === this.base ? 401 : 403}`);
         socket.end(`HTTP/1.1 ${origin === this.base ? 401 : 403} Refused\r\n\r\n`);
@@ -142,14 +144,37 @@ export class FakeServer {
     return last ? { ...(currentRkey(inbox.rkeys, Date.now()) ?? last), to: last.e } : null;
   }
 
+  /** Sockets that answered their challenge wrongly, or sent something else first. */
+  authRefused = 0;
+  /** The next challenge is answered as if the signature were wrong (once). */
+  failAuth = false;
+
   private onSocket(pub: string, inbox: Inbox, ws: WebSocket, device: string): void {
-    inbox.sockets.add(ws);
+    // As the inbox: a challenge first; the socket is the device's only once it comes back signed.
+    const challenge = toB64url(randomBytes(32));
+    let authed = false;
     ws.on('close', () => void inbox.sockets.delete(ws));
     ws.on('message', (data) => {
       const s = data.toString();
       if (s === 'ping') return ws.send('pong');
       const f = parseClientFrame(s);
-      if (!f) {
+      if (!authed) {
+        const ok = f?.t === 'auth' && !this.failAuth && verify(pub, f.s, challengeSigningBytes(pub, this.base, device, challenge));
+        this.failAuth = false;
+        if (!ok) {
+          this.authRefused++;
+          this.refused.push('ws auth');
+          return ws.close(4005, 'auth');
+        }
+        authed = true;
+        inbox.sockets.add(ws);
+        const devices = [{ id: device, added: 1, seen: 1, push: false, on: true }, ...this.extraDevices.map((id) => ({ id, added: 1, seen: 1, push: false, on: false }))];
+        ws.send(JSON.stringify({ t: 'hello', device, devices, vapid: '', maxFile: 10 * 1024 * 1024, keep: 30 * 86_400_000, maxGroup: 10, rk: this.rkState(inbox) }));
+        if (inbox.queue.length)
+          ws.send(JSON.stringify({ t: 'msgs', envs: inbox.queue.map((q) => q.env), ks: inbox.queue.map((q) => q.seq), ...(this.gotAll ? { got: inbox.queue.map((_, i) => i) } : {}) }));
+        return;
+      }
+      if (!f || f.t === 'auth') {
         this.refused.push(`frame ${s.slice(0, 40)}`);
         return ws.close(1008);
       }
@@ -172,10 +197,11 @@ export class FakeServer {
         ws.send(JSON.stringify({ t: 'rkeys', s: status, rk: this.rkState(inbox) }));
       }
     });
-    const devices = [{ id: device, added: 1, seen: 1, push: false, on: true }, ...this.extraDevices.map((id) => ({ id, added: 1, seen: 1, push: false, on: false }))];
-    ws.send(JSON.stringify({ t: 'hello', device, devices, vapid: '', maxFile: 10 * 1024 * 1024, keep: 30 * 86_400_000, maxGroup: 10, rk: this.rkState(inbox) }));
-    if (inbox.queue.length) ws.send(JSON.stringify({ t: 'msgs', envs: inbox.queue.map((q) => q.env), ks: inbox.queue.map((q) => q.seq) }));
+    ws.send(JSON.stringify({ t: 'challenge', c: challenge }));
   }
+
+  /** What waits in an inbox is sent marked as "another device of the account has it" (`got`). */
+  gotAll = false;
 
   private async onRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const parts: Buffer[] = [];

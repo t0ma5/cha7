@@ -9,7 +9,6 @@ import {
   AEAD_TAG_BYTES,
   MEMBER_HEADER,
   PROTOCOL_VERSION,
-  authSigningBytes,
   concat,
   envelopeSigningBytes,
   fromB64url,
@@ -21,6 +20,7 @@ import {
   unpadPlain,
   utf8,
 } from '../shared/src/index.ts';
+import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
 
 const BASE = process.env.BASE ?? 'https://cha7.pages.dev';
 const INVITE = process.env.INVITE ?? '';
@@ -44,18 +44,18 @@ if (join.status !== 200) {
 const { cert } = (await join.json()) as { cert: string };
 log('joined as test member', pub.slice(0, 8));
 
-ts = Date.now();
-const n = toB64url(randomBytes(16));
-const ws = new WebSocket(`${BASE.replace('https', 'wss')}/inbox/${pub}/ws?ts=${ts}&n=${n}&s=${sign(authSigningBytes(pub, BASE, ts, n))}&d=${toB64url(randomBytes(16))}`, {
-  headers: { Origin: BASE },
-});
+const device = toB64url(randomBytes(16));
+const ws = new WebSocket(inboxWsUrl(BASE, { pub, sign }, device), { headers: { Origin: BASE } });
 ws.on('unexpected-response', (_q, r) => {
   log('ws refused', r.statusCode);
   process.exit(1);
 });
 ws.on('close', (code) => log('ws closed', code));
-await new Promise<void>((r) => ws.once('open', () => r()));
-log('ws open; idling', IDLE_S, 's with no traffic');
+if (!(await answerChallenge(ws, { pub, sign }, BASE, device))) {
+  log('ws closed before the inbox said hello');
+  process.exit(1);
+}
+log('ws open, challenge answered; idling', IDLE_S, 's with no traffic');
 
 const got = new Promise<string>((resolve) =>
   ws.on('message', (d) => {

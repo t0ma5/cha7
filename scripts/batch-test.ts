@@ -6,6 +6,7 @@
 import { batchNeeds, emptyState, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
+import { receiptOut } from '../web/src/lib/receipts.ts';
 import { DELETE_WINDOW_MS, DEVICE_NAMES_KEY, EDIT_WINDOW_MS, RETENTION_MS, decodePayload, deviceLabel, encodePayload, type DeviceNames, type Payload } from '../shared/src/index.ts';
 
 let failures = 0;
@@ -815,6 +816,32 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   s.seen.clear();
   s.run([text(BOB, 'changed', { id: first.id })]);
   check('1:1: a request keeps its rows as well', s.messages.get(rowKey(BOB, first.id))?.text === 'hi, it is Bob' && s.contacts.get(BOB)!.unread === 1);
+}
+
+// ---------- a stored message another device of mine already has: no second "delivered" ----------
+{
+  const GID = 'grp'.padEnd(22, 'd');
+  const group = { members: [ME, ANN, BOB], owner: ANN, ver: 1, sig: 's' };
+  const d = fresh(contact(ANN, 'accepted', { unread: 0 }), contact(GID, 'accepted', { group }));
+  const had = text(ANN, 'my phone had this', { got: true });
+  const fresh1 = text(ANN, 'nobody had this');
+  const p = d.run([had, fresh1]);
+  check('got: the message is stored and counted like any other', d.messages.get(rowKey(ANN, had.id))?.status === 'received' && d.contacts.get(ANN)!.unread === 2 && d.seen.has(rowKey(ANN, had.id)));
+  check('got: no "delivered" for it; the one nobody had still gets its receipt', eff(p, 'receipt').map((e) => e.id).join() === fresh1.id && eff(p, 'receipt')[0].kind === 'delivered' && eff(p, 'receipt')[0].got === undefined);
+  const gp = d.run([env(BOB, { t: 'text', text: 'in the group', name: 'Bob', g: GID }, { got: true }), env(BOB, { t: 'text', text: 'new in the group', name: 'Bob', g: GID })]);
+  check('got, in a group: the same', eff(gp, 'receipt').length === 1 && eff(gp, 'receipt')[0].kind === 'delivered' && eff(gp, 'receipt')[0].g === GID);
+  d.ctx = { ...d.ctx, hidden: true };
+  const hp = d.run([text(ANN, 'while hidden', { got: true })]);
+  check('got: the pop-up and the download are not held back, only the receipt', eff(hp, 'receipt').length === 0 && eff(hp, 'notify').length === 1);
+  // The chat is open: "read" is news to the sender, so it goes, marked (with read receipts off it would go out as "delivered": dropped there).
+  d.ctx = { ...d.ctx, hidden: false, active: ANN };
+  const rp = d.run([text(ANN, 'seen as it comes', { got: true }), text(ANN, 'seen, and new')]);
+  const rr = eff(rp, 'receipt');
+  check('got, chat open: "read" still goes, marked as already delivered', rr.length === 2 && rr[0].kind === 'read' && rr[0].got === true && rr[1].kind === 'read' && rr[1].got === undefined);
+  check('got, read receipts off: that "read" would be a second "delivered", so it is not sent', receiptOut(rr[0].kind, { read: false, groupRead: false }, false) === 'delivered' && receiptOut(rr[0].kind, { read: true, groupRead: false }, false) === 'read');
+  d.ctx = { ...d.ctx, active: GID };
+  const grp = eff(d.run([env(BOB, { t: 'text', text: 'open group', name: 'Bob', g: GID }, { got: true })]), 'receipt');
+  check('got, group open: "read", marked, with the group', grp.length === 1 && grp[0].kind === 'read' && grp[0].got === true && grp[0].g === GID);
 }
 
 console.log(failures === 0 ? '\nAll batch checks passed.'

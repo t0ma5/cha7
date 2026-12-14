@@ -29,7 +29,7 @@ export async function serverConfig(_me: Identity, set?: Partial<ServerConfig>): 
 }
 /** Made-up numbers in line with a real small instance's day (a handful of people chatting): all at 2% or less. */
 export async function usageToday(me: Identity, _fresh = false): Promise<UsageResponse> {
-  const share = { requests: 0.013, doRequests: 0.02, rowsRead: 0.007, rowsWritten: 0.018, storedBytes: 0.014 };
+  const share = { requests: 0.013, doRequests: 0.02, rowsRead: 0.007, rowsWritten: 0.018, duration: 0.012, storedBytes: 0.014 };
   return {
     setup: true,
     at: Date.now(),

@@ -259,6 +259,23 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   const receipts = take(owner).map((g) => g.payload).filter((p) => p?.t === 'receipt');
   check('the owner gets delivered and read receipts', receipts.some((p) => p?.t === 'receipt' && p.kind === 'delivered' && p.ids.includes(m1.id)) && receipts.some((p) => p?.t === 'receipt' && p.kind === 'read' && p.ids.includes(m1.id)));
   check('read again: nothing new', await cha7(['read']).then((x) => x.code === 0 && x.out === ''));
+
+  // The connect: every socket so far answered the inbox's challenge before anything else (the fake inbox refuses the rest).
+  check('every connect answered its challenge first', server.authRefused === 0 && !server.refused.includes('ws auth'));
+  // A message another device of the account already has (`got` in the frame): read and acked, but no second "delivered".
+  server.gotAll = true;
+  const m2 = toBot(owner, { t: 'text', text: 'your phone has this one', name: 'Ann' });
+  const r3 = await cha7(['read', '--json']);
+  server.gotAll = false;
+  const receipts3 = take(owner).map((g) => g.payload).filter((p) => p?.t === 'receipt');
+  check('got: the message is read and acked like any other', r3.code === 0 && r3.out.includes('your phone has this one') && server.inboxes.get(bot)!.queue.length === 0, r3.err);
+  check('got: no "delivered" for it (the other device said so); "read" still goes', !receipts3.some((p) => p?.t === 'receipt' && p.kind === 'delivered' && p.ids.includes(m2.id)) && receipts3.some((p) => p?.t === 'receipt' && p.kind === 'read' && p.ids.includes(m2.id)), JSON.stringify(receipts3));
+  // An answer the inbox does not take: the socket is closed (4005). One connect, an error, no loop.
+  const before4005 = server.connects.get(bot) ?? 0;
+  server.failAuth = true;
+  const bad = await cha7(['read']);
+  check('a refused answer -> exit 1 after one connect', bad.code === 1 && (server.connects.get(bot) ?? 0) === before4005 + 1 && server.authRefused === 1 && /4005/.test(bad.err), bad.err);
+  check('the next run connects as usual', await cha7(['read']).then((x) => x.code === 0) && server.authRefused === 1);
   check("the owner's rotating key is kept between runs: 2 lookups so far (the hello, and after the 410)", server.keyGets.get(owner.pub) === 2, String(server.keyGets.get(owner.pub)));
 
   const waiting = cha7(['read', '--wait', '20s']);
@@ -469,7 +486,7 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   await new Promise((r) => child.once('close', r));
 }
 
-check('the bot sent nothing the test did not expect to be refused', server.refused.every((x) => /key 404|join 403|send 410|send 429|ws 1013/.test(x)), server.refused.join(' | '));
+check('the bot sent nothing the test did not expect to be refused', server.refused.every((x) => /key 404|join 403|send 410|send 429|ws 1013|ws auth/.test(x)), server.refused.join(' | '));
 server.close();
 fs.rmSync(home, { recursive: true, force: true });
 console.log(failures === 0 ? '\nAll CLI flow tests passed.' : `\n${failures} FAILED`);

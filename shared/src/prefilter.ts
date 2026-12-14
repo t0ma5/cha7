@@ -60,7 +60,7 @@ export function prefilterInbox(route: InboxRoute, req: Request, now = Date.now()
     if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return 426;
     if (!originOk(req)) return 403;
     const q = url.searchParams;
-    if (!NONCE16_RE.test(q.get('n') ?? '') || !SIG_RE.test(q.get('s') ?? '')) return 401;
+    if (!SIG_RE.test(q.get('s') ?? '')) return 401;
     if (freshTs(q.get('ts'), now) !== 'ok') return 401;
     if (!DEVICE_RE.test(q.get('d') ?? '')) return 400;
     return null;

@@ -40,6 +40,8 @@ import {
   RETENTION_MS,
   RETRY_HEADER,
   authSigningBytes,
+  challengeSigningBytes,
+  CHALLENGE_RE,
   blobPutSigningBytes,
   blobSharePutSigningBytes,
   cleanFileName,
@@ -262,9 +264,8 @@ export class Bot {
     if (this.heldMs > 0) return Promise.reject(new HeldError(this.holds.until(this.own, Date.now())));
     this.close();
     const ts = Date.now();
-    const nonce = toB64url(randomBytes(16));
-    const sig = this.sign(authSigningBytes(this.pub, this.d.server, ts, nonce));
-    const url = `${this.d.server.replace(/^http/, 'ws')}/inbox/${this.pub}/ws?ts=${ts}&n=${nonce}&s=${sig}&d=${this.d.device}`;
+    const sig = this.sign(authSigningBytes(this.pub, this.d.server, ts, this.d.device));
+    const url = `${this.d.server.replace(/^http/, 'ws')}/inbox/${this.pub}/ws?ts=${ts}&s=${sig}&d=${this.d.device}`;
     return new Promise<void>((resolve, reject) => {
       let settled = false;
       const done = (e: Error | null) => {
@@ -326,12 +327,19 @@ export class Bot {
         if (code === 4003) return done(new CliError('The server says this device was forgotten by its account.', 1, true));
         done(new CliError(`The connection closed (${code}).`, 1));
       });
+      let answered = false;
       ws.on('message', (data, isBinary) => {
         if (isBinary || this.ws !== ws) return;
         const s = data.toString();
         this.lastFrameAt = Date.now();
         if (s === 'pong') {
           this.pongAt = Date.now();
+          return;
+        }
+        if (s.startsWith('{"t":"challenge"')) {
+          // The inbox's first frame: signed and sent back, once. It says hello only after that,
+          // and until then it closes the socket for any other frame (none is sent before the hello).
+          if (!answered) answered = this.answer(ws, s);
           return;
         }
         this.busy++;
@@ -345,6 +353,19 @@ export class Bot {
           .finally(() => void this.busy--);
       });
     });
+  }
+
+  /** Answers the inbox's challenge on a new socket (challengeSigningBytes). false: not a challenge. */
+  private answer(ws: WebSocket, raw: string): boolean {
+    let c: unknown;
+    try {
+      c = (JSON.parse(raw) as { c?: unknown }).c;
+    } catch {
+      return false;
+    }
+    if (typeof c !== 'string' || !CHALLENGE_RE.test(c) || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify({ t: 'auth', s: this.sign(challengeSigningBytes(this.pub, this.d.server, this.d.device, c)) } satisfies ClientFrame));
+    return true;
   }
 
   close(): void {
@@ -399,7 +420,7 @@ export class Bot {
   }
 
   private async onFrame(ws: WebSocket, raw: string): Promise<void> {
-    let f: { t?: unknown; envs?: unknown; ks?: unknown; rk?: unknown; s?: unknown; devices?: unknown; keep?: unknown; maxFile?: unknown };
+    let f: { t?: unknown; envs?: unknown; ks?: unknown; got?: unknown; rk?: unknown; s?: unknown; devices?: unknown; keep?: unknown; maxFile?: unknown };
     try {
       f = JSON.parse(raw) as typeof f;
     } catch {
@@ -435,7 +456,7 @@ export class Bot {
       this.early.push(raw); // nothing can be opened yet: taken once the keys are confirmed
       return;
     }
-    await this.onMsgs(ws, f.envs, Array.isArray(f.ks) ? f.ks : []);
+    await this.onMsgs(ws, f.envs, Array.isArray(f.ks) ? f.ks : [], Array.isArray(f.got) ? f.got : []);
   }
 
   private async keysReady(ws: WebSocket): Promise<void> {
@@ -476,10 +497,12 @@ export class Bot {
   }
 
   /** One frame of received envelopes: verify, decrypt, store (one write), ack, then what follows from them. */
-  private async onMsgs(ws: WebSocket, envs: unknown[], ks: unknown[]): Promise<void> {
+  private async onMsgs(ws: WebSocket, envs: unknown[], ks: unknown[], got: unknown[] = []): Promise<void> {
     const now = Date.now();
     const acks: AckKey[] = [];
     const items: Item[] = [];
+    /** Ids another device of the account has already (it told the sender "delivered"): no second receipt from here. */
+    const had = new Set<string>();
     for (let n = 0; n < envs.length; n++) {
       const k = typeof ks[n] === 'number' && (ks[n] as number) > 0 ? (ks[n] as number) : undefined;
       const env = parseEnvelope(envs[n]);
@@ -497,6 +520,7 @@ export class Bot {
       this.keys.learn(env.from, env.re, env.rk, env.rm, env.ts, now);
       const { payload, unknown } = openDetailed(this.seed, this.pub, env, (e) => this.keys.secretFor(e));
       if (payload || unknown) items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : now, payload });
+      if (got.includes(n)) had.add(env.id);
     }
     const fx = noEffects();
     if (items.length) {
@@ -507,6 +531,7 @@ export class Bot {
       });
     }
     if (acks.length && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'ack', keys: acks } satisfies ClientFrame));
+    if (had.size) fx.delivered = fx.delivered.filter((id) => !had.has(id));
     await this.after(fx);
   }
 

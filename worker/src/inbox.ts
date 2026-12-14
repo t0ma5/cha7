@@ -93,6 +93,9 @@ import {
   RETENTION_MS,
   SIG_RE,
   authSigningBytes,
+  challengeSigningBytes,
+  CHALLENGE_WAIT_MS,
+  CLOSE_AUTH,
   envelopeSigningBytes,
   parseClientFrame,
   parseEnvelope,
@@ -138,6 +141,15 @@ interface Attachment {
   inbox: string;
   since: number;
   device: string;
+  /**
+   * The socket has not answered its challenge yet (this is it; '': an answer
+   * is being checked). Such a socket is nobody's: it is in no list of
+   * sockets or devices, gets no frame but the challenge, and anything it
+   * sends that isn't the right answer closes it. `o`: the Origin it came
+   * with (part of what the answer signs). Both go once it is answered.
+   */
+  ch?: string;
+  o?: string;
   /** The last delivery to this socket was a full batch: send more after its ack. */
   more?: boolean;
   /** Highest message seq sent to this socket: the next batch starts after it. */
@@ -235,11 +247,20 @@ const MAX_DELIVERY_BYTES = 512 * 1024;
  * inbox's own storage, so a sleeping inbox doesn't ask again on every wake;
  * the registry tells every inbox at once when a member is removed.
  */
-const MEMBER_CACHE_MS = 24 * 60 * 60 * 1000;
+const MEMBER_CACHE_MS = 7 * DAY_MS;
+/**
+ * "Not a member" is trusted for a day only: nothing tells an inbox when
+ * someone it turned away has become a member (again).
+ */
+const NOT_MEMBER_CACHE_MS = DAY_MS;
 /** Rows a duplicate lookup may read (a few per retry, never the backlog). */
 const DUP_SCAN_ROWS = 50;
-/** Device "last seen" is rewritten at most this often. */
-const DEVICE_SEEN_GRANULARITY_MS = 60 * 60 * 1000;
+/**
+ * Device "last seen" is rewritten at most this often: it only decides when a
+ * device is forgotten (days), so a day is exact enough. My other devices get
+ * the exact time over their sockets on every connect (`devseen`).
+ */
+const DEVICE_SEEN_GRANULARITY_MS = DAY_MS;
 /** After the admin saves the settings, each inbox's cleanup runs this soon (see configChanged). */
 const CLEANUP_SOON_MS = 60_000;
 /** Rotating-key lookups one member may make per minute at one inbox (the app needs one per contact and week at most). */
@@ -323,6 +344,8 @@ export class InboxDO extends DurableObject<Env> {
   private meterTail: Metered['tail'];
   /** Runs a synchronous piece of work with its rows counted for a sender (null: for nobody). */
   private as: Metered['as'];
+  /** Counts rows written outside SQL and KV (see setAlarm). */
+  private wrote: Metered['wrote'];
   /** KV "hot", read once per wake. */
   private hot: Hot;
   /** The gate of `hot`, as sets. */
@@ -362,6 +385,13 @@ export class InboxDO extends DurableObject<Env> {
   /** Live deliveries still being decided (held, then maybe stored), by "<sender> <id>". */
   private accepting = new Map<string, Promise<number>>();
   private members = new Map<string, { ok: boolean; exp: number }>();
+  /**
+   * When each device was last pushed (an empty push), in memory only: a
+   * second message within PUSH_MIN_GAP_MS pushes nothing. Forgotten when the
+   * inbox sleeps (about 10 s idle), when the gap is nearly over anyway; the
+   * push service replaces an undelivered push by the next one (`Topic`).
+   */
+  private pushed = new Map<string, number>();
   private rates = new Map<string, { win: number; n: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -372,6 +402,7 @@ export class InboxDO extends DurableObject<Env> {
     this.meter = m.flush;
     this.meterTail = m.tail;
     this.as = m.as;
+    this.wrote = m.wrote;
     // Dev log: one line per start of an instance (cold start or back from
     // hibernation), with the start of the DO's id (not the member's key) to
     // tell inboxes apart.
@@ -465,8 +496,9 @@ export class InboxDO extends DurableObject<Env> {
       -- forgotten (shared/src/devices.ts); the app wipes itself only for that. NULL: forgotten
       -- by the panic PIN (that device wiped itself already; nobody signed anything).
       CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY, at INTEGER NOT NULL, ts INTEGER, sig TEXT) WITHOUT ROWID;
-      -- Single-use auth nonces, so a captured WS URL cannot be replayed.
-      -- No rowid and no index: one write per connect; the few live rows are scanned to expire.
+      -- Single-use nonces of the signed app-lock changes (POST .../lock: set, panic PIN, remove), so a
+      -- captured request cannot be sent again. A connect stores none (its socket answers a challenge).
+      -- No rowid and no index: one write per change; the few live rows are scanned to expire.
       CREATE TABLE IF NOT EXISTS auth_nonces (nonce TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
       -- v12: app lock (shared/src/lock.ts), one row per locked device. s: this inbox's half of
       -- the key that opens the device's data (NULL: deleted after too many wrong PINs).
@@ -576,8 +608,9 @@ export class InboxDO extends DurableObject<Env> {
 
   /**
    * Is `pub` a current member? Memory first, then this inbox's storage (it
-   * survives sleep), then the registry. One registry call per sender and day
-   * at most; removals reach us right away through `forgetMember`.
+   * survives sleep), then the registry. One registry call per sender and
+   * week at most (per day for someone who is no member); removals reach us
+   * right away through `forgetMember`.
    */
   private async memberOk(pub: string): Promise<boolean> {
     const now = Date.now();
@@ -592,7 +625,7 @@ export class InboxDO extends DurableObject<Env> {
     const reg = this.env.REGISTRY.get(this.env.REGISTRY.idFromName('registry'));
     const { ok, cfg } = await reg.memberCheck(pub);
     this.setCfg(cfg);
-    const entry = { ok, exp: now + MEMBER_CACHE_MS };
+    const entry = { ok, exp: now + (ok ? MEMBER_CACHE_MS : NOT_MEMBER_CACHE_MS) };
     this.members.set(pub, entry);
     if (this.hasSchema) this.kv.put(`mem:${pub}`, entry);
     return ok;
@@ -600,7 +633,7 @@ export class InboxDO extends DurableObject<Env> {
 
   /** RPC from the registry: `pub` was removed (or deleted their account). */
   async forgetMember(pub: string): Promise<void> {
-    this.members.set(pub, { ok: false, exp: Date.now() + MEMBER_CACHE_MS });
+    this.members.set(pub, { ok: false, exp: Date.now() + NOT_MEMBER_CACHE_MS });
     if (this.hasSchema) this.kv.delete(`mem:${pub}`);
   }
 
@@ -629,7 +662,7 @@ export class InboxDO extends DurableObject<Env> {
     const m = this.sql.exec<{ n: number; b: number | null; t: number | null }>('SELECT COUNT(*) AS n, SUM(LENGTH(env)) AS b, MIN(seq) / 1000 AS t FROM msgs').one();
     const f = this.sql.exec<{ n: number; b: number | null; t: number | null }>('SELECT COUNT(DISTINCT id) AS n, SUM(size) AS b, MIN(created) AS t FROM blobs').one();
     // "seen" is only written on connect: a device online now is not idle, however old its "seen".
-    const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
+    const online = new Set(this.sockets().map((ws) => this.deviceOf(ws)));
     // (The same rows as before the days were reported: `seen` comes with each, nothing more is read.)
     const away = this.sql
       .exec<{ id: string; seen: number }>('SELECT id, seen FROM devices WHERE seen < ?', now - STORE_IDLE_DAYS * DAY_MS)
@@ -667,16 +700,22 @@ export class InboxDO extends DurableObject<Env> {
     return this.sql.exec<{ state: string }>('SELECT state FROM contacts WHERE pub = ?', pub).toArray()[0]?.state;
   }
 
+  /** Sets the alarm: one row written, as Cloudflare bills it (the meter is told). */
+  private async setAlarm(at: number): Promise<void> {
+    this.wrote();
+    await this.ctx.storage.setAlarm(at);
+  }
+
   private async ensureAlarm(at: number): Promise<void> {
     if (this.alarmSet) return;
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(at);
+    if ((await this.ctx.storage.getAlarm()) === null) await this.setAlarm(at);
     this.alarmSet = true;
   }
 
   /** Makes sure the alarm runs by `at` (an alarm already set for later is moved up). */
   private async alarmBy(at: number): Promise<void> {
     const cur = await this.ctx.storage.getAlarm();
-    if (cur === null || cur > at) await this.ctx.storage.setAlarm(at);
+    if (cur === null || cur > at) await this.setAlarm(at);
     this.alarmSet = true;
   }
 
@@ -1016,6 +1055,14 @@ export class InboxDO extends DurableObject<Env> {
 
   // ---------- WebSocket: the owner of this inbox connects ----------
 
+  /**
+   * The connect. A signed URL (inbox, Origin, time, device) gets a socket and
+   * a random challenge, nothing more: nothing is read from the tables and
+   * nothing is written (no single-use nonce is stored, which cost two rows
+   * per connect). The socket becomes a device's socket when the challenge
+   * comes back signed (onAuth). A copied URL is good for AUTH_SKEW_MS, but
+   * whoever has no key gets one random number for it.
+   */
   private async handleWs(req: Request, url: URL, inbox: string): Promise<Response> {
     if (req.method !== 'GET') return text(405);
     if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return text(426);
@@ -1024,40 +1071,81 @@ export class InboxDO extends DurableObject<Env> {
     const allowed = this.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim());
     if (!allowed.includes(origin)) return text(403, '', WAIT_AUTH_S);
     const tsRaw = url.searchParams.get('ts') ?? '';
-    const nonce = url.searchParams.get('n') ?? '';
     const sig = url.searchParams.get('s') ?? '';
-    if (!/^\d{1,16}$/.test(tsRaw) || !NONCE16_RE.test(nonce) || !SIG_RE.test(sig)) return text(401);
+    if (!/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig)) return text(401);
     const ts = Number(tsRaw);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
-
-    // Verify first, so unauthenticated callers cannot write anything.
-    // (A plain 401, not a socket closed with a wait: the app tells it from "no network" another way, see lib/inbox.ts `refusedConnect`.)
-    if (!(await verifyEd25519(inbox, sig, authSigningBytes(inbox, origin, ts, nonce)))) return text(401, '', WAIT_AUTH_S);
-    if (this.owner() !== inbox) return text(401, '', WAIT_AUTH_S); // not a member (yet)
-    // Each connect costs requests and rows: a reconnect loop can't burn the
-    // quota. Counted only after the signature, so strangers without the key
-    // can't use up the owner's connects (or write anything here).
-    // Over the limit: told to wait for the next minute (see refuseWs), nothing written.
-    if (!this.rateOk('connect', this.cfg().connectsPerMinute)) return refuseWs(untilNextMinute(now));
-
-    this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
-    const ins = this.sql.exec('INSERT OR IGNORE INTO auth_nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS);
-    if (ins.rowsWritten === 0) return text(401); // replayed URL
-
     const device = url.searchParams.get('d') ?? '';
     if (!DEVICE_RE.test(device)) return text(400); // every app sends its device id
+
+    // (A plain 401, not a socket closed with a wait: the app tells it from "no network" another way, see lib/inbox.ts `refusedConnect`.)
+    if (!(await verifyEd25519(inbox, sig, authSigningBytes(inbox, origin, ts, device)))) return text(401, '', WAIT_AUTH_S);
+    if (this.owner() !== inbox) return text(401, '', WAIT_AUTH_S); // not a member (yet)
+    // Each connect costs requests: a reconnect loop can't burn the quota.
+    // Counted only after the signature, so strangers without the key can't
+    // use up the owner's connects. Over the limit: told to wait for the next
+    // minute (see refuseWs), nothing written.
+    if (!this.rateOk('connect', this.cfg().connectsPerMinute)) return refuseWs(untilNextMinute(now));
+
+    // Sockets that never answered their challenge go (they hold nothing but a place in the list).
+    for (const old of this.ctx.getWebSockets()) {
+      const att = old.deserializeAttachment() as Attachment | null;
+      if (att?.ch === undefined || now - att.since <= CHALLENGE_WAIT_MS) continue;
+      try {
+        old.close(CLOSE_AUTH, 'auth late');
+      } catch {
+        // closing
+      }
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.ctx.acceptWebSocket(server);
+    // In the attachment (it survives hibernation and costs no row): the socket is nobody's until this is answered.
+    const ch = toB64url(randomBytes(32));
+    server.serializeAttachment({ inbox, since: now, device, ch, o: origin } satisfies Attachment);
+    server.send(JSON.stringify({ t: 'challenge', c: ch } satisfies ServerFrame));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * A frame on a socket that has not answered its challenge. Only the right
+   * answer, in time, is taken: the socket then becomes its device's (the
+   * rest of what a connect does). Anything else closes it: another frame, a
+   * wrong signature, an answer after CHALLENGE_WAIT_MS, a second frame while
+   * the first is checked.
+   */
+  private async onAuth(ws: WebSocket, att: Attachment, message: string | ArrayBuffer): Promise<void> {
+    const refuse = (reason: string) => {
+      try {
+        ws.close(CLOSE_AUTH, reason);
+      } catch {
+        // closing
+      }
+    };
+    if (!this.hasSchema) return void ws.close(4001, 'account removed');
+    const frame = typeof message === 'string' && message.length <= 256 ? parseClientFrame(message) : null;
+    if (!frame || frame.t !== 'auth' || !att.ch) return refuse('auth first');
+    const now = Date.now();
+    if (now - att.since > CHALLENGE_WAIT_MS) return refuse('auth late');
+    const { ch, o, ...rest } = att;
+    // One answer per challenge: while it is checked the socket takes nothing more.
+    ws.serializeAttachment({ ...att, ch: '' } satisfies Attachment);
+    if (!(await verifyEd25519(att.inbox, frame.s, challengeSigningBytes(att.inbox, o ?? '', att.device, ch)))) return refuse('auth');
+    if (this.owner() !== att.inbox) return void ws.close(4001, 'account removed'); // removed meanwhile
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) return;
+    const device = att.device;
+
     const gone = this.sql.exec<{ ts: number | null; sig: string | null }>('SELECT ts, sig FROM gone WHERE id = ?', device).toArray()[0];
     if (gone) {
-      // Forgotten by another device: tell it (a refused upgrade carries no reason), write nothing.
+      // Forgotten by another device: tell it, write nothing.
       // With the owner's signed statement, if there is one: only that makes the app wipe itself.
-      const pair = new WebSocketPair();
-      pair[1].accept();
-      if (gone.ts !== null && gone.sig !== null)
-        pair[1].send(JSON.stringify({ t: 'unlinked', id: device, ts: gone.ts, sig: gone.sig } satisfies ServerFrame));
-      pair[1].close(4003, 'device forgotten');
-      return new Response(null, { status: 101, webSocket: pair[0] });
+      if (gone.ts !== null && gone.sig !== null) ws.send(JSON.stringify({ t: 'unlinked', id: device, ts: gone.ts, sig: gone.sig } satisfies ServerFrame));
+      ws.close(4003, 'device forgotten');
+      return;
     }
+    // One row for a new device, and for a known one at most once a day.
     const up = this.sql.exec(
       `INSERT INTO devices (id, added, seen) VALUES (?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET seen = excluded.seen WHERE devices.seen < excluded.seen - ?`,
@@ -1065,32 +1153,26 @@ export class InboxDO extends DurableObject<Env> {
     );
     if (up.rowsWritten) this.devIds = undefined;
 
-    const pair = new WebSocketPair();
-    const [client, server] = [pair[0], pair[1]];
-    this.ctx.acceptWebSocket(server);
-    // Survives hibernation; only authenticated sockets are ever accepted.
-    server.serializeAttachment({ inbox, since: now, device } satisfies Attachment);
-    server.send(JSON.stringify(this.hello(device)));
-    if (up.rowsWritten) {
-      // A new device, or one last seen over an hour ago: my other open devices
-      // hold a list that calls it away. Told over their sockets, nothing read or written.
-      const seen = JSON.stringify({ t: 'devseen', id: device, seen: now } satisfies ServerFrame);
-      for (const s of this.ctx.getWebSockets()) {
-        if (this.deviceOf(s) === device) continue;
-        try {
-          s.send(seen);
-        } catch {
-          // closing
-        }
+    // From here on it is the device's socket (survives hibernation).
+    ws.serializeAttachment({ ...rest, since: now } satisfies Attachment);
+    ws.send(JSON.stringify(this.hello(device)));
+    // My other open devices hold a list that calls it away, with a "last seen" up to a day old:
+    // told over their sockets on every connect, from memory. Nothing is read or written for it.
+    const seen = JSON.stringify({ t: 'devseen', id: device, seen: now } satisfies ServerFrame);
+    for (const s of this.sockets()) {
+      if (this.deviceOf(s) === device) continue;
+      try {
+        s.send(seen);
+      } catch {
+        // closing
       }
     }
-    this.deliverPending(server, device);
-    return new Response(null, { status: 101, webSocket: client });
+    this.deliverPending(ws, device);
   }
 
   private hello(device: string): ServerFrame {
     // Who is connected now (from memory, no rows): "seen" is only written on connect.
-    const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
+    const online = new Set(this.sockets().map((ws) => this.deviceOf(ws)));
     const devices = this.sql
       .exec<{ id: string; added: number; seen: number; push: number }>(
         'SELECT d.id, d.added, d.seen, (p.device IS NOT NULL) AS push FROM devices d LEFT JOIN push p ON p.device = d.id ORDER BY d.added',
@@ -1310,7 +1392,7 @@ export class InboxDO extends DurableObject<Env> {
    * (the panic PIN): that device has wiped itself; it is only turned away.
    */
   private forgetDevice(id: string, proof?: { ts: number; sig: string }): void {
-    for (const s of this.ctx.getWebSockets()) {
+    for (const s of this.sockets()) {
       if (this.deviceOf(s) !== id) continue;
       try {
         if (proof) s.send(JSON.stringify({ t: 'unlinked', id, ts: proof.ts, sig: proof.sig } satisfies ServerFrame));
@@ -1330,7 +1412,7 @@ export class InboxDO extends DurableObject<Env> {
         id, Date.now(), proof?.ts ?? null, proof?.sig ?? null,
       );
     this.sweep();
-    for (const s of this.ctx.getWebSockets()) {
+    for (const s of this.sockets()) {
       try {
         s.send(JSON.stringify(this.hello(this.deviceOf(s))));
       } catch {
@@ -1339,8 +1421,19 @@ export class InboxDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * The sockets of the owner's devices: those that answered their challenge.
+   * Everything that sends, counts or waits goes through this, so a socket
+   * that only showed a signed URL gets nothing and stands for no device.
+   */
+  private sockets(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => (ws.deserializeAttachment() as Attachment | null)?.ch === undefined);
+  }
+
+  /** The device of a socket; '' for one that has not answered its challenge. */
   private deviceOf(ws: WebSocket): string {
-    return (ws.deserializeAttachment() as Attachment | null)?.device ?? '';
+    const att = ws.deserializeAttachment() as Attachment | null;
+    return att && att.ch === undefined ? att.device : '';
   }
 
   private deviceIds(): Set<string> {
@@ -1614,23 +1707,22 @@ export class InboxDO extends DurableObject<Env> {
    * socket that didn't ack a live delivery: `missed`), throttled per device.
    * `ring`: a call is ringing. Devices whose subscription keys are known get
    * the push with the "Incoming call" payload, whatever was pushed a moment
-   * ago (the sender's rings are limited instead), and nothing is written for
-   * it. The others get the usual empty push.
+   * ago (the sender's rings are limited instead). The others get the usual
+   * empty push. Nothing is written for either.
    */
   private async pushAll(now: number, missed?: Set<string>, ring = false): Promise<void> {
     const here = this.hereDevices();
+    // The gap between two pushes is kept in memory (`pushed`): no row is written for a push.
+    // (`push.last` is no longer used; the column stays, a row is only written when a subscription changes.)
     const rows = this.sql
-      .exec<{ device: string; endpoint: string; last: number; p256dh: string | null; auth: string | null }>(
-        ring ? 'SELECT device, endpoint, last, p256dh, auth FROM push' : 'SELECT device, endpoint, last, p256dh, auth FROM push WHERE last < ?',
-        ...(ring ? [] : [now - PUSH_MIN_GAP_MS]),
-      )
+      .exec<{ device: string; endpoint: string; p256dh: string | null; auth: string | null }>('SELECT device, endpoint, p256dh, auth FROM push')
       .toArray()
       .filter((r) => !here.has(r.device) || missed?.has(r.device));
     for (const r of rows) {
       const keys = ring && r.p256dh !== null && r.auth !== null ? { p256dh: r.p256dh, auth: r.auth } : undefined;
       if (!keys) {
-        if (r.last >= now - PUSH_MIN_GAP_MS) continue;
-        this.sql.exec('UPDATE push SET last = ? WHERE device = ?', now, r.device);
+        if ((this.pushed.get(r.device) ?? 0) > now - PUSH_MIN_GAP_MS) continue;
+        this.pushed.set(r.device, now);
       }
       const status = await sendPush(this.env, r.endpoint, keys).catch((e: unknown) => {
         console.error('push failed', e instanceof Error ? e.message : e);
@@ -1711,6 +1803,8 @@ export class InboxDO extends DurableObject<Env> {
     let cur = att?.cur ?? this.devCur.get(device) ?? 0;
     const envs: Envelope[] = [];
     const ks: number[] = [];
+    /** Indexes into `envs`: another device of this account has that one already (it said "delivered"). */
+    const got: number[] = [];
     let bytes = 0;
     let more = false;
     /** A connect's scan so far, while this device has had every row of it. */
@@ -1720,11 +1814,12 @@ export class InboxDO extends DurableObject<Env> {
       // env NULL: this device has that row already (it waits for another device).
       const rows = (
         multi
-          ? this.sql.exec<{ seq: number; env: string | null }>(
-              'SELECT seq, CASE WHEN instr(have, ?) = 0 THEN env END AS env FROM msgs WHERE seq > ? ORDER BY seq LIMIT ?',
+          ? this.sql.exec<{ seq: number; env: string | null; got?: number }>(
+              // got: some device has it and this one doesn't (the same row, nothing more is read).
+              "SELECT seq, CASE WHEN instr(have, ?) = 0 THEN env END AS env, have <> '' AS got FROM msgs WHERE seq > ? ORDER BY seq LIMIT ?",
               device, cur, MAX_DELIVERY_BATCH,
             )
-          : this.sql.exec<{ seq: number; env: string | null }>('SELECT seq, env FROM msgs WHERE seq > ? ORDER BY seq LIMIT ?', cur, MAX_DELIVERY_BATCH)
+          : this.sql.exec<{ seq: number; env: string | null; got?: number }>('SELECT seq, env FROM msgs WHERE seq > ? ORDER BY seq LIMIT ?', cur, MAX_DELIVERY_BATCH)
       ).toArray();
       let cut = false;
       for (const r of rows) {
@@ -1738,6 +1833,7 @@ export class InboxDO extends DurableObject<Env> {
           cut = true;
           break;
         }
+        if (r.got) got.push(envs.length);
         envs.push(JSON.parse(r.env) as Envelope);
         ks.push(r.seq);
         bytes += r.env.length;
@@ -1755,7 +1851,7 @@ export class InboxDO extends DurableObject<Env> {
     }
     if (att && (!!att.more !== more || cur !== att.cur)) ws.serializeAttachment({ ...att, more, cur });
     if (envs.length === 0) return;
-    ws.send(JSON.stringify({ t: 'msgs', envs, ks } satisfies ServerFrame));
+    ws.send(JSON.stringify({ t: 'msgs', envs, ks, ...(got.length ? { got } : {}) } satisfies ServerFrame));
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -1767,8 +1863,17 @@ export class InboxDO extends DurableObject<Env> {
       }
       return;
     }
-    // It answers (whatever it sent): a socket that missed a hold is waited for again.
     const att = ws.deserializeAttachment() as Attachment | null;
+    if (att && att.ch !== undefined) {
+      // Not a device's socket yet: only the answer to its challenge is taken.
+      try {
+        await this.onAuth(ws, att, message);
+      } finally {
+        this.settle('inbox:frame:auth');
+      }
+      return;
+    }
+    // It answers (whatever it sent): a socket that missed a hold is waited for again.
     if (att?.lag !== undefined) this.clearLag(ws, att);
     try {
       await this.onFrame(ws, message);
@@ -1801,6 +1906,11 @@ export class InboxDO extends DurableObject<Env> {
       else if (staleRkeys(message)) ws.send(JSON.stringify({ t: 'rkeys', s: 400, rk: this.rkState(Date.now()) } satisfies ServerFrame));
       // The same for its push frame (sent on every connect): not taken, and not worth a reconnect loop.
       else if (!stalePush(message)) ws.close(1008, 'bad frame');
+      return;
+    }
+    if (frame.t === 'auth') {
+      // The challenge was answered already: an app sends this once per socket.
+      ws.close(1008, 'bad frame');
       return;
     }
     const device = this.deviceOf(ws);
@@ -1983,7 +2093,7 @@ export class InboxDO extends DurableObject<Env> {
     if (!this.inflight.size) return;
     const device = this.deviceOf(ws);
     if (!device) return;
-    for (const s of this.ctx.getWebSockets()) {
+    for (const s of this.sockets()) {
       if (s !== ws && s.readyState === WebSocket.READY_STATE_OPEN && this.deviceOf(s) === device) return;
     }
     for (const live of [...this.inflight.values()]) live.drop(device);
@@ -2188,8 +2298,9 @@ export class InboxDO extends DurableObject<Env> {
       // devices whose socket was replaced during the hold (a reload: the live
       // frame went to the old socket, the new one connected before the store).
       // A socket that just missed its ack gets it twice; the app drops duplicates.
-      const stored = JSON.stringify({ t: 'msgs', envs: [env], ks: [seq] } satisfies ServerFrame);
-      for (const ws of this.ctx.getWebSockets()) {
+      // `got`: a device took it live, so the others needn't tell the sender "delivered" again.
+      const stored = JSON.stringify({ t: 'msgs', envs: [env], ks: [seq], ...(have ? { got: [0] } : {}) } satisfies ServerFrame);
+      for (const ws of this.sockets()) {
         if (haveHas(have, this.deviceOf(ws))) continue;
         try {
           ws.send(stored);
@@ -2232,7 +2343,7 @@ export class InboxDO extends DurableObject<Env> {
    */
   private hereDevices(): Set<string> {
     const here = new Set<string>();
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of this.sockets()) {
       const att = ws.deserializeAttachment() as Attachment | null;
       if (att?.device && !att.away && !this.lagging(ws, att)) here.add(att.device);
     }
@@ -2242,7 +2353,7 @@ export class InboxDO extends DurableObject<Env> {
   /** The open sockets, as holdSet wants them. */
   private holdSockets(): HoldSocket[] {
     const out: HoldSocket[] = [];
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of this.sockets()) {
       if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
       const att = ws.deserializeAttachment() as Attachment | null;
       if (att?.device) out.push({ device: att.device, away: att.away, lag: this.lagging(ws, att) });
@@ -2329,7 +2440,7 @@ export class InboxDO extends DurableObject<Env> {
       const kinds = new Set(hold.values());
       if (kinds.has('away')) timers.push(setTimeout(() => miss('away'), AWAY_ACK_WAIT_MS));
       if (kinds.has('here')) timers.push(setTimeout(() => miss('here'), LIVE_ACK_WAIT_MS));
-      for (const ws of this.ctx.getWebSockets()) {
+      for (const ws of this.sockets()) {
         const device = this.deviceOf(ws);
         if (!hold.has(device)) continue;
         try {
@@ -2351,12 +2462,14 @@ export class InboxDO extends DurableObject<Env> {
     const now = Date.now();
     if (this.overReadCap()) {
       // Cleanup waits for the new day.
-      await this.ctx.storage.setAlarm((Math.floor(now / 86_400_000) + 1) * 86_400_000 + 60_000);
+      await this.setAlarm((Math.floor(now / 86_400_000) + 1) * 86_400_000 + 60_000);
       return;
     }
     // "seen" is only written on connect: a socket open for weeks is not stale.
-    const online = new Set(this.ctx.getWebSockets().map((ws) => this.deviceOf(ws)));
-    const stale = now - this.cfg().deviceForgetDays * DAY_MS;
+    const online = new Set(this.sockets().map((ws) => this.deviceOf(ws)));
+    // `seen` may be up to a day older than the device's last connect (see DEVICE_SEEN_GRANULARITY_MS):
+    // a device is forgotten that much later, never sooner.
+    const stale = now - this.cfg().deviceForgetDays * DAY_MS - DEVICE_SEEN_GRANULARITY_MS;
     let dropped = false;
     for (const d of this.sql.exec<{ id: string }>('SELECT id FROM devices WHERE seen < ?', stale).toArray()) {
       if (online.has(d.id)) continue;
@@ -2392,7 +2505,7 @@ export class InboxDO extends DurableObject<Env> {
     const expiry = stored === null ? null : Math.max(stored, now + DAY_MS);
     const next = expiry === null ? shareNext : shareNext === null ? expiry : Math.min(expiry, shareNext);
     this.alarmSet = next !== null;
-    if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, now + 60_000));
+    if (next !== null) await this.setAlarm(Math.max(next, now + 60_000));
     // Dev log only: the alarm's rows stay counted for the next event's flush, as before.
     this.meterTail('inbox:alarm');
   }

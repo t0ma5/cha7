@@ -779,7 +779,10 @@ signed envelopes along and deletes them once they're delivered.
   never "read", and you don't see their "read" either. Kept on this device. (That a view-once message was opened
   is told either way: see View once.) It saves little Cloudflare usage (a
   "delivered" receipt still goes out, and receipts are batched and ride along
-  with replies); it's a privacy setting.
+  with replies); it's a privacy setting. "Delivered" goes from the first of
+  my devices that gets the message: when another device of mine gets it
+  later from the inbox, the inbox marks it (`got` in the `msgs` frame) and
+  that device sends no second "delivered" (a "read" still goes).
 - <a id="group-read-receipts"></a>**Read receipts in groups** (right below): **off by default**, and only
   counts while Read receipts is on. Off, group members see your messages as
   delivered, not read, and you don't see when they read yours ("Delivered
@@ -1155,7 +1158,9 @@ signed envelopes along and deletes them once they're delivered.
   photo the browser can't read such as HEIC, a video the browser can't
   re-encode when you choose "Send as a file") through the attach button, drag
   and drop or paste. It goes end-to-end encrypted like a photo and shows as a
-  row with a file icon, its name and size, and **Save** once it's loaded. A
+  file icon with two lines: its name, with **Save** beside it once it's
+  loaded, then its size, with the time and ticks beside it (a caption takes
+  the time instead). A
   file is never shown, played or opened in the app, whatever it is: it can
   only be saved. Caption, reply, forward, edit and delete work as for photos.
   See Media.
@@ -1422,12 +1427,13 @@ signed envelopes along and deletes them once they're delivered.
 
   Stored by the registry and clamped to safe ranges. Saving sends them to
   every member's inbox (one request each, see [Telling every inbox](#telling-every-inbox) below);
-  inboxes also get them with their daily membership checks. Apps learn the file limit and the max group size from the inbox's
+  inboxes also get them with their membership checks (one per sender and week). Apps learn the file limit and the max group size from the inbox's
   hello.
 - <a id="usage-today"></a>**Usage today** (Settings › Admin): how much of the Cloudflare Free plan
   is used since 00:00 UTC, each against its limit with a bar: requests
   (Workers and Pages Functions), Durable Object requests, database rows
-  read, rows written, stored data. 80% and more shows in yellow, 100% in
+  read, rows written, stored data, and Durable Object duration (GB-s, limit
+  13,000 a day; empty if Cloudflare's analytics don't give it). 80% and more shows in yellow, 100% in
   red; **Refresh** asks again. The numbers come from Cloudflare's own
   analytics (its GraphQL API), so they cover the **whole account**, other
   projects included (the card says so; the Worker `cha7-inbox` alone is
@@ -1575,7 +1581,13 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   or alarm (Workers Free allows 50 subrequests), and crosses each off when it
   succeeds. Calls with the fewest tries go first, so inboxes that keep
   failing can't hold up the rest. A failed call is retried every minute, up
-  to 10 times; after that the inbox's daily membership check catches up. A
+  to 10 times; after that the inbox's own membership check catches up. An
+  inbox trusts a "is a member" answer for **7 days** (one registry request
+  and one row per sender and week, not per day; "not a member" is trusted
+  for 1 day). So if a removal never reaches one inbox (all 10 tries fail),
+  the removed member can still write to that one inbox, and read files
+  shared with them there, for up to 7 days instead of 1. Everywhere else,
+  and for joining, invites and the member list, the removal holds at once. A
   call queued again while it still waits starts over with all 10 tries.
   Removing an already removed member, or repeating a self-delete, sends the
   removal again, but at most once an hour per removed key and only during
@@ -2262,7 +2274,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     focuses or opens the app, and the app learns everything else the usual
     way, from the stored envelope it receives when it connects. A mark
     that doesn't qualify is treated as `1` (the usual empty push, with its
-    15 s gap per device); a ring push ignores that gap and writes nothing.
+    15 s gap per device, kept in memory: no push writes a row); a ring push ignores that gap.
     A modified app can mark any envelope as a call: all it gains is that
     an accepted contact's phone says "Incoming call" instead of "New
     message", at most 4 times a minute.
@@ -2425,9 +2437,18 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 - **Separate signing contexts** for every purpose (WebSocket auth, envelopes,
   rotating keys and their lookup, admin actions, joins, file upload and
   download, shared file upload, group states, device links).
-- **WebSocket auth:** `GET /inbox/<pub>/ws?ts&n&s&d`; `s` signs
-  `cha7-auth-v1 | inbox | Origin | ts | n`; `n` single-use, `ts` within 2 min,
-  allowed origins only, device id `d` required. Only the canonical spelling
+- <a id="ws-challenge"></a>**WebSocket auth:** `GET /inbox/<pub>/ws?ts&s&d`; `s` signs
+  `cha7-auth-v2 | inbox | Origin | ts | d`; `ts` within 2 min, allowed
+  origins only, device id `d` required. Nothing is stored to make the URL
+  single-use (that cost two rows per connect). Instead the inbox takes the
+  socket and sends a random 32-byte `challenge`; the app answers with an
+  `auth` frame signing `cha7-ws-challenge-v1 | inbox | Origin | d |
+  challenge`, within 20 s. Until then the socket gets no `hello` and no
+  message, counts as no device, and any other frame (or a wrong or late
+  answer) closes it with 4005. So a copied URL gets whoever has no key one
+  random number and a closed socket. Unanswered sockets are closed by the
+  next connect. A connect now writes nothing; the new device's row is
+  written once, and its "last seen" at most once a day. Only the canonical spelling
   of a key is accepted when joining or signing registry actions.
 - <a id="safety-number"></a>**Safety number:** SHA-512 of both keys → 60 digits, the same on both sides.
   "Verified" is a flag on the contact's row on my devices (`verified`,
@@ -4271,8 +4292,8 @@ drain, `DRAIN=1`: it was not measured before v15, nor at 1,200 with v15.
 On a local server other inboxes' clean-up alarms run during these
 measurements; the numbers are the receiving inbox's own wake, send and
 acks.) A wake costs no extra request, since
-membership answers are kept for a day (one registry request per sender,
-inbox and day). Expect roughly **1 Workers + 1.2 DO requests per message**.
+membership answers are kept for a week (one registry request per sender,
+inbox and week). Expect roughly **1 Workers + 1.2 DO requests per message**.
 Ceilings, roughly:
 
 | Free plan daily limit | ≈ chat messages per day |
@@ -4290,6 +4311,30 @@ deletion, 3 and 1 before v16). Stored files also count toward the Free plan's 5 
 Durable Object storage for the whole account, which is why the file quotas
 (200 MB per inbox, 50 MB per contact) stayed where they were when the file
 limit went up to 25 MB.
+
+<a id="quick-wins"></a>**Fewer rows written (December 2026).** Five small changes, no new
+envelope (the plan with the numbers behind them: `docs/plans/server-cost.md`):
+
+- A connect writes no row: the URL isn't made single-use with a stored
+  nonce any more, the socket answers a [challenge](#ws-challenge) instead.
+- A push writes no row: the 15 s gap between two pushes to a device is kept
+  in memory.
+- A device's "last seen" is written once a day, not once an hour; my other
+  devices get the exact time over their sockets (`devseen`) on every connect.
+- A "member" answer is kept 7 days, not 1 (a "not a member" one still 1 day).
+- A second device of mine doesn't send "delivered" again.
+
+Measured with `scripts/load.ts` (which now has push subscriptions, like a
+real phone) and `npm run smoke:rows`; `setAlarm` now counts as the one row
+Cloudflare bills it as:
+
+| Rows written | before | after |
+|---|---|---|
+| A reconnect | 1 (2 in real use) | 0 |
+| A message to an account with 2 closed devices, push on | 2.4 | 1.4 |
+| 5 such messages, both devices then take them | 29 | 17 |
+| A fast live chat, per message with the drain | 4.2 | 4.2 |
+| The second device's "delivered" to a closed sender | 2–4 rows, 1 Workers + 1 DO request | not sent |
 
 **Group chats cost per member.** There is no fan-out on the server: the
 sender's app makes one request per other member, so a message to a group of

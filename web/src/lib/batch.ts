@@ -226,7 +226,8 @@ export interface BatchWrites {
 /** What happens outside the database, after the commit, in this order. */
 export type Effect =
   /** `g`: the message is in this group chat (the receipt still goes to `peer`, its sender). */
-  | { t: 'receipt'; peer: string; kind: 'delivered' | 'read'; id: string; g?: string }
+  /** `got`: another device of mine has the message already and told the sender "delivered": only a "read" still goes (see receiptEffect). */
+  | { t: 'receipt'; peer: string; kind: 'delivered' | 'read'; id: string; g?: string; got?: true }
   /** The members of a group changed: tell my inbox how to treat each of these people now. */
   | { t: 'members'; pubs: string[] }
   /** A member left a group I own: publish a state without them. */
@@ -521,6 +522,20 @@ class Planner {
   }
 
   /** A text, photo, audio, file, shared contact or shared place from someone else. */
+  /**
+   * The receipt for a message that just arrived: "read" if its chat is open,
+   * else "delivered". A stored message another device of mine already has
+   * (`got`, the inbox says so) was reported as delivered by that device: this
+   * one doesn't say it a second time (an envelope, a request and up to two
+   * rows at the sender's inbox, for nothing). Its "read" still goes, marked,
+   * so it is dropped too where read receipts are off and it would go out as
+   * "delivered" (noteReceipt).
+   */
+  private receiptEffect(m: Incoming, viewing: boolean, g?: string): void {
+    if (m.got && !viewing) return;
+    this.effects.push({ t: 'receipt', peer: m.from, kind: viewing ? 'read' : 'delivered', id: m.id, ...(g ? { g } : {}), ...(m.got ? { got: true as const } : {}) });
+  }
+
   private message(m: Incoming, p: MsgPayload): void {
     if (p.g) return this.groupMessage(m, p, p.g);
     const { now, hidden } = this.ctx;
@@ -562,7 +577,7 @@ class Planner {
     if (!viewing) c.unread++;
     this.store(msg);
     this.save(c);
-    if (accepted) this.effects.push({ t: 'receipt', peer: m.from, kind: viewing ? 'read' : 'delivered', id: m.id });
+    if (accepted) this.receiptEffect(m, viewing);
     // Photos, audio and files from contacts download by themselves (if the setting allows); requests wait for a tap.
     if (msg.media && accepted && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
     if (hidden && !c.muted) {
@@ -727,7 +742,7 @@ class Planner {
     this.store(msg);
     this.save(c);
     // Receipts go to the sender alone, like in any chat (and say which group the message is in).
-    this.effects.push({ t: 'receipt', peer: m.from, kind: viewing ? 'read' : 'delivered', id: m.id, g: gid });
+    this.receiptEffect(m, viewing, gid);
     if (msg.media && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
     // A muted group stays quiet, except when the message mentions me.
     if (hidden && (!c.muted || mine)) {

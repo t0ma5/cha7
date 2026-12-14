@@ -4,7 +4,7 @@
 
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
-  COUNT_FREE_BELOW, CURSOR_MIN_WASTE, DEVICE_RE, HANDOFF_EPOCH, PROTOCOL_VERSION, RETRY_HEADER, boundIsEnough, cursorAdvance, envelopeSigningBytes, epochOf,
+  COUNT_FREE_BELOW, CURSOR_MIN_WASTE, DEVICE_RE, HANDOFF_EPOCH, authSigningBytes, challengeSigningBytes, fromB64url, PROTOCOL_VERSION, RETRY_HEADER, boundIsEnough, cursorAdvance, envelopeSigningBytes, epochOf,
   haveAdd, haveAll, haveHas, haveOf, holdSet,
   parseClientFrame, randomBytes, storedBound, toB64url, type Envelope, type Payload,
 } from '../shared/src/index.ts';
@@ -36,13 +36,22 @@ class FakeWS {
   /** Does the fake server answer pings? false = a dead connection that still looks open. */
   static pong = true;
   pings = 0;
+  /** The answers to the challenge this socket was sent (an app sends one, before anything else). */
+  auth: string[] = [];
+  /** Everything sent, in order, by type (the answer included). */
+  order: string[] = [];
   send(data: string) {
     if (data === 'ping') {
       this.pings++;
       if (FakeWS.pong) queueMicrotask(() => this.onmessage?.({ data: 'pong' }));
       return;
     }
-    const f = JSON.parse(data) as Sent;
+    const f = JSON.parse(data) as Sent & { s?: string };
+    this.order.push(f.t);
+    if (f.t === 'auth') {
+      this.auth.push(f.s ?? '');
+      return;
+    }
     this.sent.push(f);
     if (f.t === 'self' && FakeWS.selfStatus !== null) {
       const s = FakeWS.selfStatus;
@@ -53,9 +62,18 @@ class FakeWS {
     this.readyState = 3;
     this.onclose?.({ code: 1000 });
   }
-  open() {
+  static challenge = 'C'.repeat(43);
+  /**
+   * The socket opens and the inbox does its part of the connect: a challenge,
+   * and (the fake takes any answer) its hello. `stage` 'open': the socket only
+   * opens; 'challenge': the challenge is sent and no hello follows.
+   */
+  open(stage: 'open' | 'challenge' | 'hello' = 'hello') {
     this.readyState = 1;
     this.onopen?.();
+    if (stage === 'open') return;
+    this.onmessage?.({ data: JSON.stringify({ t: 'challenge', c: FakeWS.challenge }) });
+    if (stage === 'hello') this.onmessage?.({ data: '{"t":"hello"}' });
   }
 }
 /** `retry`: the request was marked as a retry (RETRY_HEADER). */
@@ -425,6 +443,22 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   const s6 = await inbox.sendMany(fay.pub, [item('p'.repeat(22))]);
   const reply = posts[0]?.body as Envelope | undefined;
   check('a reply is sealed to the key their message announced: no lookup', batches.length === 1 && s6[0] === null && gets === before && !!reply && open(fay.seed, fay.pub, reply, (k) => rotatingKeys(fay.chain, k))?.t === 'text');
+
+  {
+    // Stored envelopes another device of mine already has (`got`: indexes into the frame) are handed on marked.
+    batches.length = 0;
+    const acksBefore = ws.sent.filter((f) => f.t === 'ack').length;
+    ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [toMe(fay, hi), { nonsense: true }, toMe(fay, hi), toMe(fay, hi)], ks: [5000, 5001, 5002, 5003], got: [0, 3, 9, 'x'] }) });
+    await tick();
+    const b = batches[0] ?? [];
+    check('got: the envelopes the frame marks are handed on marked, by their place in the frame', b.length === 3 && b[0].got === true && b[1].got === undefined && b[2].got === true, JSON.stringify(b.map((m) => m.got)));
+    check('got: they are acked like any other', ws.sent.filter((f) => f.t === 'ack').length === acksBefore + 1 && ws.sent.filter((f) => f.t === 'ack').at(-1)!.keys!.length === 3);
+    batches.length = 0;
+    ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [toMe(fay, hi)], ks: [5004] }) });
+    await tick();
+    check('got: a frame without the field marks nothing', batches[0]?.length === 1 && batches[0][0].got === undefined);
+    check('auth frame: a signature, nothing else', parseClientFrame(JSON.stringify({ t: 'auth', s: 's'.repeat(86) }))?.t === 'auth' && parseClientFrame(JSON.stringify({ t: 'auth', s: 's'.repeat(85) })) === null && parseClientFrame(JSON.stringify({ t: 'auth' })) === null);
+  }
 
   {
     // An envelope without their ML-KEM key, from someone whose keys are not known here: the reply looks them up.
@@ -880,6 +914,96 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   ib.stop();
   Date.now = realNow;
   g.fetch = realFetch;
+}
+
+// ---------- The connect: a signed URL, then the inbox's challenge, then its hello ----------
+{
+  const turns = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  const dev = 'h'.repeat(22);
+  const sigOk = (sig: string, bytes: Uint8Array) => ed25519.verify(fromB64url(sig)!, bytes, fromB64url(pub)!, { zip215: false });
+  const statuses: string[] = [];
+  const stranger = 'S'.repeat(43);
+  const hs = new Inbox(me, {
+    onStatus: (s) => statuses.push(s),
+    onBatch: async (items) => items.map(() => 'done' as const),
+    contactsFrame: async () => ({ t: 'contacts', accepted: [peer], blocked: [] }),
+    deviceId: () => dev,
+    onHello: () => {},
+  }, ring);
+  const inner = hs as unknown as { attempt: number; timer: ReturnType<typeof setTimeout> | null; connectTimer: unknown; connect(): void };
+  hs.start();
+  const ws = FakeWS.last!;
+  const q = new URL(ws.url).searchParams;
+  check('connect: the URL carries time, signature and device, no nonce', q.get('n') === null && q.get('d') === dev && [...q.keys()].sort().join() === 'd,s,ts');
+  check('connect: the URL signature covers the inbox, the origin, the time and the device', sigOk(q.get('s')!, authSigningBytes(pub, 'http://test', Number(q.get('ts')), dev)));
+
+  // Open, nothing said yet by the inbox: the app sends nothing (any frame would close the socket).
+  ws.open('open');
+  hs.setAway(true);
+  hs.sendFrame({ t: 'contact', pub: stranger, state: 'blocked' });
+  const early = await hs.sendMany(pub, [item('q'.repeat(22))]);
+  await turns();
+  check('before the challenge: nothing is sent on the socket', ws.order.length === 0, ws.order.join());
+  check('before the hello: not "online"', !statuses.includes('online') && statuses.at(-1) === 'connecting', statuses.join());
+  check('before the hello: a sync copy goes over HTTP, not into the socket', early[0] === null && posts.at(-1)?.url === `/inbox/${pub}/send`);
+  check('before the hello: the connect is still timed (a socket that opens and never says hello is replaced)', inner.connectTimer !== null);
+
+  // A hello without a challenge before it (not what an inbox does): the socket is not taken as ready.
+  ws.onmessage?.({ data: '{"t":"hello"}' });
+  await turns();
+  check('a hello before any challenge was answered: still nothing sent', ws.order.length === 0 && !statuses.includes('online'));
+
+  // The challenge: answered at once, with its own signing context, and nothing else goes out yet.
+  ws.onmessage?.({ data: JSON.stringify({ t: 'challenge', c: FakeWS.challenge }) });
+  await turns();
+  check('challenge: answered with one auth frame, the first frame of the socket', ws.order.join() === 'auth' && ws.auth.length === 1, ws.order.join());
+  check('challenge: the answer signs inbox, origin, device and the challenge', sigOk(ws.auth[0], challengeSigningBytes(pub, 'http://test', dev, FakeWS.challenge)));
+  check('challenge: not the URL signature, and no answer for another device or challenge', ws.auth[0] !== q.get('s') && !sigOk(ws.auth[0], challengeSigningBytes(pub, 'http://test', 'x'.repeat(22), FakeWS.challenge)) && !sigOk(ws.auth[0], challengeSigningBytes(pub, 'http://test', dev, 'D'.repeat(43))) && !sigOk(ws.auth[0], challengeSigningBytes(pub, 'http://other', dev, FakeWS.challenge)));
+  ws.onmessage?.({ data: JSON.stringify({ t: 'challenge', c: 'D'.repeat(43) }) });
+  ws.onmessage?.({ data: JSON.stringify({ t: 'challenge', c: 'not a challenge' }) });
+  await turns();
+  check('challenge: answered once per socket', ws.auth.length === 1 && ws.order.join() === 'auth');
+  check('challenge: answered is not yet connected', !statuses.includes('online'));
+
+  // The hello: now what waited goes out, in the app's order.
+  ws.onmessage?.({ data: '{"t":"hello"}' });
+  check('hello: "away" goes out first, in the same turn', ws.order.join() === 'auth,away' && statuses.at(-1) === 'online', ws.order.join());
+  await turns();
+  check('hello: then the contact list and the change made while waiting', ws.order.join() === 'auth,away,contacts,contact' && (ws.sent.at(-1) as unknown as { pub: string }).pub === stranger, ws.order.join());
+  check('hello: the connect is no longer timed', inner.connectTimer === null);
+  const after = await hs.sendMany(pub, [item('r'.repeat(22))]);
+  check('after the hello: a sync copy goes over the socket', after[0] === null && ws.order.at(-1) === 'self');
+  ws.onmessage?.({ data: '{"t":"hello"}' }); // the inbox says hello again (a device was forgotten)
+  await turns();
+  check('a second hello does not send the lists again', ws.order.filter((t) => t === 'contacts').length === 1);
+
+  // The inbox does not take the answer (4005), again and again: the app backs off, it does not loop.
+  ws.readyState = 3;
+  ws.onclose?.({ code: 1006 });
+  await turns();
+  const waits: number[] = [];
+  let cur = ws;
+  for (let i = 0; i < 5; i++) {
+    const t = inner.timer as unknown as { _idleTimeout?: number } | null;
+    waits.push(t?._idleTimeout ?? -1);
+    if (inner.timer) clearTimeout(inner.timer);
+    inner.timer = null;
+    inner.connect();
+    const next = FakeWS.last!;
+    check(`refused answer ${i + 1}: one new connect per wait`, next !== cur);
+    cur = next;
+    cur.open('challenge');
+    await turns();
+    cur.readyState = 3;
+    cur.onclose?.({ code: 4005 });
+    await turns();
+    check(`refused answer ${i + 1}: answered once, nothing else sent, no connect at once`, cur.order.join() === 'auth' && FakeWS.last === cur && statuses.at(-1) === 'offline');
+  }
+  check('refused answers: every close is followed by a wait, never an immediate connect', waits.every((w) => w >= 500), waits.join());
+  check('refused answers: the wait grows (1 s, 2 s, 4 s ... each halved at most)', inner.attempt >= 5 && waits[4] >= 8000 && waits[4] > waits[1], `${inner.attempt} ${waits.join()}`);
+  hs.stop();
 }
 
 if (failures) {

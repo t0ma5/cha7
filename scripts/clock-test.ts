@@ -143,7 +143,7 @@ check('text: minutes, hours, days', clockOffText(90_000) === '2 min' && clockOff
   check('refuse: other answers do not', refuse(403, T0).headers.get(CLOCK_HEADER) === null && refuse(400, T0).headers.get(CLOCK_HEADER) === null && refuse(403, T0).status === 403);
   // The incident: a connect signed an hour ahead is refused before any inbox, and the answer says what time it is.
   const ws = (ts: number) =>
-    new Request(`https://x.test/inbox/${'A'.repeat(43)}/ws?ts=${ts}&n=${'n'.repeat(22)}&s=${'s'.repeat(86)}&d=${'d'.repeat(22)}`, {
+    new Request(`https://x.test/inbox/${'A'.repeat(43)}/ws?ts=${ts}&s=${'s'.repeat(86)}&d=${'d'.repeat(22)}`, {
       headers: { Upgrade: 'websocket', Origin: 'https://x.test' },
     });
   const route = { inbox: 'A'.repeat(43), action: 'ws' } as Parameters<typeof prefilterInbox>[0];

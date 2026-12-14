@@ -25,7 +25,6 @@ import {
   MEMBER_HEADER,
   PUSH_HEADER,
   adminSigningBytes,
-  authSigningBytes,
   blobAD,
   blobGetSigningBytes,
   chunkNonce,
@@ -46,6 +45,7 @@ import {
   type Envelope,
   type Payload,
 } from '../shared/src/index.ts';
+import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
 import { verify } from '../web/src/lib/identity.ts';
 import { Peer } from '../cli/test/peer.ts';
 
@@ -106,6 +106,7 @@ class Conn {
       const s = data.toString();
       if (s === 'pong') return;
       const f = JSON.parse(s);
+      if (f.t === 'challenge') return; // answered in `open`
       this.frames.push(f);
       if (f.t !== 'msgs') return;
       const keys: { from: string; id: string; k?: number }[] = [];
@@ -120,16 +121,14 @@ class Conn {
   }
 
   static open(p: Peer): Promise<Conn> {
-    const ts = Date.now();
-    const n = toB64url(randomBytes(16));
-    const s = p.sign(authSigningBytes(p.pub, BASE, ts, n));
-    const url = `${BASE.replace(/^http/, 'ws')}/inbox/${p.pub}/ws?ts=${ts}&n=${n}&s=${s}&d=${toB64url(randomBytes(16))}`;
+    const device = toB64url(randomBytes(16));
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(url, { headers: { Origin: BASE } });
+      const ws = new WebSocket(inboxWsUrl(BASE, p, device), { headers: { Origin: BASE } });
       const c = new Conn(p, ws);
       ws.on('unexpected-response', (_q, res) => reject(new Error(`ws ${res.statusCode}`)));
       ws.on('error', (e) => reject(e));
-      ws.once('open', () => resolve(c));
+      // Usable once the challenge is answered and the inbox said hello.
+      void answerChallenge(ws, p, BASE, device).then((hello) => (hello ? resolve(c) : reject(new Error('ws closed before hello'))));
     });
   }
 

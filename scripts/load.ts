@@ -38,6 +38,9 @@
 //   FILE=7           Instead of the chat: one file of this many chunks from A to B (upload,
 //                    then each of B's devices downloads it and says `blobdone`); rows per
 //                    file and per chunk. FILE_BYTES: bytes per chunk (100,000).
+//   PUSH=0           No push subscriptions. Without it every device registers one, as a phone
+//                    with notifications does (the pushes go to a small server inside this
+//                    script), so a send to a device that is away also costs what a push costs.
 //   STOP=1           Stop after the backlog (fill inboxes on one version of the worker and
 //                    use them on the next: with KEYS_FILE).
 //   Third argument "none": B has two devices and both are offline (nothing is delivered
@@ -67,6 +70,8 @@
 
 import WebSocket from 'ws';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
   H_FROM,
@@ -79,7 +84,6 @@ import {
   MAX_PADDED_BYTES,
   padBucket,
   adminSigningBytes,
-  authSigningBytes,
   blobGetSigningBytes,
   blobPutSigningBytes,
   envelopeSigningBytes,
@@ -89,6 +93,7 @@ import {
   toB64url,
   utf8,
 } from '../shared/src/index.ts';
+import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8788';
 const LOG = process.env.WORKER_LOG ?? '';
@@ -109,6 +114,8 @@ const AWAY = process.env.AWAY ?? '';
 /** A file of this many chunks instead of the chat, and the bytes of each chunk. */
 const FILE = int('FILE');
 const FILE_BYTES = int('FILE_BYTES') || 100_000;
+/** Every device has a push subscription (PUSH=0: none). */
+const PUSH = process.env.PUSH !== '0';
 /** Stop after the backlog. */
 const STOP = int('STOP') > 0;
 /** A backlog is held for an offline device: B has one. "none": B has two devices, both offline. */
@@ -153,12 +160,30 @@ async function invite(admin: U) {
   return token;
 }
 
+/** Where the inbox sends pushes: a server in this script that takes them (201) and counts them. */
+let pushBase = '';
+let pushes = 0;
+function pushSink(): Promise<void> {
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    pushes++;
+    res.writeHead(201).end();
+  });
+  return new Promise((resolve) =>
+    srv.listen(0, '127.0.0.1', () => {
+      pushBase = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+      srv.unref();
+      resolve();
+    }),
+  );
+}
+/** A device's push subscription, as the app sends it on every connect (the keys are never used: only a ringing call is encrypted). */
+const pushFrame = (device: string) =>
+  JSON.stringify({ t: 'push', endpoint: `${pushBase}/push/${device}`, p256dh: 'B'.repeat(87), auth: device });
+
 function connect(u: U, device: string, autoAck = true): Promise<{ ws: WebSocket; got: number }> {
-  const ts = Date.now();
-  const n = toB64url(randomBytes(16));
-  const url = `${BASE.replace('http', 'ws')}/inbox/${u.pub}/ws?ts=${ts}&n=${n}&s=${u.sign(authSigningBytes(u.pub, BASE, ts, n))}&d=${device}`;
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, { headers: { Origin: BASE } });
+    const ws = new WebSocket(inboxWsUrl(BASE, u, device), { headers: { Origin: BASE } });
     const state = { ws, got: 0 };
     ws.on('message', (d) => {
       const f = JSON.parse(d.toString());
@@ -171,7 +196,16 @@ function connect(u: U, device: string, autoAck = true): Promise<{ ws: WebSocket;
         ws.send(JSON.stringify({ t: 'ack', keys: f.envs.map(key) }));
       }
     });
-    ws.on('open', () => resolve(state));
+    // As the app: the challenge is answered (one frame), and only after the hello anything else goes out.
+    wsFrames++;
+    void answerChallenge(ws, u, BASE, device).then((hello) => {
+      if (!hello) return reject(new Error('socket closed before hello'));
+      if (PUSH) {
+        wsFrames++;
+        ws.send(pushFrame(device));
+      }
+      resolve(state);
+    });
     ws.on('error', reject);
   });
 }
@@ -238,7 +272,7 @@ function meterRows(text: string): Rows {
 }
 /** Short names: send, ack, connect, wake, alarm. */
 const NAMES: Record<string, string> = {
-  'inbox:send': 'send', 'inbox:frame:ack': 'ack', 'inbox:ws': 'connect', 'inbox:wake': 'wake', 'inbox:alarm': 'alarm',
+  'inbox:send': 'send', 'inbox:frame:ack': 'ack', 'inbox:ws': 'connect', 'inbox:frame:auth': 'connect: answer', 'inbox:wake': 'wake', 'inbox:alarm': 'alarm',
 };
 function table(by: Rows): void {
   console.log(`  ${'label'.padEnd(30)} events    read  avg/ev  written  avg/ev`);
@@ -340,6 +374,7 @@ async function blobGet(owner: U, id: string, idx: number): Promise<number> {
 }
 
 async function main() {
+  if (PUSH) await pushSink();
   const saved = loadKeys();
   let admin: U, a: U, b: U, c: U | null;
   if (saved) {
@@ -532,7 +567,8 @@ async function main() {
     table(by);
     summary.push(
       `reconnect, backlog=${BACKLOG}, ${MODE}: wakes=${wakes}/${RECONNECT}  inbox rows per connect: read=${(read / RECONNECT).toFixed(1)} written=${(written / RECONNECT).toFixed(1)}` +
-        ` (connect + contacts frame; the connect event alone: read=${((by['inbox:ws']?.[1] ?? 0) / RECONNECT).toFixed(1)})`,
+        ` (connect + challenge answer + push and contacts frames; the connect alone, request and answer: read=${(((by['inbox:ws']?.[1] ?? 0) + (by['inbox:frame:auth']?.[1] ?? 0)) / RECONNECT).toFixed(1)}` +
+        ` written=${(((by['inbox:ws']?.[2] ?? 0) + (by['inbox:frame:auth']?.[2] ?? 0)) / RECONNECT).toFixed(1)})`,
     );
   }
 
@@ -540,6 +576,7 @@ async function main() {
     if (!LOG) console.log('\nWORKER_LOG is not set: no rows counted');
     console.log('');
     for (const l of summary) console.log(l);
+    if (PUSH) console.log(`pushes sent by the inboxes: ${pushes}`);
     await restore();
     A.ws.close();
     B1.ws.close();
@@ -580,6 +617,7 @@ async function main() {
   const doReq = posts + wsFrames / 20;
   console.log(`requests per chat message: workers=${(posts / msgs).toFixed(2)}  durable objects=${(doReq / msgs).toFixed(2)} (posts=${posts}, ws frames=${wsFrames})`);
   console.log(`rows per chat message: read=${(read / msgs).toFixed(1)} written=${(written / msgs).toFixed(1)}`);
+  if (PUSH) console.log(`pushes sent by the inboxes: ${pushes}`);
   table(by);
   console.log(`chat, backlog=${BACKLOG}, ${MODE}${AWAY ? `, away=${AWAY}` : ''}: rows per chat message: read=${(read / msgs).toFixed(1)} written=${(written / msgs).toFixed(1)}`);
   if (DRAIN && offline.length) {

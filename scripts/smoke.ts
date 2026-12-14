@@ -15,7 +15,6 @@ import {
   padPlain,
   unpadPlain,
   adminSigningBytes,
-  authSigningBytes,
   unlinkSigningBytes,
   joinSigningBytes,
   MAX_STRANGER_MESSAGES,
@@ -25,6 +24,8 @@ import {
   H_SIG,
   H_TS,
   blobGetSigningBytes,
+  challengeSigningBytes,
+  CHALLENGE_WAIT_MS,
   linkPutSigningBytes,
   blobPutSigningBytes,
   RATE_PER_MINUTE,
@@ -56,6 +57,7 @@ import {
 } from '../shared/src/index.ts';
 import { makeWrap, openData, openMeta, openWrap, sealData, sealMeta } from '../web/src/lib/passkeycrypto.ts';
 import { decryptPush } from '../worker/src/webpush.ts';
+import { answerChallenge, authAnswer, inboxWsUrl, type Signer } from './ws-auth.ts';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8788';
 const BOOTSTRAP = process.env.BOOTSTRAP ?? 'local-dev-bootstrap-secret-0001';
@@ -108,11 +110,12 @@ const deviceOf = (pub: string) => {
   return devices.get(pub)!;
 };
 
+/** Who signs the challenge of a socket opened with a URL from wsUrl (the URL alone opens nothing). */
+const signers = new Map<string, { u: Signer; origin: string; dev: string }>();
 function wsUrl(u: User, origin = ORIGIN, dev = deviceOf(u.pub)): string {
-  const ts = Date.now();
-  const n = toB64url(randomBytes(16));
-  const s = u.sign(authSigningBytes(u.pub, origin, ts, n));
-  return `${WS_BASE}/inbox/${u.pub}/ws?ts=${ts}&n=${n}&s=${s}&d=${dev}`;
+  const url = inboxWsUrl(BASE, u, dev, origin);
+  signers.set(url, { u, origin, dev });
+  return url;
 }
 
 /** A received envelope, with the seq it was stored under (if it was). */
@@ -120,6 +123,8 @@ type Got = Envelope & { seq?: number };
 
 interface Conn {
   ws: WebSocket;
+  /** The inbox's hello on this socket (it came before `open` resolved). */
+  hello: any;
   received: Got[];
   waitFor(count: number, ms: number): Promise<boolean>;
 }
@@ -127,10 +132,15 @@ interface Conn {
 /** Ack key for a received envelope: from, id and (if it was stored) its seq. */
 const ackKey = (e: Got) => (e.seq ? { from: e.from, id: e.id, k: e.seq } : { from: e.from, id: e.id });
 
-/** Resolves with an open connection, or rejects with the HTTP status. */
+/**
+ * Resolves with a connection the inbox said hello on (the challenge is
+ * answered with the key the URL was made with), or rejects with the HTTP
+ * status, or with `closed <code>` when the socket was closed before a hello.
+ */
 function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, { headers: { Origin: origin } });
+    const who = signers.get(url);
     const received: Got[] = [];
     const waiters: (() => void)[] = [];
     ws.on('message', (data) => {
@@ -147,9 +157,12 @@ function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
     });
     ws.on('unexpected-response', (_req, res) => reject(new Error(String(res.statusCode))));
     ws.on('error', (e) => reject(e));
-    ws.on('open', () =>
-      resolve({
+    ws.on('close', (code) => reject(new Error(`closed ${code}`)));
+    // (A URL changed by a test has no signer: it is refused before any challenge.)
+    if (who) void answerChallenge(ws, who.u, who.origin, who.dev).then((hello) =>
+      hello === null ? undefined : resolve({
         ws,
+        hello,
         received,
         waitFor: (count, ms) =>
           new Promise((done) => {
@@ -191,6 +204,12 @@ function envelope(from: User, to: string, text: string, k = epochOf(Date.now()))
 
 /** Waits for the next frame of type `t` on a connection. */
 function frameOf(c: Conn, t: string, ms = 2000): Promise<any> {
+  // The hello of the connect itself came before `open` resolved: handed out once.
+  if (t === 'hello' && c.hello) {
+    const h = c.hello;
+    c.hello = null;
+    return Promise.resolve(h);
+  }
   return new Promise((done) => {
     const on = (d: WebSocket.RawData) => {
       const s = d.toString();
@@ -245,8 +264,11 @@ const earlyInMinute = async (left = 15_000) => {
 function connectOnce(url: string): Promise<{ r: 'open' } | { r: 'http'; status: number; wait: string | null; now: string | null } | { r: 'closed'; code: number; reason: string }> {
   return new Promise((resolve) => {
     const ws = new WebSocket(url, { headers: { Origin: ORIGIN } });
+    const who = signers.get(url);
     let hello = false;
     ws.on('message', (d) => {
+      const a = who ? authAnswer(d.toString(), who.u, who.origin, who.dev) : null;
+      if (a) return ws.send(a);
       if (!d.toString().startsWith('{"t":"hello"')) return;
       hello = true;
       ws.close(1000);
@@ -262,6 +284,104 @@ function connectOnce(url: string): Promise<{ r: 'open' } | { r: 'http'; status: 
 }
 
 const status = (p: Promise<unknown>) => p.then(() => 'open', (e: Error) => e.message);
+
+/**
+ * The connect handshake (a signed URL opens nothing by itself). `url`: a URL
+ * of `b` that was already used for the connect `conn`, which is still open.
+ * `from`: a member who may write to `b`.
+ */
+async function handshakeChecks(b: User, url: string, from: User, conn: Conn): Promise<void> {
+  /** A raw socket: every frame it gets, and how it ends (0: still open after `ms`). */
+  const raw = (u: string, ms = 1500) => {
+    const ws = new WebSocket(u, { headers: { Origin: ORIGIN } });
+    const frames: any[] = [];
+    ws.on('message', (d) => {
+      const s = d.toString();
+      if (s !== 'pong') frames.push(JSON.parse(s));
+    });
+    ws.on('error', () => {});
+    const opened = new Promise<boolean>((r) => {
+      ws.once('open', () => r(true));
+      ws.once('unexpected-response', () => r(false));
+    });
+    const closed = new Promise<number>((r) => ws.once('close', (c) => r(c)));
+    const end = (wait = ms) => Promise.race([closed, new Promise<number>((r) => setTimeout(() => r(0), wait))]);
+    const challenge = async () => {
+      for (let i = 0; i < 40 && !frames.length; i++) await new Promise((r) => setTimeout(r, 50));
+      return frames[0]?.t === 'challenge' ? (frames[0].c as string) : '';
+    };
+    return { ws, frames, opened, end, challenge };
+  };
+  const only = (frames: any[]) => frames.length === 1 && frames[0].t === 'challenge';
+  const dev = deviceOf(b.pub);
+  const answer = (u: User, c: string, device = dev) => JSON.stringify({ t: 'auth', s: u.sign(challengeSigningBytes(b.pub, ORIGIN, device, c)) });
+
+  // A copied URL: taken (nothing is stored to make it single-use), but it gets a challenge and nothing else.
+  const replay = raw(url);
+  check('replayed URL: a socket, and only a challenge on it', (await replay.opened) && /^[A-Za-z0-9_-]{43}$/.test(await replay.challenge()) && only(replay.frames), JSON.stringify(replay.frames).slice(0, 200));
+  // Something for B arrives meanwhile: B's real socket gets it, the unanswered one doesn't.
+  check('replayed URL: a message sent meanwhile is accepted', (await post(b.pub, JSON.stringify(envelope(from, b.pub, 'not for the copy')))) === 202);
+  check("replayed URL: B's own socket gets it", await conn.waitFor(1, 3000));
+  await new Promise((r) => setTimeout(r, 300));
+  conn.received.length = 0; // the checks after this one count from here
+  check('replayed URL: no hello and no delivery without the answer', only(replay.frames), JSON.stringify(replay.frames.map((f) => f.t)));
+  // Any frame that isn't the answer closes it (here: an ack, which would delete messages).
+  replay.ws.send(JSON.stringify({ t: 'ack', keys: [] }));
+  check('frames before the answer close the socket (4005)', (await replay.end()) === 4005 && only(replay.frames));
+
+  // The answer signed by someone else's key.
+  const other = user();
+  const wrong = raw(wsUrl(b));
+  wrong.ws.send(answer(other, await wrong.challenge()));
+  check('wrong answer (another key): closed with 4005, no hello', (await wrong.end()) === 4005 && only(wrong.frames), JSON.stringify(wrong.frames.map((f) => f.t)));
+
+  // The right key, but another socket's challenge (an answer seen once can't be used again).
+  const one = raw(wsUrl(b));
+  const two = raw(wsUrl(b));
+  const c1 = await one.challenge();
+  const c2 = await two.challenge();
+  check('every socket gets its own challenge', !!c1 && !!c2 && c1 !== c2);
+  two.ws.send(answer(b, c1));
+  check("an answer to another socket's challenge: closed with 4005", (await two.end()) === 4005 && only(two.frames));
+  // The right key and challenge, signed for another device than the URL named.
+  one.ws.send(answer(b, c1, toB64url(randomBytes(16))));
+  check('an answer signed for another device: closed with 4005', (await one.end()) === 4005 && only(one.frames));
+
+  // Two frames at once: the answer and something else right behind it.
+  const fast = raw(wsUrl(b));
+  const cf = await fast.challenge();
+  fast.ws.send(answer(b, cf));
+  fast.ws.send(answer(b, cf));
+  const fastEnd = await fast.end();
+  check('a second answer is not taken (closed, or refused as a bad frame)', fastEnd === 4005 || fastEnd === 1008, String(fastEnd));
+
+  // The right answer: hello, then the socket works. A device that never answered is in no list.
+  const ghost = toB64url(randomBytes(16));
+  const silent = raw(wsUrl(b, ORIGIN, ghost), 500);
+  await silent.challenge();
+  const good = raw(wsUrl(b));
+  good.ws.send(answer(b, await good.challenge()));
+  for (let i = 0; i < 40 && good.frames.length < 2; i++) await new Promise((r) => setTimeout(r, 50));
+  const hello = good.frames[1];
+  check('right answer: hello follows the challenge', hello?.t === 'hello' && hello.device === dev, JSON.stringify(good.frames.map((f) => f.t)));
+  check('a socket that has not answered is no device: not in the list, not online', Array.isArray(hello?.devices) && !hello.devices.some((d: any) => d.id === ghost), JSON.stringify(hello?.devices));
+  good.ws.close(1000);
+
+  // No answer: the socket gets nothing; an answer after the wait closes it.
+  check('no answer: still only the challenge', (await silent.end()) === 0 && only(silent.frames));
+  const late = raw(wsUrl(b, ORIGIN, ghost), 3000);
+  const cl = await late.challenge();
+  await new Promise((r) => setTimeout(r, CHALLENGE_WAIT_MS + 1000));
+  late.ws.send(answer(b, cl));
+  check('late answer: closed with 4005, no hello', (await late.end()) === 4005 && only(late.frames), JSON.stringify(late.frames.map((f) => f.t)));
+  // (The connect below closes sockets that never answered: `silent` is one.)
+  const next = await open(wsUrl(b));
+  // (Local workerd may leave a socket the inbox closed from another request "closing" for a while.)
+  const silentEnd = await silent.end(5000);
+  check('no answer: closed by the next connect after the wait (4005)', (silentEnd === 4005 || silent.ws.readyState >= 2) && only(silent.frames), `code ${silentEnd}, state ${silent.ws.readyState}, ${JSON.stringify(silent.frames.map((f) => f.t))}`);
+  check('...and the device it named was never registered', !next.hello?.devices?.some((d: any) => d.id === ghost));
+  await close(next);
+}
 const close = (c: Conn) => new Promise<void>((r) => { c.ws.once('close', () => r()); c.ws.close(1000); });
 
 let senderCert: string | null = null;
@@ -312,7 +432,7 @@ async function main() {
   const url = wsUrl(b);
   let bConn = await open(url);
   check('B (member) connects through Pages Function -> DO', bConn.ws.readyState === WebSocket.OPEN);
-  check('replayed auth URL rejected', (await status(open(url))) === '401');
+  await handshakeChecks(b, url, a, bConn);
   check('wrong Origin rejected', (await status(open(wsUrl(b, 'https://evil.example'), 'https://evil.example'))) === '403');
   check('signature from wrong key rejected', (await status(open(wsUrl({ ...b, sign: a.sign })))) === '401');
 
@@ -607,13 +727,9 @@ async function main() {
     const devB = toB64url(randomBytes(16));
     const openDev = async (dev: string) => {
       const c = await open(wsUrl(m, ORIGIN, dev), ORIGIN, false);
-      const hello = await new Promise<any>((r) => {
-        const t = setTimeout(() => r(null), 2000);
-        c.ws.once('message', (d) => { clearTimeout(t); r(JSON.parse(d.toString())); });
-      });
-      return { c, hello };
+      return { c, hello: c.hello };
     };
-    // Note: `open` collects 'msgs' frames; hello is the first frame.
+    // Note: `open` collects 'msgs' frames; the hello comes once the challenge is answered.
     const A = await openDev(devA);
     check('hello frame lists device and push key', A.hello?.t === 'hello' && A.hello.device === devA && typeof A.hello.vapid === 'string' && A.hello.vapid.length === 87);
     check('hello: this device is connected now, and how long until the server forgets an idle one', A.hello?.devices?.length === 1 && A.hello.devices[0].on === true && Number.isInteger(A.hello.forgetDays) && A.hello.forgetDays >= 3 && A.hello.forgetDays <= 90, JSON.stringify(A.hello?.forgetDays));
@@ -643,7 +759,9 @@ async function main() {
     }
     const B2 = await openDev(devB);
     await new Promise((r) => setTimeout(r, 500));
-    check('a device back within the hour is not told again (its "seen" was not rewritten)', devSeen.length === 1, String(devSeen.length));
+    // "Last seen" is written once a day at most, so the list in a hello can be a day old: every connect is told, from memory.
+    check('a device that comes back is told to my other open devices again, with the time (every connect; nothing is written for it)', devSeen.length === 2 && devSeen[1].id === devB && Math.abs(devSeen[1].seen - Date.now()) < 5000, JSON.stringify(devSeen));
+    check('...and not to the device itself (a second tab of it connected in between)', devSeen.every((f) => f.id === devB));
     check('message kept until every device acked', B2.c.received.some((e) => e.id === env0.id));
     B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [ackKey(env0)] }));
     await new Promise((r) => setTimeout(r, 300));
@@ -836,8 +954,11 @@ async function main() {
     // It can't come back as a new device of this inbox: turned away with 4003, nothing written.
     let backProof = false;
     const backCode = await new Promise<number>((r) => {
+      // (It is told only once it has shown the account key: the challenge is answered first.)
       const ws = new WebSocket(wsUrl(m, ORIGIN, devB), { origin: ORIGIN });
       ws.on('message', (d) => {
+        const a = authAnswer(d.toString(), m, ORIGIN, devB);
+        if (a) return ws.send(a);
         try { if (proofOk(JSON.parse(d.toString()))) backProof = true; } catch { /* not JSON */ }
       });
       const t = setTimeout(() => r(0), 3000);
@@ -1641,9 +1762,9 @@ async function main() {
     // and what counts: the device can't connect again.
     const xCode = await Promise.race([xClosed, new Promise<number>((r) => setTimeout(() => r(0), 3000))]);
     check("lock: the panic PIN closes the device's socket", xCode === 4003 || xc.ws.readyState >= 2, `code ${xCode}, state ${xc.ws.readyState}`);
-    const again = await open(wsUrl(x, ORIGIN, dev)).catch(() => null);
-    const againCode = again ? await Promise.race([new Promise<number>((r) => again.ws.once('close', (c) => r(c))), new Promise<number>((r) => setTimeout(() => r(0), 3000))]) : -1;
-    check('lock: and the device is forgotten (a reconnect is turned away, 4003)', againCode === 4003, `code ${againCode}`);
+    // (It answers its challenge and is closed in place of a hello.)
+    const again = await Promise.race([status(open(wsUrl(x, ORIGIN, dev))), new Promise<string>((r) => setTimeout(() => r('timeout'), 3000))]);
+    check('lock: and the device is forgotten (a reconnect is turned away, 4003)', again === 'closed 4003', again);
     check('lock: its record is gone', (await open1(pin2, set2.json?.tok, id2)).json?.r === 'gone');
 
     // Ten tries in a row, stale ones included, delete the secret.

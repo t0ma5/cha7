@@ -18,6 +18,12 @@ export const FREE_LIMITS = {
   rowsRead: 5_000_000,
   /** SQL rows written by Durable Objects. */
   rowsWritten: 100_000,
+  /**
+   * Durable Object duration, in GB-s: the time objects were running (a
+   * handler, a pending timer or fetch; a sleeping socket costs nothing),
+   * billed as 128 MB each. 13,000 GB-s is 104,000 seconds of running time.
+   */
+  duration: 13_000,
   /** SQL data stored by Durable Objects: 5 GB. */
   storedBytes: 5_000_000_000,
 } as const;
@@ -103,8 +109,8 @@ export const MAX_USAGE_INBOXES = 3;
 
 /** A device that hasn't connected for this many days counts as idle on the Usage card: what is stored for it waits. */
 export const STORE_IDLE_DAYS = 7;
-/** Inboxes asked for the Usage card, at most (Workers Free: 50 subrequests per request, 9 go to Cloudflare's API). */
-export const STORE_REPORT_MAX = 40;
+/** Inboxes asked for the Usage card, at most (Workers Free: 50 subrequests per request, 10 go to Cloudflare's API). */
+export const STORE_REPORT_MAX = 39;
 
 /** One inbox's answer (InboxDO.storeReport): sizes and counts only. */
 export interface InboxStore {
@@ -216,7 +222,10 @@ export const MAX_USAGE_SCRIPTS = 3;
 /** A Cloudflare account id: 32 hex characters. */
 export const ACCOUNT_ID_RE = /^[0-9a-f]{32}$/;
 
-export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | 'rows' | 'rowsBy' | 'sqlStorage' | 'kvStorage' | 'turn';
+export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | 'rows' | 'duration' | 'rowsBy' | 'sqlStorage' | 'kvStorage' | 'turn';
+
+/** A Durable Object is billed as 128 MB while it runs: GB-s per microsecond of active time. */
+export const DO_GB_PER_ACTIVE_US = 0.125 / 1_000_000;
 
 /**
  * One GraphQL query per dataset, not one for all: a field Cloudflare doesn't
@@ -237,6 +246,8 @@ export function usageQueries(accountTag: string, now: number): Record<UsageQuery
     pagesScripts: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests } dimensions { scriptName }'),
     doRequests: q('durableObjectsInvocationsAdaptiveGroups', `date_geq: "${day}"`, 'sum { requests }'),
     rows: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsRead rowsWritten }'),
+    // The time the objects were running (microseconds), a query of its own: should Cloudflare not know the field, only the duration line is missing.
+    duration: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { activeTime }'),
     // Rows written by Durable Object and hour, a query of its own: should Cloudflare not know a field, only the breakdown is missing.
     rowsBy: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsWritten } dimensions { objectId datetimeHour }'),
     sqlStorage: q('durableObjectsSqlStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
@@ -352,6 +363,8 @@ export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[
 
   const doGroups = usageGroups(a.doRequests, 'durableObjectsInvocationsAdaptiveGroups');
   const rows = usageGroups(a.rows, 'durableObjectsPeriodicGroups');
+  const active = usageGroups(a.duration, 'durableObjectsPeriodicGroups');
+  const activeUs = active && total(active, 'activeTime');
   const sql = usageGroups(a.sqlStorage, 'durableObjectsSqlStorageGroups');
   const kv = usageGroups(a.kvStorage, 'durableObjectsStorageGroups');
   const stored = (sql && largest(sql, 'storedBytes')) ?? (kv && largest(kv, 'storedBytes'));
@@ -362,6 +375,8 @@ export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[
     doRequests: doGroups && total(doGroups, 'requests'),
     rowsRead: rows && total(rows, 'rowsRead'),
     rowsWritten: rows && total(rows, 'rowsWritten'),
+    // GB-s, to one decimal (a quiet day is a few GB-s).
+    duration: activeUs === null ? null : Math.round(activeUs * DO_GB_PER_ACTIVE_US * 10) / 10,
     storedBytes: stored,
   };
   return {
