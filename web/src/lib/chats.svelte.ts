@@ -955,6 +955,7 @@ export class Chats {
 
   /** Reads, decides and writes a batch in one transaction; after the commit, the screen and the side effects. */
   private async takeBatch(items: Incoming[]): Promise<Taken[]> {
+    const t0 = performance.now();
     const ctx: BatchCtx = {
       me: this.me.pub,
       now: clockNow(),
@@ -971,6 +972,8 @@ export class Chats {
       // Stored is stored: the messages are acked whatever went wrong on the screen.
       diag(`stored a batch but could not show it: ${(e as { name?: string } | null)?.name ?? 'error'}`);
     }
+    // How long received messages take to store (a slow chat opening may be waiting for this).
+    if (items.length > 1) diag(`batch: ${items.length} messages stored in ${Math.round(performance.now() - t0)} ms`);
     return plan.unknown.map((trusted, i) => (trusted && this.mayWait(items[i]) ? 'wait' : 'done'));
   }
 
@@ -2507,6 +2510,8 @@ export class Chats {
   // ---------- Chat view ----------
 
   async open(pub: string): Promise<void> {
+    const t0 = performance.now();
+    const ms = () => Math.round(performance.now() - t0);
     this.active = pub;
     this.unreadFrom = null;
     this.hasOlder = false;
@@ -2514,6 +2519,7 @@ export class Chats {
     // Disappearing messages that are due go first, so the chat opens without them.
     await this.sweepExpired().catch(() => {});
     if (this.active !== pub) return;
+    const swept = ms();
     // One extra row tells us whether anything is older than this window.
     const now0 = clockNow();
     const page = (await listMessages(pub, HISTORY_PAGE + 1)).filter((m) => !isExpired(m, now0));
@@ -2521,7 +2527,10 @@ export class Chats {
     this.hasOlder = page.length > HISTORY_PAGE;
     this.messages = this.hasOlder ? page.slice(page.length - HISTORY_PAGE) : page;
     this.unreadFrom = this.messages.find((m) => !m.out && m.status === 'received')?.id ?? null;
+    const shown = ms();
     await this.readAll(pub);
+    // Where the time of opening a chat goes (Settings › Devices › Connection log).
+    diag(`open chat: sweep ${swept} ms, messages on screen ${shown} ms, marked read ${ms()} ms`);
     void this.retryDownloads();
     // View-once messages past their 14 days that the daily sweep hasn't reached yet.
     const now = clockNow();
