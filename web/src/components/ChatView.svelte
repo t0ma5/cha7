@@ -5603,6 +5603,13 @@
   .composer textarea {
     border-radius: var(--radius-ctl);
     padding: 8px 12px;
+    /* No scrollbar: on a phone a font a pixel taller than the box showed one,
+       a grey bar over the box's right edge. A long text still scrolls by
+       finger, wheel or keys. */
+    scrollbar-width: none;
+  }
+  .composer textarea::-webkit-scrollbar {
+    display: none;
   }
   /* The message box and the photo button laid over its right edge. */
   .boxwrap {
