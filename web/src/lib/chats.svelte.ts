@@ -1374,14 +1374,16 @@ export class Chats {
     if (c.unread || c.group?.mentions || c.marked) {
       const { marked: _mk, ...rest } = c; // "marked as unread" ends when the chat is opened
       await this.save({ ...rest, unread: 0, ...(c.group ? { group: { ...c.group, mentions: 0 } } : {}) });
-      await this.syncOut({ t: 'sync', op: 'read', peer: pub });
+      // Not waited for: the server holds a copy for my other devices until they confirm it.
+      void this.syncOut({ t: 'sync', op: 'read', peer: pub }).catch(() => {});
     }
     if (c.status !== 'accepted') return;
     // Unread rows can be older than the loaded page: mark them in the database.
     const rows = c.unread || this.messages.some((m) => !m.out && m.status === 'received') ? await markAllSeen(pub) : [];
     if (!rows.length) return;
     const set = new Set(rows.map((r) => r.id));
-    this.messages = this.messages.map((m) => (set.has(m.id) ? { ...m, status: 'seen' as const } : m));
+    // (Another chat may be open by now: its rows are left alone.)
+    if (this.active === pub) this.messages = this.messages.map((m) => (set.has(m.id) ? { ...m, status: 'seen' as const } : m));
     // Read receipts off (for this kind of chat): they already got "delivered" when it arrived.
     if (!this.readOn(!!c.group)) return;
     if (c.group) {
@@ -2528,9 +2530,12 @@ export class Chats {
     this.messages = this.hasOlder ? page.slice(page.length - HISTORY_PAGE) : page;
     this.unreadFrom = this.messages.find((m) => !m.out && m.status === 'received')?.id ?? null;
     const shown = ms();
-    await this.readAll(pub);
-    // Where the time of opening a chat goes (Settings › Devices › Connection log).
-    diag(`open chat: sweep ${swept} ms, messages on screen ${shown} ms, marked read ${ms()} ms`);
+    // Marked read in the background: it sends the "read" copy to my other
+    // devices, and the server holds that until they confirm it (up to 1.5 s),
+    // so waiting for it made the chat open that much later.
+    void this.readAll(pub)
+      .catch(() => {})
+      .then(() => diag(`open chat: sweep ${swept} ms, messages on screen ${shown} ms, marked read ${ms()} ms`));
     void this.retryDownloads();
     // View-once messages past their 14 days that the daily sweep hasn't reached yet.
     const now = clockNow();
