@@ -191,28 +191,23 @@ Then `version.json` on both addresses shows the same build.
 > cha7 is moving to one address: **https://cha7.boxtaiwan.com**
 >
 > If you open cha7 at cha7.pages.dev, please move this device by **[date]**:
-> 1. Here, in the old app: Settings > Devices > "Link a new device". Copy the link and note the
->    short code.
-> 2. On the same device, open https://cha7.boxtaiwan.com in the browser. Paste the link into the
->    field on the start page, then delete everything in it before the `#`, so it starts with
->    `#link=`. Continue, and type the short code.
-> 3. Your chats come over. From now on use only the new address. On a phone, install it from
->    there (Add to Home Screen) and remove the old app.
+> 1. Here, in the old app: Settings > Backup > Backup file, with "Include chat history" on.
+>    Keep the file and the passphrase.
+> 2. On the same device, open https://cha7.boxtaiwan.com in the browser: start page > Restore >
+>    the backup file, and the passphrase.
+> 3. Your account and chats are back. From now on use only the new address. On a phone, install
+>    it from there (Add to Home Screen) and remove the old app.
 >
 > If you already use cha7.boxtaiwan.com, there is nothing to do.
 > After [date] the old address stops working as an app.
 
-Why step 2 is awkward, and a choice for the owner:
-- The link the old app makes starts with `https://cha7.pages.dev/`. The start page refuses a
-  pasted link for another host ("That link is for cha7.pages.dev, not this cha7",
-  `web/src/components/Welcome.svelte`). Pasted from the `#` on, it is taken (the host is not
-  looked at then).
-- Scanning the QR code opens the old address, so it does not help here.
-- Better for members, a small change to the app (not built; about 1 hour with tests): let the
-  start page take a device link whatever host it names, and say "not this cha7" only when the
-  server does not know the link. Then step 2 is "paste the link". It changes the app, so every
-  open app would offer "Update" once.
-- Try the whole move once with your own phone before sending the message.
+Why a backup file and not a device link (owner, 15.12.26: moved his own device this way, no
+problem):
+- A backup file with chat history carries the account and the chats, and has no address in it.
+- A device link names the old address (`https://cha7.pages.dev/#link=…`), and the start page
+  refuses a link for another host. Pasting it from the `#` on works, but is easy to get wrong.
+  No app change for this: the host check stays as it is.
+- A passkey backup does not help: passkeys belong to the address, and it carries no messages.
 
 ## Phase B (after the date in the message; prepared, not switched)
 1. **The static site.**
