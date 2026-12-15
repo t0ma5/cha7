@@ -6,8 +6,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-// @ts-expect-error plain .mjs module, no types
-import { pagesWorkerConfig } from './instance-config.mjs';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -69,27 +67,15 @@ check('the button config claims no address and no route', one.routes === undefin
 // With a route in the config, local `wrangler dev` would show every request as coming to that host.
 check('local dev of the live Worker keeps the real local address', JSON.parse(read('worker/package.json')).scripts.dev.includes('--infer-origin-from-routes=false'));
 check('one command builds and deploys the live instance', JSON.parse(read('package.json')).scripts['deploy:live'] === 'npm run build && cd worker && wrangler deploy');
-{
-  // Move period: the Pages project still serves the app and reaches the same Durable Objects.
-  const pages = jsonc(read('web/wrangler.jsonc'));
-  check('move period: the Pages project binds the live Worker\'s classes', same(pages.durable_objects.bindings.map((b: any) => [b.name, b.class_name, b.script_name]), inbox.durable_objects.bindings.map((b: any) => [b.name, b.class_name, inbox.name])));
-  check('move period: pages.dev may still connect', inbox.vars.ALLOWED_ORIGINS.split(',').includes('https://cha7.pages.dev'));
-}
-{
-  // Someone else's instance, set up by hand as Pages plus Worker: the live address and the app files go.
-  const made = pagesWorkerConfig(read('worker/wrangler.jsonc'), 'https://my-cha7.pages.dev', 'B'.repeat(87));
-  const mine = made.text ? jsonc(made.text) : {};
-  check('setup-instance (Pages plus Worker): still a config that reads', !made.error && mine.name === 'cha7-inbox', made.error ?? '');
-  check('...without the live address and without app files', mine.routes === undefined && mine.assets === undefined && !made.text.includes('boxtaiwan.com,') && mine.workers_dev === false);
-  check('...with the new address and push key, and no Pages script name of ours', mine.vars?.ALLOWED_ORIGINS === 'https://my-cha7.pages.dev' && mine.vars?.VAPID_PUBLIC === 'B'.repeat(87) && mine.vars?.CF_PAGES_SCRIPT === '');
-  check('...same Durable Objects, migrations and secrets as before', same(mine.durable_objects, inbox.durable_objects) && same(mine.migrations, inbox.migrations) && same(mine.secrets, inbox.secrets));
-  check('...a file changed by hand is refused, not half edited', !!pagesWorkerConfig('{ "name": "x" }', 'https://a.example', 'B').error);
-}
+// After the move (15.12.26): pages.dev is a static page, so only the live address may connect,
+// and the Usage card counts this Worker.
+check('only the live address may connect', inbox.vars.ALLOWED_ORIGINS === 'https://cha7.boxtaiwan.com');
+check('the Usage card counts this Worker (Worker mode, no Pages script)', inbox.vars.WORKER_NAME === 'cha7-inbox' && inbox.vars.CF_PAGES_SCRIPT === undefined);
+// One hosting mode: no Pages Functions and no Pages project config left in the repo.
+check('no Pages Functions, no _routes.json, no Pages project config', !existsSync(join(root, 'web/functions')) && !existsSync(join(root, 'web/public/_routes.json')) && !existsSync(join(root, 'web/wrangler.jsonc')));
 
 // ---------- what only the one Worker of the button has ----------
-check('...the same paths Pages gives its Functions (_routes.json)', same([...JSON.parse(read('web/public/_routes.json')).include].sort(), [...one.assets.run_worker_first].sort()));
 check('unknown paths get the 404 page', one.assets.not_found_handling === '404-page' && existsSync(join(root, 'web/public/404.html')));
-check('_routes.json is not served as a file by the one Worker', read('web/public/.assetsignore').split('\n').map((l) => l.trim()).includes('_routes.json'));
 check('the button\'s Worker lives on workers.dev, the live one only on its own domain', one.workers_dev === true && inbox.workers_dev === false);
 // The Deploy form shows every var as a field to fill in.
 check('no vars in the root config (the Deploy form would ask for each)', one.vars === undefined, JSON.stringify(one.vars));

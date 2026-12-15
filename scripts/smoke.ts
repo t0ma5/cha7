@@ -1,7 +1,7 @@
 // Local end-to-end smoke test (Phase 1). Needs DEV_MODE=1 in worker/.dev.vars
 // (the bootstrap secret is reused on every run).
-// Needs both dev servers running:  npm run dev:worker   and   npm run pages -w web
-// Then:  npm run smoke   (optionally BASE=http://localhost:8788)
+// Needs the app built and the Worker running (it serves the app too):  npm run build   then   npm run dev:worker
+// Then:  npm run smoke   (optionally BASE=http://127.0.0.1:8787)
 
 import WebSocket from 'ws';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -59,7 +59,7 @@ import { makeWrap, openData, openMeta, openWrap, sealData, sealMeta } from '../w
 import { decryptPush } from '../worker/src/webpush.ts';
 import { answerChallenge, authAnswer, inboxWsUrl, type Signer } from './ws-auth.ts';
 
-const BASE = process.env.BASE ?? 'http://127.0.0.1:8788';
+const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
 const BOOTSTRAP = process.env.BOOTSTRAP ?? 'local-dev-bootstrap-secret-0001';
 const ORIGIN = BASE;
 const WS_BASE = BASE.replace(/^http/, 'ws');

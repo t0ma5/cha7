@@ -15,3 +15,4 @@ web/demo/media/not-used/
 .instance-secrets.json
 # The static site for cha7.pages.dev after the move (built by web/pages-site/build.mjs)
 web/dist-pages/
+web/dist-landing/

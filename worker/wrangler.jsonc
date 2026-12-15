@@ -5,10 +5,9 @@
   // and serves the app's files at https://cha7.boxtaiwan.com.
   // Renaming this Worker, or its classes, orphans the stored data: never.
   //
-  // During the move period the Pages project "cha7" (web/wrangler.jsonc,
-  // https://cha7.pages.dev) still serves the same app and reaches the same
-  // Durable Objects through bindings (script_name "cha7-inbox").
-  // The move and its steps: docs/plans/live-move.md.
+  // https://cha7.pages.dev (the Pages project "cha7") is only the static
+  // landing page since 15.12.26 (web/pages-site), no app and no Functions.
+  // The move: docs/plans/live-move.md.
   "name": "cha7-inbox",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
@@ -36,17 +35,12 @@
   "observability": { "enabled": false },
   "vars": {
     // Comma-separated. Local dev overrides this in worker/.dev.vars.
-    // https://cha7.pages.dev stays until the move period is over
-    // (docs/plans/live-move.md, phase B); then only cha7.boxtaiwan.com.
-    "ALLOWED_ORIGINS": "https://cha7.pages.dev,https://cha7.boxtaiwan.com",
+    "ALLOWED_ORIGINS": "https://cha7.boxtaiwan.com",
     // "1" lets the bootstrap secret be reused. Local dev only (.dev.vars).
     "DEV_MODE": "0",
-    // The Pages project as Cloudflare's analytics name it, for the admin Usage
-    // card (cha7's own Pages Functions and the loop warning). While it is set
-    // the card is in Pages mode and shows this Worker's requests on a line of
-    // their own. After the move period: remove it and set
-    // "WORKER_NAME": "cha7-inbox" instead (phase B).
-    "CF_PAGES_SCRIPT": "pages-worker--24208041-production",
+    // This Worker as Cloudflare's analytics name it, for the admin Usage card
+    // (Worker mode: cha7's own requests and the loop warning).
+    "WORKER_NAME": "cha7-inbox",
     // Web Push (VAPID) public key; the private key is the secret VAPID_PRIVATE_JWK.
     "VAPID_PUBLIC": "BG6f2XWP_0J__HL378anzZlsGZ8V5zj_UPtE9qxNzT1iNbYd3zJ7C-4-yB497xg1kS9tGS49RSaiXHhOJTX3nOA"
   },

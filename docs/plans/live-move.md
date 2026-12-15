@@ -209,7 +209,7 @@ problem):
   No app change for this: the host check stays as it is.
 - A passkey backup does not help: passkeys belong to the address, and it carries no messages.
 
-## Phase B (after the date in the message; prepared, not switched)
+## Phase B (done 15.12.26: pages.dev is the landing page, see DOCS "Deploy")
 1. **The static site.**
    ```powershell
    Set-Location D:\WEBSITES\cha7

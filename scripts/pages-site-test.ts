@@ -49,16 +49,23 @@ check('no redirect rules (the app\'s /share is gone with the app)', !has('_redir
 check('nothing of the app\'s code: no file is the app\'s entry', !all.some((f) => /^index-[A-Za-z0-9_-]{8}\.js$/.test(f)));
 
 // ---------- the pages ----------
-const index = text('index.html');
-check('start page: links to the demo, the white paper and GitHub', index.includes('href="/demo"') && index.includes('href="/whitepaper"') && index.includes('href="https://github.com/t0ma5/cha7"'));
+// The start page is the app's own start page without the app (web/landing): its
+// markup is in its script bundle, so the checks read that too.
+const landingJs = has('landing-assets') ? readdirSync(join(out, 'landing-assets')).filter((f) => f.endsWith('.js')).map((f) => text(`landing-assets/${f}`)).join('\n') : '';
+const index = text('index.html') + '\n' + landingJs;
+check('start page: the app\'s start page (its own bundle, the 16 feature cards)', landingJs.length > 0 && (landingJs.match(/class="fi[ "]/g) ?? []).length === 16, String((landingJs.match(/class="fi[ "]/g) ?? []).length));
+check('start page: links to the demo, the white paper and GitHub', index.includes('href="/demo"') && index.includes('href="/whitepaper"') && index.includes('https://github.com/t0ma5/cha7'));
+check('start page: none of the app\'s code (no sign-in, no restore, no server calls)', !/\/api\/|\/inbox\/|Restore from backup|Have a link\?|indexedDB/.test(landingJs));
 // The owner's choice: the site does not say where cha7 is now.
-const pages = ['index.html', '404.html'].map(text).join('\n');
+const pages = [index, text('404.html')].join('\n');
 check('says nothing about where the app is', !/boxtaiwan|moved|new address|workers\.dev/i.test(pages));
 check('no way into an app from here: no #invite, no sign-in, no manifest link', !/#invite|#admin|#link=|rel="manifest"|serviceWorker/i.test(pages));
 for (const p of ['index.html', '404.html']) {
   const t = text(p);
   // The CSP in _headers: scripts and styles from files only, nothing from elsewhere.
-  check(`${p}: fits the CSP (no inline script or style, no outside file)`, !/<script/i.test(t) && !/<style/i.test(t) && !/\sstyle=/i.test(t) && !/\son[a-z]+=/i.test(t) && !/(src|href)="https?:\/\/(?!github\.com\/t0ma5\/cha7)/i.test(t));
+  // A <script> may only be a file of this site (src="/..."), never inline.
+  const inlineScript = [...t.matchAll(/<script\b[^>]*>/gi)].some((m) => !/\ssrc="\/[^"]+"/.test(m[0]));
+  check(`${p}: fits the CSP (no inline script or style, no outside file)`, !inlineScript && !/<style/i.test(t) && !/\sstyle=/i.test(t) && !/\son[a-z]+=/i.test(t) && !/(src|href)="https?:\/\/(?!github\.com\/t0ma5\/cha7)/i.test(t));
   const local = [...t.matchAll(/(?:src|href)="(\/[^"#?]*)"/g)].map((m) => m[1]);
   const missing = local.filter((u) => u !== '/' && !has(u.slice(1)) && !has(`${u.slice(1)}.html`));
   check(`${p}: every file it points at is in the site`, missing.length === 0, missing.join(' '));

@@ -1,5 +1,5 @@
 // Rows written per action, counted by the dev meter (worker log, DEV_MODE=1),
-// against what each action is meant to cost. Needs both dev servers and the
+// against what each action is meant to cost. Needs the Worker (npm run dev:worker, app built) and the
 // worker's log in a file, like scripts/load.ts:
 //   WORKER_LOG=worker.log node scripts/rows-test.ts        (BASE as for the smoke test)
 // Run it alone: it makes itself the admin of the local server, like the smoke test.
@@ -32,7 +32,7 @@ import {
 } from '../shared/src/index.ts';
 import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
 
-const BASE = process.env.BASE ?? 'http://127.0.0.1:8788';
+const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
 const LOG = process.env.WORKER_LOG ?? '';
 if (!LOG) {
   console.error('WORKER_LOG is not set (the file the worker dev server writes its output to).');
@@ -161,7 +161,7 @@ admin.cert = (await api('bootstrap', joinBody(admin, 'bootstrap', process.env.BO
 const a = await join(admin);
 const b = await join(admin);
 if (!a.cert || !b.cert) {
-  console.error('Could not join the test members (are both dev servers running, with DEV_MODE=1?).');
+  console.error('Could not join the test members (is the Worker running, with DEV_MODE=1?).');
   process.exit(2);
 }
 const a1 = toB64url(randomBytes(16));

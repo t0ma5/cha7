@@ -1,3 +1,0 @@
-# Read by Workers static assets (the root wrangler.jsonc): files that are not
-# served there. _routes.json is for Cloudflare Pages only.
-_routes.json

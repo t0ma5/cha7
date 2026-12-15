@@ -5,10 +5,10 @@
 //
 // Needs DEV_MODE=1 in worker/.dev.vars (the bootstrap secret is reused; this
 // run's test admin replaces the previous admin, as `npm run smoke` does) and
-// both dev servers:
+// the Worker:
 //   npm run dev:worker
-//   cd web && npm run build && npx wrangler pages dev --port 8790
-// Then:  npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli
+//   (after npm run build: the Worker serves the app too)
+// Then:  npm run build:cli && npm run smoke:cli
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -49,7 +49,7 @@ import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
 import { verify } from '../web/src/lib/identity.ts';
 import { Peer } from '../cli/test/peer.ts';
 
-const BASE = (process.env.BASE ?? 'http://127.0.0.1:8790').replace(/\/$/, '');
+const BASE = (process.env.BASE ?? 'http://127.0.0.1:8787').replace(/\/$/, '');
 const BOOTSTRAP = process.env.BOOTSTRAP ?? 'local-dev-bootstrap-secret-0001';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'cli', 'dist', 'cha7.mjs');

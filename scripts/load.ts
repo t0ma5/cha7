@@ -2,11 +2,10 @@
 // rows read/written (SQL and KV) that the dev meter logs (worker log, DEV_MODE=1).
 // Usage: node scripts/load.ts [rounds] [online|offline]   (worker log path in WORKER_LOG)
 //
-// Servers (two terminals; DEV_MODE=1 in worker/.dev.vars), the worker's output into a file:
+// The Worker (DEV_MODE=1 in worker/.dev.vars), the worker's output into a file:
 //   bash:        npm run dev:worker > worker.log 2>&1    # from the repository root
-//                npm run pages -w web                      # Pages dev on 8788 (the default BASE)
+//                (npm run build first: the Worker on 8787 serves the app, the default BASE)
 //   PowerShell:  npm run dev:worker *> D:\WEBSITES\cha7\worker.log
-//                npm run pages -w web
 //   (PowerShell writes the log as UTF-16; the script reads both.)
 //
 // Options (environment; without them the script does what it always did):
@@ -66,7 +65,7 @@
 //     $env:WORKER_LOG='D:\WEBSITES\cha7\worker.log'; $env:PAUSE_MS='11000'; $env:BACKLOG='75'; $env:RECONNECT='0'; node D:\WEBSITES\cha7\scripts\load.ts 10 offline
 //     $env:WORKER_LOG='D:\WEBSITES\cha7\worker.log'; $env:PAUSE_MS='11000'; $env:BACKLOG='1200'; $env:RECONNECT='0'; node D:\WEBSITES\cha7\scripts\load.ts 10 offline
 //     $env:WORKER_LOG='D:\WEBSITES\cha7\worker.log'; $env:PAUSE_MS='0'; $env:BACKLOG='75'; $env:RECONNECT='5'; node D:\WEBSITES\cha7\scripts\load.ts 0 offline
-//   Another port: BASE=http://127.0.0.1:8790 (it must be in ALLOWED_ORIGINS in worker/.dev.vars).
+//   Another port: BASE=http://127.0.0.1:8801 (it must be in ALLOWED_ORIGINS in worker/.dev.vars).
 
 import WebSocket from 'ws';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -95,7 +94,7 @@ import {
 } from '../shared/src/index.ts';
 import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
 
-const BASE = process.env.BASE ?? 'http://127.0.0.1:8788';
+const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
 const LOG = process.env.WORKER_LOG ?? '';
 const ROUNDS = Number(process.argv[2] ?? 50);
 /** "offline": B has a second device that is offline (everything must be stored).

@@ -204,40 +204,12 @@ In order:
 
 Maybe:
 
-- **The API on its own domain, the site purely static.** Parked: worth it
-  when someone floods `cha7.pages.dev/api`, `pages.dev` gets blocked for
-  members, or on Workers Paid. Planned in detail (December 2026):
-  - **What it is:** the app and docs stay on `cha7.pages.dev`; every call
-    goes to the Worker on a route of a spare domain of your own
-    (`api.example.org/api/*` and `/inbox/*`, no homepage). The Pages
-    Functions forwarders are deleted, so a flood against `pages.dev` hits
-    static files and costs nothing. Nobody moves: accounts, chats and
-    passkeys belong to the app's address, which stays.
-  - **No extra cost from the second domain.** A cross-origin call with a
-    custom header, a binary content type or PUT makes the browser send an
-    OPTIONS check first, an extra request each time (cached per URL, in
-    Safari for 10 minutes at most). So every call becomes a "simple"
-    request: GET or POST only, no custom headers (their values go in the
-    query string), bodies as text or as bytes with no content type, no
-    cookies. Shared request builders can't express a header, and a test
-    scans the code for any. The Worker never answers an OPTIONS, and a free
-    firewall rule blocks them at the edge, so a slip shows as a failed call
-    instead of quietly doubling requests. Signatures don't change.
-  - **Honest Free limits:** one rate-limiting rule, counted per IP, a
-    10-second window and a 10-second block, matching on path only ("60 a
-    minute, block 10 minutes" needs a paid plan). A device in a loop at 40
-    requests per 10 s still gets ~170,000 a day: the rule slows a loop, it
-    doesn't stop one. Five free firewall rules can drop wrong methods,
-    paths and origins on that domain before the Worker runs. A challenge
-    page breaks cross-origin calls, so Bot Fight Mode and "Under attack"
-    stay off on that zone. Real use costs what it costs today.
-  - **Also gained:** an installed app keeps working when `pages.dev` is
-    blocked and the API domain isn't, and if the API domain gets blocked a
-    route on another one plus a deploy moves everyone in minutes.
-  - **Effort:** about 28–35 hours, in three deploys: the Worker (reads
-    both the old and the new format), the app, then after a week or more the
-    forwarders and the old format go. Self-hosting: `setup-instance.mjs
-    --api <origin>`; without a domain, the Worker's `workers.dev` address.
+- **The API on its own domain, the site purely static.** Done another way
+  (15.12.26): the app and its server moved together to one Worker at
+  `cha7.boxtaiwan.com`, and `cha7.pages.dev` is now a static landing page
+  (no app, no Functions), so a flood against it costs nothing. Same origin,
+  so none of the cross-origin work this plan needed. See
+  [docs/plans/live-move.md](docs/plans/live-move.md).
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Notes. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
@@ -294,17 +266,15 @@ Maybe:
   - **Servers are named by their key, the address only finds them,** so a
     move from `workers.dev` to an own domain is not a new server. Never
     replace `CERT_KEY`.
-  - **One hosting mode:** the live site moves to the same Worker setup as
-    button servers (see the Deploy button item), so forwarding is built and
-    tested once. If federation came before that move, it would need both
-    Pages Functions and the Worker (about 3–5 h more). To check: Cloudflare may refuse a Worker
+  - **One hosting mode:** the live site runs as one Worker, like button
+    servers (since 15.12.26), so forwarding is built and tested once. To check: Cloudflare may refuse a Worker
     fetching another `workers.dev` Worker on the same account (error 1042),
     which matters for testing two servers on one account.
   - **Effort:** about 65–90 hours in five steps. Step 0 (signed, expiring
     certificates, 10–14 h) is useful on its own and is shared with the
     standby server below; step 1 (1:1 text between two servers) 22–30 h;
     files, push and calls 10–14 h; groups 14–20 h; domain moves and
-    hardening 8–12 h (one hosting mode, after the live site moves).
+    hardening 8–12 h.
   - **Order:** Deploy button, its Update workflow, guest accounts, step 0
     when convenient, step 1 only when a real second admin asks.
   - **A standby server** (later, on top of step 0–1): my account lives on two
@@ -339,15 +309,10 @@ Maybe:
   [built](#self-hosting): one Worker that serves the app and the API, one
   admin secret in the form, the first deploy makes the keys; a weekly
   ["Update cha7" workflow](DOCS.md#updating-button) offers each new version
-  to a copy as a pull request). Still to do:
-  - the live site moves to the same setup, so there is one hosting mode:
-    `cha7.boxtaiwan.com` moves to the `cha7-inbox` Worker (same address, so
-    members keep their data), devices on `cha7.pages.dev` link themselves
-    there, and pages.dev becomes a plain static site (the demo, the
-    features, a link to GitHub). Prepared; the switch and its steps are in
-    [docs/plans/live-move.md](docs/plans/live-move.md).
-
-  Planned in detail:
+  to a copy as a pull request). The live site moved to the same setup on
+  15.12.26 ([docs/plans/live-move.md](docs/plans/live-move.md)). Still to
+  do: a second button run on a fresh account (the retry keeps the keys, the
+  app on `workers.dev`, the Update workflow). Planned in detail:
   [docs/plans/deploy-button.md](docs/plans/deploy-button.md).
 - **Deniable messages (a new envelope version).** Today every envelope is
   signed by the sender, so a recipient whose modified app keeps the signed

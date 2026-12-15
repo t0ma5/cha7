@@ -7,9 +7,8 @@
     "dev": "vite",
     "build": "vite build && vite build -c vite.demo.config.ts && node demo/check.mjs && node whitepaper/build.mjs",
     "demo": "vite -c vite.demo.config.ts",
-    "pages": "vite build && wrangler pages dev --port 8788",
-    "types": "wrangler types",
-    "check": "svelte-check --tsconfig ./tsconfig.json && tsc -p functions"
+    "build:landing": "vite build -c vite.landing.config.ts",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
     "@cha7/shared": "*",

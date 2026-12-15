@@ -20,7 +20,7 @@ import {
 } from '../shared/src/index.ts';
 import { newChain, rotatingPub, seal, verifyRkey } from '../web/src/lib/e2e.ts';
 
-const BASE = process.env.BASE ?? 'http://127.0.0.1:8790';
+const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
 const to = process.argv[2];
 const name = process.argv[3] ?? 'Aino';
 if (!to) throw new Error('recipient pub needed');

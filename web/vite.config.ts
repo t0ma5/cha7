@@ -98,10 +98,10 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    // `npm run pages` (wrangler pages dev on 8788) serves /inbox locally.
+    // `npm run dev:worker` (the Worker on 8787) serves /inbox and /api locally.
     proxy: {
-      '/inbox': { target: 'http://localhost:8788', ws: true },
-      '/api': { target: 'http://localhost:8788' },
+      '/inbox': { target: 'http://localhost:8787', ws: true },
+      '/api': { target: 'http://localhost:8787' },
     },
   },
   build: {
