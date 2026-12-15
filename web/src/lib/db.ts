@@ -65,6 +65,14 @@ export interface GroupInfo {
   mentions?: number;
   /** The state that made the current owner the owner; an owner sends it along with later states. */
   via?: GroupState;
+  /**
+   * A group with members on several servers: the key of each member's
+   * server, in the order of `members` (part of the signed state,
+   * shared/src/groups.ts). Without it everyone lives on one server.
+   */
+  homes?: string[];
+  /** The addresses of those servers (server key -> host), as the owner said or my own server told: for showing, and as a fallback for finding. */
+  hosts?: Record<string, string>;
 }
 
 /** A checked group state that adds me while I am out of the group: applied only when I tap Join. */
@@ -77,6 +85,7 @@ export interface GroupInvite {
   /** What came along with the state (see GroupStatePayload). */
   names?: Record<string, string>;
   pending?: string[];
+  hosts?: Record<string, string>;
 }
 
 /** How far a group message of mine got with one member. `d` / `r`: when they got / read it; `o`: when they opened it (view once). */
@@ -85,6 +94,8 @@ export interface MemberState {
   d?: number;
   r?: number;
   o?: number;
+  /** A member on another server: their own copy of this message's file is uploaded (into their inbox there). */
+  up?: true;
 }
 
 /**
@@ -157,10 +168,16 @@ export interface Contact {
   muted?: boolean;
   /**
    * The server this person lives on, if it is another one than mine (a host,
-   * shared/src/fed.ts). Set when they are added and never changed by what
-   * arrives. With it, everything for them goes through my server, and no group can include them.
+   * shared/src/fed.ts). Set when they are added. What arrives in their name
+   * through another server is dropped; the address itself changes only when
+   * my own server says that server moved (it is known by its key).
+   * With it, everything for them goes through my server.
    */
   home?: string;
+  /** That server's public key, once my server told it (with any answer about that server). A group names servers by it. */
+  hk?: string;
+  /** Addresses that server had before it moved (at most 3): a message that waited since then is still theirs. */
+  hwas?: string[];
   /**
    * Their profile photo as they last sent it: `img`, a small WebP or JPEG as
    * base64url (shared/src/avatar.ts); without it, they removed their photo.

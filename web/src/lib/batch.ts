@@ -80,12 +80,27 @@ export const LOC_PREVIEW = 'Location';
 /** A message, as a received payload carries one. */
 export type MsgPayload = Extract<Payload, { t: 'text' | 'media' | 'contact' | 'loc' }>;
 
-/** What a message payload says, as the row holds it. */
-export function contentOf(p: MsgPayload): Pick<Message, 'kind' | 'text' | 'media' | 'al' | 'card' | 'loc'> {
+/** What a message payload says, as the row holds it. `cardHome`: for a shared contact, the server they live on as seen from here (`cardHomeFor`). */
+export function contentOf(p: MsgPayload, cardHome: Pick<NonNullable<Message['card']>, 'h' | 'hk'> = {}): Pick<Message, 'kind' | 'text' | 'media' | 'al' | 'card' | 'loc'> {
   if (p.t === 'text') return { kind: 'text', text: p.text };
   if (p.t === 'media') return { kind: p.kind, text: p.caption ?? '', media: metaFrom(p), ...(p.al ? { al: p.al } : {}) };
-  if (p.t === 'contact') return { kind: 'text', text: '', card: { pub: p.pub, name: p.cname } };
+  if (p.t === 'contact') return { kind: 'text', text: '', card: { pub: p.pub, name: p.cname, ...cardHome } };
   return { kind: 'text', text: '', loc: { lat: p.lat, lon: p.lon, acc: p.acc } };
+}
+
+/**
+ * Where a shared contact lives, as seen from this device. The card names a
+ * server only when it is another one than its SENDER's (`ch`, `chk`); else
+ * the contact lives where the sender lives (`senderHome`: the server the
+ * message came through, '' for my own; `senderKey`: that server's key, if
+ * this device knows it). {}: on my own server (`selfHost`, `selfKey`).
+ */
+export function cardHomeFor(
+  p: { ch?: string; chk?: string }, senderHome: string, senderKey: string | undefined, selfHost: string | undefined, selfKey: string | undefined,
+): { h?: string; hk?: string } {
+  if (!p.ch) return senderHome ? { h: senderHome, ...(senderKey ? { hk: senderKey } : {}) } : {};
+  if ((p.chk && selfKey && p.chk === selfKey) || (!p.chk && selfHost && p.ch === selfHost)) return {};
+  return { h: p.ch, ...(p.chk ? { hk: p.chk } : {}) };
 }
 
 /** May this message be the chat's pinned one? Not a deleted one, a line about the chat, or a view-once message. */
@@ -168,6 +183,9 @@ export interface BatchCtx {
   invitesKey: string;
   /** Is this group state signed by `signer`? (Ed25519 over groupSigningBytes; synchronous.) */
   groupSigOk(signer: string, state: GroupState): boolean;
+  /** My own server: its address and (once a hello told it) its key. A shared contact card may name it. */
+  selfHost?: string;
+  selfKey?: string;
 }
 
 /** What `planBatch` will look at; `batchTx` reads exactly this at the start of the transaction. */
@@ -442,6 +460,14 @@ class Planner {
     this.seen.push({ peer: m.from, id: m.id, at: this.ctx.now });
   }
 
+  /** For a shared contact that arrived: where they live, as seen from here. */
+  private cardHome(m: Incoming, p: MsgPayload): { h?: string; hk?: string } {
+    if (p.t !== 'contact') return {};
+    const s = this.s.contacts.get(m.from);
+    const home = m.from === this.ctx.me ? '' : (m.home ?? '');
+    return cardHomeFor(p, home, home && s?.home === home ? s.hk : undefined, this.ctx.selfHost, this.ctx.selfKey);
+  }
+
   /** One received message. Returns true if it is of an unknown type from someone I trust. */
   take(m: Incoming): boolean {
     const p = m.payload;
@@ -565,7 +591,7 @@ class Planner {
       ...(exp !== undefined ? { ttl: p.ttl, exp } : {}),
       ...(p.t !== 'loc' && p.fwd ? { fwd: true } : {}),
       status: viewing && accepted ? 'seen' : 'received',
-      ...contentOf(p),
+      ...contentOf(p, this.cardHome(m, p)),
       ...(p.reply ? { reply: this.quote(m.from, p.reply) } : {}),
       // View once: kept closed until it is opened (lib/once.ts).
       ...this.onceOf(p),
@@ -719,7 +745,7 @@ class Planner {
       ...(exp !== undefined ? { ttl: p.ttl, exp } : {}),
       ...(p.t !== 'loc' && p.fwd ? { fwd: true } : {}),
       status: viewing ? 'seen' : 'received',
-      ...contentOf(p),
+      ...contentOf(p, this.cardHome(m, p)),
       ...(p.reply ? { reply: this.quote(gid, p.reply) } : {}),
       ...(mentions.length ? { mentions } : {}),
       ...this.onceOf(p),
@@ -794,7 +820,7 @@ class Planner {
       if (next.ver > 1) return this.invite(m, p, undefined, at);
     }
     const before = g ? g.members : [];
-    const { contact, lines } = applyState(c, next, { me, now: at, out: v.out, names: p.names, pending: p.pending });
+    const { contact, lines } = applyState(c, next, { me, now: at, out: v.out, names: p.names, pending: p.pending, hosts: p.hosts });
     this.save(contact);
     lines.forEach((line, i) => this.store(sysRow(next.id, next.ver, String(i), line, at)));
     // People who became (or stopped being) members of a group of mine: my inbox treats them differently now.
@@ -839,14 +865,14 @@ class Planner {
   /** Keeps a checked state that adds me as an invitation: on the group's row if I was in it before, else on a new row that is nothing but the invitation. */
   private invite(m: Incoming, p: GroupStatePayload, c: Contact | undefined, at: number): void {
     const next = p.state;
-    const invite: GroupInvite = { state: next, by: m.from, at, ...(p.names ? { names: p.names } : {}), ...(p.pending ? { pending: p.pending } : {}) };
+    const invite: GroupInvite = { state: next, by: m.from, at, ...(p.names ? { names: p.names } : {}), ...(p.pending ? { pending: p.pending } : {}), ...(p.hosts ? { hosts: p.hosts } : {}) };
     const back = !!c?.group && c.group.out !== 'invited';
     const row: Contact = back
       ? { ...c!, group: { ...c!.group!, invite } }
       : {
           ...(c ?? { ...blankContact(next.id, next.name, 'accepted', at), lastTs: at }),
           name: next.name,
-          group: { members: next.members, owner: next.owner, ver: next.ver, sig: next.sig, out: 'invited', invite },
+          group: { members: next.members, owner: next.owner, ver: next.ver, sig: next.sig, ...(next.homes ? { homes: next.homes } : {}), out: 'invited', invite },
         };
     this.save(row);
     if (this.ctx.hidden && !row.muted) {
@@ -1222,7 +1248,8 @@ class Planner {
       const sent = p.status === 'accepted' && had?.status !== 'accepted' && mine !== undefined ? { avSent: mine } : {};
       // The server they live on, if another one than mine: taken from my own device for a contact
       // new here; one this device has already keeps the server it has (see shared/src/fed.ts `homeMatches`).
-      const home = !had && p.h ? { home: p.h } : {};
+      // (Its key, once one device learned it, is taken for the same server.)
+      const home = !had && p.h ? { home: p.h, ...(p.hk ? { hk: p.hk } : {}) } : had && p.h && p.hk && had.home === p.h && !had.hk ? { hk: p.hk } : {};
       this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias, ...sent, ...home });
       // Tell the server too (idempotent): the device that made the change may have been offline.
       this.effects.push({ t: 'frame', frame: { t: 'contact', pub: peer, state: p.status } });

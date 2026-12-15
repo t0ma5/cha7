@@ -4,9 +4,10 @@
 //   /api/<action> -> RegistryDO (single instance)
 //   /api/instance -> answered here, no Durable Object (instance.ts)
 // and, between servers (fed.ts):
-//   /inbox/<pub>/(send|key) with Cha7-Home   -> passed on to that server
-//   /inbox/<pub>/(send|key) with Cha7-Server -> taken from a trusted server
-//   /api/peer                                -> "do you take my requests?"
+//   /inbox/<pub>/(send|key|blob) with Cha7-Home (or Cha7-Home-Key) -> passed on to that server
+//   /inbox/<pub>/(send|key|blob) with Cha7-Server -> taken from a trusted server
+//   GET /api/peer                            -> "do you take my requests?"
+//   POST /api/peer                           -> "I moved to this address"
 // Anything else is 404.
 //
 // It is one Worker that also serves the app's files as static assets
@@ -29,7 +30,11 @@ export default {
     const fed = fedKind(request, pathname);
     if (fed === 'peer') return fedPeer(request, env);
     if (fed === 'in') return fedInbound(request, env);
-    if (fed === 'out') return fedOutbound(request, env);
+    if (fed === 'out') {
+      // Null: the server the app named is this one, so it is a request inside this server after all.
+      const out = await fedOutbound(request, env);
+      if (out) return out;
+    }
     const res = await frontDoor(request, env);
     // The admin changed the trusted list, or a member was removed: this Worker forgets what it remembered (fed.ts).
     fedForget(pathname, res.status);

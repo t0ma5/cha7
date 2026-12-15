@@ -306,6 +306,8 @@ export type ServerFrame =
       now?: number;
       /** A membership certificate for the next 7 days (cert.ts): the app uses it from now on. */
       cert?: string;
+      /** This server's public key (cert.ts). A group with members on several servers names each member's server by its key (groups.ts `homes`). */
+      sk?: string;
     }
   /** Answer to an `rkeys` frame: 200 stored, 409 refused (keys are there already, or differ); `rk` as in hello, after the change. */
   | { t: 'rkeys'; s: number; rk: RkeyState | null }

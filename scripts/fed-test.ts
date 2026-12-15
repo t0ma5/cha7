@@ -76,7 +76,7 @@ check('list: not usable when paused, when its key changed, or when versions diff
 check('list: why not: untrusted, paused, key', fedBlocked(null) === 'untrusted' && fedBlocked(undefined) === 'untrusted' && fedBlocked(peer({ paused: true })) === 'paused' && fedBlocked(peer({ state: 'key' })) === 'key' && fedBlocked(peer()) === null);
 check('list: a pause wins over everything else', fedBlocked(peer({ paused: true, state: 'key' })) === 'paused');
 check('list: version: says which side is behind', fedBlocked(peer({ state: 'version', v: PROTOCOL_VERSION - 1 })) === 'behind' && fedBlocked(peer({ state: 'version', v: PROTOCOL_VERSION + 1 })) === 'ahead');
-check('list: the operations of the card', FED_OPS.join() === 'list,probe,add,pause,resume,remove,check');
+check('list: the operations of the card (announce: "tell them this address", step 4)', FED_OPS.join() === 'list,probe,add,pause,resume,remove,check,announce');
 
 // ---------- limits per friend server ----------
 {
@@ -87,7 +87,7 @@ check('list: the operations of the card', FED_OPS.join() === 'list,probe,add,pau
   const take = (key: string, limit: number, now: number, win = MIN) => fedCount(counts, key, limit, now, win);
   let ok = 0;
   for (let i = 0; i < FED_REQUESTS_PER_MINUTE + 5; i++) if (take('in:server', FED_REQUESTS_PER_MINUTE, t0 + i)) ok++;
-  check('limit: a friend server gets 120 requests a minute, the rest are refused', ok === 120 && FED_REQUESTS_PER_MINUTE === 120);
+  check('limit: a friend server gets 600 requests a minute, the rest are refused', ok === 600 && FED_REQUESTS_PER_MINUTE === 600);
   check('limit: another server has its own count', take('in:other', FED_REQUESTS_PER_MINUTE, t0 + 500));
   check('limit: still refused at the end of that minute', !take('in:server', FED_REQUESTS_PER_MINUTE, t0 + MIN - 1));
   check('limit: the next minute starts at zero', take('in:server', FED_REQUESTS_PER_MINUTE, t0 + MIN));
@@ -96,8 +96,15 @@ check('list: the operations of the card', FED_OPS.join() === 'list,probe,add,pau
   for (let i = 0; i < 40; i++) if (take('fed:server', FED_SENDS_PER_MINUTE_PER_INBOX, t0)) ok++;
   check('limit: 30 a minute to one inbox', ok === 30);
   ok = 0;
-  for (let i = 0; i < 70; i++) if (take('out:member', FED_OUT_PER_MINUTE_PER_MEMBER, t0)) ok++;
-  check('limit: 60 a minute passed on for one member', ok === 60);
+  for (let i = 0; i < 310; i++) if (take('out:member', FED_OUT_PER_MINUTE_PER_MEMBER, t0)) ok++;
+  check('limit: 300 a minute passed on for one member', ok === 300 && FED_OUT_PER_MINUTE_PER_MEMBER === 300);
+  {
+    // Two tiers per inbox and friend server: people the owner knows (accepted, group) and everyone else.
+    const L = await import('../shared/src/index.ts');
+    check('limit: people the owner knows get far more than strangers (300 a minute, 10,000 a day vs 30 and 500)', L.FED_KNOWN_SENDS_PER_MINUTE_PER_INBOX === 300 && L.FED_KNOWN_REQUESTS_PER_DAY_PER_INBOX === 10_000 && L.FED_SENDS_PER_MINUTE_PER_INBOX === 30 && L.FED_REQUESTS_PER_DAY_PER_INBOX === 500);
+    check('limit: one member can\'t use up a friend server\'s whole minute (300 passed on vs 600 taken)', L.FED_OUT_PER_MINUTE_PER_MEMBER < L.FED_REQUESTS_PER_MINUTE);
+    check('limit: file chunks 300 a minute per server, 80 per inbox, 200 passed on per member, 300 MB a day per inbox', L.FED_CHUNKS_PER_MINUTE === 300 && L.FED_CHUNKS_PER_MINUTE_PER_INBOX === 80 && L.FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER === 200 && L.FED_BLOB_BYTES_PER_DAY_PER_INBOX === 300 * 1024 * 1024);
+  }
   const day0 = Math.floor(t0 / DAY) * DAY;
   ok = 0;
   for (let i = 0; i < FED_REQUESTS_PER_DAY_PER_INBOX + 20; i++) if (take('day:server', FED_REQUESTS_PER_DAY_PER_INBOX, day0 + i * 60_000, DAY)) ok++;
@@ -222,9 +229,10 @@ check('words: what waits in the outbox, and what does not', ['paused', 'behind',
 // ---------- what crosses (step 2: a whole 1:1 chat) ----------
 check('payloads: text and what belongs to a text chat cross', ['text', 'edit', 'delete', 'react', 'receipt', 'timer'].every((t) => FED_PAYLOADS.includes(t)));
 check('payloads: files, profile photos, calls and P2P chats cross (step 2)', ['media', 'avatar', 'p2p'].every((t) => FED_PAYLOADS.includes(t)));
-check('payloads: groups, group calls and my own devices\' items never cross', ['gcall', 'gstate', 'gleave', 'gjoin', 'sync', 'keys'].every((t) => !FED_PAYLOADS.includes(t)));
+check('payloads: groups and group calls cross (step 3)', ['gcall', 'gstate', 'gleave', 'gjoin'].every((t) => FED_PAYLOADS.includes(t)));
+check('payloads: my own devices\' items never cross', ['sync', 'keys'].every((t) => !FED_PAYLOADS.includes(t)));
 check('payloads: every type that crosses is a real payload type', FED_PAYLOADS.every((t) => PAYLOAD_TYPES.includes(t)));
-check('words: "unsupported" now names groups, not files or calls', /group/.test(fedReasonText('unsupported', 'x.example')) && !/files|calls\b/.test(fedReasonText('unsupported', 'x.example').replace('group calls', '')));
+check('words: "unsupported" names the server and no longer lists what is missing', fedReasonText('unsupported', 'x.example').includes('x.example') && !/files|calls|group/.test(fedReasonText('unsupported', 'x.example')));
 
 // ---------- file chunks: counted by amount ----------
 {
@@ -313,6 +321,86 @@ const env = { v: PROTOCOL_VERSION, id: 'i'.repeat(22), from: pub, to: other, ts:
 check('pin: someone I do not know yet may write from anywhere', homeMatches(undefined, '') && homeMatches(undefined, 'chat.example.org'));
 check('pin: a contact on my server is taken only from my server', homeMatches('', '') && !homeMatches('', 'chat.example.org'));
 check('pin: a contact on another server only through that server', homeMatches('chat.example.org', 'chat.example.org') && !homeMatches('chat.example.org', 'evil.example') && !homeMatches('chat.example.org', ''));
+
+// ---------- step 4: a server moves, a server is removed ----------
+{
+  const { fedMove, fedResolve, fedRemove, fedAdd, fedLive, parseMove, moveBody, FED_WAS_KEPT, FED_GONE_KEPT } = await import('../shared/src/index.ts');
+  const K1 = toB64url(randomBytes(32));
+  const K2 = toB64url(randomBytes(32));
+  const row = (host: string, key: string, extra: Partial<FedPeer> = {}): FedPeer => ({ host, key, added: 1, paused: false, state: 'ok', v: PROTOCOL_VERSION, at: 1, ...extra });
+  const list = [row('one.example', K1), row('two.example', K2)];
+
+  const moved = fedMove(list, K1, 'new.example');
+  check('move: the row takes the new address, the old one goes to "was"', !!moved && moved[0].host === 'new.example' && JSON.stringify(moved[0].was) === '["one.example"]' && moved[1].host === 'two.example');
+  check('move: nothing to do when it is there already, or no such key', fedMove(list, K1, 'one.example') === null && fedMove(list, toB64url(randomBytes(32)), 'x.example') === null);
+  check('move: never onto the address of another server on the list', fedMove(list, K1, 'two.example') === null);
+  check('move: a non-address is refused', fedMove(list, K1, 'Not A Host') === null);
+  let chain: FedPeer[] = list;
+  for (const h of ['a.example', 'b.example', 'c.example', 'd.example', 'e.example']) chain = fedMove(chain, K1, h) ?? chain;
+  check(`move: at most ${FED_WAS_KEPT} earlier addresses are kept, newest first`, chain[0].host === 'e.example' && chain[0].was?.length === FED_WAS_KEPT && chain[0].was?.[0] === 'd.example');
+  const back = fedMove(moved!, K1, 'one.example');
+  check('move: moving back takes the address out of "was" (no address twice)', !!back && back[0].host === 'one.example' && !back[0].was?.includes('one.example') && back[0].was?.includes('new.example') === true);
+
+  check('resolve: by key first (the app knows it), even under an old address', fedResolve(moved!, 'one.example', K1)?.host === 'new.example');
+  check('resolve: by the address now', fedResolve(moved!, 'new.example')?.key === K1);
+  check('resolve: by an address it had (a contact kept under the old one)', fedResolve(moved!, 'one.example')?.key === K1);
+  check('resolve: nothing for an unknown address', fedResolve(moved!, 'nobody.example') === null);
+
+  const removed = fedRemove(list, 'two.example', 5);
+  check('remove: the row stays, marked gone (so members get the right reason)', removed.length === 2 && removed[1].gone === true && fedLive(removed).length === 1);
+  check('remove: a removed server is not usable, and blocked as "removed"', !fedUsable(removed[1]) && fedBlocked(removed[1]) === 'removed');
+  check('resolve: a live server wins over a removed one; a removed one is still found', fedResolve(removed, 'two.example')?.gone === true && fedResolve(removed, 'one.example')?.gone !== true);
+  let many: FedPeer[] = [];
+  for (let i = 0; i < FED_GONE_KEPT + 4; i++) many = fedRemove([...many, row(`g${i}.example`, toB64url(randomBytes(32)))], `g${i}.example`, 100 + i);
+  check(`remove: at most ${FED_GONE_KEPT} removed servers are remembered, the newest`, many.length === FED_GONE_KEPT && many.every((p) => p.gone) && many.some((p) => p.host === `g${FED_GONE_KEPT + 3}.example`) && !many.some((p) => p.host === 'g0.example'));
+  const readded = fedAdd(removed, row('two.example', K2));
+  check('add: adding a removed server again forgets its "gone" row', readded.filter((p) => p.host === 'two.example').length === 1 && !readded.some((p) => p.gone));
+  const taken = fedAdd(moved!, row('one.example', toB64url(randomBytes(32))));
+  check('add: a new server at an address another one had takes it out of that one\'s "was"', !taken[0].was?.includes('one.example'));
+  check('move: onto an address a removed server had: that row is forgotten', (fedMove([row('one.example', K1), { ...row('old.example', K2), gone: true }], K1, 'old.example') ?? []).length === 1);
+
+  check('move body: {"at": host}, nothing else', parseMove(moveBody('new.example')) === 'new.example' && parseMove('{"at":"new.example","x":1}') === '' && parseMove('{"at":"Not A Host"}') === '' && parseMove('junk') === '' && parseMove('null') === '');
+}
+
+// ---------- step 4: earlier addresses on a received message ----------
+{
+  const env = { v: PROTOCOL_VERSION, id: 'i'.repeat(22), from: pub, to: other, ts: 1, k: 1, ek: 'e', kc: 'c', re: 1, rk: 'r', ct: 'x', sig: 's' };
+  const t = takeHome({ ...env, h: 'new.example', hw: ['one.example'] });
+  check('mark: the addresses a moved server had come along', t.home === 'new.example' && JSON.stringify(t.was) === '["one.example"]' && !('hw' in (t.env as object)));
+  check('mark: an "hw" that is no list of addresses makes the envelope unreadable', takeHome({ ...env, h: 'new.example', hw: ['Not A Host'] }).home === '' && takeHome({ ...env, h: 'new.example', hw: 'one.example' }).home === '');
+  check('mark: no more than the kept number of old addresses', takeHome({ ...env, h: 'new.example', hw: ['a.example', 'b.example', 'c.example', 'd.example'] }).home === '');
+  check('pin: a contact kept under an old address of that server is still theirs', homeMatches('one.example', 'new.example', ['one.example']));
+  check('pin: ...but not one of another server, nor one on my own server', !homeMatches('evil.example', 'new.example', ['one.example']) && !homeMatches('', 'new.example', ['one.example']));
+}
+
+// ---------- step 4: a shared contact card carries the person's server ----------
+{
+  const { parseCard } = await import('../shared/src/index.ts');
+  const sk = toB64url(randomBytes(32));
+  check('card: a key and a name (someone on the sender\'s server)', parseCard(pub, 'Bea')?.h === undefined);
+  check('card: with the server they live on, and its key', parseCard(pub, 'Bea', 'chat.example.org', sk)?.h === 'chat.example.org' && parseCard(pub, 'Bea', 'chat.example.org', sk)?.hk === sk);
+  check('card: a server key without the server is refused', parseCard(pub, 'Bea', undefined, sk) === null);
+  check('card: junk for a server is refused', parseCard(pub, 'Bea', 'Not A Host') === null && parseCard(pub, 'Bea', 'chat.example.org', 'short') === null);
+}
+
+// ---------- step 3: a group's members on several servers ----------
+{
+  const { parseGroupState, groupSigningBytes, groupHome } = await import('../shared/src/index.ts');
+  const m = [pub, other, toB64url(randomBytes(32))];
+  const sA = toB64url(randomBytes(32));
+  const sB = toB64url(randomBytes(32));
+  const base = { id: toB64url(randomBytes(16)), name: 'Hike', members: m, owner: pub, ver: 1, sig: 's'.repeat(86) };
+  check('group: a one-server group has no servers and reads as before', parseGroupState(base)?.homes === undefined);
+  const g = parseGroupState({ ...base, homes: [sA, sA, sB] });
+  check('group: one server key per member, on more than one server', JSON.stringify(g?.homes) === JSON.stringify([sA, sA, sB]) && groupHome(g, m[2]) === sB && groupHome(g, m[0]) === sA);
+  check('group: servers of the wrong length are refused', parseGroupState({ ...base, homes: [sA, sB] }) === null);
+  check('group: all members on one server, yet listed: refused (a one-server group has none)', parseGroupState({ ...base, homes: [sA, sA, sA] }) === null);
+  check('group: junk for a server key is refused', parseGroupState({ ...base, homes: [sA, 'x', sB] }) === null);
+  const plain = toB64url(groupSigningBytes(base));
+  check('group: signed as before when it has no servers', plain === toB64url(groupSigningBytes({ ...base })));
+  check('group: the servers are part of what the owner signs', plain !== toB64url(groupSigningBytes({ ...base, homes: [sA, sA, sB] })) && toB64url(groupSigningBytes({ ...base, homes: [sA, sA, sB] })) !== toB64url(groupSigningBytes({ ...base, homes: [sA, sB, sB] })));
+  check('group: groupHome of someone not in it, or of a one-server group, is ""', groupHome(g, toB64url(randomBytes(32))) === '' && groupHome(parseGroupState(base), m[0]) === '');
+}
 
 console.log(failures ? `\n${failures} check(s) failed.` : '\nAll checks passed.');
 process.exit(failures ? 1 : 0);

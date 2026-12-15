@@ -74,8 +74,10 @@ check('workflow: never runs in cha7\'s own repo', yaml.includes(`if: github.repo
 }
 check('workflow: takes cha7 from its public address', yaml.includes(`git clone --quiet https://github.com/${UPSTREAM_REPO}.git`));
 check("workflow: runs the copy's own update script, never the one just fetched", yaml.includes('run: node scripts/update-copy.mjs --upstream') && !yaml.includes('RUNNER_TEMP/cha7/scripts/'));
-check('workflow: may write the branch and the pull request, nothing more', /permissions:\n  contents: write\n  pull-requests: write\n/.test(yaml) && !/(actions|workflows|id-token|packages|deployments): write/.test(yaml));
-check('workflow: weekly and by hand, never on push', /schedule:\n    - cron: '/.test(yaml) && yaml.includes('workflow_dispatch:') && !/\n  push:/.test(yaml) && !/pull_request/.test(yaml.split('jobs:')[0]));
+check('workflow: may write the copy\'s files, nothing more (no pull requests, so no GitHub setting to change)', /permissions:\n  contents: write\nconcurrency:/.test(yaml) && !/(actions|workflows|id-token|packages|deployments|pull-requests): write/.test(yaml));
+check('workflow: daily and by hand, never on push', /schedule:\n    - cron: '17 5 \* \* \*'/.test(yaml) && yaml.includes('workflow_dispatch:') && !/\n  push:/.test(yaml) && !/pull_request/.test(yaml.split('jobs:')[0]));
+check('workflow: takes only what has been on cha7 for 2 days (time to take back a bad commit)', yaml.includes('rev-list -1 --before="2 days ago" HEAD') && yaml.includes('checkout --quiet "$AT"') && yaml.includes("steps.get.outputs.ok == 'true'"));
+check('workflow: puts the update on the copy\'s own main branch, which Cloudflare deploys', yaml.includes('git push --quiet origin "HEAD:$BASE"') && !yaml.includes('gh pr'));
 check('workflow: no secret is used but the run\'s own token', (yaml.match(/\$\{\{[^}]*\}\}/g) ?? []).every((x) => /github\.token|steps\.take\.outputs\.short/.test(x)), (yaml.match(/\$\{\{[^}]*\}\}/g) ?? []).join(' '));
 check('workflow: no tabs, and no line a YAML reader trips on', !yaml.includes('\t') && yaml.split('\n').every((l) => !/^\s*-\s*$/.test(l)));
 

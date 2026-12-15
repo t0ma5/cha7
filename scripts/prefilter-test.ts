@@ -39,7 +39,7 @@ const OLD_CERT = 'c'.repeat(43);
 const cert = { [MEMBER_HEADER]: GOOD_CERT, 'Content-Type': 'application/json' };
 const sendWith = (c: string) => prefilterInbox(send, req(`/inbox/${pub}/send`, { method: 'POST', headers: { ...cert, [MEMBER_HEADER]: c }, body: '{}' }), now);
 check('send: a certificate that ended -> 401 (the app gets a new one and asks again)', sendWith(ENDED_CERT) === 401);
-check('send: the certificate format from before -> 503 (an app not updated yet keeps the message)', sendWith(OLD_CERT) === 503);
+check('send: the certificate format from before -> 403, refused like any junk (no more "try later")', sendWith(OLD_CERT) === 403);
 check('send: junk for a certificate -> 403', sendWith('junk') === 403 && sendWith(`${GOOD_CERT}x`) === 403 && sendWith(`.${'s'.repeat(86)}`) === 403);
 check('send: ended exactly now -> 401', sendWith(`${now}.${'s'.repeat(86)}`) === 401);
 {
@@ -92,9 +92,9 @@ check('key lookup: POST -> 405', prefilterInbox(key, req(`/inbox/${pub}/key`, { 
 check('key lookup: no signature -> 400', prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [H_SIG]: '' } }), now) === 400);
 check('key lookup: stale ts -> 401', prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [H_TS]: String(now - 10 * 60_000) } }), now) === 401);
 check('key lookup: no certificate -> 403', prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [MEMBER_HEADER]: '' } }), now) === 403);
-check('key lookup: an ended certificate -> 401, the old format -> 503', prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [MEMBER_HEADER]: ENDED_CERT } }), now) === 401 && prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [MEMBER_HEADER]: OLD_CERT } }), now) === 503);
-check('blob PUT: an ended certificate -> 401, the old format -> 503', blobPut({ [MEMBER_HEADER]: ENDED_CERT }) === 401 && blobPut({ [MEMBER_HEADER]: OLD_CERT }) === 503);
-check('blob GET by a reader: an ended certificate -> 401, the old format -> 503', blobGet({ [H_FROM]: reader, [MEMBER_HEADER]: ENDED_CERT }) === 401 && blobGet({ [H_FROM]: reader, [MEMBER_HEADER]: OLD_CERT }) === 503);
+check('key lookup: an ended certificate -> 401, the old format -> 403', prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [MEMBER_HEADER]: ENDED_CERT } }), now) === 401 && prefilterInbox(key, req(`/inbox/${pub}/key`, { headers: { ...keyH, [MEMBER_HEADER]: OLD_CERT } }), now) === 403);
+check('blob PUT: an ended certificate -> 401, the old format -> 403', blobPut({ [MEMBER_HEADER]: ENDED_CERT }) === 401 && blobPut({ [MEMBER_HEADER]: OLD_CERT }) === 403);
+check('blob GET by a reader: an ended certificate -> 401, the old format -> 403', blobGet({ [H_FROM]: reader, [MEMBER_HEADER]: ENDED_CERT }) === 401 && blobGet({ [H_FROM]: reader, [MEMBER_HEADER]: OLD_CERT }) === 403);
 
 check('api: join POST passes', prefilterApi('join', req('/api/join', { method: 'POST', body: '{}' }), now) === null);
 check('api: join GET -> 405', prefilterApi('join', req('/api/join'), now) === 405);

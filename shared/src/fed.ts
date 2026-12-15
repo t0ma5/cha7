@@ -14,7 +14,18 @@
 // - A file lies once, in the recipient's inbox on the recipient's server.
 // - A call or P2P chat: only its signaling crosses (it rides in envelopes);
 //   each side asks its own server for relay (TURN) credentials.
-// - Not across servers: groups and group calls.
+// - Step 3, groups: a group may have members on several trusted servers. The
+//   signed group state names each member's server by its KEY (`homes`,
+//   shared/src/groups.ts); every member's app sends its copies through its
+//   own server straight to each member's server (one hop). The app names a
+//   server to its own server by address (Cha7-Home) and, when it knows it,
+//   by key (Cha7-Home-Key): the key wins.
+// - Step 4, moves: a server is known by its key, its address only finds it.
+//   A server that moved tells its friends (POST /api/peer, signed with its
+//   key, see `moveBody`); a friend asks the new address to prove that key
+//   and then changes the address on its row (`fedMove`). The old address
+//   stays on the row (`was`), so what members' devices still hold goes on
+//   working: the Worker finds the row by it, and tells the app the new one.
 
 import { canonical, PROTOCOL_VERSION, PUBKEY_RE } from './protocol.ts';
 import { parseFragment } from './membership.ts';
@@ -92,6 +103,11 @@ export const MAX_FED_PEERS = 10;
  *   'key': it answers with another key than the pinned one. 'version': it
  *   speaks another protocol version (`v`). 'down': no answer.
  * - `at`: when `state` was last written (ms). It is written only when it changes.
+ * - `was`: addresses it had before it moved (newest first, at most
+ *   FED_WAS_KEPT). Members' devices may still name it by one of them.
+ * - `gone`: the admin removed it. The row is kept (a few of them, see
+ *   `fedRemove`) only so that a member who writes there is told "removed"
+ *   and not "never added". Nothing goes out to it or is taken from it.
  */
 export interface FedPeer {
   host: string;
@@ -102,11 +118,80 @@ export interface FedPeer {
   /** The protocol version it said at the last check (0: not known). */
   v: number;
   at: number;
+  was?: string[];
+  gone?: boolean;
 }
+
+/** Earlier addresses kept per server. */
+export const FED_WAS_KEPT = 3;
+/** Removed servers remembered (so their members' contacts get the right reason). */
+export const FED_GONE_KEPT = 10;
+
+/** The servers on the list (without the removed ones that are only remembered). */
+export const fedLive = (list: readonly FedPeer[]): FedPeer[] => list.filter((p) => !p.gone);
 
 /** May requests go out to this server, and come in from it? */
 export function fedUsable(p: FedPeer | undefined | null): p is FedPeer {
-  return !!p && !p.paused && p.state !== 'key' && p.state !== 'version';
+  return !!p && !p.gone && !p.paused && p.state !== 'key' && p.state !== 'version';
+}
+
+/**
+ * The row a member's app means: by the server's key if the app knows it
+ * (`key`), else by its address, else by an address it had before it moved.
+ * A server on the list wins over a removed one. Null: none.
+ */
+export function fedResolve(list: readonly FedPeer[], host: string, key = ''): FedPeer | null {
+  const live = fedLive(list);
+  return (
+    (key ? live.find((p) => p.key === key) : undefined) ??
+    (host ? live.find((p) => p.host === host) : undefined) ??
+    (host ? live.find((p) => p.was?.includes(host)) : undefined) ??
+    (key ? list.find((p) => p.gone && p.key === key) : undefined) ??
+    (host ? list.find((p) => p.gone && (p.host === host || p.was?.includes(host))) : undefined) ??
+    null
+  );
+}
+
+/**
+ * The server with `key` now lives at `at` (it proved that key there). Returns
+ * the new list, or null if nothing changes or it can't be done: no such
+ * server on the list, it is there already, or another server on the list has
+ * that address. The address it had goes to `was`. Removed servers that were
+ * remembered under the new address are forgotten.
+ */
+export function fedMove(list: readonly FedPeer[], key: string, at: string): FedPeer[] | null {
+  if (!HOST_RE.test(at)) return null;
+  const row = list.find((p) => !p.gone && p.key === key);
+  if (!row || row.host === at) return null;
+  if (list.some((p) => !p.gone && p !== row && p.host === at)) return null;
+  const was = [row.host, ...(row.was ?? [])].filter((h, i, a) => h !== at && a.indexOf(h) === i).slice(0, FED_WAS_KEPT);
+  return list
+    .filter((p) => p === row || !(p.gone && p.host === at))
+    // No other row may claim the new address as one it had.
+    .map((p) => (p === row ? { ...p, host: at, was } : p.was?.includes(at) ? { ...p, was: p.was.filter((h) => h !== at) } : p));
+}
+
+/**
+ * The admin removes `host`: its row stays as `gone` (the newest
+ * FED_GONE_KEPT of them), so members are told why their messages fail.
+ */
+export function fedRemove(list: readonly FedPeer[], host: string, now: number): FedPeer[] {
+  const out = list.map((p) => (!p.gone && p.host === host ? { ...p, gone: true, paused: false, at: now } : p));
+  const gone = out.filter((p) => p.gone).sort((a, b) => b.at - a.at).slice(0, FED_GONE_KEPT);
+  return out.filter((p) => !p.gone || gone.includes(p));
+}
+
+/**
+ * A server is added at `host` with `key`: rows remembered as removed under
+ * that address or key go, and no other row keeps the address as an old one.
+ */
+export function fedAdd(list: readonly FedPeer[], peer: FedPeer): FedPeer[] {
+  return [
+    ...list
+      .filter((p) => !(p.gone && (p.host === peer.host || p.key === peer.key)))
+      .map((p) => (p.was?.includes(peer.host) ? { ...p, was: p.was.filter((h) => h !== peer.host) } : p)),
+    peer,
+  ];
 }
 
 /** Why not, as the app is told (`FED_REASON_HEADER`). */
@@ -126,11 +211,16 @@ export type FedReason =
   | 'down'
   /** Too many requests to or from that server right now. */
   | 'busy'
-  /** Not possible between servers yet (groups, group calls, a file read from another server). */
-  | 'unsupported';
+  /** Not possible between servers (a file read from another server, Nearby). */
+  | 'unsupported'
+  /** The admin removed that server from the list. */
+  | 'removed'
+  /** The other server is the right one and signs its answers, but its answer arrived without the signature (something in between removes it). */
+  | 'unsigned';
 
 export function fedBlocked(p: FedPeer | undefined | null): FedReason | null {
   if (!p) return 'untrusted';
+  if (p.gone) return 'removed';
   if (p.paused) return 'paused';
   if (p.state === 'key') return 'key';
   if (p.state === 'version') return p.v > PROTOCOL_VERSION ? 'ahead' : 'behind';
@@ -145,11 +235,24 @@ export function versionGap(mine: number, theirs: number): string {
   return theirs < mine ? `protocol ${theirs}, yours is ${mine}: they are ${n} behind` : `protocol ${theirs}, yours is ${mine}: you are ${n} behind`;
 }
 
-/** The sentence a member reads when a message can't go to another server. */
-export function fedReasonText(reason: FedReason | string, host: string): string {
+/** How a server is named to a member when its address is not known (a group member's server the app only has the key of). */
+export const FED_NO_HOST = 'their server';
+
+/** The sentence a member reads when a message can't go to another server. `host`: its address ('' or FED_NO_HOST: not known). */
+export function fedReasonText(reason: FedReason | string, hostIn: string): string {
+  const host = hostIn || FED_NO_HOST;
+  const known = host !== FED_NO_HOST;
   switch (reason) {
     case 'untrusted':
-      return `${host} isn't trusted by your admin. Ask them to add that server, then try again.`;
+      return known
+        ? `${host} isn't trusted by your admin. Ask them to add that server, then try again.`
+        : `They are on a server your admin hasn't added. Ask your admin to add that server, then try again.`;
+    case 'removed':
+      return known
+        ? `Your admin removed ${host} from the trusted servers. Nothing can be sent to people there until your admin adds it again.`
+        : `Your admin removed their server from the trusted servers. Nothing can be sent there until your admin adds it again.`;
+    case 'unsigned':
+      return `The answer from ${host} came back without its signature: something between the two servers removes it (a proxy?). It may have arrived, but your server can't tell. Tell your admin.`;
     case 'paused':
       return `Your admin paused the connection to ${host}. It goes out by itself when it is on again.`;
     case 'key':
@@ -165,10 +268,17 @@ export function fedReasonText(reason: FedReason | string, host: string): string 
     case 'busy':
       return `Too much is going to ${host} right now. It goes out by itself in a moment.`;
     case 'unsupported':
-      return `That can't go to someone on another server (${host}) yet: no groups or group calls.`;
+      return `That can't go to someone on another server (${host}).`;
     default:
       return `Could not reach ${host}.`;
   }
+}
+
+/** The app's and the Worker's HTTP status for a reason. */
+export function fedStatus(reason: FedReason): number {
+  if (reason === 'down' || reason === 'unsigned') return 502;
+  if (reason === 'busy') return 429;
+  return reason === 'paused' || reason === 'behind' || reason === 'ahead' ? 503 : 403;
 }
 
 /** Will it work later by itself (the message stays in the outbox), or not until someone acts? */
@@ -176,23 +286,36 @@ export const fedRetryable = (reason: FedReason | string): boolean => ['paused', 
 
 // ---------- limits per friend server (on top of the per-sender ones) ----------
 
+// A group with members on two servers multiplies requests: a message is one request per member
+// there, and every member answers with a receipt. So (since step 3):
+// - the limits that only guard the door (the Worker's, per friend server and per own member) are
+//   wide: a request they refuse has cost its Worker request already, they only keep a flood from
+//   waking inboxes;
+// - the limit that guards one inbox has two parts. Senders the inbox's owner does NOT know (strangers,
+//   junk: a server can make up as many as it likes) keep the tight one. Senders the owner knows (an
+//   accepted contact, a member of one of the owner's groups; their own signature checked) get a wide
+//   one: the owner chose them, and each of them has their own limits anyway.
 /** Requests one friend server may make a minute, all its members together (counted in the Worker's memory, per Worker instance). */
-export const FED_REQUESTS_PER_MINUTE = 120;
-/** Sends one friend server may make to one inbox a minute. */
+export const FED_REQUESTS_PER_MINUTE = 600;
+/** Requests one friend server may make to one inbox a minute, from senders its owner does not know. */
 export const FED_SENDS_PER_MINUTE_PER_INBOX = 30;
-/** Requests one friend server may make to one inbox a UTC day (counted in the inbox's memory: a flood keeps it awake). */
+/** The same a UTC day (counted in the inbox's memory: a flood keeps it awake; once reached, it holds for the day). */
 export const FED_REQUESTS_PER_DAY_PER_INBOX = 500;
-/** Requests this server passes on to friend servers for one of its own members a minute. */
-export const FED_OUT_PER_MINUTE_PER_MEMBER = 60;
+/** Requests one friend server may make to one inbox a minute, from senders its owner knows (9 members of a group there, each with a message and a receipt, many times a minute). */
+export const FED_KNOWN_SENDS_PER_MINUTE_PER_INBOX = 300;
+/** The same a UTC day. */
+export const FED_KNOWN_REQUESTS_PER_DAY_PER_INBOX = 10_000;
+/** Requests this server passes on to friend servers for one of its own members a minute (a group message is one per member there). */
+export const FED_OUT_PER_MINUTE_PER_MEMBER = 300;
 // File chunks (step 2) are counted apart from messages, so a photo does not use up the minute's messages.
 /** File chunks one friend server may send a minute, all its members together (Worker memory, per Worker instance). 1 chunk = up to 1.5 MB. */
-export const FED_CHUNKS_PER_MINUTE = 120;
-/** File chunks one friend server may send to one inbox a minute (two files of the largest size). */
-export const FED_CHUNKS_PER_MINUTE_PER_INBOX = 40;
-/** File bytes one friend server may send to one inbox a UTC day (counted in the inbox's memory). */
-export const FED_BLOB_BYTES_PER_DAY_PER_INBOX = 100 * 1024 * 1024;
-/** File chunks this server passes on to friend servers for one of its own members a minute. */
-export const FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER = 60;
+export const FED_CHUNKS_PER_MINUTE = 300;
+/** File chunks one friend server may send to one inbox a minute (four files of the largest size: several members of a group there may send at once). */
+export const FED_CHUNKS_PER_MINUTE_PER_INBOX = 80;
+/** File bytes one friend server may send to one inbox a UTC day (counted in the inbox's memory). Only senders the owner knows can send files at all; what waits is bounded per sender and per inbox as for local files. */
+export const FED_BLOB_BYTES_PER_DAY_PER_INBOX = 300 * 1024 * 1024;
+/** File chunks this server passes on to friend servers for one of its own members a minute (the largest file, 17 chunks, for 9 members of a group there). */
+export const FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER = 200;
 /** How long passing on one file chunk (up to 1.5 MB) may take. */
 export const FED_CHUNK_TIMEOUT_MS = 20_000;
 /**
@@ -366,8 +489,53 @@ export class FedSuspects {
 
 // ---------- the request between servers ----------
 
-/** The app to its own server: this contact lives on that server. */
+/**
+ * The app to its own server: this contact lives on that server (its
+ * address). In the answer: the address that server has now, if the app named
+ * it by an older one or only by its key (the app keeps it from then on).
+ */
 export const HOME_HEADER = 'Cha7-Home';
+/**
+ * The app to its own server: that server's key, when the app knows it (it
+ * wins over the address, so a server that moved is still found). In the
+ * answer: the key of the server the request went to.
+ */
+export const HOME_KEY_HEADER = 'Cha7-Home-Key';
+/** `Cha7-Home` when the app knows the server only by its key (a member of a group who is no contact). */
+export const HOME_BY_KEY = '-';
+
+/** How the app names another server: its address ('' if it only has the key) and its key ('' if not known yet). */
+export interface FedRoute {
+  home: string;
+  key: string;
+  /**
+   * Only for showing: an address someone else said that server has (the
+   * owner of a group, for a member who is no contact). Never sent to my
+   * server as an address: such a server is found by its key alone.
+   */
+  hint?: string;
+}
+
+/** The address to show for a server the app names ('' if it knows none). */
+export const routeHost = (r: FedRoute | null | undefined): string => r?.home || r?.hint || '';
+
+/** The request headers that name `r` to my own server ({} for someone on my own server). */
+export function routeHeaders(r: FedRoute | null | undefined): Record<string, string> {
+  if (!r || (!r.home && !r.key)) return {};
+  return { [HOME_HEADER]: r.home || HOME_BY_KEY, ...(r.key ? { [HOME_KEY_HEADER]: r.key } : {}) };
+}
+
+/**
+ * What my server's answer says about the server a request went to: its
+ * address now and its key (null: the answer names none). The app keeps what
+ * differs from what it had (`FedRoute`), so it follows a server that moved.
+ */
+export function routeLearned(res: { headers: { get(name: string): string | null } }, had: FedRoute | null | undefined): FedRoute | null {
+  const home = res.headers.get(HOME_HEADER) ?? '';
+  const key = res.headers.get(HOME_KEY_HEADER) ?? '';
+  if (!HOST_RE.test(home) || !PUBKEY_RE.test(key)) return null;
+  return had && had.home === home && had.key === key ? null : { home, key };
+}
 /** Server to server: the sending server's public key, the time, its protocol version, the signature. */
 export const FED_KEY_HEADER = 'Cha7-Server';
 export const FED_TS_HEADER = 'Cha7-Server-Ts';
@@ -403,30 +571,61 @@ export function fedAnswerBytes(key: string, requestSig: string, status: number):
 }
 
 /**
- * What may go to someone on another server (steps 1 and 2): everything of a
- * 1:1 chat. Text and what belongs to it, files (`media`: the chunks go
- * through both servers into the other person's inbox), profile photos
- * (`avatar`), calls and P2P chats (`p2p`: only the signaling crosses, the
- * call itself is device to device). Not: groups (`gstate`, `gleave`,
- * `gjoin`), group calls (`gcall`), and what is only ever for my own devices
- * (`sync`, `keys`). The app refuses the rest before sealing.
+ * The body of a move (POST /api/peer): "my address is now `at`". It rides in
+ * an ordinary signed server request, so the server's key signs it (the
+ * signature covers the body's hash, the receiving host and the time). Only
+ * the key on the admin's list can say it, and the receiving server asks the
+ * new address to prove that key before it changes anything.
  */
-export const FED_PAYLOADS: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'timer', 'hello', 'loc', 'pin', 'contact', 'avatar', 'p2p'];
+export const moveBody = (at: string): string => JSON.stringify({ at });
+
+/** The address a move names, or '' if the body is none. */
+export function parseMove(body: string): string {
+  try {
+    const o = JSON.parse(body) as { at?: unknown } | null;
+    if (typeof o !== 'object' || o === null || Object.keys(o).length !== 1 || typeof o.at !== 'string') return '';
+    return cleanHost(o.at) === o.at ? o.at : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * What may go to someone on another server: everything of a chat. Text and
+ * what belongs to it, files (`media`: the chunks go through both servers
+ * into the other person's inbox), profile photos (`avatar`), calls and P2P
+ * chats (`p2p`: only the signaling crosses, the call itself is device to
+ * device), and since step 3 groups: their state (`gstate`), "yes" and
+ * "I left" (`gjoin`, `gleave`) and the signaling of a group call (`gcall`).
+ * Not: what is only ever for my own devices (`sync`, `keys`). The app
+ * refuses the rest before sealing.
+ */
+export const FED_PAYLOADS: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'timer', 'hello', 'loc', 'pin', 'contact', 'avatar', 'p2p', 'gstate', 'gjoin', 'gleave', 'gcall'];
 
 // ---------- which server a message came through ----------
+
+/** What my server says about where a received message came through. */
+export interface HomeMark {
+  /** That server's address now ('' for a message from my own server). */
+  home: string;
+  /** Addresses that server had before it moved (so a contact kept under one of them is still theirs). */
+  was: string[];
+}
 
 /**
  * A received envelope as the inbox hands it out: for one that came from
  * another server, the inbox adds `h` (that server's address, from its own
- * list: the sender can't set it). Returns the envelope without it, and the
- * host ('' for a message from this server).
+ * list: the sender can't set it) and, if that server moved, `hw` (the
+ * addresses it had before). Returns the envelope without them, the host
+ * ('' for a message from this server) and the earlier addresses.
  */
-export function takeHome(raw: unknown): { env: unknown; home: string } {
-  if (typeof raw !== 'object' || raw === null || !('h' in raw)) return { env: raw, home: '' };
-  const { h, ...env } = raw as Record<string, unknown>;
+export function takeHome(raw: unknown): { env: unknown } & HomeMark {
+  if (typeof raw !== 'object' || raw === null || !('h' in raw)) return { env: raw, home: '', was: [] };
+  const { h, hw, ...env } = raw as Record<string, unknown>;
   const home = typeof h === 'string' && HOST_RE.test(h) ? h : '';
-  // An `h` that is no host: not an envelope this app reads (it stays whole, and fails the strict check).
-  return home ? { env, home } : { env: raw, home: '' };
+  const wasOk = hw === undefined || (Array.isArray(hw) && hw.length <= FED_WAS_KEPT && hw.every((x) => typeof x === 'string' && HOST_RE.test(x)));
+  // An `h` that is no host (or an `hw` that is no list of hosts): not an envelope this app reads (it stays whole, and fails the strict check).
+  return home && wasOk ? { env, home, was: (hw as string[] | undefined) ?? [] } : { env: raw, home: '', was: [] };
 }
 
 /**
@@ -436,9 +635,12 @@ export function takeHome(raw: unknown): { env: unknown; home: string } {
  * A contact's server is fixed when they are added: a message that claims to
  * be from them but came through another server is not theirs to send from
  * there (a trusted server could otherwise answer in someone's name).
+ * `was`: addresses the server it came through had before it moved (my own
+ * server says so, from its admin's list): a contact kept under one of them
+ * lives on that server, and the app follows to the new address.
  */
-export function homeMatches(known: string | undefined, home: string): boolean {
-  return known === undefined || known === home;
+export function homeMatches(known: string | undefined, home: string, was: readonly string[] = []): boolean {
+  return known === undefined || known === home || (known !== '' && home !== '' && was.includes(known));
 }
 
 // ---------- the admin's card ----------
@@ -459,14 +661,24 @@ export interface FedResponse {
   v: number;
   max: number;
   peers: FedRow[];
-  /** After `probe`: the server that was asked, not stored yet. */
-  probe?: { host: string; key: string; v: number };
+  /**
+   * After `probe`: the server that was asked, not stored yet. `moved`: a
+   * server on the list has this key under another address (that address):
+   * `add` then changes the address instead of adding a second row.
+   */
+  probe?: { host: string; key: string; v: number; moved?: string };
+  /** After `announce`: what each server on the list said to "this server is now at <my address>". */
+  told?: { host: string; ok: boolean; why: string }[];
   /** After a change that did not happen: why. */
   error?: string;
 }
 
-/** The operations of the `fed` admin action (the first signed field). */
-export const FED_OPS = ['list', 'probe', 'add', 'pause', 'resume', 'remove', 'check'] as const;
+/**
+ * The operations of the `fed` admin action (the first signed field).
+ * `announce`: tell every server on the list that this server is now reached
+ * at the address the admin is using (after a move to another domain).
+ */
+export const FED_OPS = ['list', 'probe', 'add', 'pause', 'resume', 'remove', 'check', 'announce'] as const;
 export type FedOp = (typeof FED_OPS)[number];
 
 /** The connection line of a row, in plain words. */

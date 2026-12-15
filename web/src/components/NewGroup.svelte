@@ -61,7 +61,7 @@
         <li>
           <label class="pick">
             <input type="checkbox" checked={picked.includes(p.pub)} onchange={() => toggle(p.pub)} />
-            <span>{displayName(p)}</span>
+            <span>{displayName(p)}{#if p.home}<span class="muted small"> · on {p.home}</span>{/if}</span>
           </label>
         </li>
       {/each}

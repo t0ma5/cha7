@@ -40,6 +40,11 @@ import {
   readAvatar,
   type BlobRef,
   type CardInfo,
+  type FedRoute,
+  PUBKEY_RE,
+  routeHost,
+  groupHome,
+  groupHomes,
   type LocInfo,
   type ContactState,
   type GroupState,
@@ -123,7 +128,7 @@ import { diag } from './diag.ts';
 import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, syncClock } from './clock.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import {
-  acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberColour, memberCopy, memberName, otherMembers, ownName, sysPreview, sysRow,
+  acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberColour, memberCopy, memberHome, memberName, otherMembers, ownName, sysPreview, sysRow,
 } from './groups.ts';
 import { GROUP_RECEIPT_DELAY_MS, readOn, receiptDue, receiptOut, receiptPerson, receiptsDue, restoredDue } from './receipts.ts';
 import { planUploads, type ForwardUpload } from './forward.ts';
@@ -225,6 +230,8 @@ export interface StorageUse {
 const P2P_RELAY_ONLY_KEY = 'p2pRelayOnly';
 /** The admin's "Max group size", as the inbox last said it (kept for a start without a connection). */
 const MAX_GROUP_KEY = 'maxGroup';
+/** kv: my own server's public key, as the last hello told it (a group with members on other servers names servers by key). */
+const SERVER_KEY_KEY = 'serverKey';
 /** The instance's file-size limit as the last hello gave it, kept so it is right before the next connection. */
 const MAX_FILE_KEY = 'maxFile';
 /** Set once the server said this account was removed: no more connects or sends. */
@@ -421,6 +428,9 @@ export class Chats {
     certInit(me, (cert) => void kvUpdate<StoredIdentity | undefined>('identity', certIntoIdentity(cert)).catch(() => {}));
     this.inbox = new Inbox(me, {
       homeOf: (pub) => this.homeOf(pub),
+      routeOf: (pub) => this.routeOf(pub),
+      homeWas: (pub) => this.contacts.find((x) => x.pub === pub && !x.group)?.hwas ?? [],
+      onServer: (o) => void this.serverNews(o).catch(() => {}),
       keepAliveHidden: () => this.keepAliveHidden,
       onKeys: (s) => {
         if (s === 'waiting') {
@@ -467,6 +477,10 @@ export class Chats {
         if (typeof h.maxGroup === 'number' && h.maxGroup >= MIN_GROUP_CREATE) {
           this.maxGroup = Math.min(MAX_GROUP_MEMBERS, Math.floor(h.maxGroup));
           void kvSet(MAX_GROUP_KEY, this.maxGroup).catch(() => {});
+        }
+        if (typeof h.sk === 'string' && PUBKEY_RE.test(h.sk) && h.sk !== this.sk) {
+          this.sk = h.sk;
+          void kvSet(SERVER_KEY_KEY, h.sk).catch(() => {});
         }
         this.vapid = h.vapid;
         this.otherDevices = h.devices.some((d) => d.id !== this.deviceId);
@@ -566,6 +580,8 @@ export class Chats {
     if (typeof mf === 'number' && mf > 0) this.maxFile = Math.min(MAX_MEDIA_BYTES, mf);
     const mg = await kvGet<number>(MAX_GROUP_KEY);
     if (typeof mg === 'number' && mg >= MIN_GROUP_CREATE && mg <= MAX_GROUP_MEMBERS) this.maxGroup = mg;
+    const sk = await kvGet<string>(SERVER_KEY_KEY);
+    if (typeof sk === 'string' && PUBKEY_RE.test(sk) && !this.sk) this.sk = sk;
     this.blurPhotos = (await kvGet<boolean>(BLUR_PHOTOS_KEY)) === true;
     const dt = await kvGet<number>(DEFAULT_TTL_KEY);
     if (isTtl(dt)) this.defaultTtl = dt;
@@ -702,6 +718,8 @@ export class Chats {
   retention = $state(RETENTION_MS);
   /** Most members a group chat may have, owner included (admin setting "Max group size", from the inbox's hello). */
   maxGroup = $state(MIN_GROUP_CREATE);
+  /** My own server's public key ('' until a hello told it). */
+  private sk = '';
 
   /** Background pop-ups are on: keep the socket while the page is hidden. */
   keepAliveHidden = false;
@@ -977,6 +995,8 @@ export class Chats {
       autoOk: (media) => this.autoOk(media),
       invitesKey: MY_INVITES_KEY,
       groupSigOk: (signer, s) => verify(signer, s.sig, groupSigningBytes(s)),
+      selfHost: location.host,
+      selfKey: this.sk,
     };
     const plan = await batchTx(batchNeeds(items, ctx), (state) => planBatch(state, items, ctx));
     try {
@@ -1131,7 +1151,7 @@ export class Chats {
   private async syncContact(pub: string): Promise<void> {
     const c = await getContact(pub);
     if (c && c.status !== 'request') {
-      await this.syncOut({ t: 'sync', op: 'contact', peer: pub, status: c.status, name: c.name, alias: c.alias, ...(c.home ? { h: c.home } : {}) });
+      await this.syncOut({ t: 'sync', op: 'contact', peer: pub, status: c.status, name: c.name, alias: c.alias, ...(c.home ? { h: c.home, ...(c.hk ? { hk: c.hk } : {}) } : {}) });
     }
   }
 
@@ -2072,23 +2092,100 @@ export class Chats {
   }
 
   /**
-   * Adds (or re-accepts) a contact from their link or key. Returns the pub.
-   * `homeIn`: the server their link names. Another one than mine: my server
-   * must have it on its admin's list (asked now, with a key lookup), and
-   * from then on everything for them goes through my server.
+   * How to reach someone on another server: its address and its key, as far
+   * as this device knows them. A contact: what their row says. A member of a
+   * group who is no contact: what the group's signed state says (the
+   * server's key; its address is a hint). Null: on my own server.
    */
-  async add(pubIn: string, name: string, homeIn = ''): Promise<string> {
+  routeOf(pub: string): FedRoute | null {
+    if (pub === this.me.pub) return null;
+    const c = this.contacts.find((x) => x.pub === pub && !x.group);
+    if (c) return c.home ? { home: c.home, key: c.hk ?? '' } : null;
+    const m = memberHome(this.contacts, pub);
+    // (Not known yet which key is my own server's: my server sees that itself and treats the request as its own.)
+    if (!m || m.key === this.sk) return null;
+    // Found by its key alone; the address the group's owner named is only shown.
+    return { home: '', key: m.key, ...(m.host ? { hint: m.host } : {}) };
+  }
+
+  /** Does this person live on another server? (A contact there, or a member of a group whose state says so.) */
+  isFar(pub: string): boolean {
+    return this.routeOf(pub) !== null;
+  }
+
+  /** The address of the server a member of a group lives on, for showing ('' on my own, or not known). */
+  memberHost(pub: string): string {
+    return routeHost(this.routeOf(pub));
+  }
+
+  /**
+   * My own server said where another server is now, or which key it has
+   * (lib/inbox.ts `onServer`). A server is known by its key; its address
+   * only finds it. So:
+   * - the contact it was about, and every contact on the same server (the
+   *   same key; or, without a key on the row, the address the app had named
+   *   or one the server says it had before it moved), get the address it has
+   *   now and its key;
+   * - groups that name that key keep the address for showing.
+   * Each device learns this by itself, from its own server.
+   */
+  private async serverNews(o: { pub: string; had: FedRoute | null; was: string[]; now: { home: string; key: string } }): Promise<void> {
+    const { home, key } = o.now;
+    if (!home) return;
+    // Addresses my server says that server had before it moved.
+    const was = new Set(o.was.filter(Boolean));
+    // The request named the server by its address alone: that address is this server's (now, or before it moved).
+    const named = o.had?.home && !o.had.key ? o.had.home : '';
+    for (const row of this.contacts.filter((x) => !x.group && x.home)) {
+      const same = row.pub === o.pub || (!!key && row.hk === key) || was.has(row.home!) || (!row.hk && row.home === named);
+      if (!same || (row.home === home && (!key || row.hk === key))) continue;
+      const cur = await getContact(row.pub);
+      if (!cur?.home || cur.group) continue;
+      diag(cur.home !== home ? "a contact's server moved to another address: followed" : "a contact's server: its key is known now");
+      const hwas = cur.home !== home ? [cur.home, ...(cur.hwas ?? [])].filter((h, i, a) => h !== home && a.indexOf(h) === i).slice(0, 3) : cur.hwas;
+      await this.save({ ...cur, home, ...(key ? { hk: key } : {}), ...(hwas?.length ? { hwas } : {}) });
+    }
+    if (!key) return;
+    for (const row of this.contacts.filter((x) => x.group?.homes?.includes(key) && x.group.hosts?.[key] !== home)) {
+      const cur = await getContact(row.pub);
+      if (cur?.group?.homes?.includes(key)) await this.save({ ...cur, group: { ...cur.group, hosts: { ...cur.group.hosts, [key]: home } } });
+    }
+  }
+
+  /**
+   * Adds (or re-accepts) a contact from their link or key. Returns the pub.
+   * `homeIn`: the server their link names (`keyIn`: that server's key, if a
+   * shared contact card told it). Another one than mine: my server must have
+   * it on its admin's list (asked now, with a key lookup), and from then on
+   * everything for them goes through my server.
+   */
+  async add(pubIn: string, name: string, homeIn = '', keyIn = ''): Promise<string> {
     const pub = canonB64url(pubIn, 32);
     if (!pub) throw new Error('That is not a valid contact key.');
     if (pub === this.me.pub) throw new Error("That's your own link.");
-    const home = homeIn && homeIn !== location.host ? homeIn : '';
+    let home = homeIn && homeIn !== location.host && !(keyIn && keyIn === this.sk) ? homeIn : '';
+    let hk = home && PUBKEY_RE.test(keyIn) ? keyIn : '';
     const existing = await getContact(pub);
-    // A contact's server is fixed when they are added (see shared/src/fed.ts `homeMatches`).
-    if (existing && (existing.home ?? '') !== home)
-      throw new Error(existing.home ? `You have this contact on ${existing.home}. Remove them first if they moved.` : 'You have this contact on your own server. Remove them first if they moved.');
-    if (home && !existing) await this.inbox.reachable(pub, home);
+    // A contact's server is fixed when they are added (see shared/src/fed.ts `homeMatches`)...
+    if (existing && (existing.home ?? '') !== home) {
+      // ...unless it is the same server at a new address: my own server says so (it knows servers by their key).
+      const at = existing.home && home ? await this.inbox.reachable(pub, home, hk).catch(() => null) : null;
+      const same = !!at && ((!!existing.hk && existing.hk === at.key) || at.home === existing.home);
+      if (!same)
+        throw new Error(existing.home ? `You have this contact on ${existing.home}. Remove them first if they moved.` : 'You have this contact on your own server. Remove them first if they moved.');
+      await this.serverNews({ pub, had: { home: existing.home!, key: existing.hk ?? '' }, was: [], now: at });
+      return this.add(pub, name, at.home, at.key);
+    }
+    if (home && !existing) {
+      // What my server says about that server: its address now (the link may name an older one) and its key.
+      const at = await this.inbox.reachable(pub, home, hk);
+      if (at) {
+        home = at.home;
+        hk = at.key;
+      }
+    }
     const before = existing?.status;
-    const c = existing ?? { ...this.blank(pub, name, 'accepted'), ...(home ? { home } : {}) };
+    const c = existing ?? { ...this.blank(pub, name, 'accepted'), ...(home ? { home, ...(hk ? { hk } : {}) } : {}) };
     c.status = 'accepted';
     if (!c.name && name) c.name = cleanName(name);
     // Someone I just added may not know me: my profile photo waits for my first message to them (`avWait`).
@@ -2369,6 +2466,48 @@ export class Chats {
     return { ...s, sig: this.me.sign(groupSigningBytes(s)) };
   }
 
+  /**
+   * For a state I am about to sign: the key of each member's server (in the
+   * order of `members`) and those servers' addresses. {} when everyone lives
+   * on my own server: such a group names no servers, as before.
+   * - Me, and a contact on my server: my server's key (from the last hello).
+   * - A contact on another server: that server's key, as my server told it
+   *   (asked now, with one key lookup, if this device never heard it).
+   * - A member who is no contact of mine (I became owner): what the group's
+   *   state said so far.
+   */
+  private async stateHomes(members: string[], g: GroupInfo | undefined): Promise<{ homes?: string[]; hosts?: Record<string, string> }> {
+    const keys: string[] = [];
+    const hosts: Record<string, string> = {};
+    for (const p of members) {
+      const c = p === this.me.pub ? undefined : this.contacts.find((x) => x.pub === p && !x.group);
+      if (p === this.me.pub || (c && !c.home)) {
+        keys.push('');
+        continue;
+      }
+      if (c?.home) {
+        let at: FedRoute = { home: c.home, key: c.hk ?? '' };
+        if (!at.key) {
+          // Throws, with the reason, if my server can't pass anything on to that server.
+          const said = await this.inbox.reachable(p, c.home);
+          if (!said) throw new Error(`${c.home} doesn't answer right now (${displayName(c)} is on that server). Try again in a moment.`);
+          await this.serverNews({ pub: p, had: at, was: [], now: said });
+          at = said;
+        }
+        keys.push(at.key);
+        hosts[at.key] = at.home;
+        continue;
+      }
+      const was = groupHome(g, p);
+      keys.push(was === this.sk ? '' : was);
+      if (was && was !== this.sk && g?.hosts?.[was]) hosts[was] = g.hosts[was];
+    }
+    if (keys.every((k) => !k)) return {};
+    if (!this.sk) throw new Error('This device has not heard from your server since the update. Wait until it is connected, then try again.');
+    const homes = groupHomes(keys.map((k) => k || this.sk));
+    return homes ? { homes, hosts: { ...hosts, [this.sk]: location.host } } : {};
+  }
+
   /** What the members call themselves, as far as this device knows (sent along with a state as a hint). */
   private groupNames(members: string[], g: GroupInfo | undefined): Record<string, string> {
     const out: Record<string, string> = {};
@@ -2384,26 +2523,31 @@ export class Chats {
     const ok = new Set(this.people.map((c) => c.pub));
     const list = [...new Set(pubs)];
     if (list.some((p) => !ok.has(p))) throw new Error('Only your contacts can be added to a group.');
-    // Groups don't cross servers yet.
-    const far = list.map((p) => this.contacts.find((c) => c.pub === p && !c.group)).find((c) => c?.home);
-    if (far) throw new Error(`${displayName(far)} is on another server (${far.home}). Groups can't include people from other servers yet.`);
+    // (Someone on another server can be picked too: the state then names every member's server, see `stateHomes`.)
     return list;
   }
 
-  /** A state I signed: applied here, sent to `to` (members, and whoever was just removed) and to my other devices. */
-  private async publishState(next: GroupState, to: string[], before: Contact | undefined): Promise<void> {
+  /**
+   * A state I signed: applied here, sent to `to` (members, and whoever was just removed) and to my other devices.
+   * `hostsIn`: the addresses of the servers the state names (`stateHomes`); they go along as a hint.
+   */
+  private async publishState(next: GroupState, to: string[], before: Contact | undefined, hostsIn?: Record<string, string>): Promise<void> {
     const me = this.me.pub;
     const now = clockNow();
     const g = before?.group;
     const names = this.groupNames(next.members, g);
-    const { contact, lines } = applyState(before, next, { me, now, out: !next.members.includes(me), names });
+    const hostList = Object.entries(hostsIn ?? {}).filter(([k]) => next.homes?.includes(k));
+    const hosts = hostList.length ? Object.fromEntries(hostList) : undefined;
+    // (What this device holds wins in applyState; here the fresh addresses are the ones my own server told.)
+    const base = before?.group?.hosts && hosts ? { ...before, group: { ...before.group!, hosts: { ...before.group!.hosts, ...hosts } } } : before;
+    const { contact, lines } = applyState(base, next, { me, now, out: !next.members.includes(me), names, hosts });
     await this.save(contact);
     for (let i = 0; i < lines.length; i++) await this.store(sysRow(next.id, next.ver, String(i), lines[i], now));
     // The state that made me owner goes along, for a member who missed it.
     const via = g?.via && g.via.owner === me && g.owner === me ? g.via : undefined;
     // Who hasn't said yes yet goes along: someone new to the group can't know it otherwise.
     const pending = contact.group?.pending;
-    const payload: Payload = { t: 'gstate', state: next, names, ...(via ? { via } : {}), ...(pending?.length ? { pending } : {}) };
+    const payload: Payload = { t: 'gstate', state: next, names, ...(via ? { via } : {}), ...(pending?.length ? { pending } : {}), ...(hosts ? { hosts } : {}) };
     for (const p of new Set(to)) if (p !== me) await this.queueControl(p, payload, false);
     if (this.multi) await this.queueControl(me, payload, false);
     this.tellMembers([...(g?.members ?? []), ...next.members]);
@@ -2422,7 +2566,8 @@ export class Chats {
     if (members.length > this.maxGroup) throw new Error(`A group can have at most ${this.maxGroup} people here.`);
     if (this.inbox.ended) throw new Error('Account removed, sorry.');
     const id = toB64url(randomBytes(16));
-    await this.publishState(this.signState({ id, name: nm, members, owner: this.me.pub, ver: 1 }), members, undefined);
+    const { homes, hosts } = await this.stateHomes(members, undefined);
+    await this.publishState(this.signState({ id, name: nm, members, owner: this.me.pub, ver: 1, ...(homes ? { homes } : {}) }), members, undefined, hosts);
     await this.startTimer(id, true); // a group I made starts with my default timer
     return id;
   }
@@ -2438,8 +2583,9 @@ export class Chats {
   /** The next version of a group I own. Members who said they left are dropped from it on the way (those who haven't said yes yet stay on it). */
   private async change(c: Contact & { group: GroupInfo }, to: { name?: string; members?: string[]; owner?: string }, also: string[] = []): Promise<void> {
     const members = to.members ?? listedMembers(c.group);
-    const next = this.signState({ id: c.pub, name: to.name ?? c.name, members, owner: to.owner ?? c.group.owner, ver: c.group.ver + 1 });
-    await this.publishState(next, [...members, ...also], c);
+    const { homes, hosts } = await this.stateHomes(members, c.group);
+    const next = this.signState({ id: c.pub, name: to.name ?? c.name, members, owner: to.owner ?? c.group.owner, ver: c.group.ver + 1, ...(homes ? { homes } : {}) });
+    await this.publishState(next, [...members, ...also], c, hosts);
   }
 
   async renameGroup(gid: string, name: string): Promise<void> {
@@ -3353,11 +3499,13 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   async shareContact(pub: string, who: string, reply?: Quote): Promise<void> {
     const person = this.people.find((x) => x.pub === who);
     if (!person) throw new Error('Only your contacts can be shared.');
-    await this.sendCard(pub, { pub: person.pub, name: cleanName(person.name) }, reply, false);
+    // Someone on another server: the card says which (its address, and its key if this device knows it).
+    const home = person.home ? { h: person.home, ...(person.hk ? { hk: person.hk } : {}) } : {};
+    await this.sendCard(pub, { pub: person.pub, name: cleanName(person.name), ...home }, reply, false);
   }
 
   private async sendCard(pub: string, card: CardInfo, reply: Quote | undefined, fwd: boolean): Promise<void> {
-    const ok = parseCard(card.pub, cleanName(card.name));
+    const ok = parseCard(card.pub, cleanName(card.name), card.h, card.hk);
     if (!ok) throw new Error("That contact can't be shared.");
     const c = await this.ready(pub);
     const ts = clockNow();
@@ -3567,7 +3715,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // Someone on another server can't read a file from my inbox: their chat gets an upload of its own, into their inbox.
     if (!isGroupId(pub)) return this.homeOf(pub) ? [] : [pub];
     const g = (await getContact(pub))?.group;
-    return g && !g.out ? otherMembers(g, this.me.pub) : [];
+    // (The same for a group's members on other servers: each gets a copy of their own, see `payloadForMember`.)
+    return g && !g.out ? otherMembers(g, this.me.pub).filter((p) => !this.isFar(p)) : [];
   }
 
   /** Was this shared upload (of a forwarded file, by its id on the server) finished on this device? */
@@ -3617,7 +3766,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // A shared contact or place: its own payload type, never view once, no mentions.
     const g = isGroupId(msg.peer) ? { g: msg.peer } : {};
     const ttl = msg.ttl ? { ttl: msg.ttl } : {};
-    if (msg.card) return { t: 'contact', pub: msg.card.pub, cname: msg.card.name, name: this.me.name, ...reply, ...fwd, ...g, ...ttl };
+    // (The card names a server only when it is another one than mine: whoever gets it reads "no server" as "where the sender lives".)
+    if (msg.card) {
+      const home = msg.card.h ? { ch: msg.card.h, ...(msg.card.hk ? { chk: msg.card.hk } : {}) } : {};
+      return { t: 'contact', pub: msg.card.pub, cname: msg.card.name, ...home, name: this.me.name, ...reply, ...fwd, ...g, ...ttl };
+    }
     if (msg.loc) return { t: 'loc', lat: msg.loc.lat, lon: msg.loc.lon, acc: msg.loc.acc, name: this.me.name, ...reply, ...g, ...ttl };
     if (!msg.media) return { t: 'text', text: msg.text, name: this.me.name, ...reply, ...fwd, ...grp, ...once };
     const m = msg.media;
@@ -3634,12 +3787,13 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         if (!data) throw new SendError('The file is no longer on this device.', false);
         const chunks = encryptChunks(ref, new Uint8Array(await data.arrayBuffer()));
         if (m.at === this.me.pub) {
-          // Group media, or a forward to several chats: once, to my own inbox, readable by everyone the message(s) go to.
-          await upload(this.me, this.me.pub, ref, chunks, m.rd ?? (msg.mem ? Object.keys(msg.mem) : [msg.peer]));
+          // Group media, or a forward to several chats: once, to my own inbox, readable by everyone the message(s) go to
+          // who lives on my server. (A member on another server gets a copy of their own: `payloadForMember`.)
+          await upload(this.me, this.me.pub, ref, chunks, (m.rd ?? (msg.mem ? Object.keys(msg.mem) : [msg.peer])).filter((p) => !this.isFar(p)));
           // This device has the file: only my other devices and the readers hold the server copy.
           this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
           if (m.src) await this.noteSharedUpload(m.src);
-        } else await upload(this.me, msg.peer, ref, chunks, undefined, this.homeOf(msg.peer) || '');
+        } else await upload(this.me, msg.peer, ref, chunks, undefined, this.routeOf(msg.peer));
       }
       // In one transaction: a receipt or reaction that arrives meanwhile is not written over.
       const now = await updateMessage(msg.peer, msg.id, (cur) => {
@@ -3657,6 +3811,34 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       ...(msg.text ? { caption: msg.text } : {}), ...reply, ...fwd, ...grp, ...once,
       ...(msg.al && m.kind === 'image' && !msg.once ? { al: msg.al } : {}),
     };
+  }
+
+  /**
+   * One member's copy of a group message (or of a file forwarded to several
+   * chats). The same payload for everyone, except a file for a member on
+   * ANOTHER SERVER: nobody there can read it from my inbox, so that member
+   * gets the file into their own inbox on their own server, like any file of
+   * a 1:1 chat (through both servers, stored once, there), and a payload
+   * that says so (no `at`). The bytes are the same encrypted chunks under
+   * the same id; uploaded once per such member (`mem[peer].up`).
+   */
+  private async payloadForMember(msg: Message, peer: string): Promise<Payload> {
+    const p = await this.payloadFor(msg);
+    const far = this.routeOf(peer);
+    if (!far || p.t !== 'media' || p.blob.at !== this.me.pub || !msg.media) return p;
+    const { at: _at, ...blob } = p.blob;
+    const cur = (await getMessage(msg.peer, msg.id)) ?? msg;
+    if (!cur.mem?.[peer]?.up) {
+      if (this.inbox.ended) throw new SendError('Account removed, sorry.', false, 403);
+      const held = this.inbox.held(peer);
+      if (held) throw heldError(held);
+      const data = await getMedia(msg.media.id);
+      if (!data) throw new SendError('The file is no longer on this device.', false);
+      await upload(this.me, peer, blob, encryptChunks(blob, new Uint8Array(await data.arrayBuffer())), undefined, far);
+      const now = await updateMessage(msg.peer, msg.id, (row) => (row?.mem?.[peer] ? { ...row, mem: { ...row.mem, [peer]: { ...row.mem[peer], up: true as const } } } : undefined));
+      if (now) this.mirror(now);
+    }
+    return { ...p, blob };
   }
 
   /** Is this person blocked by me? (From the list on screen, which mirrors the database.) */
@@ -3724,7 +3906,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       }
       return {
         peer,
-        out: { id, ts: msg.ts, payload: await this.payloadFor(msg), push: true },
+        out: { id, ts: msg.ts, payload: await this.payloadForMember(msg, peer), push: true },
         done: async () => {
           const now = await this.setMember(gid, id, peer, 'sent');
           await drop();

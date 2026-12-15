@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 716" width="960" height="716" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 738" width="960" height="738" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Under the hood</title>
-  <desc id="d">The parts of cha7: the app on each device seals and opens messages and keeps keys and chats in IndexedDB. One Cloudflare account runs the Pages site, whose Functions reach two kinds of Durable Objects: one InboxDO per account, which holds sealed envelopes until delivered and sends Web Push, and one RegistryDO for the admin, invites and members. Calls (video, screen sharing, group voice calls) and P2P chats go device to device over WebRTC, through Cloudflare's TURN relay only when no direct path works; a Nearby chat is set up by QR codes with no server at all. Push services only get an empty wake-up.</desc>
+  <desc id="d">The parts of cha7: the app on each device seals and opens messages and keeps keys and chats in IndexedDB. One Cloudflare account runs one Worker: it serves the app's files and runs its code only on /api/* and /inbox/*, where it reaches two kinds of Durable Objects: one InboxDO per account, which holds sealed envelopes until delivered and sends Web Push, and one RegistryDO for the admin, invites and members. Calls (video, screen sharing, group voice calls) and P2P chats go device to device over WebRTC, through Cloudflare's TURN relay only when no direct path works; a Nearby chat is set up by QR codes with no server at all. Push services only get an empty wake-up. With federation, the Worker passes sealed envelopes and file chunks on, signed, to friend servers the admin trusts; they never see the member's devices.</desc>
   <defs>
     <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#22b26a"/></marker>
     <marker id="ay" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fcd116"/></marker>
@@ -57,11 +57,11 @@
   <text x="316" y="84" fill="#e9ebf1" font-size="14" font-weight="700">Your Cloudflare account (Free plan)</text>
 
   <rect x="316" y="96" width="328" height="64" rx="8" fill="#191d26" stroke="#8b92a4" stroke-width="1.2"/>
-  <text x="330" y="120" fill="#e9ebf1" font-size="14" font-weight="700">Pages: the site</text>
-  <text x="330" y="140" fill="#8b92a4" font-size="12">static app; Functions on /api/* and /inbox/* only</text>
+  <text x="330" y="120" fill="#e9ebf1" font-size="14" font-weight="700">One Worker: the app and its server</text>
+  <text x="330" y="140" fill="#8b92a4" font-size="12">app files free; code only on /api/* and /inbox/*</text>
 
   <rect x="316" y="190" width="328" height="190" rx="8" fill="none" stroke="#8b92a4" stroke-width="1.2"/>
-  <text x="330" y="210" fill="#8b92a4" font-size="12">Worker: Durable Objects</text>
+  <text x="330" y="210" fill="#8b92a4" font-size="12">Durable Objects (in the same Worker)</text>
 
   <!-- InboxDO, stacked: one per account -->
   <rect x="340" y="230" width="172" height="136" rx="8" fill="#191d26" stroke="#5c6479"/>
@@ -133,4 +133,5 @@
   <line x1="730" y1="676" x2="760" y2="676" stroke="#8b92a4" stroke-width="3"/>
   <text x="768" y="680" fill="#e9ebf1" font-size="12">membership, admin</text>
   <text x="24" y="704" fill="#8b92a4" font-size="12">The server stores only sealed envelopes and deletes them once delivered. It sees who talks to whom and when, never what.</text>
+  <text x="24" y="726" fill="#8b92a4" font-size="12">Federation: it passes sealed envelopes and files on, signed, to friend servers the admin trusts. They never see your devices.</text>
 </svg>

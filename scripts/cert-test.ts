@@ -7,7 +7,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  CERT_MARGIN_MS, CERT_RE, CERT_RENEW_BELOW_MS, CERT_STORE_GAIN_MS, CERT_TTL_MS, INSTANCE_NONCE_RE, OLD_CERT_RE, PROTOCOL_VERSION, PUBKEY_RE, SIG_RE,
+  CERT_MARGIN_MS, CERT_RE, CERT_RENEW_BELOW_MS, CERT_STORE_GAIN_MS, CERT_TTL_MS, INSTANCE_NONCE_RE, PROTOCOL_VERSION, PUBKEY_RE, SIG_RE,
   certBytes, certExp, certGetSigningBytes, certNeedsRenewal, certShape, certUsable, certWorthStoring, fromB64url, instanceBytes, randomBytes,
   serverFingerprint, serverKeyFrom, signCert, signInstance, toB64url, utf8, verifyCert, verifyInstance,
 } from '../shared/src/index.ts';
@@ -56,7 +56,7 @@ const cert = await signCert(key, member, NOW);
 check('cert: <13 digits>.<86 characters>', CERT_RE.test(cert) && cert.length === 100, cert);
 check('cert: ends 7 days after it was made', certExp(cert) === NOW + CERT_TTL_MS && CERT_TTL_MS === 7 * DAY);
 check('cert: the signature is Ed25519 by the server key over (context, account key, end)', ed25519.verify(fromB64url(cert.split('.')[1])!, certBytes(member, NOW + CERT_TTL_MS), fromB64url(key.pub)!));
-check('cert: the old format is another shape (43 characters, no date)', !CERT_RE.test('a'.repeat(43)) && OLD_CERT_RE.test('a'.repeat(43)) && !OLD_CERT_RE.test(cert));
+check('cert: the old format (43 characters, no date) is no certificate at all', !CERT_RE.test('a'.repeat(43)));
 check('cert: checked with the PUBLIC key alone (another server can do it)', await verifyCert(key.pub, member, cert, NOW));
 check('cert: good until its last moment', (await verifyCert(key.pub, member, cert, NOW + CERT_TTL_MS - 1)) && !(await verifyCert(key.pub, member, cert, NOW + CERT_TTL_MS)));
 check('cert: a removed member\'s last certificate is refused after 7 days at most', !(await verifyCert(key.pub, member, cert, NOW + 7 * DAY + 1)));
@@ -80,7 +80,7 @@ check('cert: a new one each time it is asked for (a later end)', certExp(await s
 // ---------- shape, by the front door ----------
 check('shape: good', certShape(cert, NOW) === 'ok');
 check('shape: ended', certShape(cert, NOW + CERT_TTL_MS) === 'expired' && certShape(cert, NOW + 30 * DAY) === 'expired');
-check('shape: the format from before', certShape('c'.repeat(43), NOW) === 'old');
+check('shape: the format from before is junk now (no more "try later")', certShape('c'.repeat(43), NOW) === 'bad');
 check('shape: missing or junk', certShape('', NOW) === 'bad' && certShape(null, NOW) === 'bad' && certShape(undefined, NOW) === 'bad' && certShape('x', NOW) === 'bad' && certShape(`${cert} `, NOW) === 'bad' && certShape(`1.${'a'.repeat(86)}`, NOW) === 'bad');
 
 // ---------- when a holder renews, and when it writes ----------
@@ -115,7 +115,7 @@ check('renewal request: signed with the account key over (context, key, time)', 
 const ORIGIN = 'https://chat.example.org';
 const n = toB64url(randomBytes(16));
 const ans = await signInstance(key, ORIGIN, PROTOCOL_VERSION, n);
-check('instance: the key, the protocol version, the caller\'s value, a signature, nothing else', Object.keys(ans).sort().join() === 'key,n,sig,v' && ans.key === key.pub && ans.v === PROTOCOL_VERSION && ans.n === n && SIG_RE.test(ans.sig));
+check('instance: the key, the protocol version, the caller\'s value, a signature, and (unsigned) its federation step, nothing else', Object.keys(ans).sort().join() === 'fed,key,n,sig,v' && (ans as { fed?: number }).fed === 4 && ans.key === key.pub && ans.v === PROTOCOL_VERSION && ans.n === n && SIG_RE.test(ans.sig));
 check('instance: proves the answerer holds the key', await verifyInstance(ORIGIN, n, ans));
 check('instance: ...as plain Ed25519 over (context, address, key, version, value)', ed25519.verify(fromB64url(ans.sig)!, instanceBytes(ORIGIN, key.pub, PROTOCOL_VERSION, n), fromB64url(key.pub)!));
 check('instance: an answer for another value is no proof (no replay)', !(await verifyInstance(ORIGIN, toB64url(randomBytes(16)), ans)));

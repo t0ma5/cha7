@@ -318,7 +318,7 @@ pass the right key; comparing the number removes that trust.
 ### 5.9 Federation: chats with a friend's server
 
 ([Details](DOCS.md#federation).) Two cha7 servers whose admins added each
-other can carry 1:1 chats between their members.
+other can carry chats between their members, 1:1 and in groups.
 
 - **Trust is mutual and pinned.** Each admin adds the other server by
   address and compares its fingerprint (the server key from
@@ -342,8 +342,13 @@ other can carry 1:1 chats between their members.
   voice messages (each file lies once, end-to-end encrypted, in the
   recipient's inbox on the recipient's server), calls and P2P chats (only
   their setup crosses, sealed like any message; the call goes device to
-  device), and push. Groups do not cross yet. Only an accepted contact on
-  another server may send files.
+  device), push, and groups: the owner's signed group state names each
+  member's server by its key, so the group's membership and servers can't
+  be changed by any server. Only an accepted contact or a member of one of
+  my groups on another server may send files.
+- **A server that moves keeps its friends:** it is known by its key, and
+  only that key can announce a new address, which the friend's server
+  checks there before it changes anything.
 - **Limits per friend server** (per minute and per day, kept in memory) on
   top of the usual ones; strangers from there get the same small allowance
   as local strangers.

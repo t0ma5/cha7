@@ -26,14 +26,11 @@ const MAX_API_JSON_BYTES = 4 * 1024;
  * Durable Object checks the signature). Null: go on.
  * - ended: 401. The answer carries the server's time, and no wait: the app
  *   gets a new certificate from its own inbox and asks again.
- * - the format from before 15.12.26: 503. An app that was not updated yet
- *   keeps the message and tries later, instead of telling its person they
- *   are no member; its "Update" banner does the rest.
- * - missing or junk: 403.
+ * - missing or junk (also the format from before 15.12.26): 403.
  */
 function certRefusal(req: Request, now: number): number | null {
   const shape = certShape(req.headers.get(MEMBER_HEADER), now);
-  return shape === 'ok' ? null : shape === 'expired' ? 401 : shape === 'old' ? 503 : 403;
+  return shape === 'ok' ? null : shape === 'expired' ? 401 : 403;
 }
 
 /**

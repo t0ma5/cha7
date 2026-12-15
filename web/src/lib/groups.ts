@@ -254,7 +254,7 @@ export const joinTag = (who: string): string => `J${who.slice(0, 11)}`;
 export function applyState(
   c: Contact | undefined,
   next: GroupState,
-  o: { me: string; now: number; out: boolean; names?: Record<string, string>; pending?: string[] },
+  o: { me: string; now: number; out: boolean; names?: Record<string, string>; pending?: string[]; hosts?: Record<string, string> },
 ): { contact: Contact; lines: SysLine[] } {
   const g = c?.group;
   // Who is on the list without having said yes: whoever this state adds (after
@@ -277,8 +277,12 @@ export function applyState(
   for (const p of keys.slice(0, Math.max(0, keys.length - 4 * MAX_GROUP_MEMBERS))) if (!next.members.includes(p)) delete names[p];
   // The state that made someone else owner is kept: the new owner sends it along (see judgeGroupState).
   const via = g && g.owner !== next.owner ? next : g?.owner === next.owner ? g.via : undefined;
+  // Members on other servers: the servers' keys are part of the signed state. Their addresses are a hint:
+  // what this device already holds wins (my own server told it), the owner's fill the gaps.
+  const hosts = next.homes ? Object.fromEntries(next.homes.map((k) => [k, g?.hosts?.[k] ?? o.hosts?.[k] ?? '']).filter(([, h]) => h)) : {};
   const group: GroupInfo = {
     members: next.members, owner: next.owner, ver: next.ver, sig: next.sig,
+    ...(next.homes ? { homes: next.homes, ...(Object.keys(hosts).length ? { hosts } : {}) } : {}),
     ...(pending.length && !o.out ? { pending } : {}),
     ...(early.length && !o.out ? { early } : {}),
     ...(Object.keys(names).length ? { names } : {}),
@@ -307,7 +311,7 @@ export function acceptInvite(c: Contact, o: { me: string; now: number }): { cont
   const inv = g?.invite;
   if (!g || !g.out || !inv || !inv.state.members.includes(o.me)) return null;
   const { invite: _i, declined: _d, ...rest } = g;
-  return applyState({ ...c, group: rest }, inv.state, { me: o.me, now: o.now, out: false, names: inv.names, pending: inv.pending });
+  return applyState({ ...c, group: rest }, inv.state, { me: o.me, now: o.now, out: false, names: inv.names, pending: inv.pending, hosts: inv.hosts });
 }
 
 /** A member said yes (or wrote to the group, which says the same): no longer pending. Returns the same row if they weren't. */
@@ -329,7 +333,27 @@ export function earlyJoin(c: Contact, who: string): Contact {
 /** The state a group row holds, as it was signed. */
 export function stateOf(c: Contact): GroupState | null {
   const g = c.group;
-  return g ? { id: c.pub, name: c.name, members: g.members, owner: g.owner, ver: g.ver, sig: g.sig } : null;
+  return g ? { id: c.pub, name: c.name, members: g.members, owner: g.owner, ver: g.ver, sig: g.sig, ...(g.homes ? { homes: g.homes } : {}) } : null;
+}
+
+/**
+ * The server a member of some group lives on, as the groups' signed states
+ * say (for someone who is no contact of mine): its key, and its address if
+ * known. Also from an invitation that waits, so my "yes" finds its way.
+ * Null: no group names a server for them.
+ */
+export function memberHome(groups: readonly Pick<Contact, 'group'>[], pub: string): { key: string; host: string } | null {
+  for (const c of groups) {
+    const g = c.group;
+    if (!g) continue;
+    for (const s of [g.out ? undefined : g, g.invite ? { ...g.invite.state, hosts: g.invite.hosts } : undefined]) {
+      if (!s?.homes) continue;
+      const i = s.members.indexOf(pub);
+      const key = i >= 0 ? s.homes[i] : '';
+      if (key) return { key, host: s.hosts?.[key] ?? '' };
+    }
+  }
+  return null;
 }
 
 // ---------- @mentions ----------

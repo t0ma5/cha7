@@ -87,7 +87,7 @@ for (const p of ['/', '/wp-login.php', '/.env', '/api', '/inbox', '/apix/join', 
   const ended = await go(`/inbox/${pub}/send`, { method: 'POST', headers: { ...json, [MEMBER_HEADER]: `${now - 1000}.${'s'.repeat(86)}` }, body: '{}' });
   check('inbox: a send with an ended certificate -> 401 before the inbox, with the time and no wait', ended.res.status === 401 && ended.n === 0 && ended.res.headers.get(CLOCK_HEADER) === String(now) && ended.res.headers.get(WAIT_HEADER) === null);
   const old = await go(`/inbox/${pub}/send`, { method: 'POST', headers: { ...json, [MEMBER_HEADER]: 'c'.repeat(43) }, body: '{}' });
-  check('inbox: a send with the certificate format from before -> 503 before the inbox (try later)', old.res.status === 503 && old.n === 0 && old.res.headers.get(WAIT_HEADER) !== null);
+  check('inbox: a send with the certificate format from before -> 403 before the inbox, like junk', old.res.status === 403 && old.n === 0);
   // The owner asks their own inbox for a new certificate.
   const renew = await go(`/inbox/${pub}/cert`, { headers: { 'Cha7-Ts': String(now), 'Cha7-Sig': sig } });
   check('inbox: a request for a new certificate reaches that inbox', renew.res.status === 299 && renew.hit?.ns === 'inbox' && renew.hit.name === pub);

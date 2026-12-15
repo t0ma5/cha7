@@ -5,6 +5,13 @@
 // learns which messages belong together or that a group exists. What makes a
 // set of people a group is this state, signed by the group's owner and sent
 // to every member inside an encrypted `gstate` payload.
+//
+// A group may have members on several servers that trust each other
+// (federation step 3, shared/src/fed.ts). Then the state also says where each
+// member lives: `homes`, one server KEY per member (a server is known by its
+// key; its address may change). It is part of what the owner signs. A group
+// whose members all live on one server has no `homes`, and is signed exactly
+// as before.
 
 import { canonical, MSG_ID_RE, PUBKEY_RE, SIG_RE } from './protocol.ts';
 import { cleanName } from './membership.ts';
@@ -40,13 +47,39 @@ export interface GroupState {
   ver: number;
   /** Ed25519 by the owner who made this version (for a handover: the previous owner). */
   sig: string;
+  /**
+   * Only when the members live on more than one server: the public key of
+   * each member's server, in the order of `members` (as many entries). Signed
+   * with the rest.
+   */
+  homes?: string[];
 }
 
 export type UnsignedGroupState = Omit<GroupState, 'sig'>;
 
-/** Canonical, length-prefixed bytes of everything in the state (the member count stops a name or member moving between fields). */
+/**
+ * Canonical, length-prefixed bytes of everything in the state (the member
+ * count stops a name or member moving between fields). With `homes`: the
+ * mark "h" and the servers' keys follow the members.
+ */
 export function groupSigningBytes(s: UnsignedGroupState): Uint8Array {
-  return canonical(CTX_GROUP, [s.id, String(s.ver), s.owner, s.name, String(s.members.length), ...s.members]);
+  return canonical(CTX_GROUP, [s.id, String(s.ver), s.owner, s.name, String(s.members.length), ...s.members, ...(s.homes ? ['h', ...s.homes] : [])]);
+}
+
+/** The key of the server `pub` lives on, as the group's state says ('' if the state names no servers, or not this member). */
+export function groupHome(s: Pick<GroupState, 'members' | 'homes'> | undefined | null, pub: string): string {
+  if (!s?.homes) return '';
+  const i = s.members.indexOf(pub);
+  return i >= 0 ? (s.homes[i] ?? '') : '';
+}
+
+/**
+ * `homes` for a state, from each member's server key: left out (undefined)
+ * when all members live on one server, so such a group is signed as it
+ * always was.
+ */
+export function groupHomes(keys: readonly string[]): string[] | undefined {
+  return new Set(keys).size > 1 ? [...keys] : undefined;
 }
 
 /** Strict shape check. Returns a clean copy or null (bad sizes, duplicates, an owner who isn't a member, an unclean name). */
@@ -62,7 +95,13 @@ export function parseGroupState(x: unknown): GroupState | null {
   if (typeof o.owner !== 'string' || !members.includes(o.owner)) return null;
   if (typeof o.ver !== 'number' || !Number.isSafeInteger(o.ver) || o.ver < 1 || o.ver > MAX_GROUP_VER) return null;
   if (typeof o.sig !== 'string' || !SIG_RE.test(o.sig)) return null;
-  return { id: o.id, name: o.name, members: [...members], owner: o.owner, ver: o.ver, sig: o.sig };
+  // Servers: one key per member, and more than one server (else the state would have none).
+  if (o.homes !== undefined) {
+    if (!Array.isArray(o.homes) || o.homes.length !== members.length) return null;
+    for (const h of o.homes) if (typeof h !== 'string' || !PUBKEY_RE.test(h)) return null;
+    if (new Set(o.homes as string[]).size < 2) return null;
+  }
+  return { id: o.id, name: o.name, members: [...members], owner: o.owner, ver: o.ver, sig: o.sig, ...(o.homes !== undefined ? { homes: [...(o.homes as string[])] } : {}) };
 }
 
 /** What a device holds of a group when a new state arrives. */

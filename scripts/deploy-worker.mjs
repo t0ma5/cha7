@@ -127,11 +127,10 @@ if (inCi && !hasWorkflow) {
   if (repo !== UPSTREAM_REPO) {
     const source = join(root, ...WORKFLOW_SOURCE.split('/'));
     const link = addWorkflowLink(repo, process.env.WORKERS_CI_BRANCH ?? '', existsSync(source) ? readFileSync(source, 'utf8') : '');
-    say('This copy has no "Update cha7" workflow, so it will not hear of new versions.');
+    say('This copy has no "Update cha7" workflow, so it will not get new versions.');
     if (link) {
-      say('To add it, open this link, signed in to GitHub, and press "Commit changes":');
+      say('To add it, open this link, signed in to GitHub, and press "Commit changes". That is all: from then on it updates by itself.');
       console.log(link);
-    } else say(`To add it: in your copy on GitHub, make the file ${WORKFLOW_PATH} with the text of ${WORKFLOW_SOURCE}.`);
-    say('Then, once: Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests".');
+    } else say(`To add it: in your copy on GitHub, make the file ${WORKFLOW_PATH} with the text of ${WORKFLOW_SOURCE}. From then on it updates by itself.`);
   }
 }

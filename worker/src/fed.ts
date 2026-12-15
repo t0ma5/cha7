@@ -1,6 +1,7 @@
-// Federation, steps 1 and 2 (shared/src/fed.ts): a 1:1 chat between members
-// of two servers. Text, files, profile photos, and the signaling of calls
-// and P2P chats.
+// Federation, steps 1 to 4 (shared/src/fed.ts): chats between members of two
+// servers. Text, files, profile photos, the signaling of calls and P2P
+// chats, groups (each copy of a group message is an ordinary envelope to one
+// member), and a server that moved to another address.
 //
 // Three things happen in the Worker, before any inbox:
 //
@@ -24,6 +25,13 @@
 //     by an admin's "Check now" and when a server is added. Answered only to
 //     a server about itself; nobody learns who else is on the list.
 //
+//  4. POST /api/peer, signed the same way, body {"at": "<address>"}: "I am
+//     now reached at this address" (`takeMove`). Taken only from a server on
+//     the list (its pinned key signed it), and only after the new address
+//     proved that same key (GET /api/instance there, with a fresh random
+//     value). Then the registry changes the address on that one row (1 row
+//     written, once). The old address can announce nothing: it has no key.
+//
 // A file is stored once, in the recipient's inbox on the recipient's server,
 // exactly as inside one server: the sender's server only passes each chunk
 // on and keeps nothing. The recipient downloads from their own server.
@@ -36,9 +44,9 @@
 
 import {
   AUTH_SKEW_MS, BLOB_ID_RE, CHUNK_BYTES, FED_CHUNKS_PER_MINUTE, FED_CHUNK_TIMEOUT_MS, FED_KEY_HEADER, FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER, FED_OUT_PER_MINUTE_PER_MEMBER, FED_REASON_HEADER,
-  FED_REQUESTS_PER_MINUTE, FED_SIG_HEADER, FED_TIMEOUT_MS, FED_TS_HEADER, FED_V_HEADER, FedKept, FedMembers, FedSuspects, HOME_HEADER, H_FROM, H_READERS, H_SIG, H_TS,
+  FED_REQUESTS_PER_MINUTE, FED_SIG_HEADER, FED_TIMEOUT_MS, FED_TS_HEADER, FED_V_HEADER, FedKept, FedMembers, FedSuspects, HOME_HEADER, HOME_KEY_HEADER, H_FROM, H_READERS, H_SIG, H_TS,
   MAX_BATCH, MAX_BATCH_BODY_BYTES, MAX_CHUNKS, MAX_CHUNK_BODY, MEMBER_HEADER, PROTOCOL_VERSION, PUBKEY_RE, PUSH_HEADER, PUSH_RING, RETRY_HEADER, SIG_RE, WAIT_HEADER,
-  blobPutSigningBytes, cleanHost, fedAnswerBytes, fedBlocked, fedCount, fedOrigin, fedSigningBytes, parseEnvelope, parseInboxPath, prefilterInbox, randomBytes, readVersion, refuse,
+  blobPutSigningBytes, cleanHost, fedAnswerBytes, fedBlocked, fedCount, fedOrigin, fedResolve, fedSigningBytes, fedStatus, moveBody, parseEnvelope, parseInboxPath, parseMove, prefilterInbox, randomBytes, readVersion, refuse,
   rkeyGetSigningBytes, signServer, splitPath, toB64url, utf8, verifyCert, verifyInstance, verifyServer,
   type FedPeer, type FedReason, type InboxRoute, type ServerKey,
 } from '@cha7/shared';
@@ -48,11 +56,18 @@ export const PEER_PATH = '/api/peer';
 
 const isDev = (env: Env): boolean => String(env.DEV_MODE) === '1';
 
-/** A refusal with its reason, for the app (or for the other server). */
-export function fedRefuse(reason: FedReason, waitS?: number): Response {
-  const status = reason === 'down' ? 502 : reason === 'busy' ? 429 : reason === 'paused' || reason === 'behind' || reason === 'ahead' ? 503 : 403;
+/**
+ * For the member's app, with every answer about a server on the list: that
+ * server's address now and its key. The app keeps both with the contact, so
+ * a server that moved is followed, and a group can name it by its key.
+ */
+const homeHeaders = (peer: FedPeer | null | undefined): Record<string, string> => (peer ? { [HOME_HEADER]: peer.host, [HOME_KEY_HEADER]: peer.key } : {});
+
+/** A refusal with its reason, for the app (`peer`: the server it is about, if it is on the list) or for the other server. */
+export function fedRefuse(reason: FedReason, waitS?: number, peer?: FedPeer | null): Response {
+  const status = fedStatus(reason);
   const wait = waitS ?? (status === 503 ? 900 : status === 429 ? 60 : 0);
-  return new Response('', { status, headers: { ...SAFE_HEADERS, [FED_REASON_HEADER]: reason, ...(wait ? { [WAIT_HEADER]: String(wait) } : {}) } });
+  return new Response('', { status, headers: { ...SAFE_HEADERS, [FED_REASON_HEADER]: reason, ...homeHeaders(peer), ...(wait ? { [WAIT_HEADER]: String(wait) } : {}) } });
 }
 
 /** SHA-256 of a body, base64url: of the text as UTF-8, or of the bytes. */
@@ -100,16 +115,17 @@ async function smallJson(res: Response | null, max = 1024): Promise<unknown> {
 
 /**
  * Asks a server who it is (GET /api/instance with a fresh random value) and
- * checks its signature. { key, v }, or null if it gave no valid answer.
+ * checks its signature. { key, v, fed }, or null if it gave no valid answer.
+ * `fed`: the federation step it says it runs (0: it does not say; not signed).
  */
-export async function fedProbe(env: Env, host: string): Promise<{ key: string; v: number } | null> {
+export async function fedProbe(env: Env, host: string): Promise<{ key: string; v: number; fed: number } | null> {
   const origin = fedOrigin(host, isDev(env));
   if (!origin) return null;
   const n = toB64url(randomBytes(16));
   const a = await smallJson(await fedFetch(env, host, `/api/instance?n=${n}`, { method: 'GET' }));
   if (!(await verifyInstance(origin, n, a))) return null;
-  const o = a as { key: string; v: number };
-  return { key: o.key, v: o.v };
+  const o = a as { key: string; v: number; fed?: unknown };
+  return { key: o.key, v: o.v, fed: typeof o.fed === 'number' && Number.isInteger(o.fed) && o.fed > 0 ? o.fed : 0 };
 }
 
 /** A server's static /version.json: is it up, and which version (free for that server). */
@@ -136,6 +152,27 @@ export async function fedAsk(env: Env, host: string): Promise<'ok' | FedReason> 
   return res.status === 403 ? 'refused' : 'down';
 }
 
+/**
+ * Tells `host` that this server is now reached at `self` (POST /api/peer,
+ * signed with this server's key). 'ok': it changed the address (or had it
+ * already). Else why not, in the admin's words.
+ */
+export async function fedAnnounce(env: Env, host: string, self: string): Promise<{ ok: boolean; why: string }> {
+  const key = await serverKey(env);
+  const body = moveBody(self);
+  const res = await fedFetch(env, host, PEER_PATH, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(await fedHeaders(key, host, 'POST', PEER_PATH, body, '', '')) }, body });
+  if (!res) return { ok: false, why: 'no answer' };
+  await res.arrayBuffer().catch(() => {});
+  if (res.status === 204) return { ok: true, why: 'knows the new address' };
+  const why = res.headers.get(FED_REASON_HEADER);
+  if (why === 'behind' || why === 'ahead') return { ok: false, why: 'another protocol version: one of you has to update first' };
+  if (why === 'busy') return { ok: false, why: 'too many requests right now: try again in a minute' };
+  if (res.status === 403) return { ok: false, why: 'it does not take this server (not on its list, or paused there)' };
+  if (res.status === 405) return { ok: false, why: 'it runs an older cha7 that cannot follow a move: its admin has to update, or remove and add this server' };
+  if (res.status === 409) return { ok: false, why: 'it could not confirm this server at the new address (it asked the address and got no proof of the key, or has another server under that address)' };
+  return { ok: false, why: `it answered ${res.status}` };
+}
+
 // ---------- what this Worker remembers ----------
 
 /** The registry's answer (RPC `fedState`): the admin's whole list, and whether the key asked about is a member. */
@@ -155,15 +192,15 @@ const rates = new Map<string, { win: number; n: number }>();
 const suspects = new FedSuspects();
 
 /**
- * The server on the admin's list that `match` finds, from the remembered
- * list. Not found: the list is read again if the copy is older than a minute
- * (a server added a moment ago), never more often.
+ * The server on the admin's list that `find` picks, from the remembered
+ * list. Not found (or only as a removed one): the list is read again if the
+ * copy is older than a minute (a server added a moment ago), never more often.
  */
-async function trusted(env: Env, match: (p: FedPeer) => boolean, now: number): Promise<FedPeer | null> {
+async function trusted(env: Env, find: (all: FedPeer[]) => FedPeer | null | undefined, now: number): Promise<FedPeer | null> {
   envNow = env;
-  const found = (await list.get(now)).find(match);
-  if (found) return found;
-  return (await list.get(now, true)).find(match) ?? null;
+  const found = find(await list.get(now));
+  if (found && !found.gone) return found;
+  return find(await list.get(now, true)) ?? null;
 }
 
 /** Is `from` a member here? Remembered; asked of the registry when not known (the answer brings the list too). */
@@ -230,20 +267,59 @@ async function fedCheck(request: Request, env: Env, hash: string, from: string, 
   const signed = fedSigningBytes({ key, to: url.host, method: request.method, path: url.pathname + url.search, ts, body: hash, from, cert });
   if (!(await verifyServer(key, sig, signed))) return refuse(401);
   // On the admin's list, by that key (remembered: no registry request for a message).
-  const peer = await trusted(env, (p) => p.key === key, now);
-  // Unknown, paused, or pinned with another key: all the same to the asker.
-  if (!peer || fedBlocked(peer) === 'paused' || fedBlocked(peer) === 'key') return fedRefuse('refused');
+  const peer = await trusted(env, (all) => all.find((p) => !p.gone && p.key === key), now);
+  // Unknown, removed, paused, or pinned with another key: all the same to the asker.
+  if (!peer || peer.gone || fedBlocked(peer) === 'paused' || fedBlocked(peer) === 'key') return fedRefuse('refused');
   if (!fedCount(rates, `${rate.name}:${key}`, rate.limit, now)) return fedRefuse('busy');
   // Told in the asker's words: 'ahead' = the asking server is the older one.
   if (v !== PROTOCOL_VERSION) return fedRefuse(v < PROTOCOL_VERSION ? 'ahead' : 'behind');
   return { peer };
 }
 
-/** GET /api/peer: 204 to a server on the list, by its key. */
+/** GET /api/peer: 204 to a server on the list, by its key. POST: that server says it moved (`takeMove`). */
 export async function fedPeer(request: Request, env: Env): Promise<Response> {
+  if (request.method === 'POST') return signAnswer(request, env, await takeMove(request, env));
   if (request.method !== 'GET') return refuse(405);
   const ok = await fedCheck(request, env, await sha256b64(''), '', '');
   return signAnswer(request, env, ok instanceof Response ? ok : new Response(null, { status: 204, headers: SAFE_HEADERS }));
+}
+
+/** Moves one friend server may announce a minute (each makes this server ask the new address once). */
+const MOVES_PER_MINUTE = 2;
+
+/**
+ * POST /api/peer, body {"at": "<address>"}: a server on the list says where
+ * it is reached now.
+ *  - Only its pinned key can say it: the request is signed like every other
+ *    (for this server's address, this body, this time), and checked the same.
+ *  - The new address must prove that key itself (GET /api/instance there,
+ *    with a fresh random value, signed for that very address). So a replayed
+ *    or made-up announcement moves nothing, and messages never go to an
+ *    address the server does not answer at.
+ *  - Then the registry changes the address on that row: 1 request, 1 row
+ *    written, once. The address it had is kept on the row (`was`).
+ * 204: this server has the new address. 409: not proven, or another server
+ * on the list has that address.
+ */
+async function takeMove(request: Request, env: Env): Promise<Response> {
+  const body = await readBodyCapped(request, 512);
+  if (body === null) return refuse(413);
+  const ok = await fedCheck(request, env, await sha256b64(body), '', '');
+  if (ok instanceof Response) return ok;
+  const { peer } = ok;
+  const at = parseMove(body);
+  if (!at || !fedOrigin(at, isDev(env)) || at === new URL(request.url).host) return refuse(400);
+  const done = () => new Response(null, { status: 204, headers: SAFE_HEADERS });
+  if (peer.host === at) return done();
+  const now = Date.now();
+  if (!fedCount(rates, `move:${peer.key}`, MOVES_PER_MINUTE, now)) return fedRefuse('busy');
+  const seen = await fedProbe(env, at);
+  if (!seen || seen.key !== peer.key) return refuse(409);
+  const mark = list.mark();
+  const next = (await registryOf(env).fedMoved(peer.key, at)) as { peers: FedPeer[]; ok: boolean };
+  list.put(next.peers, now, mark);
+  suspects.clear(peer.host);
+  return next.ok ? done() : refuse(409);
 }
 
 /** A request another server passes on for one of its members (the header Cha7-Server is there). The answer is signed. */
@@ -274,7 +350,7 @@ async function takeInbound(request: Request, env: Env): Promise<Response> {
   // The member's certificate is its own server's signature: checked with that server's pinned key.
   if (!(await verifyCert(peer.key, from, cert, Date.now()))) return refuse(403);
   const inbox = env.INBOX.get(env.INBOX.idFromName(route.inbox));
-  const who = { key: peer.key, host: peer.host };
+  const who = { key: peer.key, host: peer.host, ...(peer.was?.length ? { was: peer.was } : {}) };
   if (route.action === 'key') {
     // The member signed the lookup themselves, as for a lookup on their own server.
     const ts = Number(request.headers.get(H_TS));
@@ -290,7 +366,9 @@ async function takeInbound(request: Request, env: Env): Promise<Response> {
 
 /** One chunk of a file for one of this server's members, passed on by a trusted server for one of its members. */
 async function inboundChunk(request: Request, env: Env, url: URL, route: Extract<InboxRoute, { action: 'blob' }>, from: string, cert: string): Promise<Response> {
-  // A file shared with several readers (group media) is not for another server.
+  // A file with a list of readers lies in its uploader's own inbox and is read from there by members
+  // of that server only. For a member of a group on another server the uploader sends a copy of its
+  // own, like any file of a 1:1 chat (this request, without the list).
   if (request.headers.has(H_READERS)) return fedRefuse('unsupported');
   const total = chunkTotal(url);
   if (total === null || route.idx >= total) return refuse(400);
@@ -333,19 +411,20 @@ function sameSender(body: string, from: string): boolean {
 
 /**
  * Asks a server who it is now, because its last answer could not be checked.
- * Null: it still holds the key the admin compared (it is no suspect any
- * more). 'down': no valid answer (it stays a suspect: nothing is passed on
+ * A number: it still holds the key the admin compared (it is no suspect any
+ * more); the number is the federation step it says it runs (0: not said).
+ * 'down': no valid answer (it stays a suspect: nothing is passed on
  * until it proves itself, asked at most once a minute). 'key': it proved
  * another key: the registry marks the row (1 request, 1 row, once), and
  * nothing goes there until the admin compares again.
  */
-async function reprobe(env: Env, peer: FedPeer, now: number): Promise<FedReason | null> {
+async function reprobe(env: Env, peer: FedPeer, now: number): Promise<FedReason | number> {
   suspects.probed(peer.host, now);
   const seen = await fedProbe(env, peer.host);
   if (!seen) return 'down';
   if (seen.key === peer.key) {
     suspects.clear(peer.host);
-    return null;
+    return seen.fed;
   }
   try {
     const mark = list.mark();
@@ -364,8 +443,11 @@ async function reprobe(env: Env, peer: FedPeer, now: number): Promise<FedReason 
  * If it does not (another key, something else at that address, an older
  * cha7, or no answer at all), the server is asked who it is:
  *  - another key          -> 'key' (and marked for the admin);
- *  - the same key         -> 'behind' if it answered without a signature (an
- *                            older cha7), 'down' if it did not answer;
+ *  - the same key         -> if it answered without a signature: 'behind'
+ *                            (an older cha7 that signs no answers), or
+ *                            'unsigned' if it says it runs a cha7 that does
+ *                            (so something in between took the signature
+ *                            off); 'down' if it did not answer;
  *  - no valid answer      -> 'down', and nothing more is passed on to it
  *                            until it proves itself (asked once a minute).
  * So a server that took over an address gets at most one request.
@@ -379,7 +461,7 @@ async function fedCall(
   if (state === 'wait') return 'down';
   if (state === 'probe') {
     const why = await reprobe(env, peer, now);
-    if (why) return why;
+    if (typeof why === 'string') return why;
   }
   const signed = await signedHeaders(key, peer.host, method, path, hash, from, cert);
   const res = await fedFetch(env, peer.host, path, { method, headers: { ...signed, ...headers }, ...(body !== null ? { body } : {}) }, timeoutMs);
@@ -387,22 +469,23 @@ async function fedCall(
   if (res && SIG_RE.test(sig) && (await verifyServer(peer.key, sig, fedAnswerBytes(peer.key, signed[FED_SIG_HEADER], res.status)))) return res;
   if (res) await res.arrayBuffer().catch(() => {});
   const why = await reprobe(env, peer, Date.now());
-  if (why) return why;
-  return res ? 'behind' : 'down';
+  if (typeof why === 'string') return why;
+  // The right server. It signs its answers (it says so) and this one had none: taken off on the way.
+  return res ? (why >= 2 ? 'unsigned' : 'behind') : 'down';
 }
 
 /** The other server's checked answer, as the member's app gets it. */
-async function passOn(res: Response): Promise<Response> {
+async function passOn(res: Response, peer: FedPeer): Promise<Response> {
   // A redirect is never followed (the request is signed for that address only).
   if (res.status >= 300 && res.status < 400) {
     await res.arrayBuffer().catch(() => {});
-    return fedRefuse('down');
+    return fedRefuse('down', undefined, peer);
   }
   // The other server's word on this server (not on its list, paused there, another version).
   const said = res.headers.get(FED_REASON_HEADER);
   if (said) {
     await res.arrayBuffer().catch(() => {});
-    return fedRefuse(said === 'behind' || said === 'ahead' || said === 'busy' || said === 'unsupported' ? said : 'refused');
+    return fedRefuse(said === 'behind' || said === 'ahead' || said === 'busy' || said === 'unsupported' ? said : 'refused', undefined, peer);
   }
   // Its answer for the member, as it is: the status, a small body, and for how long to wait.
   const answer = (await res.text().catch(() => '')).slice(0, 64 * 1024);
@@ -411,20 +494,32 @@ async function passOn(res: Response): Promise<Response> {
     status: res.status >= 200 && res.status <= 599 ? res.status : 502,
     headers: {
       ...SAFE_HEADERS,
+      ...homeHeaders(peer),
       ...(res.headers.get('Content-Type')?.startsWith('application/json') ? { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } : {}),
       ...(wait && /^\d{1,6}$/.test(wait) ? { [WAIT_HEADER]: wait } : {}),
     },
   });
 }
 
-/** A member's request for another server (the header Cha7-Home is there). */
-export async function fedOutbound(request: Request, env: Env): Promise<Response> {
+/**
+ * A member's request for another server (the header Cha7-Home is there: that
+ * server's address; and, if the app knows it, Cha7-Home-Key: its key, which
+ * wins, so a server that moved is found whatever address the app still has).
+ */
+export async function fedOutbound(request: Request, env: Env): Promise<Response | null> {
   const url = new URL(request.url);
   const seg = splitPath(url.pathname, '/inbox/');
   const route = seg ? parseInboxPath(seg) : null;
   if (!route) return new Response('Not found', { status: 404 });
-  const host = cleanHost(request.headers.get(HOME_HEADER));
-  if (!host || !fedOrigin(host, isDev(env))) return fedRefuse('untrusted');
+  const hostRaw = cleanHost(request.headers.get(HOME_HEADER));
+  const host = hostRaw && fedOrigin(hostRaw, isDev(env)) ? hostRaw : '';
+  const homeKey = request.headers.get(HOME_KEY_HEADER) ?? '';
+  const byKey = PUBKEY_RE.test(homeKey) ? homeKey : '';
+  if (!host && !byKey) return fedRefuse('untrusted');
+  // The server named is this one (a group's state names every member's server, also mine): an
+  // ordinary request inside this server. Null: the caller goes on as if the headers were not there.
+  const key = await serverKey(env);
+  if (byKey ? byKey === key.pub : host === url.host) return null;
   // What crosses: the key lookup, the send, the upload of a file chunk. A download, a lock, a socket: not there.
   const chunk = route.action === 'blob' && request.method === 'PUT';
   if (route.action !== 'send' && route.action !== 'key' && !chunk) return fedRefuse('unsupported');
@@ -442,7 +537,7 @@ export async function fedOutbound(request: Request, env: Env): Promise<Response>
     if (!PUBKEY_RE.test(from) || !(await verifyEd25519(from, request.headers.get(H_SIG) ?? '', rkeyGetSigningBytes(route.inbox, from, ts)))) return refuse(401);
     hash = await sha256b64('');
   } else if (route.action === 'blob') {
-    // A file for several readers (group media) stays on this server.
+    // A file with a list of readers stays in its uploader's inbox on this server (see `inboundChunk`).
     if (request.headers.has(H_READERS)) return fedRefuse('unsupported');
     from = request.headers.get(H_FROM) ?? '';
     const n = chunkTotal(url);
@@ -470,17 +565,16 @@ export async function fedOutbound(request: Request, env: Env): Promise<Response>
     hash = await sha256b64(body);
   }
   // This server's own member, by the certificate (no Durable Object needed for that)...
-  const key = await serverKey(env);
   if (!(await verifyCert(key.pub, from, cert, Date.now()))) return refuse(403);
   // ...who is still a member, and writes to a server on the admin's list (both remembered: the
   // registry is asked once per member and five minutes, not per message).
   const now = Date.now();
   if (!(await isMember(env, from, now))) return refuse(403);
-  const peer = await trusted(env, (p) => p.host === host, now);
+  const peer = await trusted(env, (all) => fedResolve(all, host, byKey), now);
   const why = fedBlocked(peer);
-  if (why || !peer) return fedRefuse(why ?? 'untrusted');
+  if (why || !peer) return fedRefuse(why ?? 'untrusted', undefined, peer?.gone ? null : peer);
   const counted = chunk ? fedCount(rates, `outblob:${from}`, FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER, now) : fedCount(rates, `out:${from}`, FED_OUT_PER_MINUTE_PER_MEMBER, now);
-  if (!counted) return fedRefuse('busy');
+  if (!counted) return fedRefuse('busy', undefined, peer);
 
   const headers: Record<string, string> = { [H_FROM]: from, [MEMBER_HEADER]: cert };
   let path = `/inbox/${route.inbox}/${route.action}`;
@@ -506,7 +600,7 @@ export async function fedOutbound(request: Request, env: Env): Promise<Response>
     payload = body;
   }
   const res = await fedCall(env, key, peer, method, path, hash, from, cert, headers, payload, chunk ? FED_CHUNK_TIMEOUT_MS : FED_TIMEOUT_MS);
-  return typeof res === 'string' ? fedRefuse(res) : passOn(res);
+  return typeof res === 'string' ? fedRefuse(res, undefined, peer) : passOn(res, peer);
 }
 
 /** Is this request one of the three above? (Called for every /api and /inbox request: header lookups only.) */
@@ -514,6 +608,6 @@ export function fedKind(request: Request, pathname: string): 'peer' | 'in' | 'ou
   if (pathname === PEER_PATH) return 'peer';
   if (!pathname.startsWith('/inbox/')) return null;
   if (request.headers.has(FED_KEY_HEADER)) return 'in';
-  if (request.headers.has(HOME_HEADER)) return 'out';
+  if (request.headers.has(HOME_HEADER) || request.headers.has(HOME_KEY_HEADER)) return 'out';
   return null;
 }

@@ -17,6 +17,9 @@ No phone number, no email: an account is a key that lives on your device. The
 server only passes sealed envelopes along and deletes them once they're
 delivered. It installs as an app on phones and computers, and runs on
 Cloudflare's free plan, so you can [run your own](#self-hosting) in about 15 minutes.
+With [federation](#federation), two servers whose admins trust each other
+let their members chat, share files and call across them, still end-to-end
+encrypted: something Signal, WhatsApp and Telegram can't do.
 
 The [demo](https://cha7.pages.dev/demo) is the real app on made-up chats, no
 account needed; nothing leaves the page. Security design, what the server can
@@ -34,7 +37,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Forward secrecy, light version](DOCS.md#rotating-keys): keys rotate daily and old ones are deleted.
 - [Safety numbers](DOCS.md#safety-number) to check that nobody swapped a key, with a "verified" mark once compared; in person, [scan the other phone's code](DOCS.md#safety-qr) and cha7 compares for you.
 - [App lock](DOCS.md#app-lock): a PIN or Face ID / fingerprint, local data encrypted, and a panic PIN that wipes the device.
-- Push notifications carry no content: "New message" or "Incoming call", no name, no text.
+- Private notifications: a push says only "New message" or "Incoming call", no name, no text.
 - [Hide message previews](DOCS.md#hide-previews) in the chat list, and [hide cha7 in the app switcher](DOCS.md#app-switcher).
 - [Link cleaning](DOCS.md#link-cleaning) removes tracking parameters; read receipts are off unless turned on; photos can stay blurred until tapped.
 - Strict Content Security Policy: no third-party scripts, fonts or images.
@@ -62,6 +65,15 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Group chats](DOCS.md#group-chats) for 3 to 10 people, with @mentions and "Delivered N/M" ticks.
 - The server can't see groups: the sender's app writes to each member separately.
 - [Reply privately](DOCS.md#reply-privately) to a member's message, in the 1:1 chat with them.
+
+**<a id="federation"></a>Federation: friends on other servers**
+- Two cha7 servers whose admins [trust each other](DOCS.md#federation) carry chats between their members, 1:1 and in groups: text, photos, videos, voice messages, files, profile photos, voice and video calls, group calls, P2P chats, and ringing.
+- Still end-to-end encrypted between the two people's devices; neither server can read anything. A file lies once, in the recipient's inbox on the recipient's server.
+- The app talks only to its own server, which passes things on: the other server never sees your IP address or devices.
+- Trust is mutual and pinned: each admin adds the other in Settings › Admin and compares a fingerprint. Every request and every answer between servers is signed; a server whose key changes is cut off at once.
+- Contact links and shared contact cards name the person's server (`#c=…&h=their.server`); a contact's server is fixed when you add them.
+- A server is known by its key, not its address: when a friend's server moves (say to its own domain), its admin tells the others once and every chat follows.
+- Limits per friend server, a pause button, a Federation card with online / version / connected. A cross-server message costs each server what a local message costs.
 
 **Media & files**
 - Photos, [animated GIFs](DOCS.md#gif), voice notes and audio files up to 25 MB (the admin sets the limit; 10 MB by default), with a per-chat gallery.
@@ -105,7 +117,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - **Built for the free plan.** Live chats write nothing to the database, a message waiting for a closed phone is [one row](DOCS.md#one-row), malformed requests never wake a Durable Object, and an app the server [tells to wait](DOCS.md#wait) asks nothing until then. See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
 - **Honest about limits.** The server still sees who talks to whom and when. See [Known limits](DOCS.md#known-limits).
 
-![Under the hood: the app on each device, the Pages site, one InboxDO per account, one RegistryDO, the TURN relay and push services](docs/diagrams/under-the-hood.svg)
+![Under the hood: the app on each device, one Worker that serves the app and its server, one InboxDO per account, one RegistryDO, the TURN relay and push services](docs/diagrams/under-the-hood.svg)
 
 ![A message's path: sealed on your device, an envelope on the server, opened on theirs](docs/diagrams/message-path.svg)
 
@@ -117,29 +129,9 @@ More, with the keys and groups: the [white paper](WHITEPAPER.md).
 
 One instance serves one community, on your own Cloudflare account. The Free
 plan is enough. You need a [Cloudflare account](https://dash.cloudflare.com/sign-up)
-and a GitHub account. Two ways; the first is the one to keep up to date.
+and a GitHub account. Two ways; the first keeps itself up to date.
 
-**A. Fork, then import (recommended: updates are one click)**
-
-1. **Fork** this repository on GitHub (the Fork button, top right).
-2. **Import it:** Cloudflare dashboard › **Workers & Pages › Create ›
-   Import a repository** › pick your fork. The build command (`npm run
-   build`) and deploy command (`npm run deploy`) fill in by themselves.
-   - *Project name:* it becomes your address,
-     `https://NAME.YOUR-SUBDOMAIN.workers.dev`.
-   - *Build variables* (under advanced settings): add `ADMIN_BOOTSTRAP`, your
-     one-time admin secret. Make it up: 22 or more letters and digits (also
-     `-` and `_`), no spaces. Keep it for step 4.
-3. **Deploy.** About a minute. The first deploy makes the keys your
-   instance needs. After it, you may delete the `ADMIN_BOOTSTRAP` build
-   variable: the Worker keeps its own copy.
-4. **Become the admin**, **invite people**, **add the call relay**: steps 4
-   to 6 of way B.
-5. **To update:** on your fork's GitHub page, **Sync fork › Update branch**.
-   Cloudflare deploys it by itself. Keys, members and messages stay; open
-   apps offer the update.
-
-**B. The Deploy to Cloudflare button (fastest start)**
+**A. The Deploy to Cloudflare button (recommended: updates itself)**
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/t0ma5/cha7)
 
@@ -159,15 +151,42 @@ and a GitHub account. Two ways; the first is the one to keep up to date.
    **save a backup right away** (Settings › Backup): the admin account can't
    be replaced later.
 5. **Invite people:** Settings › Invite makes single-use links.
-6. **Add the call relay** (optional, about 5 minutes, no card): neither way
+6. **Turn on updates, once:** the build log (Workers & Pages › your Worker ›
+   Deployments) prints a link to add the "Update cha7" workflow. Open it,
+   signed in to GitHub, and press **Commit changes**. From then on your copy
+   updates itself every day, with nothing to click: it takes what has been
+   on cha7 for 2 days and Cloudflare deploys it
+   ([how](DOCS.md#updating-button)). If the log prints no link, your copy
+   has the workflow already.
+7. **Add the call relay** (optional, about 5 minutes, no card): neither way
    can set it up, and without it calls and P2P chats often fail on mobile
    data. Make a TURN key in the Cloudflare dashboard and add it to the Worker:
    [how, step by step](DOCS.md#turn-relay). Settings › Admin reminds you
    until it's there.
 
-The button's copy has no "Sync fork": it updates through a weekly pull
-request instead, which needs a one-time setup
-([updating a button copy](DOCS.md#updating-button)).
+**B. Fork, then import (you update by hand)**
+
+For people who want to see every update before it runs. Nothing updates by
+itself: you press Sync fork when you want the new version.
+
+1. **Fork** this repository on GitHub (the Fork button, top right).
+2. **Import it:** Cloudflare dashboard › **Workers & Pages › Create ›
+   Import a repository** › pick your fork. The build command (`npm run
+   build`) and deploy command (`npm run deploy`) fill in by themselves.
+   - *Project name:* it becomes your address,
+     `https://NAME.YOUR-SUBDOMAIN.workers.dev`.
+   - *Build variables* (under advanced settings): add `ADMIN_BOOTSTRAP`, your
+     one-time admin secret. Make it up: 22 or more letters and digits (also
+     `-` and `_`), no spaces. Keep it for step 4.
+3. **Deploy.** About a minute. The first deploy makes the keys your
+   instance needs. After it, you may delete the `ADMIN_BOOTSTRAP` build
+   variable: the Worker keeps its own copy.
+4. **Become the admin**, **invite people**, **add the call relay**: steps 4,
+   5 and 7 of way A.
+5. **To update:** on your fork's GitHub page, **Sync fork › Update branch**.
+   Cloudflare deploys it by itself. Keys, members and messages stay; open
+   apps offer the update. GitHub shows "N commits behind" when there is
+   something new; nothing tells you otherwise.
 
 Good to know:
 - **Pick your address before you invite anyone.** Accounts, passkeys and
@@ -182,8 +201,9 @@ Good to know:
 Everything else is in [Run your own cha7 (DOCS)](DOCS.md#run-your-own): what
 the deploy makes, the checklist after a deploy, trimming the build token,
 updating, optional extras (relay, Usage today), and how to do it all from
-the command line. Way A was set up from the same files as the button, but
-has not had a full run on a fresh account yet.
+the command line. Way B was set up from the same files as the button, but
+has not had a full run on a fresh account yet; nor has the daily update of
+way A.
 
 ## Development
 
@@ -263,75 +283,35 @@ Maybe:
   can make a guest a full member, or remove them, in Settings › Admin.
   Covers most of what federation would be used for on a small server, on
   the server that exists. Effort: about 8–12 hours.
-- **Federation: talk to friends on their own cha7 servers.** **Step 1 is
-  live (15.12.26):** 1:1 text between two servers whose
-  admins added each other, and the Federation card in Settings › Admin.
-  **Step 2 is live (16.12.26):** files, photos, voice
-  messages, calls, P2P chats and ringing between servers, and every answer
-  between servers signed
-  ([how it works, costs, limits](DOCS.md#federation)). Still to do: groups,
-  domain moves. The plan (December 2026):
-  - **The app keeps talking only to its own server.** The existing
-    `/inbox/*` forwarder passes a send, key request or file chunk on to the
-    friend server (no queue, no retries: the app's outbox retries). So the
-    CSP stays `connect-src 'self'` (calling foreign servers directly would
-    weaken it for everyone or break the byte-for-byte `cha7 verify`), no
-    CORS, no browser pre-check requests doubling the cost, and the friend
-    server never sees my members' IP addresses. The price: my server learns
-    which remote people my members write to.
-  - **Servers get a signing key** (derived from `CERT_KEY`, nothing new to
-    set up) and publish it at `/api/instance`. Membership certificates
-    become signatures that expire after 7 days and renew on connect, so a
-    friend server can check them, and a member removed there can write for
-    at most a week more. **This is step 0, live since 15.12.26**
-    ([how it works](DOCS.md#membership-cert), [the deploy and what
-    members see](DOCS.md#deploy)).
-  - **Trusted servers** (Settings › Admin, at most 10): add by address,
-    compare the fingerprint, pause or remove. Contact links carry the
-    person's server (`#c=…&h=friend.pages.dev`).
-  - **Limits per friend server** on top of today's per-sender ones: 120
-    requests a minute per server, 30 a minute and 500 a day per inbox. Its
-    strangers get what local strangers get (the receiver's setting, 10
-    messages by default), no files. A friend server that turns hostile can still spend my free
-    plan's Worker or Function requests until blocked; only a firewall rule on an own
-    domain stops that for free.
-  - **Versions:** other servers run other versions, which the
-    "everyone updates together" rule can't cover; a mismatch shows a clear
-    error, and every future envelope format change cuts federation until
-    both admins update. Servers made with the Deploy button update only when
-    their owner syncs, so the button's Update workflow comes first, and
-    `/api/instance` publishes the protocol version so the error says which
-    side is behind.
-  - **Servers are named by their key, the address only finds them,** so a
-    move from `workers.dev` to an own domain is not a new server. Never
-    replace `CERT_KEY`.
-  - **One hosting mode:** the live site runs as one Worker, like button
-    servers (since 15.12.26), so forwarding is built and tested once. Cloudflare refuses a Worker
-    fetching another Worker on the same zone (error 1042) unless the flag
-    `global_fetch_strictly_public` is set: both configs set it; not tested
-    on Cloudflare yet.
-  - **Effort:** about 32–46 hours left. Step 0 (signed, expiring
-    certificates, the server's key, `/api/instance`, `v` and `built` in
-    `/version.json`) and step 1 (1:1 text between two servers) are built.
-    Left: files, push and calls 10–14 h; groups 14–20 h; domain moves and
-    hardening 8–12 h.
-  - **Order:** Deploy button, its Update workflow, the live move, step 0,
-    step 1 (all done; steps 0 and 1 wait for their deploy), guest accounts,
-    the rest of federation only when a real second admin asks.
-  - **A standby server** (later, on top of step 0–1): my account lives on two
-    instances, for when one runs out of its free plan's daily requests or a
-    country blocks it (as `pages.dev` in Turkey in December 2026). My
-    devices sign in to both, senders try the second when the first fails,
-    and the inbox drops duplicates by message id. About 6–8 hours
-    more, most of the groundwork shared with federation. A Deploy button
-    server on a second account is that standby.
-  - **Seeing other servers** (the Federation card in Settings › Admin,
-    built with step 1): my trusted servers with online, version and
-    connected, read from their free static `/version.json` when I open the
-    card. No pings between
-    servers, no directory on my account; a public list only opt-in, on
-    GitHub. Adoption from GitHub's clone numbers. Planned in detail:
+- **Federation, what is left** ([what it does today](#federation),
+  [how it works, costs, limits](DOCS.md#federation)). Steps 0 to 2 are live:
+  signed 7-day certificates and the server key, 1:1 text, then files,
+  calls, push and signed answers between servers. Steps 3 (groups across
+  servers) and 4 (a server that moves keeps its friends, hardening) are
+  live (16.12.26). Left:
+  - **one request for several members** on the same friend server: each
+    copy is one request between servers today. Busy groups fit the limits
+    (people the owner knows get 300 a minute per inbox), so a batch would
+    only save Worker requests, about a quarter, for a format change on both
+    sides. Later, if the free plan's daily requests get tight;
+  - **an opt-in public list** of servers that want to be found (on GitHub,
+    with a daily online check), only when about five admins ask:
     [docs/plans/federation-directory.md](docs/plans/federation-directory.md).
+  - Not tested on two real Cloudflare servers yet. Two servers on one
+    account need the flag `global_fetch_strictly_public` (error 1042); both
+    configs set it.
+- **A standby server.** My account lives on two of my own servers, for when
+  one runs out of its free plan's daily requests or a country blocks it (as
+  `pages.dev` in Turkey in December 2026). My devices sign in to both,
+  senders try the second when the first fails, and the inbox drops
+  duplicates by message id. Most of the groundwork is federation's (the
+  server key, signed requests between servers). A server made with the
+  Deploy button, or a fork, on a second Cloudflare account is that standby.
+  About 6–8 hours.
+- **`cha7 send` to someone on another server.** The command line writes only
+  inside its own server today. With federation it could send to a contact
+  on a trusted server too: the CLI adds the contact's server (`Cha7-Home`),
+  its own server passes the message on, as the app's does. About 2–4 hours.
 - **`cha7 tui`: chat from the terminal.** A full chat client for people, in
   the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
   inbox login, sending, groups, keyring). Unlike the bot it is a **linked
@@ -349,9 +329,9 @@ Maybe:
   [docs/plans/tui.md](docs/plans/tui.md).
 - **After the Deploy to Cloudflare button** (the button is
   [built](#self-hosting): one Worker that serves the app and the API, one
-  admin secret in the form, the first deploy makes the keys; a weekly
-  ["Update cha7" workflow](DOCS.md#updating-button) offers each new version
-  to a copy as a pull request). The live site moved to the same setup on
+  admin secret in the form, the first deploy makes the keys; a daily
+  ["Update cha7" workflow](DOCS.md#updating-button) puts each new version,
+  2 days old, on a copy's main branch, and Cloudflare deploys it). The live site moved to the same setup on
   15.12.26 ([docs/plans/live-move.md](docs/plans/live-move.md)). Still to
   do: a second button run on a fresh account (the retry keeps the keys, the
   app on `workers.dev`, the Update workflow). Planned in detail:

@@ -28,7 +28,7 @@ import {
   adminSigningBytes, concat, decodePayload, encodePayload, envelopeSigningBytes, epochOf, fedReasonText, fedSigningBytes, fedStateText, fromB64url, joinSigningBytes, padPlain,
   parseContactLink, contactFragment, parseEnvelope, randomBytes, rkeyGetSigningBytes, rkeySigningBytes, serverKeyFrom, signCert, signInstance, signServer, takeHome, toB64url,
   unpadPlain, utf8, verifyCert, verifyInstance, homeMatches,
-  fedAnswerBytes, blobPutSigningBytes, blobGetSigningBytes, H_NONCE, H_READERS,
+  fedAnswerBytes, blobPutSigningBytes, blobGetSigningBytes, H_NONCE, H_READERS, HOME_KEY_HEADER, moveBody,
   type Envelope, type FedOp, type FedResponse, type Payload, type ServerKey,
 } from '../shared/src/index.ts';
 import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
@@ -313,18 +313,22 @@ interface Sent {
   fed: string | null;
   wait: string | null;
   json: any;
+  /** What my server's answer says about the other server: its address now and its key (step 4). */
+  home?: string | null;
+  homeKey?: string | null;
 }
 /** A member's send through their own server. `home`: the server the other person lives on. */
-async function send(u: User, to: string, body: unknown, opt: { home?: string | null; cert?: string | null; push?: string } = {}): Promise<Sent> {
+async function send(u: User, to: string, body: unknown, opt: { home?: string | null; homeKey?: string; cert?: string | null; push?: string } = {}): Promise<Sent> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Origin: u.home.base, [PUSH_HEADER]: opt.push ?? '1' };
   const cert = opt.cert === undefined ? u.cert : opt.cert;
   if (cert) headers[MEMBER_HEADER] = cert;
   if (opt.home) headers[HOME_HEADER] = opt.home;
+  if (opt.homeKey) headers[HOME_KEY_HEADER] = opt.homeKey;
   const res = await fetch(`${u.home.base}/inbox/${to}/send`, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
   const t = await res.text();
   let json: any = null;
   try { json = JSON.parse(t); } catch {}
-  return { status: res.status, fed: res.headers.get(FED_REASON_HEADER), wait: res.headers.get(WAIT_HEADER), json };
+  return { status: res.status, fed: res.headers.get(FED_REASON_HEADER), wait: res.headers.get(WAIT_HEADER), json, home: res.headers.get(HOME_HEADER), homeKey: res.headers.get(HOME_KEY_HEADER) };
 }
 /** A member asks for someone's current rotating key (to write to them). */
 async function getKey(u: User, of: string, home: string | null, opt: { cert?: string | null; signer?: User } = {}): Promise<Sent> {
@@ -397,6 +401,8 @@ const fake = {
    * 'down': no answer at all, /api/instance included.
    */
   answer: 'sign' as 'sign' | 'none' | 'other' | 'down',
+  /** Says in /api/instance that it signs its answers (`fed`, step 4). False: an older cha7 that says nothing. */
+  saysSigns: true,
   /** Every request that reached it, answered or not. */
   hits: 0,
 };
@@ -412,7 +418,9 @@ async function fakeStart(): Promise<void> {
         if (fake.answer === 'down') return req.socket.destroy();
         if (url.pathname === '/api/instance') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify(await signInstance(fake.key, `http://${req.headers.host ?? FAKE_HOST}`, fake.v, url.searchParams.get('n') ?? '')));
+          const inst: Record<string, unknown> = { ...(await signInstance(fake.key, `http://${req.headers.host ?? FAKE_HOST}`, fake.v, url.searchParams.get('n') ?? '')) };
+          if (!fake.saysSigns) delete inst.fed;
+          return res.end(JSON.stringify(inst));
         }
         if (url.pathname === '/version.json') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -619,7 +627,8 @@ async function main(): Promise<void> {
     check('out: someone who is no member -> 403', (await send(stranger, b.pub, text(stranger, b.pub, 'x'), { home: B.host, cert: await signCert(await serverKeyFrom(randomBytes(32)), stranger.pub, Date.now()) })).status === 403);
     check('out: a server address that is none -> untrusted', (await send(a, b.pub, env, { home: 'not a host' })).fed === 'untrusted' && (await send(a, b.pub, env, { home: 'https://evil.example/x' })).fed === 'untrusted');
     check('out: a server that is not on the list -> untrusted (nothing is asked of it)', (await send(a, b.pub, env, { home: FAKE_HOST })).fed === 'untrusted' && fake.got.length === 0);
-    check('out: this server itself as "another server" -> untrusted', (await send(a, a.pub, text(a, a.pub, 'x'), { home: A.host })).fed === 'untrusted');
+    const selfHome = await send(a, a.pub, text(a, a.pub, 'x'), { home: A.host });
+    check('out: naming this server itself goes the ordinary local way (step 3: a group names every member\'s server, mine too)', selfHome.status === 202 && selfHome.fed === null, tell(selfHome));
     const junk = await send(a, b.pub, '{"not":"an envelope"}', { home: B.host });
     check('out: junk is refused here, never passed on -> 400', junk.status === 400, tell(junk));
     const marked = await send(a, b.pub, { ...env, h: FAKE_HOST }, { home: B.host });
@@ -814,7 +823,7 @@ async function main(): Promise<void> {
 
   // ----- limits per friend server -----
   {
-    // 1. One inbox takes 30 requests a minute from one friend server.
+    // 1. One inbox takes 30 requests a minute from one friend server's senders it does not know.
     const a2 = await member(adminA);
     const b3 = await member(adminB);
     await wake(a2, b3);
@@ -823,16 +832,28 @@ async function main(): Promise<void> {
     for (let i = 0; i < FED_SENDS_PER_MINUTE_PER_INBOX + 3; i++) out.push(await send(b3, a2.pub, text(b3, a2.pub, `flood ${i}`), { home: A.host }));
     const ok = out.filter((r) => r.status === 202).length;
     const over = out.slice(FED_SENDS_PER_MINUTE_PER_INBOX);
-    check(`limit: one inbox takes ${FED_SENDS_PER_MINUTE_PER_INBOX} requests a minute from one friend server`, ok === FED_SENDS_PER_MINUTE_PER_INBOX, String(ok));
+    check(`limit: one inbox takes ${FED_SENDS_PER_MINUTE_PER_INBOX} requests a minute from strangers on one friend server`, ok === FED_SENDS_PER_MINUTE_PER_INBOX, String(ok));
     check('...then 429, with the wait to the next minute', over.every((r) => r.status === 429 && toNextMinute(r.wait)), over.map(tell).join(' | '));
     const other = await send(b3, a.pub, text(b3, a.pub, 'another inbox'), { home: A.host });
     check('...another inbox of the same server still takes messages', other.status === 202, tell(other));
+    // 1b. Someone the owner knows (b and a accepted each other) has a tier of their own: far more,
+    // and not held up by the strangers' tier being used up in this very minute.
+    const known: Sent[] = [];
+    for (let i = 0; i < FED_SENDS_PER_MINUTE_PER_INBOX + 10; i++) known.push(await send(b, a.pub, text(b, a.pub, `known ${i}`), { home: A.host, push: '0' }));
+    check(`limit: a known contact sends ${FED_SENDS_PER_MINUTE_PER_INBOX + 10} in that minute to the same server, all taken (their own tier)`, known.every((r) => r.status === 202), known.filter((r) => r.status !== 202).map(tell).join(' | '));
+    // A forged envelope in b's name counts as a stranger's (no valid signature): refused now, b is not.
+    const forged = { ...text(b, a2.pub, 'forged'), sig: text(c, a2.pub, 'x').sig };
+    const fr = await send(b, a2.pub, forged, { home: A.host });
+    check('limit: junk in a known contact\'s name counts against the strangers\' tier (429 now, it is used up)', fr.status === 429, tell(fr));
 
-    // 2. A server passes on 60 requests a minute for one member.
+    // 2. A server passes on 300 requests a minute for one member (spread over people on B: a stranger
+    // may send 30 a minute to one inbox, so 11 inboxes take what one member may pass on).
     const m = await member(adminA);
     await wake(m);
-    await earlyInMinute(25_000);
-    const targets = [b, c, b3];
+    const targets: User[] = [];
+    for (let i = 0; i < 11; i++) targets.push(await member(adminB));
+    await wake(...targets);
+    await nextMinute();
     const sent: Sent[] = [];
     for (let i = 0; i < FED_OUT_PER_MINUTE_PER_MEMBER + 3; i++) {
       const to = targets[i % targets.length];
@@ -845,7 +866,7 @@ async function main(): Promise<void> {
     const someoneElse = await send(a, b.pub, text(a, b.pub, 'another member'), { home: B.host });
     check('...another member of the same server is not held up', someoneElse.status === 202, tell(someoneElse));
 
-    // 3. A friend server gets 120 requests a minute, all its members together.
+    // 3. A friend server gets 600 requests a minute, all its members together.
     await nextMinute();
     const answers: Sent[] = [];
     for (let i = 0; i < FED_REQUESTS_PER_MINUTE + 4; i++) answers.push(await fakeAsk(B, 'GET', '/api/peer'));
@@ -862,7 +883,59 @@ async function main(): Promise<void> {
     // B's list has A and the made-up server: full after MAX_FED_PEERS is not tested with ten real servers,
     // but an address already there under another name is.
     const dup = await fed(adminB, 'probe', `localhost:${FAKE_PORT}`);
-    check('add: the same server under another address is refused (one key, one row)', (dup.json?.error ?? '').includes('under another address'), JSON.stringify(dup.json?.error));
+    check('probe: the same server (same key) under another address is found as a server on the list that moved', dup.json?.probe?.moved === FAKE_HOST && !dup.json?.error, JSON.stringify(dup.json?.probe ?? dup.json?.error));
+  }
+
+  // ----- a friend server moves (step 4) -----
+  {
+    // The made-up server is also reached as localhost:<port>: it says so, signed with its pinned key.
+    const NEW = `localhost:${FAKE_PORT}`;
+    // A fresh minute: the limits above used up the made-up server's 120 requests, and moves are 2 a minute.
+    await nextMinute();
+    const toNew = await fakeAsk(B, 'POST', '/api/peer', { body: moveBody(NEW) });
+    check('move: a friend server announces its new address, B checks it there and takes it (204)', toNew.status === 204, tell(toNew));
+    const listed = await fed(adminB, 'list');
+    const r = row(listed, NEW);
+    check('...B\'s list now has it at the new address, the old one kept as "was"', !!r && r.key === fake.key.pub && (r.was ?? []).includes(FAKE_HOST) && !row(listed, FAKE_HOST), JSON.stringify(listed.json?.peers));
+    const sent = fake.got.length;
+    const viaOld = await send(b, fm.pub, text(b, fm.pub, 'to the old address'), { home: FAKE_HOST });
+    check('...a contact kept under the old address still gets messages (passed on to the new one)', viaOld.status === 202 && fake.got.length === sent + 1, tell(viaOld));
+    const learned = await send(b, fm.pub, text(b, fm.pub, 'learn the new one'), { home: FAKE_HOST });
+    check('...and the answer tells the app the new address and the server key, so it follows', learned.status === 202 && learned.home === NEW && learned.homeKey === fake.key.pub, `${learned.home} ${learned.homeKey}`);
+    const byKey = await send(b, fm.pub, text(b, fm.pub, 'by key'), { home: 'nobody.example', homeKey: fake.key.pub });
+    check('...an app that knows the server key reaches it by the key, whatever address it has', byKey.status === 202, tell(byKey));
+    const again = await fakeAsk(B, 'POST', '/api/peer', { body: moveBody(NEW) });
+    check('move: announced again: nothing changes (204)', again.status === 204, tell(again));
+    // What may not move a server.
+    const ontoA = await fakeAsk(B, 'POST', '/api/peer', { body: moveBody(A.host) });
+    check('move: to an address where another key answers (server A) -> 409, nothing changes', ontoA.status === 409 && !!row(await fed(adminB, 'list'), NEW), tell(ontoA));
+    const stranger = await fakeAsk(B, 'POST', '/api/peer', { body: moveBody(`127.0.0.1:${FAKE_PORT}`), key: await serverKeyFrom(randomBytes(32)) });
+    check('move: announced by a key that is on no list -> refused (403)', stranger.status === 403 && stranger.fed === 'refused', tell(stranger));
+    await nextMinute();
+    const nowhere = await fakeAsk(B, 'POST', '/api/peer', { body: moveBody('127.0.0.1:8807') });
+    check('move: to an address where nothing answers -> 409', nowhere.status === 409, tell(nowhere));
+    const junk = await fakeAsk(B, 'POST', '/api/peer', { body: '{"at":"x","y":1}' });
+    check('move: a body that is no move -> 400', junk.status === 400, tell(junk));
+    const home = await fakeAsk(B, 'POST', '/api/peer', { body: moveBody(B.host) });
+    check('move: to the receiving server\'s own address -> 400', home.status === 400, tell(home));
+    // Back to where the rest of this test expects it.
+    const backHome = await fakeAsk(B, 'POST', '/api/peer', { body: moveBody(FAKE_HOST) });
+    check('move: and back again (204), the address it had goes out of "was"', backHome.status === 204 && row(await fed(adminB, 'list'), FAKE_HOST)?.was?.includes(FAKE_HOST) !== true, tell(backHome));
+  }
+
+  // ----- groups across servers (step 3): a group member on another server may send files -----
+  {
+    const g = await member(adminA);
+    await wake(g);
+    // b is in a group with g (b's app tells b's inbox so); they are no accepted contacts.
+    bcon.ws.send(JSON.stringify({ t: 'contact', pub: g.pub, state: 'group' }));
+    await sleep(300);
+    const id = toB64url(randomBytes(16));
+    const bytes = bigRandom(40_000);
+    const put = await putChunk(g, b.pub, B.host, id, 0, 1, bytes);
+    check('groups: a member of my group on another server may send me a file (own copy in my inbox)', put.status === 202 && sameBytes(await getChunk(b, id, 0), bytes), tell(put));
+    const gm = await send(g, b.pub, text(g, b.pub, 'in the group'), { home: B.host });
+    check('groups: and messages from them are taken', gm.status === 202, tell(gm));
   }
 
   // ----- answers that cannot be checked (step 2: every answer is signed) -----
@@ -872,10 +945,15 @@ async function main(): Promise<void> {
     check('answers: a signed answer from the friend server is taken (202)', ok.status === 202, tell(ok));
     fake.answer = 'none';
     const unsigned = await send(b, fm.pub, text(b, fm.pub, 'unsigned answer'), { home: FAKE_HOST });
-    check('answers: an unsigned answer (an older cha7) -> "behind" (503), the message waits in the outbox', unsigned.status === 503 && unsigned.fed === 'behind', tell(unsigned));
+    check('answers: unsigned, from a server that says it signs -> "unsigned" (502: something in between took it off)', unsigned.status === 502 && unsigned.fed === 'unsigned', tell(unsigned));
     fake.answer = 'other';
     const forged = await send(b, fm.pub, text(b, fm.pub, 'answer signed by another key'), { home: FAKE_HOST });
-    check('answers: an answer signed with another key, while /api/instance still shows the pinned one -> "behind"', forged.status === 503 && forged.fed === 'behind', tell(forged));
+    check('answers: signed with another key, while /api/instance still shows the pinned one -> "unsigned"', forged.status === 502 && forged.fed === 'unsigned', tell(forged));
+    fake.answer = 'none';
+    fake.saysSigns = false;
+    const older = await send(b, fm.pub, text(b, fm.pub, 'from an older cha7'), { home: FAKE_HOST });
+    check('answers: unsigned, from a server that does not say it signs (an older cha7) -> "behind" (503), the message waits', older.status === 503 && older.fed === 'behind', tell(older));
+    fake.saysSigns = true;
     // Its key changes for real: the answer no longer checks, the re-probe shows another key.
     fake.answer = 'sign';
     const pinned = fake.key;
@@ -909,7 +987,7 @@ async function main(): Promise<void> {
     const removed = await fed(adminA, 'remove', B.host);
     check('remove: A removes B', removed.json?.peers.length === 0 && !removed.json.error);
     const out = await send(a, b.pub, text(a, b.pub, 'after remove'), { home: B.host });
-    check('remove: A\'s members can no longer write there: untrusted', out.status === 403 && out.fed === 'untrusted', tell(out));
+    check('remove: A\'s members are told the server was removed (403 "removed", step 4)', out.status === 403 && out.fed === 'removed', tell(out));
     const at = ac.received.length;
     const inn = await send(b, a.pub, text(b, a.pub, 'after remove'), { home: A.host });
     await sleep(300);

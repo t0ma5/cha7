@@ -67,7 +67,7 @@
   {#if parsed?.home}
     <p class="muted small">
       On another server: <strong>{parsed.home}</strong>. Your admin must have that server on the trusted list. Messages,
-      files and calls work; groups don't yet.
+      files, calls and groups work.
     </p>
   {/if}
   <label for="cname">Name</label>

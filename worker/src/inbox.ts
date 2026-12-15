@@ -33,6 +33,10 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   originAllowed,
   FED_REQUESTS_PER_DAY_PER_INBOX,
+  FED_KNOWN_REQUESTS_PER_DAY_PER_INBOX,
+  FED_KNOWN_SENDS_PER_MINUTE_PER_INBOX,
+  FED_WAS_KEPT,
+  HOST_RE,
   FED_BLOB_BYTES_PER_DAY_PER_INBOX,
   BLOB_ID_RE,
   FED_CHUNKS_PER_MINUTE_PER_INBOX,
@@ -141,7 +145,7 @@ import {
   type InboxStore,
   STORE_IDLE_DAYS,
 } from '@cha7/shared';
-import { SAFE_HEADERS, certRefused, issueCert, json, noContent, readBodyCapped, readBytesCapped, sha256b64, stale, text, verifyEd25519 } from './util.ts';
+import { SAFE_HEADERS, certRefused, issueCert, json, noContent, readBodyCapped, readBytesCapped, serverKey, sha256b64, stale, text, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
 import { meteredSql, type Metered } from './meter.ts';
 
@@ -179,6 +183,17 @@ interface Attachment {
 
 /** An app address (origin) kept with a push subscription: longer ones are not kept. */
 const MAX_ORIGIN_LEN = 255;
+
+/**
+ * The server a request came through, as the Worker found it on the admin's
+ * list (worker/src/fed.ts): its key, its address now, and the addresses it
+ * had before it moved.
+ */
+interface FedFrom {
+  key: string;
+  host: string;
+  was?: string[];
+}
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake (it is part of `Hot`). */
 const SCHEMA_VERSION = 17;
@@ -782,7 +797,7 @@ export class InboxDO extends DurableObject<Env> {
    */
   async fedBlob(
     inbox: string, id: string, idx: number, total: number, from: string, ts: number, sig: string, hash: string, body: Uint8Array,
-    peer: { key: string; host: string },
+    peer: FedFrom,
   ): Promise<Response> {
     try {
       if (!this.hasSchema) return text(202); // no such inbox: the usual answer, nothing written
@@ -804,9 +819,39 @@ export class InboxDO extends DurableObject<Env> {
   /** The per-server limits for file chunks into this inbox (in memory, like `fedLimit`). Null: go on. */
   private fedChunkLimit(serverKey: string, bytes: number): Response | null {
     const now = Date.now();
+    if (this.fedOver(`fedb:${serverKey}`)) return text(429, '', untilMidnight(now));
     if (!this.rateOk(`fedblob:${serverKey}`, FED_CHUNKS_PER_MINUTE_PER_INBOX)) return text(429, '', untilNextMinute(now));
-    if (!fedCount(this.fedBytes, serverKey, FED_BLOB_BYTES_PER_DAY_PER_INBOX, now, DAY_MS, 50, bytes)) return text(429, '', untilMidnight(now));
+    if (!fedCount(this.fedBytes, serverKey, FED_BLOB_BYTES_PER_DAY_PER_INBOX, now, DAY_MS, 50, bytes)) {
+      this.fedOverSet(`fedb:${serverKey}`);
+      return text(429, '', untilMidnight(now));
+    }
     return null;
+  }
+
+  /**
+   * A friend server that reached a daily limit of this inbox stays over it
+   * for the rest of the UTC day, also after the inbox slept: it is put on
+   * the gate's `over` list (the one for senders past their budget, part of
+   * what every wake reads anyway) under a name no sender's key can have.
+   * One write per server and day, and only when a limit was reached: the
+   * counts themselves stay in memory, no row is written for an ordinary request.
+   */
+  private fedOver(tag: string): boolean {
+    const g = this.gate();
+    return g.day === utcDay() && g.over.has(tag);
+  }
+
+  private fedOverSet(tag: string): void {
+    if (!this.hasSchema) return;
+    const g = this.gate();
+    const day = utcDay();
+    if (g.day !== day) {
+      g.day = day;
+      g.over.clear();
+    }
+    if (g.over.has(tag)) return;
+    g.over.add(tag);
+    this.saveGate();
   }
 
   /** File bytes one friend server sent to this inbox today (UTC), in memory. */
@@ -818,7 +863,7 @@ export class InboxDO extends DurableObject<Env> {
    */
   private async takeChunk(
     inbox: string, id: string, idx: number, total: number, from: string, ts: number, sig: string, hash: string, body: Uint8Array,
-    readersRaw: string | null, cert: string | null, remote: { key: string; host: string } | null,
+    readersRaw: string | null, cert: string | null, remote: FedFrom | null,
   ): Promise<Response> {
     const now = Date.now();
     // Readers: at most MAX_BLOB_READERS different keys, and only on the owner's own upload.
@@ -854,9 +899,10 @@ export class InboxDO extends DurableObject<Env> {
       // so nobody can fill this inbox's file quota with files nobody asked for.
       // A member of one of the owner's groups is no stranger. The owner's own
       // uploads (copies for their devices, group media) may use the whole inbox.
-      // From another server only an accepted contact may send files: a stranger there gets no file budget at all.
+      // From another server only an accepted contact, or a member of one of the owner's groups (their copy of
+      // a file in that group), may send files: a stranger there gets no file budget at all.
       const senderCap =
-        from === inbox ? MAX_BLOB_BYTES_TOTAL : state === 'accepted' || (state === 'group' && !remote) ? MAX_BLOB_BYTES_PER_SENDER : remote ? 0 : this.cfg().strangerFileMB * MB;
+        from === inbox ? MAX_BLOB_BYTES_TOTAL : state === 'accepted' || state === 'group' ? MAX_BLOB_BYTES_PER_SENDER : remote ? 0 : this.cfg().strangerFileMB * MB;
       if (senderCap === 0) return 202; // strangers may send no files at all
       const existing = this.sql
         .exec<{ sender: string; total: number }>('SELECT sender, total FROM blobs WHERE id = ? LIMIT 1', id)
@@ -1247,6 +1293,8 @@ export class InboxDO extends DurableObject<Env> {
     // so its owner is a member (a removed member's inbox is wiped). Signed here, from the
     // server's key: no registry call, nothing read, nothing written.
     const cert = await issueCert(this.env, att.inbox, now).catch(() => '');
+    // The server's public key goes along (the one that signed the certificate; derived already, nothing read).
+    this.sk ??= await serverKey(this.env).then((k) => k.pub, () => undefined);
     if (ws.readyState !== WebSocket.READY_STATE_OPEN || this.owner() !== att.inbox) return;
     ws.send(JSON.stringify(this.hello(device, cert)));
     // My other open devices hold a list that calls it away, with a "last seen" up to a day old:
@@ -1263,6 +1311,9 @@ export class InboxDO extends DurableObject<Env> {
     this.deliverPending(ws, device);
   }
 
+  /** This server's public key (shared/src/cert.ts), once a hello needed it. */
+  private sk: string | undefined;
+
   private hello(device: string, cert = ''): ServerFrame {
     // Who is connected now (from memory, no rows): "seen" is only written on connect.
     const online = new Set(this.sockets().map((ws) => this.deviceOf(ws)));
@@ -1278,6 +1329,7 @@ export class InboxDO extends DurableObject<Env> {
       rk: this.rkState(Date.now()),
       now: Date.now(),
       ...(cert ? { cert } : {}),
+      ...(this.sk ? { sk: this.sk } : {}),
     };
   }
 
@@ -2241,14 +2293,16 @@ export class InboxDO extends DurableObject<Env> {
    * that server (on the admin's list, its signature, its member's
    * certificate); here the per-server limits and everything a local send
    * goes through, except this server's own membership check. Each envelope
-   * taken is marked with the server it came through (`peer.host`).
+   * taken is marked with the server it came through (`peer.host`, and the
+   * addresses it had before if it moved).
    */
-  async fedSend(inbox: string, body: string, mark: string, retry: boolean, peer: { key: string; host: string }): Promise<Response> {
+  async fedSend(inbox: string, body: string, mark: string, retry: boolean, peer: FedFrom): Promise<Response> {
     try {
       if (!this.hasSchema) return text(202); // no such inbox: the usual answer, nothing written
       if (this.overReadCap()) return text(503, 'This inbox reached its daily limit. It works again after 00:00 UTC.', untilMidnight(Date.now()));
-      const over = this.fedLimit(peer.key);
-      if (over) return over;
+      // That server is over today's limit for everyone, known to the owner or not: nothing is looked at.
+      if (this.fedOver(`fed:${peer.key}`) && this.fedOver(`fedk:${peer.key}`)) return text(429, '', untilMidnight(Date.now()));
+      // The per-server limits are applied in takeSend, once it is known whether the owner knows the sender.
       // `mark`: '1' wakes the owner's devices, 'ring' is a call's offer (takeSend decides if it may ring).
       return await this.takeSend(inbox, body, mark === PUSH_RING || mark === '1' ? mark : '0', retry, null, peer);
     } finally {
@@ -2257,12 +2311,13 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   /** RPC from the Worker: a member of another server asks for this inbox's current rotating key. */
-  async fedKey(inbox: string, from: string, peer: { key: string; host: string }): Promise<Response> {
+  async fedKey(inbox: string, from: string, peer: FedFrom): Promise<Response> {
     try {
       const now = Date.now();
       if (!this.hasSchema || this.owner() !== inbox) return text(404);
       if (this.overReadCap()) return text(503, 'This inbox reached its daily limit. It works again after 00:00 UTC.', untilMidnight(now));
-      const over = this.fedLimit(peer.key);
+      // (The Worker checked the member's own signature on the lookup: `from` is who asks.)
+      const over = this.fedLimit(peer.key, this.as(from, () => this.fedKnows(from)));
       if (over) return over;
       if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET, untilMidnight(now));
       if (!this.rateOk(`key:${from}`, KEY_LOOKUPS_PER_MINUTE)) return text(429, '', untilNextMinute(now));
@@ -2277,11 +2332,46 @@ export class InboxDO extends DurableObject<Env> {
   /** Requests one friend server made to this inbox today (UTC), in memory: a flood keeps the inbox awake, so the count holds while it matters. */
   private fedDay = new Map<string, { win: number; n: number }>();
 
-  /** The per-server limits for this inbox. Null: go on. */
-  private fedLimit(serverKey: string): Response | null {
+  /**
+   * Senders on other servers the owner knows (an accepted contact, or a
+   * member of one of the owner's groups), as read during this wake: no row
+   * is read for them again to pick their limit. Only "yes" is kept: someone
+   * the owner accepts a moment later is known at once.
+   */
+  private fedKnown = new Set<string>();
+
+  /** Does the owner know `from`? `state`: the sender's row, if the caller reads it anyway. At most one row read. */
+  private fedKnows(from: string, state?: () => string | undefined): boolean {
+    if (this.fedKnown.has(from)) return true;
+    const st = state ? state() : this.contactState(from);
+    if (st !== 'accepted' && st !== 'group') return false;
+    if (this.fedKnown.size >= 500) this.fedKnown.clear();
+    this.fedKnown.add(from);
+    return true;
+  }
+
+  /**
+   * The per-server limits for this inbox, in two parts. Null: go on.
+   * - `known` false: a sender the owner does not know (a stranger, a blocked
+   *   one, or junk in anybody's name). The tight limit: a server can make up
+   *   as many such senders as it likes.
+   * - `known` true: an accepted contact or a member of one of the owner's
+   *   groups, whose own signature was checked. The owner chose these people
+   *   and each has their own limits already (sends a minute, a daily read
+   *   budget); a group with members on that server makes many requests from
+   *   them (every member's copy, every member's receipt), so this limit is
+   *   wide and only a backstop.
+   */
+  private fedLimit(serverKey: string, known: boolean): Response | null {
     const now = Date.now();
-    if (!fedCount(this.fedDay, serverKey, FED_REQUESTS_PER_DAY_PER_INBOX, now, DAY_MS, 50)) return text(429, '', untilMidnight(now));
-    if (!this.rateOk(`fed:${serverKey}`, FED_SENDS_PER_MINUTE_PER_INBOX)) return text(429, '', untilNextMinute(now));
+    const tag = `${known ? 'fedk' : 'fed'}:${serverKey}`;
+    // Reached today's limit before (also before this inbox last slept): over for the rest of the day.
+    if (this.fedOver(tag)) return text(429, '', untilMidnight(now));
+    if (!fedCount(this.fedDay, tag, known ? FED_KNOWN_REQUESTS_PER_DAY_PER_INBOX : FED_REQUESTS_PER_DAY_PER_INBOX, now, DAY_MS, 50)) {
+      this.fedOverSet(tag);
+      return text(429, '', untilMidnight(now));
+    }
+    if (!this.rateOk(tag, known ? FED_KNOWN_SENDS_PER_MINUTE_PER_INBOX : FED_SENDS_PER_MINUTE_PER_INBOX)) return text(429, '', untilNextMinute(now));
     return null;
   }
 
@@ -2289,7 +2379,7 @@ export class InboxDO extends DurableObject<Env> {
    * The envelopes of one send, from a member of this server (`cert`) or
    * passed on by another server (`remote`, checked by the Worker).
    */
-  private async takeSend(inbox: string, body: string, mark: string | null, retry: boolean, cert: string | null, remote: { key: string; host: string } | null): Promise<Response> {
+  private async takeSend(inbox: string, body: string, mark: string | null, retry: boolean, cert: string | null, remote: FedFrom | null): Promise<Response> {
     let parsed: unknown;
     try {
       parsed = JSON.parse(body);
@@ -2302,20 +2392,27 @@ export class InboxDO extends DurableObject<Env> {
     const envs = raw.map((x) => parseEnvelope(x));
     const from = envs[0]?.from;
     if (!from || envs.some((e) => e !== null && e.from !== from)) return text(400);
+    /**
+     * From another server: this request counts against that server's limit for
+     * this inbox (`fedLimit`). Everything that ends before the sender's own
+     * signature is checked counts as a stranger's (`known` false): the name in
+     * it proves nothing yet. The refusal, or null.
+     */
+    const fedOver = (known: boolean): Response | null => (remote ? this.fedLimit(remote.key, known) : null);
     if (!remote) {
       const noCert = await certRefused(this.env, from, cert);
       if (noCert) return noCert;
-    } else if (from === inbox) return text(400); // nobody writes to themselves through another server
+    } else if (from === inbox) return fedOver(false) ?? text(400); // nobody writes to themselves through another server
     const dropped = () => (batch ? json(200, { s: envs.map(() => 202) }) : text(202));
     // Blocked by the owner, or past today's read budget: turned away before a row is read.
     // Blocked gets the usual answer (they learn nothing); over budget is 429, the sender's app tries again later.
     const gate = this.gateFor(from, inbox);
-    if (gate === 'blocked') return dropped();
-    if (gate === 'over') return text(429, OVER_BUDGET, untilMidnight(Date.now()));
+    if (gate === 'blocked') return fedOver(false) ?? dropped();
+    if (gate === 'over') return fedOver(false) ?? text(429, OVER_BUDGET, untilMidnight(Date.now()));
     /** Whose rows these are: the sender's, or nobody's for the owner's own devices. */
     const who = from === inbox ? null : from;
     // Inactive inbox: answer like any other send, write nothing.
-    if (this.as(who, () => this.owner()) !== inbox) return dropped();
+    if (this.as(who, () => this.owner()) !== inbox) return fedOver(false) ?? dropped();
     // Removed or deleted: dropped with the usual answer (see the blob PUT). (Someone on another
     // server is no member here: their own server vouched for them, and the Worker checked that.)
     if (!remote && !(await this.memberOk(from))) return dropped();
@@ -2334,6 +2431,14 @@ export class InboxDO extends DurableObject<Env> {
         return 0;
       }),
     );
+    if (remote) {
+      // Which of that server's two limits this request counts against. Signed by the sender (at least one
+      // envelope is theirs): the owner's list says whether they are known (the one row a send reads anyway).
+      // Nothing of it signed by them: junk in their name, counted as a stranger's, and no row is read.
+      const theirs = checks.some((c) => c !== 400);
+      const over = this.fedLimit(remote.key, theirs && this.as(who, () => this.fedKnows(from, state)));
+      if (over) return over;
+    }
     // Accepted ones run together (in order), so live deliveries share one ack wait.
     // `wake`: some device isn't in front, or didn't ack (`missed`): worth a push, stored or not.
     let wake = false;
@@ -2351,7 +2456,9 @@ export class InboxDO extends DurableObject<Env> {
         };
         // From another server: the envelope is kept and handed out with that server's address (`h`),
         // so the owner's app knows where an answer goes. The sender can't set it (parseEnvelope takes no such field).
-        const kept = remote ? ({ ...env, h: remote.host } as Envelope) : env;
+        // `hw`: the addresses that server had before it moved, so a contact the owner's app keeps under one of them is still taken.
+        const was = remote?.was?.filter((x) => typeof x === 'string' && HOST_RE.test(x) && x !== remote.host).slice(0, FED_WAS_KEPT) ?? [];
+        const kept = remote ? ({ ...env, h: remote.host, ...(was.length ? { hw: was } : {}) } as Envelope) : env;
         if (this.rateOk(from)) return this.acceptEnv(kept, now, undefined, onWake, retry, state);
         fast = true;
         return 429;

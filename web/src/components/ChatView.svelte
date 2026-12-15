@@ -892,7 +892,8 @@
     error = '';
     cardBusy = true;
     try {
-      await chats.add(card.pub, card.name);
+      // The card says where they live, if it is another server than mine: added there, like from their link.
+      await chats.add(card.pub, card.name, card.h ?? '', card.hk ?? '');
       say(`${card.name || 'Contact'} added.`);
     } catch (err) {
       fail(err, 'Could not add the contact.');
@@ -2839,7 +2840,7 @@
           <span class="name">{#if grp}<Icon name="group" />{/if}<span class="nm">{displayName(c)}</span>{#if c.verified && !grp}<span class="vtick"><Icon name="verified" label="Safety number verified" /></span>{/if}<Icon name="down" /></span>
           {#if gOut || grp || (c.ttl && !gOut) || c.home}
             <span class="sub">
-              {#if gOut}{gOut === 'left' ? 'you left' : gOut === 'removed' ? 'you were removed' : 'invited'}{:else if grp}{gMembers.length} members{:else if c.home}<span title="On another server. Groups can't include them yet.">on {c.home}</span>{/if}
+              {#if gOut}{gOut === 'left' ? 'you left' : gOut === 'removed' ? 'you were removed' : 'invited'}{:else if grp}{gMembers.length} members{:else if c.home}<span title="On another server. Your server passes everything on to it.">on {c.home}</span>{/if}
               {#if c.ttl && !gOut}<span class="subttl" title="Disappearing messages"><Icon name="timer" label="Disappearing messages" /> {ttlLabel(c.ttl)}</span>{/if}
             </span>
           {/if}
@@ -2971,6 +2972,8 @@
                 {#if p === grp.owner}<span class="owner"><Icon name="crown" /> owner</span>{/if}
                 <!-- Added, but their app hasn't said yes yet: nothing is sent to them. -->
                 {#if waits}<span class="owner">invited</span>{/if}
+                <!-- A member on another trusted server: their copies go through my server to theirs. -->
+                {#if p !== myPub && chats.isFar(p)}<span class="owner">on {chats.memberHost(p) || 'another server'}</span>{/if}
                 <span class="mbtns">
                   {#if p === myPub}
                     <!-- nothing to do with myself here -->
@@ -3615,7 +3618,7 @@
                   {/if}
                   <span class="cardmain">
                     <span class="cardname">{cardName(m.card)}</span>
-                    <span class="muted small">Contact</span>
+                    <span class="muted small">{m.card.h && !known ? `Contact on ${m.card.h}` : 'Contact'}</span>
                   </span>
                   {#if m.card.pub === myPub}
                     <span class="muted small">You</span>

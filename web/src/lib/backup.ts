@@ -11,7 +11,7 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { FILE_MIME, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanDeviceNames, cleanFileName, cleanName, type DeviceNames, fromB64url, fromUtf8, isAvatar, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { FILE_MIME, HOST_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanDeviceNames, cleanFileName, cleanName, type DeviceNames, fromB64url, fromUtf8, isAvatar, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, GroupInfo, GroupInvite, MemberState, Message, SysLine } from './db.ts';
 import type { Chain } from './e2e.ts';
@@ -359,7 +359,7 @@ export function cleanGroups(list: unknown): Contact[] {
   for (const c of (list as Contact[]).slice(0, 2000)) {
     if (typeof c !== 'object' || c === null || typeof c.group !== 'object' || c.group === null) continue;
     const g = c.group as GroupInfo;
-    const state = parseGroupState({ id: c.pub, name: typeof c.name === 'string' ? cleanName(c.name) : '', members: g.members, owner: g.owner, ver: g.ver, sig: g.sig });
+    const state = parseGroupState({ id: c.pub, name: typeof c.name === 'string' ? cleanName(c.name) : '', members: g.members, owner: g.owner, ver: g.ver, sig: g.sig, homes: g.homes });
     if (!state || seen.has(state.id)) continue;
     seen.add(state.id);
     const names: Record<string, string> = {};
@@ -386,6 +386,8 @@ export function cleanGroups(list: unknown): Contact[] {
       ...(c.muted === true ? { muted: true } : {}),
       group: {
         members: state.members, owner: state.owner, ver: state.ver, sig: state.sig,
+        // Members on other servers: the servers' keys (signed with the state) and their addresses.
+        ...(state.homes ? { homes: state.homes, ...cleanHosts(g.hosts, state.homes) } : {}),
         ...(gone.length ? { gone } : {}),
         ...(pending.length && !outOf ? { pending } : {}),
         ...(early.length && !outOf ? { early } : {}),
@@ -406,6 +408,17 @@ export function cleanGroups(list: unknown): Contact[] {
  * state well-formed and of this group, the rest reduced to what it may hold.
  * (Like the group's own state, the signature was checked when it arrived.)
  */
+/** The addresses kept with a group's servers (server key -> host): only for servers the state names, only real hosts. */
+function cleanHosts(x: unknown, homes: string[]): { hosts?: Record<string, string> } {
+  const hosts: Record<string, string> = {};
+  if (typeof x === 'object' && x !== null) {
+    for (const [k, v] of Object.entries(x as Record<string, unknown>).slice(0, 4 * MAX_GROUP_MEMBERS)) {
+      if (homes.includes(k) && typeof v === 'string' && HOST_RE.test(v)) hosts[k] = v;
+    }
+  }
+  return Object.keys(hosts).length ? { hosts } : {};
+}
+
 function cleanInvite(x: unknown, gid: string): GroupInvite | null {
   if (typeof x !== 'object' || x === null) return null;
   const i = x as GroupInvite;
@@ -422,6 +435,7 @@ function cleanInvite(x: unknown, gid: string): GroupInvite | null {
     state, by: i.by, at: typeof i.at === 'number' && Number.isFinite(i.at) && i.at > 0 ? i.at : 0,
     ...(Object.keys(names).length ? { names } : {}),
     ...(pending.length ? { pending } : {}),
+    ...(state.homes ? cleanHosts(i.hosts, state.homes) : {}),
   };
 }
 
@@ -523,7 +537,7 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
     // `rcv` (when this device got it) is the other device's own clock: not carried over.
     const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, al: _al, card: _cd, loc: _lc, rc: _rc, ...rest } = m;
     // A shared contact or place: checked like a received one (a malformed one drops the row). An album id: kept if it is one.
-    const card = m.card === undefined || m.deleted ? undefined : typeof m.card === 'object' && m.card !== null ? parseCard(m.card.pub, m.card.name) : null;
+    const card = m.card === undefined || m.deleted ? undefined : typeof m.card === 'object' && m.card !== null ? parseCard(m.card.pub, m.card.name, m.card.h, m.card.hk) : null;
     const loc = m.loc === undefined || m.deleted ? undefined : typeof m.loc === 'object' && m.loc !== null ? parseLoc(m.loc.lat, m.loc.lon, m.loc.acc) : null;
     if (card === null || loc === null || (card && loc)) continue;
     const al = typeof m.al === 'string' && ID_RE.test(m.al) && m.kind === 'image' && !m.once ? m.al : undefined;

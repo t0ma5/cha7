@@ -242,7 +242,6 @@ export class FakeServer {
     }
     const shape = certShape(header, Date.now());
     if (shape === 'expired') return 401;
-    if (shape === 'old') return 503;
     if (shape === 'bad') return 403;
     return (await verifyCert((await this.key).pub, pub, header, Date.now())) ? 0 : 403;
   }

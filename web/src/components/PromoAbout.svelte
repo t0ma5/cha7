@@ -12,7 +12,7 @@
     lives on your device. It runs in the browser and installs like an app on phones and computers. Messages are
     encrypted on your device before they leave it: the server only passes sealed envelopes along and deletes
     them once they're delivered. P2P voice and video calls and chats connect two devices directly (or through a relay). Anyone
-    can run their own instance on Cloudflare's free plan, and trusted instances can carry text between their members.
+    can run their own instance on Cloudflare's free plan, and with federation, instances whose admins trust each other let their members chat, share files and call across them.
   </p>
 
   <ul class="features">
@@ -23,33 +23,32 @@
     </li>
     <li>
       <span class="fi"><Icon name="incognito" /></span>
-      <h3>No phone number, no email</h3>
-      <p>Your identity is a key that lives on your device. Nothing to sign up with, nothing to leak.</p>
+      <h3>No phone number, invite only</h3>
+      <p>Your account is a key on your device: nothing to sign up with, nothing to leak. One link from a member gets you in; strangers can't.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="add-user" /></span>
-      <h3>Invite only, your own server</h3>
-      <p>One link from a member creates your account and connects you to them. Strangers can't get in. Your server can also talk to the servers of friends your admin trusts.</p>
+      <span class="fi"><Icon name="phone" /></span>
+      <h3>P2P video, calls, chats</h3>
+      <p>Calls that ring even when the app is closed; turn the camera on once you're talking. And a device-to-device chat with replies and reactions, where nothing is saved anywhere.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="fingerprint" /></span>
-      <h3>Verify who you talk to</h3>
-      <p>Compare safety numbers once, or scan each other's QR code, to be sure nobody swapped a key in between.</p>
+      <span class="fi"><Icon name="circle-nodes" /></span>
+      <h3>Federation: friends on other servers</h3>
+      <p>Your server and a friend's cha7 server can trust each other. Then you chat, in groups too, send photos and files, and call across them, still end-to-end encrypted. Signal, WhatsApp and Telegram can't do this.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="mic" /></span>
-      <h3>Photos, videos, voice and files</h3>
-      <p>Albums, GIFs, short videos, voice notes and any file up to 25 MB. Crop a photo or hide parts of it before it goes; photos can stay blurred until tapped.</p>
+      <span class="fi"><Icon name="server" /></span>
+      <h3>Your own server, free</h3>
+      <p>Run your own cha7 on Cloudflare's free plan: press one button, and it keeps itself up to date. No server to rent, nobody else holding your chats.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="device" /></span>
-      <h3>All your devices</h3>
-      <p>Link a phone and a laptop with a QR code and a short code. Same account, same chats.</p>
-    </li>
-    <li>
-      <span class="fi"><Icon name="eye-slash" /></span>
-      <h3>Quiet notifications</h3>
-      <p>Push says only "New message" or "Incoming call": no name, no text, so your lock screen tells nobody anything.</p>
+      <span class="fi"><Icon name="terminal" /></span>
+      <h3>A bot for your scripts and AI agents</h3>
+      <p>
+        The <a href="https://github.com/t0ma5/cha7/blob/main/DOCS.md#cli" target="_blank" rel="noopener noreferrer">cha7 command line</a>
+        gives a script or an AI agent (Claude Code, Codex, Gemini) its own account: it reports when a job is
+        done, and <code>/do &lt;task&gt;</code> gives it the next one.
+      </p>
     </li>
     <li>
       <span class="fi"><Icon name="key" /></span>
@@ -57,14 +56,19 @@
       <p>One encrypted file and a passphrase only you know, saved by hand or by itself to a folder. Nobody can recover it for you, not even the admin.</p>
     </li>
     <li>
+      <span class="fi"><Icon name="eye-slash" /></span>
+      <h3>Private notifications</h3>
+      <p>Push says only "New message" or "Incoming call": no name, no text, so your lock screen tells nobody anything.</p>
+    </li>
+    <li>
       <span class="fi"><Icon name="group" /></span>
       <h3>Small groups</h3>
       <p>Up to 10 people (the admin sets the limit), with @mentions. The server can't even see that a group exists.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="timer" /></span>
-      <h3>Messages that disappear</h3>
-      <p>A timer per chat, from 1 hour to 1 week, or view once: a photo or text that opens one time.</p>
+      <span class="fi"><Icon name="device" /></span>
+      <h3>All your devices</h3>
+      <p>Link a phone and a laptop with a QR code and a short code. Same account, same chats.</p>
     </li>
     <li>
       <span class="fi"><Icon name="shield" /></span>
@@ -72,9 +76,9 @@
       <p>A PIN or Face ID / fingerprint opens cha7. A second, panic PIN wipes the device on the spot.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="phone" /></span>
-      <h3>Voice and video calls, P2P chat</h3>
-      <p>Calls that ring even when the app is closed; turn the camera on once you're talking. And a device-to-device chat with replies and reactions, where nothing is saved anywhere.</p>
+      <span class="fi"><Icon name="mic" /></span>
+      <h3>Photos, videos, voice and files</h3>
+      <p>Albums, GIFs, short videos, voice notes and any file up to 25 MB. Crop a photo or hide parts of it before it goes; photos can stay blurred until tapped.</p>
     </li>
     <li>
       <span class="fi"><Icon name="link" /></span>
@@ -87,18 +91,14 @@
       <p>Import your WhatsApp and Telegram chats, or export any chat as text, on your device only.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="storage" /></span>
-      <h3>Light on your phone</h3>
-      <p>See what uses space, clean up a chat's files, or let old ones go by themselves after 30 or 90 days.</p>
+      <span class="fi"><Icon name="fingerprint" /></span>
+      <h3>Verify who you talk to</h3>
+      <p>Compare safety numbers once, or scan each other's QR code, to be sure nobody swapped a key in between.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="terminal" /></span>
-      <h3>A bot for your scripts and AI agents</h3>
-      <p>
-        The <a href="https://github.com/t0ma5/cha7/blob/main/DOCS.md#cli" target="_blank" rel="noopener noreferrer">cha7 command line</a>
-        gives a script or an AI agent (Claude Code, Codex, Gemini) its own account: it reports when a job is
-        done, and <code>/do &lt;task&gt;</code> gives it the next one.
-      </p>
+      <span class="fi"><Icon name="timer" /></span>
+      <h3>Messages that disappear</h3>
+      <p>A timer per chat, from 1 hour to 1 week, or view once: a photo or text that opens one time.</p>
     </li>
   </ul>
 

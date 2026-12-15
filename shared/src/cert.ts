@@ -41,12 +41,6 @@ export const CERT_MARGIN_MS = 5 * 60 * 1000;
 
 /** `<exp>.<sig>`: 13 digits, a dot, an Ed25519 signature (64 bytes, base64url). */
 export const CERT_RE = /^(\d{13})\.([A-Za-z0-9_-]{86})$/;
-/**
- * A certificate from before 15.12.26 (a 32-byte HMAC, never ending). Nothing
- * takes it any more; the server only tells it from junk, to answer an app
- * that was not updated yet with "try later" instead of "not a member".
- */
-export const OLD_CERT_RE = /^[A-Za-z0-9_-]{43}$/;
 
 /** What the server signs to say "this key is a member until `exp`". */
 export function certBytes(pub: string, exp: number): Uint8Array {
@@ -87,13 +81,13 @@ export function certWorthStoring(stored: string | null | undefined, next: string
 
 /**
  * The header of a request, before any signature is checked:
- * 'ok', 'expired', 'old' (the format from before), or 'bad' (missing or junk).
+ * 'ok', 'expired', or 'bad' (missing, junk, or the never-ending format from
+ * before 15.12.26, which is refused like any other junk).
  */
-export function certShape(header: string | null | undefined, now: number): 'ok' | 'expired' | 'old' | 'bad' {
-  const h = header ?? '';
-  const exp = certExp(h);
+export function certShape(header: string | null | undefined, now: number): 'ok' | 'expired' | 'bad' {
+  const exp = certExp(header ?? '');
   if (exp) return exp > now ? 'ok' : 'expired';
-  return OLD_CERT_RE.test(h) ? 'old' : 'bad';
+  return 'bad';
 }
 
 // ---------- the server's key ----------
@@ -187,7 +181,16 @@ export interface InstanceResponse {
   n: string;
   /** The server key's signature over instanceBytes(origin, key, v, n). */
   sig: string;
+  /**
+   * Which federation step this server runs (FED_LEVEL). Not signed: a hint
+   * only, used to word a refusal (a server from step 2 on signs its answers,
+   * so an answer of its that arrives unsigned was changed on the way).
+   */
+  fed?: number;
 }
+
+/** The federation step this build runs: 2 = signed answers, 3 = groups, 4 = moves. */
+export const FED_LEVEL = 4;
 
 /** What the server signs in its /api/instance answer. `origin`: the address it was asked at. */
 export function instanceBytes(origin: string, key: string, v: number, n: string): Uint8Array {
@@ -195,7 +198,7 @@ export function instanceBytes(origin: string, key: string, v: number, n: string)
 }
 
 export async function signInstance(key: ServerKey, origin: string, v: number, n: string): Promise<InstanceResponse> {
-  return { v, key: key.pub, n, sig: await sign(key, instanceBytes(origin, key.pub, v, n)) };
+  return { v, key: key.pub, n, sig: await sign(key, instanceBytes(origin, key.pub, v, n)), fed: FED_LEVEL };
 }
 
 /**

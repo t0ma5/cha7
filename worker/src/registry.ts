@@ -34,9 +34,14 @@ import {
   FED_OPS,
   HOST_RE,
   MAX_FED_PEERS,
+  FED_GONE_KEPT,
   PROTOCOL_VERSION,
   cleanHost,
+  fedAdd,
+  fedLive,
+  fedMove,
   fedOrigin,
+  fedRemove,
   type FedOp,
   type FedPeer,
   type FedResponse,
@@ -81,7 +86,7 @@ import {
 } from '@cha7/shared';
 import { meteredSql } from './meter.ts';
 import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, serverKey, sha256b64, stale, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
-import { fedAsk, fedProbe, fedVersionFile } from './fed.ts';
+import { fedAnnounce, fedAsk, fedProbe, fedVersionFile } from './fed.ts';
 
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
@@ -572,15 +577,18 @@ export class RegistryDO extends DurableObject<Env> {
   private memberGate = (by: string): Response | null => (this.isMember(by) ? null : text(403, '', WAIT_AUTH_S));
 
   // ---------- Federation: the servers this admin trusts (shared/src/fed.ts) ----------
-  // The list is one stored value (at most 10 servers), read once per wake and kept in
-  // memory. It is written only when the admin changes it or a check finds another state.
+  // The list is one stored value (at most 10 servers, and at most 10 removed ones that are
+  // only remembered: `gone`), read once per wake and kept in memory. It is written only when
+  // the admin changes it, a check finds another state, or a server on it moved.
 
   private fedCache: FedPeer[] | undefined;
 
+  /** Everything stored: the servers on the list and the removed ones that are remembered. */
   private fedList(): FedPeer[] {
     if (!this.fedCache) {
       const raw = this.kv.get<unknown>('fed');
-      this.fedCache = Array.isArray(raw) ? (raw as FedPeer[]).filter((p) => p && HOST_RE.test(p.host) && PUBKEY_RE.test(p.key)).slice(0, MAX_FED_PEERS) : [];
+      const ok = Array.isArray(raw) ? (raw as FedPeer[]).filter((p) => p && HOST_RE.test(p.host) && PUBKEY_RE.test(p.key)) : [];
+      this.fedCache = [...fedLive(ok).slice(0, MAX_FED_PEERS), ...ok.filter((p) => p.gone).slice(0, FED_GONE_KEPT)];
     }
     return this.fedCache;
   }
@@ -613,7 +621,7 @@ export class RegistryDO extends DurableObject<Env> {
   async fedKeyChanged(host: string, pinned: string, v: number): Promise<FedPeer[]> {
     try {
       const list = this.fedList();
-      const at = list.findIndex((p) => p.host === host && p.key === pinned);
+      const at = list.findIndex((p) => !p.gone && p.host === host && p.key === pinned);
       if (at >= 0 && list[at].state !== 'key') {
         const now = Date.now();
         this.fedSave(list.map((p, i) => (i === at ? { ...p, state: 'key' as const, v: Number.isInteger(v) && v > 0 ? v : p.v, at: now } : p)));
@@ -621,6 +629,25 @@ export class RegistryDO extends DurableObject<Env> {
       return this.fedList();
     } finally {
       this.meter('registry:fedKeyChanged');
+    }
+  }
+
+  /**
+   * RPC from the Worker: the server with `key` (on the list) proved that key
+   * at the address `at` and said it moved there (worker/src/fed.ts
+   * `takeMove`). Its row gets the new address, the old one is kept on it
+   * (`was`): 1 row written, once. `ok` false: nothing to change it to (no
+   * such server, or another server on the list has that address).
+   */
+  async fedMoved(key: string, at: string): Promise<{ peers: FedPeer[]; ok: boolean }> {
+    try {
+      const list = this.fedList();
+      if (list.some((p) => !p.gone && p.key === key && p.host === at)) return { peers: list, ok: true };
+      const next = fedMove(list, key, at);
+      if (next) this.fedSave(next);
+      return { peers: this.fedList(), ok: next !== null };
+    } finally {
+      this.meter('registry:fedMoved');
     }
   }
 
@@ -637,9 +664,15 @@ export class RegistryDO extends DurableObject<Env> {
 
   /**
    * The admin's Federation card (signed, admin only). `op`: list, probe, add,
-   * pause, resume, remove, check. Only `list` and `check` look at other
-   * servers' /version.json (a static file: free for them); nothing here runs
-   * on a timer.
+   * pause, resume, remove, check, announce. Only `list` and `check` look at
+   * other servers' /version.json (a static file: free for them); nothing here
+   * runs on a timer.
+   * - A probe that finds the key of a server on the list under another
+   *   address says so (`probe.moved`); `add` then changes that row's address
+   *   (the admin compared the fingerprint as for any add).
+   * - `announce`: this server is now reached at the address the admin is
+   *   using. Every server on the list is told once (a signed POST /api/peer
+   *   each); nothing is stored here.
    */
   private async fedAction(b: Record<string, unknown>, self: string): Promise<Response> {
     const op = (FED_OPS as readonly string[]).includes(b.op as string) ? (b.op as FedOp) : null;
@@ -652,50 +685,66 @@ export class RegistryDO extends DurableObject<Env> {
     const host = cleanHost(hostRaw);
     const mine = await serverKey(this.env);
     const answer = async (more: Partial<FedResponse> = {}, look = false): Promise<Response> => {
-      const list = this.fedList();
+      const list = fedLive(this.fedList());
       const files = look ? await Promise.all(list.map((p) => fedVersionFile(this.env, p.host))) : [];
       const peers: FedRow[] = list.map((p, i) => ({ ...p, online: files[i]?.online ?? false, fileV: files[i]?.v ?? null, built: files[i]?.built ?? null }));
       return json(200, { key: mine.pub, v: PROTOCOL_VERSION, max: MAX_FED_PEERS, peers, ...more } satisfies FedResponse);
     };
     if (op === 'list') return answer({}, true);
+    if (op === 'announce') {
+      // Told one after the other would take too long with ten servers: all at once, each with its own short wait.
+      const peers = fedLive(this.fedList()).filter((p) => !p.paused);
+      const told = await Promise.all(peers.map(async (p) => ({ host: p.host, ...(await fedAnnounce(this.env, p.host, self).catch(() => ({ ok: false, why: 'no answer' }))) })));
+      return answer({ told });
+    }
     if (host !== hostRaw || !fedOrigin(host, dev)) return answer({ error: 'That is not a server address. Type it like chat.example.org.' });
-    const list = this.fedList();
+    const all = this.fedList();
+    const list = fedLive(all);
     const at = list.findIndex((p) => p.host === host);
     const now = Date.now();
 
     if (op === 'probe' || op === 'add') {
       if (host === self) return answer({ error: 'That is this server itself.' });
       if (at >= 0) return answer({ error: `${host} is on the list already.` });
-      if (list.length >= MAX_FED_PEERS) return answer({ error: `The list is full (${MAX_FED_PEERS} servers). Remove one first.` });
       const seen = await fedProbe(this.env, host);
       if (!seen) return answer({ error: `No cha7 server answered at ${host}. Check the address; the server must run a current cha7.` });
       if (seen.key === mine.pub) return answer({ error: 'That is this server itself (the same key).' });
-      if (list.some((p) => p.key === seen.key)) return answer({ error: 'A server with that key is on the list already, under another address.' });
-      if (op === 'probe') return answer({ probe: { host, key: seen.key, v: seen.v } });
+      // The key of a server on the list, at another address: that server moved (or has a second address).
+      const moved = list.find((p) => p.key === seen.key);
+      if (!moved && list.length >= MAX_FED_PEERS) return answer({ error: `The list is full (${MAX_FED_PEERS} servers). Remove one first.` });
+      if (op === 'probe') return answer({ probe: { host, key: seen.key, v: seen.v, ...(moved ? { moved: moved.host } : {}) } });
       // The key the admin looked at (its fingerprint) must be the one the server shows now.
       if (!PUBKEY_RE.test(keyRaw) || seen.key !== keyRaw) return answer({ error: 'The server shows another key than the one you compared. Nothing was added: check again.' });
+      if (moved) {
+        const next = fedMove(all, seen.key, host);
+        if (!next) return answer({ error: `Could not change the address of ${moved.host}.` });
+        this.fedSave(next);
+        return answer();
+      }
       const peer: FedPeer = { host, key: seen.key, added: now, paused: false, state: seen.v === PROTOCOL_VERSION ? 'added' : 'version', v: seen.v, at: now };
       // Asked once, right away: does the other side have this server on its list already?
       if (peer.state === 'added') {
         const said = await fedAsk(this.env, host);
         peer.state = said === 'ok' ? 'ok' : said === 'refused' ? 'refused' : said === 'behind' || said === 'ahead' ? 'version' : 'added';
       }
-      this.fedSave([...list, peer]);
+      this.fedSave(fedAdd(all, peer));
       return answer();
     }
     if (at < 0) return answer({ error: `${host} is not on the list.` });
     if (op === 'remove') {
-      this.fedSave(list.filter((_, i) => i !== at));
+      // The row stays, marked: a member who writes to someone there is told "removed", not "never added".
+      this.fedSave(fedRemove(all, host, now));
       return answer();
     }
     if (op === 'pause' || op === 'resume') {
       const paused = op === 'pause';
-      if (list[at].paused !== paused) this.fedSave(list.map((p, i) => (i === at ? { ...p, paused } : p)));
+      if (list[at].paused !== paused) this.fedSave(all.map((p) => (!p.gone && p.host === host ? { ...p, paused } : p)));
       return answer();
     }
-    // check: written only if something changed.
+    // check: written only if something changed. (By its key: the server may have moved while it was asked.)
     const found = await this.fedLook(list[at]);
-    if (found.state !== list[at].state || found.v !== list[at].v) this.fedSave(this.fedList().map((p) => (p.host === host ? { ...p, ...found, at: now } : p)));
+    const key = list[at].key;
+    if (found.state !== list[at].state || found.v !== list[at].v) this.fedSave(this.fedList().map((p) => (!p.gone && p.key === key ? { ...p, ...found, at: now } : p)));
     return answer({}, true);
   }
 

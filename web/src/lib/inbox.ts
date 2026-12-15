@@ -57,7 +57,10 @@ import {
   utf8,
   FED_PAYLOADS,
   FED_REASON_HEADER,
-  HOME_HEADER,
+  routeHeaders,
+  routeLearned,
+  routeHost,
+  type FedRoute,
   fedReasonText,
   fedRetryable,
   homeMatches,
@@ -166,6 +169,22 @@ export interface InboxOptions {
    * for that contact carry it, and my server passes them on.
    */
   homeOf?(pub: string): string | undefined;
+  /**
+   * How to reach someone who lives on another server: that server's address
+   * and key, as far as this app knows them (a contact's row; for a member of
+   * a group who is no contact, what the group's signed state says). Null:
+   * on my own server.
+   */
+  routeOf?(pub: string): FedRoute | null;
+  /** Addresses a contact's server had before the app followed its move (a message that waited on my server since then carries one of them). */
+  homeWas?(pub: string): string[];
+  /**
+   * My own server said where a server is now, or which key it has: with an
+   * answer about `pub` (`had`: what the app had named), or with a message
+   * that came through it (`was`: addresses it had before it moved). The app
+   * keeps it with the contacts and groups on that server.
+   */
+  onServer?(o: { pub: string; had: FedRoute | null; was: string[]; now: { home: string; key: string } }): void;
 }
 
 export type KeyState = 'ready' | 'starting' | 'waiting';
@@ -900,7 +919,7 @@ export class Inbox {
       const k = typeof ks[n] === 'number' && (ks[n] as number) > 0 ? (ks[n] as number) : undefined;
       // One that came through another server carries that server's address (`h`, set by my own
       // server from its admin's list): taken off before the strict check.
-      const { env: bare, home } = takeHome(f.envs[n]);
+      const { env: bare, home, was } = takeHome(f.envs[n]);
       const env = parseEnvelope(bare);
       if (!env) {
         // Not an envelope of this protocol version (one that waited on the
@@ -912,11 +931,17 @@ export class Inbox {
       const key: AckKey = k ? { from: env.from, id: env.id, k } : { from: env.from, id: env.id };
       // A contact's server is fixed when they are added: something in their name that came
       // through another server (or, for a contact on another server, through none) is dropped.
-      if (env.from !== this.me.pub && !homeMatches(this.opts.homeOf?.(env.from), home)) {
+      const known = env.from === this.me.pub ? undefined : this.opts.homeOf?.(env.from);
+      // (One that waited on my server since before that server moved still carries the address it had then.)
+      const waited = known !== undefined && home !== '' && (this.opts.homeWas?.(env.from) ?? []).includes(home);
+      if (!waited && !homeMatches(known, home, was)) {
         diag('dropped a message that came through another server than its sender lives on');
         acks.push(key);
         continue;
       }
+      // Their server moved (my own server says so: it came through an address that server did not have when
+      // they were added, and the old one is among those it had): the contact follows to the new address.
+      const moved = !waited && known !== undefined && known !== home;
       if (env.to === this.me.pub && verify(env.from, env.sig, envelopeSigningBytes(env))) {
         // Signed by them: the rotating keys it announces are theirs. Replies need no lookup.
         this.keys.learn(env.from, env.re, env.rk, env.rm, env.ts, clockNow());
@@ -929,6 +954,8 @@ export class Inbox {
           acks.push(key);
           continue;
         }
+        // (Only for a message they really signed.)
+        if (moved) this.opts.onServer?.({ pub: env.from, had: { home: known, key: '' }, was, now: { home, key: '' } });
         if (payload || unknown) {
           items.push({ id: env.id, from: env.from, ts: env.ts, at: k ? Math.floor(k / 1000) : clockNow(), payload, ...(got.has(n) ? { got: true as const } : {}), ...(home ? { home } : {}) });
           slots.push({ n: acks.length, key });
@@ -967,9 +994,18 @@ export class Inbox {
   /** The account has no other device (from the last hello). */
   private alone = false;
 
-  /** The server a contact lives on, if it is another one than mine ('' otherwise). */
-  private homeOf(pub: string): string {
-    return (pub !== this.me.pub && this.opts.homeOf?.(pub)) || '';
+  /** How to reach someone on another server (its address and key, as far as known); null: they live on mine. */
+  private route(pub: string): FedRoute | null {
+    if (pub === this.me.pub) return null;
+    const r = this.opts.routeOf?.(pub);
+    return r && (r.home || r.key) ? r : null;
+  }
+
+  /** My server's answer names the server a request for `pub` went to: kept if it is news (it moved, or its key was not known). */
+  private learn(pub: string, had: FedRoute | null, res: Response): void {
+    if (!had) return;
+    const now = routeLearned(res, had);
+    if (now) this.opts.onServer?.({ pub, had, was: [], now });
   }
   /** Messages came on this connection while there was no chain to open them with (they were left on the server). */
   private leftWaiting = false;
@@ -1112,15 +1148,16 @@ export class Inbox {
       // A certificate that is good now (a new one is fetched first if not): one that ended is never sent.
       const cert = await memberCert(this.me);
       // Someone on another server: my server passes the lookup on (it must have that server on its list).
-      const home = this.homeOf(to);
+      const far = this.route(to);
       // (Signed again with the server's time if a wrong clock got it refused; not asked at all while the server keeps refusing this device.)
       res = await signedFetch(
         (ts) => ({
           url: `/inbox/${to}/key`,
-          init: { headers: { [H_FROM]: this.me.pub, [H_TS]: String(ts), [H_SIG]: this.me.sign(rkeyGetSigningBytes(to, this.me.pub, ts)), [MEMBER_HEADER]: cert, ...(home ? { [HOME_HEADER]: home } : {}) } },
+          init: { headers: { [H_FROM]: this.me.pub, [H_TS]: String(ts), [H_SIG]: this.me.sign(rkeyGetSigningBytes(to, this.me.pub, ts)), [MEMBER_HEADER]: cert, ...routeHeaders(far) } },
         }),
         true,
       );
+      this.learn(to, far, res);
     } catch (e) {
       if (e instanceof RefusedError) throw refusedError();
       if (e instanceof HeldError) throw heldError(e.until);
@@ -1128,7 +1165,7 @@ export class Inbox {
       throw new SendError('No connection.', true);
     }
     // Another server could not be asked: say why (not trusted, paused, behind, no answer).
-    const fed = fedError(res, this.homeOf(to));
+    const fed = fedError(res, this.route(to));
     if (fed) throw fed;
     // The certificate was not taken: once, the next try fetches a new one first.
     if ((res.status === 401 || res.status === 403) && certRefused()) throw certWaitError();
@@ -1161,9 +1198,9 @@ export class Inbox {
   /** Encrypts and signs one envelope. Throws SendError (not retryable) on bad input. */
   private seal(to: string, o: Outgoing, k: { their: RKey; mine: RKey }, tell = false): Envelope {
     const payload = o.payload;
-    // To someone on another server everything of a 1:1 chat goes; nothing of a group (FED_PAYLOADS): refused here, before anything is sealed.
-    const home = this.homeOf(to);
-    if (home && !FED_PAYLOADS.includes(payload.t)) throw new SendError(fedReasonText('unsupported', home), false, 403);
+    // To someone on another server everything of a chat or a group goes (FED_PAYLOADS); what is only for my own devices is refused here, before anything is sealed.
+    const far = this.route(to);
+    if (far && !FED_PAYLOADS.includes(payload.t)) throw new SendError(fedReasonText('unsupported', routeHost(far)), false, 403);
     if (payload.t === 'text') {
       const n = utf8(payload.text).length;
       if (n === 0) throw new SendError('Message is empty.', false);
@@ -1183,20 +1220,24 @@ export class Inbox {
    * that: the server isn't on my admin's list, its key changed, or it doesn't
    * take my server. No answer right now, a pause, or no key published yet
    * are no reason not to add them: messages wait.
+   * Returns what my server said about that server: its address now and its
+   * key (null: it said nothing, e.g. it could not be asked right now).
+   * `key`: that server's key, if the app has it (a shared contact card).
    */
-  async reachable(pub: string, home: string): Promise<void> {
+  async reachable(pub: string, home: string, key = ''): Promise<FedRoute | null> {
     let res: Response;
     try {
       const cert = await memberCert(this.me);
       res = await signedFetch((ts) => ({
         url: `/inbox/${pub}/key`,
-        init: { headers: { [H_FROM]: this.me.pub, [H_TS]: String(ts), [H_SIG]: this.me.sign(rkeyGetSigningBytes(pub, this.me.pub, ts)), [MEMBER_HEADER]: cert, [HOME_HEADER]: home } },
+        init: { headers: { [H_FROM]: this.me.pub, [H_TS]: String(ts), [H_SIG]: this.me.sign(rkeyGetSigningBytes(pub, this.me.pub, ts)), [MEMBER_HEADER]: cert, ...routeHeaders({ home, key }) } },
       }));
     } catch {
       throw new Error('No connection. Try again in a moment.');
     }
     const reason = res.headers.get(FED_REASON_HEADER);
     if (reason && !fedRetryable(reason)) throw new Error(fedReasonText(reason, home));
+    return routeLearned(res, null);
   }
 
   /** One envelope. Throws SendError with a user-facing reason on failure. */
@@ -1317,26 +1358,27 @@ export class Inbox {
     try {
       // A certificate that is good now (a new one is fetched first if not): one that ended is never sent.
       const cert = await memberCert(this.me);
-      const home = this.homeOf(to);
+      const far = this.route(to);
       res = await heldFetch(`/inbox/${to}/send`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           [MEMBER_HEADER]: cert,
           // Someone on another server: my server passes the envelopes on.
-          ...(home ? { [HOME_HEADER]: home } : {}),
+          ...routeHeaders(far),
           [PUSH_HEADER]: ring ? PUSH_RING : push ? '1' : '0',
           ...(retry ? { [RETRY_HEADER]: '1' } : {}),
         },
         body: JSON.stringify(envs.length === 1 ? envs[0] : envs),
       });
+      this.learn(to, far, res);
     } catch (e) {
       if (e instanceof HeldError) return all(heldError(e.until));
       if (e instanceof CertError) return all(certWaitError());
       return all(new SendError('No connection.', true));
     }
     // Another server could not be reached, or does not take it: say why.
-    const fed = fedError(res, this.homeOf(to));
+    const fed = fedError(res, this.route(to));
     if (fed) return all(fed);
     // The certificate was not taken (ended by the server's clock, or not its own): once, the
     // next try fetches a new one first. The message stays in the outbox meanwhile.
@@ -1380,10 +1422,11 @@ function junkKey(raw: unknown, k: number | undefined): { from: string; id: strin
  * theirs, did not take: the reason is in a header (shared/src/fed.ts). Null:
  * not such an answer.
  */
-function fedError(res: Response, home: string): SendError | null {
+function fedError(res: Response, far: FedRoute | null): SendError | null {
   const reason = res.headers.get(FED_REASON_HEADER);
-  if (!reason || !home) return null;
-  return new SendError(fedReasonText(reason, home), fedRetryable(reason), res.status);
+  if (!reason || !far) return null;
+  // The address my server names in its answer is the one that server has now.
+  return new SendError(fedReasonText(reason, routeLearned(res, null)?.home || routeHost(far)), fedRetryable(reason), res.status);
 }
 
 /** This device is getting a new membership certificate from its inbox: the message waits in the outbox. */

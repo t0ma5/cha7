@@ -1574,7 +1574,7 @@ signed envelopes along and deletes them once they're delivered.
 
 ## How it works
 
-![Under the hood: the app on each device, the Pages site, one InboxDO per account, one RegistryDO, the TURN relay and push services](docs/diagrams/under-the-hood.svg)
+![Under the hood: the app on each device, one Worker that serves the app and its server, one InboxDO per account, one RegistryDO, the TURN relay and push services](docs/diagrams/under-the-hood.svg)
 
 The diagram's source is `docs/diagrams/under-the-hood.svg` (plain SVG, edit
 by hand). Green: sealed envelopes between the devices and their inboxes,
@@ -1685,11 +1685,11 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     the inbox at the signature):
     - ended: 401 with the server's time and no wait. The app fetches a new
       one and asks again, once;
-    - the old 43-character format: 503 and a wait. An app that was not
-      updated yet keeps the message and tries later, instead of telling
-      its person they are no member;
-    - missing, junk, another account's, another server's, or one that
-      claims to last longer than 7 days: 403 and 15 minutes of quiet.
+    - missing, junk, the old 43-character format, another account's,
+      another server's, or one that claims to last longer than 7 days: 403
+      and 15 minutes of quiet. (Until 16.12.26 the old format got 503 and
+      "try later", for apps that were not updated yet on deploy day; that
+      courtesy is gone.)
   - **Removal is still immediate.** The inboxes ask the registry whether a
     sender is still a member (the answer is kept a week, in the inbox's
     storage), and removing a member (or a self-delete) tells every inbox at
@@ -3193,8 +3193,9 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 ## <a id="federation"></a>Federation: chats between two servers
 
 Step 1 (text) **live since 15.12.26**; step 2 (files, calls, push) **live since
-16.12.26**. A member of my server and a member of a friend's cha7 server have
-a 1:1 chat as if they were on one server. Both admins must have added the
+16.12.26**; step 3 (groups) and step 4 (moves, hardening) **live since 16.12.26**. A
+member of my server and a member of a friend's cha7 server chat as if they
+were on one server, 1:1 and in groups. Both admins must have added the
 other server first.
 
 **What crosses, and what does not**
@@ -3211,9 +3212,8 @@ other server first.
   - push: a message wakes the other person's devices; a call's offer from
     an accepted contact rings ("Incoming call"), from anyone else it does
     not.
+  - groups and group calls (step 3, see "Groups across servers");
 - Does not cross yet:
-  - groups and group calls (someone on another server can't be picked for
-    a group; group media with readers is refused `unsupported`);
   - Nearby;
   - the command line (`cha7 send` writes only inside its own server).
 - The chat header shows "on friend.example.org"; the app refuses what
@@ -3333,13 +3333,15 @@ local one costs)
 | `Cha7-Fed` | Status | Meaning | The message |
 |-----------|--------|---------|-------------|
 | `untrusted` | 403 | not on my admin's list | fails, with the reason |
+| `removed` | 403 | my admin removed that server (step 4: the row is remembered, so the reason is right) | fails |
 | `refused` | 403 | the other server does not take my server's requests (not added there, paused there, or my server's key changed) | fails |
 | `key` | 403 | the other server's key changed; my admin must compare again | fails |
-| `unsupported` | 403 | not text (a file, a call) | fails |
+| `unsupported` | 403 | something that does not cross (a download from another server, shared group media sent the old way) | fails |
 | `paused` | 503 | my admin paused that server | waits in the outbox |
 | `behind` | 503 | the other server runs an older version: its admin has to update | waits |
 | `ahead` | 503 | my server runs an older version: my admin has to update | waits |
 | `down` | 502 | no answer | waits |
+| `unsigned` | 502 | the right server answered, but its signature was taken off on the way (a proxy): it says it signs (`fed` in `/api/instance`) | fails |
 | `busy` | 429 | over a per-minute limit | waits |
 
 **Files between servers** (step 2)
@@ -3361,9 +3363,9 @@ local one costs)
   not accepted there gets no file budget: the chunk is answered 202 and
   dropped, so they learn nothing.
 - Group media (a file with several readers) never crosses: `unsupported`.
-- Limits per friend server, counted in memory like the others: 120 chunks
-  a minute (per Worker instance), 40 chunks a minute and 100 MB a day per
-  inbox, 60 chunks a minute passed on per member of mine. A chunk (up to
+- Limits per friend server, counted in memory like the others: 300 chunks
+  a minute (per Worker instance), 80 chunks a minute and 300 MB a day per
+  inbox, 200 chunks a minute passed on per member of mine. A chunk (up to
   1.5 MB) may take 20 seconds to pass on.
 
 | One file chunk | Worker requests | Durable Object requests | Rows written |
@@ -3391,6 +3393,92 @@ local one costs)
 - So a machine that took over a friend server's address gets at most one
   request, and a key change is noticed on the first message, from both
   sides.
+
+**Groups across servers** (step 3)
+
+- A group may have members on several trusted servers. The owner's signed
+  group state then lists, for each member, **the key of their server**
+  (`homes`, part of what the owner signs). Keys, not addresses, so a server
+  that moves doesn't break a group. A group whose members are all on one
+  server has no `homes` and is signed exactly as before.
+- The state also carries the servers' addresses (`hosts`, unsigned, for
+  display and to reach them): a member who is nobody's contact is reached
+  by their server's key.
+- Fan-out is unchanged: the sender's app writes one envelope per member;
+  for a member on another server it goes through my server to theirs, one
+  hop. Every member's server must trust every other member's server, else
+  those copies fail with `untrusted`.
+- Group media: members on my server read the shared upload as before; each
+  member on another server gets their own copy, uploaded through the
+  step-2 chunk path. A file with readers never crosses as such.
+- A member of my group on another server may send me files (the inbox gives
+  a remote sender in state `group` a file budget, like an accepted
+  contact).
+- Group calls (up to 4) cross like 1:1 calls: only their setup crosses,
+  each side gets relay credentials from its own server.
+- The per-friend-server limits count each forwarded copy, and every
+  member's receipts come back as requests too. So the limit per inbox has
+  two tiers (see Limits): people the owner knows (accepted contacts, group
+  members) get 300 a minute and 10,000 a day from one friend server, enough
+  for a busy group; strangers keep 30 a minute and 500 a day. A request
+  between servers carries one copy: a batch of copies for several inboxes
+  would save only about a quarter of the Worker requests (receipts can't be
+  batched) for a new format on both sides, so it is not built.
+- `PROTOCOL_VERSION` stays 5: an app that was not updated drops a state
+  with `homes`, and an inbox that was not updated drops a remote group
+  member's file with 202. Both servers and their apps must update.
+
+**A server moves** (step 4)
+
+- A server is known by its key; its address only finds it. When it moves
+  (for example from `workers.dev` to its own domain), its admin presses
+  **"Tell them this address"** in the Federation card (`announce`): my
+  server sends every server on its list a signed `POST /api/peer`, body
+  `{"at":"<new address>"}`.
+- The friend's server takes it only from a server on its list (signed by
+  the pinned key), then asks the new address who it is (`/api/instance`,
+  with a fresh value): only if the **same key** answers there does it
+  change the row (registry: 1 row, once). The old address goes to `was`
+  (at most 3). An address another server on the list has, an address
+  where another key or nothing answers, or a move by a key on no list is
+  refused (409 or 403). At most 2 moves a minute per server.
+- So the old address can't take over anything: it has no key. A replayed
+  announcement fails the check at the new address.
+- A friend's admin who types the new address by hand gets "the same server
+  as <old address>" from the probe, and "add" moves the row.
+- Members follow by themselves:
+  - my server finds a contact's server by its key first (`Cha7-Home-Key`),
+    then by address, then by an address it had (`fedResolve`);
+  - my server's answers tell the app the server's address and key now
+    (`Cha7-Home`, `Cha7-Home-Key`), and the app updates every contact on
+    that server;
+  - a message from a moved server carries its earlier addresses (`hw`), so
+    a contact kept under an old address is still taken
+    (`homeMatches(..., was)`).
+- Cost per message unchanged.
+
+**Hardening** (step 4)
+
+- **A removed server is remembered** (the newest 10, as `gone` rows in the
+  same stored value): a member writing there is told `removed`, not
+  `untrusted`. Adding it again forgets the row.
+- **A signature taken off on the way:** `/api/instance` says (unsigned)
+  which federation step the server runs (`fed: 4`). An answer without a
+  signature from a server that says it signs is `unsigned` (502, not
+  retried): something between the servers took it off. From a server that
+  says nothing it is `behind` (an older cha7).
+- **The daily limits per inbox** (500 requests, 100 MB from one friend
+  server) are kept in memory; once a server goes over, that is written to
+  the inbox's existing gate list (1 write per server per day, only on
+  abuse), so a sleeping inbox doesn't forget it. Counts below the limit
+  still start again when the inbox sleeps (counting them exactly would
+  cost rows).
+- **The per-Worker-instance limits** stay per instance: counting them
+  exactly would cost a Durable Object request per message. The per-inbox
+  limits are exact.
+- **A shared contact card names the person's server** (`ch`, `chk`) when
+  they live on another server than the sender, so "Add" from a card puts
+  them on the right server.
 
 **Trust: the Federation card** (Settings › Admin, `Federation.svelte`)
 
@@ -3435,20 +3523,30 @@ local one costs)
 
 | Limit | Value | Counted |
 |-------|-------|---------|
-| requests from one friend server | 120 a minute | the Worker, in memory, per Worker instance |
-| requests from one friend server to one inbox | 30 a minute, 500 a day | that inbox, in memory |
-| requests passed on for one of my members | 60 a minute | the Worker, in memory, per Worker instance |
+| requests from one friend server | 600 a minute | the Worker, in memory, per Worker instance |
+| requests from one friend server to one inbox, from people the owner knows (accepted, group members; their own signature checked) | 300 a minute, 10,000 a day | that inbox, in memory |
+| requests from one friend server to one inbox, from anyone else (strangers, blocked, junk in someone's name) | 30 a minute, 500 a day | that inbox, in memory |
+| requests passed on for one of my members | 300 a minute | the Worker, in memory, per Worker instance |
 | strangers | the receiver's own setting (10 messages by default), no files | the inbox, as for local strangers |
-| file chunks from one friend server | 120 a minute | the Worker, in memory, per Worker instance |
-| file chunks from one friend server to one inbox | 40 a minute, 100 MB a day | that inbox, in memory |
-| file chunks passed on for one of my members | 60 a minute | the Worker, in memory, per Worker instance |
+| file chunks from one friend server | 300 a minute | the Worker, in memory, per Worker instance |
+| file chunks from one friend server to one inbox | 80 a minute, 300 MB a day | that inbox, in memory |
+| file chunks passed on for one of my members | 200 a minute | the Worker, in memory, per Worker instance |
 | a file chunk to another server | 20 seconds | |
 | a call to another server | 8 seconds, no redirects | |
 
 - Counted in memory; no row is written for a limit.
   - The two Worker limits are per Worker instance: with several instances
-    a server could get a multiple of 120 a minute past the Worker. The
-    per-inbox limits are exact (one inbox, one Durable Object).
+    a server could get a multiple of 600 a minute past the Worker. The
+    per-inbox limits are exact (one inbox, one Durable Object). The Worker
+    limits only keep a flood from waking inboxes: a request refused there
+    has already cost its Worker request.
+  - Which tier a request to an inbox counts against: the inbox decides
+    after checking the envelopes' signatures, from the contact row a send
+    reads anyway. Nothing validly signed by the sender: the strangers'
+    tier, and no row is read. A known sender is remembered for the wake
+    (so someone un-accepted stays in the wide tier until the inbox sleeps).
+  - Since this split, a stranger from a server already over the strangers'
+    tier costs one row read before the 429 (it was none).
 - **A friend server that turns hostile can still spend my daily Worker
   requests** until I pause or remove it (and up to 5 minutes longer on
   other Worker instances). A request refused for the per-minute limit, a
@@ -3517,7 +3615,9 @@ local one costs)
 - `npm run test:fed` (`scripts/fed-test.ts`): addresses, links, the list's
   rules, the signed request (with its query), the signed answer, the
   limits' counter (also by bytes), what the Worker remembers, the servers
-  whose answer could not be checked, what crosses, versions, the mark.
+  whose answer could not be checked, what crosses, versions, the mark;
+  moves, earlier addresses, removed servers, contact cards with a server,
+  group states with servers.
 - `npm run smoke:fed` (`scripts/fed-smoke.ts`): starts two local servers
   (8801, 8802) with their own data and keys, plus a made-up third server
   inside the script (8803), and stops them. Trust both ways, text and
@@ -3525,9 +3625,10 @@ local one costs)
   nothing kept on the sender's server; none from someone not accepted; a
   forged chunk; group media), pause, remove, key change (also a real
   restart with another `CERT_KEY`, and noticed from the sending side),
-  answers unsigned, signed by another key or missing, versions, strangers,
-  the three per-minute limits. About four minutes. Needs `npm run build`
-  first.
+  answers unsigned, signed by another key or missing (and "unsigned" vs
+  "behind"), a server that moves (and the moves that are refused), a
+  removed server, a group member's file, versions, strangers, the three
+  per-minute limits. About four minutes. Needs `npm run build` first.
 
 **Known limits**
 
@@ -3541,7 +3642,10 @@ local one costs)
 - A proxy that strips the answer's signature header makes my server see
   `behind`.
 - The file limits per minute are per Worker instance, like the others.
-- A shared contact card does not carry the person's server.
+- Steps 3 and 4 are tested with two local servers only: a move between real
+  addresses, a group across real servers, a group call across servers.
+- A command-line bot in a group across servers sends nothing to the
+  members on other servers.
 - The per-day limit per inbox is in memory: it starts again when the inbox
   sleeps.
 - The public list of servers (the `listed` flag) is not built.
@@ -5872,13 +5976,14 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 One instance serves one community, on your own Cloudflare account. Three
 ways; all give the same thing (one Worker):
 
-- [fork, then import](#fork-import) (recommended): updates are "Sync fork",
-  one click on GitHub;
-- [the Deploy to Cloudflare button](#button): the fastest start, but its
-  copy updates through a weekly pull request;
+- [the Deploy to Cloudflare button](#button) (recommended): the fastest
+  start, and its copy updates itself every day once the workflow file is
+  in (one link, one click, once);
+- [fork, then import](#fork-import): for people who want to see every
+  update first; you update by hand with GitHub's "Sync fork";
 - [the same from the command line](#one-worker-cli).
 
-### <a id="fork-import"></a>Fork, then import (recommended)
+### <a id="fork-import"></a>Fork, then import (you update by hand)
 
 The Deploy button can't make a fork: it always makes a **new** repo (a copy
 that shares no history with cha7), so GitHub's "Sync fork" doesn't exist
@@ -6031,32 +6136,24 @@ A secret that is there is **never replaced**. Later deploys say
 **<a id="updating-button"></a>Updating a button instance**
 
 Your copy does not follow cha7 by itself. The **"Update cha7" workflow**
-does that for you: it runs on GitHub, in your copy, once a week.
+does that for you, with nothing to click: it runs on GitHub, in your copy,
+every day.
 
-- When cha7 has something new, it opens a pull request in your copy,
-  "Update cha7 to ...", with what changed.
-- You look at it and press **Merge**. The merge is a push to your main
-  branch, so Cloudflare builds and deploys it. Keys, members and messages
-  stay; open apps offer the update by themselves.
-- Nothing is deployed until you merge. Not merging is fine too: a copy that
-  is behind only lacks the newer features (instances never talk to each
-  other).
-- Before merging, read the notes for versions that need care:
-  [Deploy](#deploy).
+- It takes the newest cha7 that has been out **at least 2 days** (so a bad
+  commit can be taken back before it reaches any copy), puts it on your
+  main branch, and Cloudflare builds and deploys it by itself. Keys,
+  members and messages stay; open apps offer the update by themselves.
+- What changed is in the run's summary (Actions › Update cha7 › the run).
+- Read the notes for versions that need care: [Deploy](#deploy).
+- To stop updates: Actions › Update cha7 › "Disable workflow".
 
-*Set it up, once:*
-
-1. **The workflow file.** If your copy has `.github/workflows/update-cha7.yml`,
-   it is there already. If not, the build log of every deploy says so and
-   prints a link: open it signed in to GitHub and press "Commit changes".
-   (By hand: make that file in your copy with the text of
-   `scripts/update-cha7.yml`.)
-2. **Let it open pull requests:** in your copy, Settings › Actions ›
-   General › Workflow permissions › tick "Allow GitHub Actions to create
-   and approve pull requests". GitHub has this off for a new repo. Without
-   it the update still lands on the branch `cha7-update`, and the run's
-   summary shows a link to open the pull request yourself.
-3. To try it now: Actions › Update cha7 › Run workflow.
+*Set it up, once (one step):* **the workflow file.** If your copy has
+`.github/workflows/update-cha7.yml`, it is there already and nothing is
+left to do. If not, the build log of every deploy says so and prints a
+link: open it signed in to GitHub and press "Commit changes". That is all.
+(By hand: make that file in your copy with the text of
+`scripts/update-cha7.yml`.) To try it at once: Actions › Update cha7 › Run
+workflow.
 
 *What an update does to your files* (`scripts/update-copy.mjs`; your copy
 was seeded from cha7, not forked, so the two share no git history and this
@@ -6067,9 +6164,9 @@ is no git merge):
   files are set to cha7's version, files cha7 removed are removed.
 - Files cha7 did not change are left alone. Files only you have are never
   touched.
-- A file that both you and cha7 changed: cha7's version wins. The pull
-  request shows the difference, so you can put your change back after
-  merging. That is the price of keeping it simple: no merge conflicts to
+- A file that both you and cha7 changed: cha7's version wins. The update's
+  commit in your copy shows the difference, so you can put your change
+  back. That is the price of keeping it simple: no merge conflicts to
   solve, but your own edits to cha7's files don't survive an update of
   those files by themselves.
 - The first update of a copy has no noted version yet: every file of cha7
@@ -6081,19 +6178,24 @@ is no git merge):
 
 *Good to know:*
 
-- The workflow follows cha7's `main` branch, which is what `cha7.pages.dev`
-  itself runs. There are no version numbers.
+- The workflow follows cha7's `main` branch, 2 days behind: what the live
+  cha7 itself ran 2 days ago. There are no version numbers.
 - It uses no secret of yours and nothing of Cloudflare: only the run's own
-  GitHub token, to write the branch and the pull request. It fetches cha7
-  from its public address, but runs **your copy's own** update script, the
-  one you merged last time. Code fetched just then never gets write access
-  to your repo: if cha7's repo were ever taken over, nothing reaches your
-  copy without a pull request you merge. A newer update script arrives in
-  the pull request like any other file and is used from the next update.
-- It costs about a minute of GitHub Actions a week (a private repo has
+  GitHub token, to write your main branch. No GitHub setting to change (it
+  opens no pull request).
+- It fetches cha7 from its public address, but runs **your copy's own**
+  update script, the one already on your main branch: code fetched just
+  then never runs with write access to your repo. A newer update script
+  arrives with the update like any other file and is used from the next
+  run.
+- The 2 days are the safety net instead of a review: if cha7's repo ever
+  got a bad or hostile commit, there are 2 days to take it back before any
+  copy takes it. Want to look at every update first instead? Turn the
+  workflow off and update by hand (below).
+- A protected main branch that GitHub Actions may not push to makes the run
+  fail with a clear message.
+- It costs well under a minute of GitHub Actions a day (a private repo has
   2,000 free minutes a month).
-- With "Enable Preview builds" on, Cloudflare would also build the branch
-  `cha7-update` each time, for nothing. Keep it off.
 
 *By hand instead* (no workflow), in a clone of your copy with a clone of
 cha7 next to it:
@@ -6309,9 +6411,10 @@ deployed yet**): one `npm run deploy:live`, the server and the app together.
     replaces it.
 - **An app still running the old code** (a tab that was not reloaded):
   - it connects and receives as before;
-  - its sends, key lookups and file uploads are answered 503 with a wait:
-    the message stays in the outbox as "try later", never as "not a
-    member";
+  - its sends, key lookups and file uploads were answered 503 with a wait
+    on deploy day (the message stayed in the outbox as "try later"). Since
+    16.12.26 the old format gets 403 like any junk; by then every app had
+    updated;
   - it shows "A new version is ready" (the build changed) and reloads by
     itself in the background. Then it sends.
 - **The command line** (`cha7 send`, `cha7 listen`): a bot's built program

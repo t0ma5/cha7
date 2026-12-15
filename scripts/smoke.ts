@@ -443,7 +443,7 @@ async function main() {
     const res = await fetch(`${BASE}/api/instance?n=${n}`);
     const inst = (await res.json().catch(() => null)) as { v?: unknown; key?: unknown; n?: unknown; sig?: unknown } | null;
     check('instance: answers with the key, the protocol version and my value, and is never cached', res.status === 200 && typeof inst?.key === 'string' && PUBKEY_RE.test(inst.key) && inst.v === PROTOCOL_VERSION && inst.n === n && res.headers.get('Cache-Control') === 'no-store', JSON.stringify(inst));
-    check('instance: nothing else is in the answer', !!inst && Object.keys(inst).sort().join() === 'key,n,sig,v');
+    check('instance: nothing else is in the answer (but its federation step, unsigned)', !!inst && Object.keys(inst).sort().join() === 'fed,key,n,sig,v' && (inst as { fed?: number }).fed === 4);
     check('instance: the signature proves the answerer holds that key, at this address, now', await verifyInstance(new URL(BASE).origin, n, inst));
     check('instance: an answer is no proof for another value or another address', !(await verifyInstance(new URL(BASE).origin, toB64url(randomBytes(16)), inst)) && !(await verifyInstance('https://evil.example', n, inst)));
     const again = (await (await fetch(`${BASE}/api/instance?n=${n}`)).json()) as { key?: string };
@@ -510,9 +510,9 @@ async function main() {
       const keyWith = (cert: string) => fetch(`${BASE}/inbox/${b.pub}/key`, { headers: { Origin: ORIGIN, [H_FROM]: a.pub, [H_TS]: String(ts), [H_SIG]: a.sign(rkeyGetSigningBytes(b.pub, a.pub, ts)), [MEMBER_HEADER]: cert } }).then((r) => r.status);
       check('cert: a key lookup with an expired certificate -> 401, with a good one not', (await keyWith(ended)) === 401 && ![401, 403, 503].includes(await keyWith(a.cert)));
     }
-    // The format from before 15.12.26 (43 characters): an app that was not updated yet keeps its message.
+    // The format from before 15.12.26 (43 characters): refused like junk now (the "try later" courtesy is gone).
     const old = await sendWith('c'.repeat(43));
-    check('cert: the old format -> 503 and a wait, never "not a member"', old.status === 503 && old.wait === String(WAIT_AUTH_S), JSON.stringify(old));
+    check('cert: the old format -> 403, like any junk', old.status === 403, JSON.stringify(old));
     check('cert: junk -> 403', (await sendWith('junk')).status === 403);
   }
 

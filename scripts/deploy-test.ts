@@ -142,7 +142,7 @@ if (!built) {
   const TOKEN = 'ghs_TokenThatMustNotShow123';
   const hint = run({ ...ci, CHA7_DRY_NO_WORKFLOW: '1', CHA7_DRY_REMOTE: `https://x-access-token:${TOKEN}@github.com/miclusty/cha7.git` });
   check('dry: a copy without the update workflow gets a link to add it, in its own repo', hint.code === 0 && hint.out.includes('has no "Update cha7" workflow') && hint.out.includes('https://github.com/miclusty/cha7/new/main?filename=.github%2Fworkflows%2Fupdate-cha7.yml&value='), hint.out.slice(0, 900));
-  check('dry: ...and the setting GitHub needs', hint.out.includes('Allow GitHub Actions to create and approve pull requests'));
+  check('dry: ...and that nothing else is needed (no GitHub setting: updates go straight to main)', hint.out.includes('updates by itself') && !hint.out.includes('Allow GitHub Actions'));
   check('dry: ...never a login from the repo\'s address', !hint.out.includes(TOKEN) && !hint.out.includes('x-access-token'));
   const noRepo = run({ ...ci, CHA7_DRY_NO_WORKFLOW: '1', CHA7_DRY_REMOTE: '' });
   check('dry: the repo is not known -> says which file to make, no link', noRepo.code === 0 && noRepo.out.includes('make the file .github/workflows/update-cha7.yml') && !noRepo.out.includes('/new/'));

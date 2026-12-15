@@ -162,6 +162,14 @@ export interface ContactCardPayload {
   pub: string;
   /** The shared contact's name (cleaned; may be empty). */
   cname: string;
+  /**
+   * The server the shared contact lives on, when it is another one than the
+   * SENDER's: its address (`ch`) and, if the sender knows it, its key
+   * (`chk`). Without `ch`: they live where the sender lives. (It may be the
+   * receiver's own server: the receiving app compares.)
+   */
+  ch?: string;
+  chk?: string;
   /** Sender's display name (see TextPayload). */
   name: string;
   reply?: Quote;
@@ -187,10 +195,16 @@ export interface LocationPayload {
   ttl?: number;
 }
 
-/** A shared contact as a message row and a sync copy carry it. */
+/**
+ * A shared contact as a message row and a sync copy carry it. `h`: the
+ * server they live on, if it is another one than MINE (its address; `hk`:
+ * its key, if known). "Add" on the card adds them there.
+ */
 export interface CardInfo {
   pub: string;
   name: string;
+  h?: string;
+  hk?: string;
 }
 /** A shared place as a message row and a sync copy carry it. */
 export interface LocInfo {
@@ -269,6 +283,13 @@ export interface GroupStatePayload {
   names?: Record<string, string>;
   /** Members of `state` who were added but haven't said yes yet (the owner's view; a hint for someone new to the group). */
   pending?: string[];
+  /**
+   * For a state with `homes`: the address of each server it names (server
+   * key -> host), as the owner knows it. A hint, not signed: it is shown
+   * ("on friend.example.org") and tells an admin which server to add; a
+   * message is addressed by the server's key.
+   */
+  hosts?: Record<string, string>;
 }
 
 /** A member tells every other member (and their own devices) that they left the group. */
@@ -331,8 +352,8 @@ export type SyncPayload =
   | { t: 'sync'; op: 'delete'; peer: string; id: string }
   | { t: 'sync'; op: 'react'; peer: string; id: string; e: Reaction | '' }
   | { t: 'sync'; op: 'read'; peer: string }
-  /** `h`: the server the contact lives on, if it is another one than mine (shared/src/fed.ts). */
-  | { t: 'sync'; op: 'contact'; peer: string; status: 'accepted' | 'blocked'; name: string; alias: string; h?: string }
+  /** `h`: the server the contact lives on, if it is another one than mine (shared/src/fed.ts); `hk`: that server's key, if known. */
+  | { t: 'sync'; op: 'contact'; peer: string; status: 'accepted' | 'blocked'; name: string; alias: string; h?: string; hk?: string }
   | { t: 'sync'; op: 'remove'; peer: string }
   /** A device without this message's file asks my other devices to put it on the server again. */
   | { t: 'sync'; op: 'want'; peer: string; id: string }
@@ -566,11 +587,31 @@ function parseAl(x: unknown, kind: unknown, once: boolean): { al?: string } | nu
   return typeof x === 'string' && MSG_ID_RE.test(x) && kind === 'image' && !once ? { al: x } : null;
 }
 
-/** A shared contact: a key and a clean name (the sender's app cleans it; one that isn't clean didn't come from it). */
-export function parseCard(pub: unknown, name: unknown): CardInfo | null {
+/**
+ * A shared contact: a key and a clean name (the sender's app cleans it; one
+ * that isn't clean didn't come from it), and maybe the server they live on
+ * (`h`: a host; `hk`: that server's key, never without `h`).
+ */
+export function parseCard(pub: unknown, name: unknown, h?: unknown, hk?: unknown): CardInfo | null {
   if (typeof pub !== 'string' || !PUBKEY_RE.test(pub)) return null;
   if (typeof name !== 'string' || name.length > MAX_NAME_CHARS * 4 || cleanName(name) !== name) return null;
-  return { pub, name };
+  if (h !== undefined && (typeof h !== 'string' || !HOST_RE.test(h))) return null;
+  if (hk !== undefined && (h === undefined || typeof hk !== 'string' || !PUBKEY_RE.test(hk))) return null;
+  return { pub, name, ...(h !== undefined ? { h: h as string } : {}), ...(hk !== undefined ? { hk: hk as string } : {}) };
+}
+
+/** The addresses that come with a group state: server key -> host. null if malformed. */
+function parseHosts(x: unknown): Record<string, string> | undefined | null {
+  if (x === undefined) return undefined;
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) return null;
+  const entries = Object.entries(x as Record<string, unknown>);
+  if (entries.length > MAX_GROUP_MEMBERS) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (!PUBKEY_RE.test(k) || typeof v !== 'string' || !HOST_RE.test(v)) return null;
+    out[k] = v;
+  }
+  return out;
 }
 
 /** A shared place: real coordinates, rounded as the app sends them, and a whole number of metres. */
@@ -693,9 +734,10 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (reply === null || !g || !ttl) return null;
     const tail = { name: cleanName(o.name), ...(reply ? { reply } : {}) };
     if (o.t === 'contact') {
-      const card = parseCard(o.pub, o.cname);
+      const card = parseCard(o.pub, o.cname, o.ch, o.chk);
       if (!card || (o.fwd !== undefined && o.fwd !== true)) return null;
-      return { t: 'contact', pub: card.pub, cname: card.name, ...tail, ...(o.fwd === true ? { fwd: true as const } : {}), ...g, ...ttl };
+      const home = { ...(card.h ? { ch: card.h } : {}), ...(card.hk ? { chk: card.hk } : {}) };
+      return { t: 'contact', pub: card.pub, cname: card.name, ...home, ...tail, ...(o.fwd === true ? { fwd: true as const } : {}), ...g, ...ttl };
     }
     const loc = parseLoc(o.lat, o.lon, o.acc);
     if (!loc || o.fwd !== undefined) return null; // a place is never a forward
@@ -734,10 +776,13 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     const via = o.via === undefined ? undefined : parseGroupState(o.via);
     const names = parseNames(o.names);
     const pending = parsePending(o.pending);
-    if (!state || via === null || names === null || pending === null) return null;
+    const hosts = parseHosts(o.hosts);
+    if (!state || via === null || names === null || pending === null || hosts === null) return null;
     // Only members of this state can be waiting to join it, never its owner.
     if (pending?.some((p) => !state.members.includes(p) || p === state.owner)) return null;
-    return { t: 'gstate', state, ...(via ? { via } : {}), ...(names ? { names } : {}), ...(pending?.length ? { pending } : {}) };
+    // Addresses only for servers this state names.
+    if (hosts && Object.keys(hosts).some((k) => !state.homes?.includes(k))) return null;
+    return { t: 'gstate', state, ...(via ? { via } : {}), ...(names ? { names } : {}), ...(pending?.length ? { pending } : {}), ...(hosts && Object.keys(hosts).length ? { hosts } : {}) };
   }
   if (o.t === 'gjoin') {
     if (typeof o.g !== 'string' || !GROUP_ID_RE.test(o.g)) return null;
@@ -822,7 +867,7 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
         if (m.card !== undefined && m.loc !== undefined) return null;
         const c = m.card as Record<string, unknown> | null;
         const l = m.loc as Record<string, unknown> | null;
-        const card = m.card !== undefined ? (typeof c === 'object' && c !== null ? parseCard(c.pub, c.name) : null) : undefined;
+        const card = m.card !== undefined ? (typeof c === 'object' && c !== null ? parseCard(c.pub, c.name, c.h, c.hk) : null) : undefined;
         const loc = m.loc !== undefined ? (typeof l === 'object' && l !== null ? parseLoc(l.lat, l.lon, l.acc) : null) : undefined;
         if (card === null || loc === null || mentions.mentions) return null;
         if (m.fwd !== undefined && (m.fwd !== true || loc)) return null;
@@ -880,7 +925,8 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (o.status !== 'accepted' && o.status !== 'blocked') return null;
       if (typeof o.name !== 'string' || typeof o.alias !== 'string') return null;
       if (o.h !== undefined && (typeof o.h !== 'string' || !HOST_RE.test(o.h))) return null;
-      return { t: 'sync', op: 'contact', peer, status: o.status, name: cleanName(o.name), alias: cleanName(o.alias), ...(o.h ? { h: o.h } : {}) };
+      if (o.hk !== undefined && (!o.h || typeof o.hk !== 'string' || !PUBKEY_RE.test(o.hk))) return null;
+      return { t: 'sync', op: 'contact', peer, status: o.status, name: cleanName(o.name), alias: cleanName(o.alias), ...(o.h ? { h: o.h } : {}), ...(o.hk ? { hk: o.hk as string } : {}) };
     case 'remove':
       return { t: 'sync', op: 'remove', peer };
     case 'want':
