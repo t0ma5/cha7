@@ -35,6 +35,7 @@ import {
 import type { Identity } from './identity.ts';
 import { SendError, heldError, refusedError } from './inbox.ts';
 import { HeldError, RefusedError, signedFetch } from './clock.ts';
+import { CertError, certRefused, memberCert } from './cert.ts';
 
 export const MAX_IMAGE_SIDE = 1600;
 const THUMB_SIDE = 40;
@@ -427,6 +428,8 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body as Uint8Array<ArrayBuffer>)));
     let res: Response;
     try {
+      // A membership certificate that is good now (lib/cert.ts).
+      const cert = await memberCert(me);
       // The time in the signature is the app's clock; a refusal for a wrong clock is signed again (lib/clock.ts).
       res = await signedFetch(
         (ts) => ({
@@ -438,7 +441,7 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
               [H_FROM]: me.pub,
               [H_TS]: String(ts),
               [H_SIG]: me.sign(share ? blobSharePutSigningBytes(to, id, i, ref.n, ts, hash, share) : blobPutSigningBytes(to, id, i, ref.n, ts, hash)),
-              [MEMBER_HEADER]: me.cert,
+              [MEMBER_HEADER]: cert,
               ...(share ? { [H_READERS]: share.join(',') } : {}),
             },
             body: body as Uint8Array<ArrayBuffer>,
@@ -449,9 +452,12 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
     } catch (e) {
       if (e instanceof RefusedError) throw refusedError();
       if (e instanceof HeldError) throw heldError(e.until);
+      if (e instanceof CertError) throw new SendError('Checking in with the server. It goes out by itself in a moment.', true, 503);
       throw new SendError('No connection.', true);
     }
     if (res.status === 202) continue;
+    // The certificate was not taken: once, the next try fetches a new one first.
+    if ((res.status === 401 || res.status === 403) && certRefused()) throw new SendError('Checking in with the server. It goes out by itself in a moment.', true, 503);
     throw new SendError(
       res.status === 429 ? (to === me.pub ? 'Your file space on the server is full for now; will retry.' : 'Their inbox is full for now; will retry.') : `Upload failed (${res.status}).`,
       res.status >= 500 || res.status === 429,
@@ -475,6 +481,9 @@ export async function downloadFile(me: Identity, ref: BlobRef, at: string = me.p
   const out = new Uint8Array(ref.size);
   const id = blobKey(ref);
   let off = 0;
+  // Group media from another member's inbox: my membership certificate goes along (lib/cert.ts).
+  // Without one right now the download fails like one with no connection, and can be tried again.
+  const cert = at !== me.pub ? await memberCert(me) : '';
   for (let i = 0; i < ref.n; i++) {
     // (A new nonce each time it is signed: the inbox takes each one once.)
     const res = await signedFetch((ts) => {
@@ -484,7 +493,7 @@ export async function downloadFile(me: Identity, ref: BlobRef, at: string = me.p
         init: {
           headers: {
             [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: me.sign(blobGetSigningBytes(at, id, i, ts, nonce)),
-            ...(at !== me.pub ? { [H_FROM]: me.pub, [MEMBER_HEADER]: me.cert } : {}),
+            ...(at !== me.pub ? { [H_FROM]: me.pub, [MEMBER_HEADER]: cert } : {}),
           },
         },
       };

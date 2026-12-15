@@ -1637,13 +1637,92 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   derived from the seed.
 - **Admin bootstrap:** one-shot Worker secret `ADMIN_BOOTSTRAP`; opening
   `/#admin=<secret>` creates the admin account.
-- **Membership certificate:** `HMAC-SHA256(CERT_KEY, cha7-cert-v1|pub)`,
-  sent with every send. Inboxes only exist after the registry activates
-  them, and they check with the registry that a sender is still a member.
-  The answer is kept in the inbox's storage for a day, so a sleeping inbox
-  doesn't ask again on every wake (one registry request per sender, inbox and
-  day). Removing a member (or a self-delete) tells every inbox at once, so a
-  removed key is refused right away.
+- <a id="server-key"></a>**The server's key** (`shared/src/cert.ts`): every
+  server has an Ed25519 signing key.
+  - It is derived from the secret `CERT_KEY`: HKDF-SHA256 with the label
+    `cha7-server-key-v1` gives the seed. Nothing new to set up, nothing
+    stored: the Worker and both Durable Object classes derive it when first
+    needed and keep it in memory.
+  - A server is named by this key. Never replace `CERT_KEY`: every
+    member's certificate would stop working, and another server would see
+    a different server.
+  - Its public half is published at [`/api/instance`](#api-instance).
+- <a id="membership-cert"></a>**Membership certificate** (federation step 0,
+  built 15.12.26): the server's signature that an account key is a member
+  **until a date**.
+  - Format: `<exp>.<sig>`. `exp`: the end, ms since 1970, 13 digits. `sig`:
+    Ed25519 by the server's key over (`cha7-cert-v2`, account key, `exp`),
+    base64url. Sent in the header `Cha7-Member` with every send, key lookup
+    and file request to another inbox.
+  - **It lasts 7 days.** Anyone with the server's public key can check it,
+    with no secret and without asking this server: another cha7 server can
+    (that is what federation needs).
+  - Before 15.12.26 it was `HMAC-SHA256(CERT_KEY, cha7-cert-v1|pub)`: 43
+    characters, never ending, checkable only with the secret. That format
+    is not taken any more.
+  - **Who hands one out:**
+    - the registry, on joining (`/api/join`, `/api/bootstrap`);
+    - a member's own inbox, in the `hello` of **every connect**. The inbox
+      existing is the proof of membership: removing a member wipes their
+      inbox first. So this needs no registry call, reads nothing and writes
+      nothing;
+    - the same inbox over HTTP, `GET /inbox/<key>/cert`, signed with the
+      account key (`cha7-cert-get-v1`, key, time): for the command line
+      between connects, and for an app whose socket stays open for days.
+      One Worker request and one Durable Object request, nothing written;
+      at most 6 a minute.
+  - **What the app does with it** (`web/src/lib/cert.ts`):
+    - it uses the newest one it has;
+    - it writes one to the device's storage only when it lasts 2 days
+      longer than the stored one: 720 connects in a month are 15 writes,
+      and those are on the device, never rows on the server;
+    - with less than 2 days left and no hello in sight it asks its inbox
+      over HTTP, on the side;
+    - one that ended (or the old format) is **never sent**: the request
+      waits for a new one. A refusal would cost 15 minutes of quiet.
+  - **What the server answers** (the front door looks at shape and date,
+    the inbox at the signature):
+    - ended: 401 with the server's time and no wait. The app fetches a new
+      one and asks again, once;
+    - the old 43-character format: 503 and a wait. An app that was not
+      updated yet keeps the message and tries later, instead of telling
+      its person they are no member;
+    - missing, junk, another account's, another server's, or one that
+      claims to last longer than 7 days: 403 and 15 minutes of quiet.
+  - **Removal is still immediate.** The inboxes ask the registry whether a
+    sender is still a member (the answer is kept a week, in the inbox's
+    storage), and removing a member (or a self-delete) tells every inbox at
+    once. The end date is the second lock: a removed member gets no new
+    certificate (their inbox is gone, connect and `GET .../cert` answer
+    404 or 401), so the last one runs out within 7 days whatever else
+    fails, also at a server that can't ask this registry.
+  - Tests: `scripts/cert-test.ts` (`npm run test:cert`),
+    `scripts/certclient-test.ts` (`npm run test:certclient`), the
+    certificate checks in `scripts/smoke.ts` (expired, forged, renewed,
+    removed) and in `cli/test/flow-test.ts`.
+- <a id="api-instance"></a>**`GET /api/instance?n=<value>`**: who this server
+  is, for another server's admin (`worker/src/instance.ts`).
+  - Answer: `{ "v": 5, "key": "<public key>", "n": "<value>", "sig": "<signature>" }`.
+    - `v`: the protocol version (`PROTOCOL_VERSION`);
+    - `key`: the server's public key, 32 bytes base64url;
+    - `n`: the caller's random value, up to 32 of `A-Z a-z 0-9 - _`;
+    - `sig`: the server key's signature over (`cha7-instance-v1`, the
+      address it was asked at, `key`, `v`, `n`). It proves that whoever
+      answers at this address holds the key, now. A fresh `n` each time
+      keeps an old answer from being replayed.
+  - **Answered by the Worker itself**: no Durable Object wakes, no row is
+    read or written. Cost: one Worker request, the same as any junk
+    `/api/...` path. `Cache-Control: no-store`.
+  - Nobody calls it on a timer. An admin's server calls it once when a
+    server is added (federation step 1).
+  - Never in it: a name, the admin, members, counts, activity, or which
+    servers this one trusts.
+  - Not in it yet: the `listed` flag of
+    [the directory plan](docs/plans/federation-directory.md). It belongs to
+    the opt-in public list, needs an admin setting (a Durable Object read),
+    and nothing reads it before that list exists.
+  - A fingerprint people can compare (`serverFingerprint`): the first 20
+    hex characters of SHA-256 of the key, in groups of four.
 - <a id="telling-every-inbox"></a>**Telling every inbox** (removals, new settings): the registry first writes
   one row per inbox to a `fanout` table, then makes the calls, 40 per request
   or alarm (Workers Free allows 50 subrequests), and crosses each off when it
@@ -3831,7 +3910,22 @@ that file). The start page's **How it works** opens it.
   (`versionFile` in `web/vite.config.ts`) over the code and styles of every
   file the app loads, now or later, with the hashes inside file names taken
   out; the build writes it into `version.json` and into `index.html`
-  (`<meta name="cha7-build">`), where the running page reads its own. The
+  (`<meta name="cha7-build">`), where the running page reads its own.
+  - <a id="version-json"></a>`/version.json` is
+    `{"build":"<hash>","v":5,"built":"2026-12-15"}` (`shared/src/version.ts`):
+    `v` is the protocol version the server speaks (`PROTOCOL_VERSION`, read
+    by the build, never typed twice), `built` the UTC day of the build.
+  - The update check looks at `build` **only** (`updateBuild`): a new day
+    or another `v` with the same `build` is no update.
+  - `v` and `built` are for another server's admin (federation): is this
+    server up, and is it behind. The file is static, so reading it costs
+    this server nothing, however often. It is not signed and says nothing a
+    visitor could not see by loading the app.
+  - The landing page's file stays `{"build":"static-site"}`: no app and no
+    server behind it, so no protocol version.
+  - Test: `scripts/version-test.ts` (`npm run test:version`).
+
+  The
   **start page** (`Welcome.svelte`) is a file of its own, loaded only
   without an account, and left out of that hash: a change to its text, the
   demo, the white paper or a picture is no update for people using the app.
@@ -5378,6 +5472,8 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `web/` | Svelte 5 + Vite client, `public/_headers` (CSP), `404.html`, `sw.js`, icons. `landing/` + `vite.landing.config.ts`: the landing page of cha7.pages.dev (the start page's look without the app); `pages-site/`: the rest of that static site (its 404 page, a service worker that removes the old app). |
 | `web/src/components/PromoHero.svelte`, `PromoAbout.svelte` | The start page's top (logo, chips, demo in a phone) and its "What is cha7?" with the 16 feature cards. Used by the app's start page (`Welcome.svelte`) and by the landing page of cha7.pages.dev, so the two look the same. Tests: `scripts/pages-site-test.ts` (`npm run test:pages-site`). |
 | `shared/src/frontdoor.ts`, `origin.ts` | [The front door](#front-door): path split, cheap checks, forward to the Durable Object; used by the Worker's fetch handler. Which page addresses may connect and which one a push names ([origins](#origins)). Tests: `scripts/frontdoor-test.ts` (`npm run test:frontdoor`), `scripts/origin-test.ts` (`npm run test:origin`). |
+| `shared/src/cert.ts`, `worker/src/instance.ts`, `web/src/lib/cert.ts` | [The server's key](#server-key) (derived from `CERT_KEY`), [membership certificates](#membership-cert) as its signatures that end after 7 days, and what [`/api/instance`](#api-instance) signs: WebCrypto only, the same code in the Worker, the app, the command line and the tests. The Worker's `/api/instance` (no Durable Object). The app's side: which certificate it sends, when it fetches and stores one. Tests: `scripts/cert-test.ts`, `scripts/certclient-test.ts`. |
+| `shared/src/version.ts` | [`/version.json`](#version-json): what the build writes (`build`, `v`, `built`), the update check (`build` only), and a careful reader for another server's file. Test: `scripts/version-test.ts`. |
 | `wrangler.jsonc` (root) | cha7 as one Worker for a button instance: the app's files as static assets, code only on `/api/*` and `/inbox/*`, the 404 page for the rest. No route, no vars. Also for local runs (`npm run dev:one`, port 8801). The live instance uses `worker/wrangler.jsonc`; `scripts/config-test.ts` keeps the two in step. |
 | `web/pages-site/`, `scripts/pages-site-test.ts` | The static site `cha7.pages.dev` becomes after the move: start page, 404 page, a service worker that only removes the old app's one, and `build.mjs` (`npm run build:pages-site`, into `web/dist-pages`, with the demo and the white paper from `web/dist`). Its test (`npm run test:pages-site`): no app, no Functions, nothing about where the app is. |
 | `scripts/instance-config.mjs` | Turns `worker/wrangler.jsonc` (the live config) into the config of someone else's Pages-plus-Worker instance: their address and push key in, the live address and the app files out. Used by `setup-instance.mjs`, tested in `config-test.ts`. |
@@ -5715,7 +5811,8 @@ npm run build:cli && npm run smoke:cli          # the command line, end to end
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:frontdoor` (the shared check-then-forward step),
-  `test:origin` (allowed addresses, the push contact), `test:deploy` (the one-Worker deploy: keys made once then kept, dry runs; needs `npm run build` first for the dry runs),
+  `test:origin` (allowed addresses, the push contact), `test:cert` (the server's key, certificates that end, `/api/instance`), `test:certclient` (which certificate the app sends, when it fetches and stores one),
+  `test:version` (`/version.json` and the update check; the built file needs `npm run build`), `test:deploy` (the one-Worker deploy: keys made once then kept, dry runs; needs `npm run build` first for the dry runs),
   `test:config` (the two `wrangler.jsonc` files in step, what the Deploy form reads), `test:update` (the "Update cha7" workflow of a button copy; needs git), `test:media`, `test:outbox`, `test:text`,
   `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`,
   `test:webpush` (the encrypted call push against the RFC 8291 example, the per-sender read budget),
@@ -5741,6 +5838,44 @@ npm run deploy:live        # = npm run build, then wrangler deploy in worker/
   first. `npm run deploy:live` does.
 - A bad version: `npx wrangler rollback` in `worker/` (app and server go
   back together).
+
+Signed membership certificates, the server's key, `/api/instance`, `v` and
+`built` in `/version.json` (federation step 0; **built 15.12.26, not
+deployed yet**): one `npm run deploy:live`, the server and the app together.
+- **No way back.** After this deploy every device takes a new certificate
+  in place of its old one. The Worker from before knows only the old
+  format: rolled back, it would refuse everyone's sends as "not a member".
+  A fix goes forward.
+- No inbox migrates, no row is written by the deploy, and none per connect:
+  a certificate is signed in memory. `CERT_KEY` is not touched.
+- **What members see: nothing, once their app runs the new version.**
+  - The deploy cuts open sockets as always; apps connect again.
+  - A new app starts with the old certificate in its storage. It never
+    sends it: the first hello brings a new one, and the outbox goes on. No
+    tap, no question.
+  - A restored backup, a passkey restore or a device link made before the
+    deploy carries an old certificate too: the same, the first connect
+    replaces it.
+- **An app still running the old code** (a tab that was not reloaded):
+  - it connects and receives as before;
+  - its sends, key lookups and file uploads are answered 503 with a wait:
+    the message stays in the outbox as "try later", never as "not a
+    member";
+  - it shows "A new version is ready" (the build changed) and reloads by
+    itself in the background. Then it sends.
+- **The command line** (`cha7 send`, `cha7 listen`): a bot's built program
+  does not update by itself. Until its owner builds it again (`git pull`,
+  `npm install`, `npm run build:cli`), its sends fail with a 503 ("The
+  server is busy or reached its daily limit. Try again later."), which is
+  the wrong reason: say it to whoever runs a bot. After the new build
+  nothing more is needed: the state file's old certificate is replaced on
+  the first connect.
+- Requests: none added in normal use (the certificate rides in the hello).
+  `GET /inbox/<key>/cert` is used only by a device that has none it can
+  use: 1 Worker request and 1 Durable Object request. `/api/instance`: 1
+  Worker request, no Durable Object; nothing in cha7 calls it yet.
+- Button instances get this with their next update; nothing to set.
+  Their `CERT_KEY` (made by the first deploy) gives each its own key.
 
 **The landing page** `cha7.pages.dev` (static, no app, no Functions; only
 when the start page's text or look changed):

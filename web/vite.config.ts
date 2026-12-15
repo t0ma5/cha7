@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { versionFile as versionJson } from '../shared/src/version.ts';
 
 /** The start page: loaded only without an account, and not part of the app's version. */
 const START_PAGE = '/src/components/Welcome.svelte';
@@ -48,7 +49,9 @@ function versionFile(): Plugin {
         h.update('\0');
       }
       const build = h.digest('hex').slice(0, 20);
-      this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build }) });
+      // Next to `build`: the protocol version the server speaks and the UTC day of this build
+      // (shared/src/version.ts). The app's update check looks at `build` only.
+      this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify(versionJson(build, Date.now())) });
       const html = bundle['index.html'];
       if (!html || html.type !== 'asset' || typeof html.source !== 'string' || !html.source.includes('</head>')) throw new Error('version: no index.html to mark');
       html.source = html.source.replace('</head>', `  <meta name="cha7-build" content="${build}" />\n  </head>`);

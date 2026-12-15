@@ -114,6 +114,7 @@ import {
 } from './db.ts';
 import { MY_INVITES_KEY, relayAllowanceGone, turnServers } from './api.ts';
 import { verify, type Identity, type StoredIdentity } from './identity.ts';
+import { certInit, certIntoIdentity } from './cert.ts';
 import { Inbox, SendError, heldError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
 import { passkeyStale } from './passkey.ts';
@@ -415,6 +416,9 @@ export class Chats {
       // A passkey backup's data holds the old chain: it is uploaded again at the next chance.
       void passkeyStale().catch(() => {});
     };
+    // The membership certificate: the stored one to start with; a newer one from the inbox is
+    // written back only now and then (lib/cert.ts), never on every connect.
+    certInit(me, (cert) => void kvUpdate<StoredIdentity | undefined>('identity', certIntoIdentity(cert)).catch(() => {}));
     this.inbox = new Inbox(me, {
       keepAliveHidden: () => this.keepAliveHidden,
       onKeys: (s) => {

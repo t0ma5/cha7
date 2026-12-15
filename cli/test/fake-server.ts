@@ -18,6 +18,11 @@ import {
   RETRY_HEADER,
   authSigningBytes,
   challengeSigningBytes,
+  certGetSigningBytes,
+  certShape,
+  serverKeyFrom,
+  signCert,
+  verifyCert,
   randomBytes,
   blobPutSigningBytes,
   blobSharePutSigningBytes,
@@ -52,7 +57,6 @@ interface Inbox {
   retries: number;
 }
 
-export const CERT = 'c'.repeat(43);
 const sha256 = async (b: Uint8Array<ArrayBuffer>) => toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', b)));
 
 export class FakeServer {
@@ -153,6 +157,7 @@ export class FakeServer {
     // As the inbox: a challenge first; the socket is the device's only once it comes back signed.
     const challenge = toB64url(randomBytes(32));
     let authed = false;
+    let helloCert = '';
     ws.on('close', () => void inbox.sockets.delete(ws));
     ws.on('message', (data) => {
       const s = data.toString();
@@ -169,7 +174,7 @@ export class FakeServer {
         authed = true;
         inbox.sockets.add(ws);
         const devices = [{ id: device, added: 1, seen: 1, push: false, on: true }, ...this.extraDevices.map((id) => ({ id, added: 1, seen: 1, push: false, on: false }))];
-        ws.send(JSON.stringify({ t: 'hello', device, devices, vapid: '', maxFile: 10 * 1024 * 1024, keep: 30 * 86_400_000, maxGroup: 10, rk: this.rkState(inbox) }));
+        ws.send(JSON.stringify({ t: 'hello', device, devices, vapid: '', maxFile: 10 * 1024 * 1024, keep: 30 * 86_400_000, maxGroup: 10, rk: this.rkState(inbox), ...(helloCert && this.helloCert ? { cert: helloCert } : {}) }));
         if (inbox.queue.length)
           ws.send(JSON.stringify({ t: 'msgs', envs: inbox.queue.map((q) => q.env), ks: inbox.queue.map((q) => q.seq), ...(this.gotAll ? { got: inbox.queue.map((_, i) => i) } : {}) }));
         return;
@@ -197,7 +202,49 @@ export class FakeServer {
         ws.send(JSON.stringify({ t: 'rkeys', s: status, rk: this.rkState(inbox) }));
       }
     });
-    ws.send(JSON.stringify({ t: 'challenge', c: challenge }));
+    // The certificate for the hello is signed first (it is async), then the challenge goes out.
+    void this.issue(pub).then((c) => {
+      helloCert = c;
+      ws.send(JSON.stringify({ t: 'challenge', c: challenge }));
+    });
+  }
+
+  // ---------- Membership certificates (shared/src/cert.ts), as the real server makes and checks them ----------
+
+  private key = serverKeyFrom(utf8('stand-in server CERT_KEY, 32 bytes or more'));
+  /** Every hello carries a certificate. False: it does not (the bot must ask over HTTP when it needs one). */
+  helloCert = true;
+  /** Certificates are made as if it were this much later (negative: they are ended already when handed out). */
+  certShift = 0;
+  /** GET /inbox/<key>/cert answered, per inbox. */
+  certGets = new Map<string, number>();
+  /** The next request with a certificate is answered 401 once, whatever the certificate (the server's clock "disagrees"). */
+  refuseCertOnce = false;
+
+  /** GET /inbox/<key>/cert answers 404 (the account was removed). */
+  certGone = false;
+
+  /** A certificate for `pub`, as the server would hand out now. */
+  async issue(pub: string): Promise<string> {
+    return signCert(await this.key, pub, Date.now() + this.certShift);
+  }
+
+  /** A real certificate for `pub`, made as if it were `shift` ms from now (negative: older; -8 days: ended). */
+  async issueAt(pub: string, shift: number): Promise<string> {
+    return signCert(await this.key, pub, Date.now() + shift);
+  }
+
+  /** The status for a request from `pub` with this certificate header: 0 = good. */
+  private async certStatus(pub: string, header: string): Promise<number> {
+    if (this.refuseCertOnce) {
+      this.refuseCertOnce = false;
+      return 401;
+    }
+    const shape = certShape(header, Date.now());
+    if (shape === 'expired') return 401;
+    if (shape === 'old') return 503;
+    if (shape === 'bad') return 403;
+    return (await verifyCert((await this.key).pub, pub, header, Date.now())) ? 0 : 403;
   }
 
   /** What waits in an inbox is sent marked as "another device of the account has it" (`got`). */
@@ -223,17 +270,25 @@ export class FakeServer {
         if (!this.invites.delete(hash)) return end(403, 'Invite is invalid, expired or already used.');
         this.addMember(b.pub);
       }
-      return end(200, JSON.stringify({ cert: CERT, admin: false }));
+      return end(200, JSON.stringify({ cert: await this.issue(b.pub), admin: false }));
     }
 
     const route = seg[0] === 'inbox' ? parseInboxPath(seg.slice(1)) : null;
     if (!route) return end(404);
     const inbox = this.inboxes.get(route.inbox);
 
+    if (route.action === 'cert' && req.method === 'GET') {
+      if (!verify(route.inbox, h(H_SIG), certGetSigningBytes(route.inbox, Number(h(H_TS))))) return end(401);
+      if (!inbox || this.certGone) return end(404);
+      this.certGets.set(route.inbox, (this.certGets.get(route.inbox) ?? 0) + 1);
+      return end(200, JSON.stringify({ cert: await signCert(await this.key, route.inbox, Date.now()) }));
+    }
+
     if (route.action === 'key' && req.method === 'GET') {
       const from = h(H_FROM);
       if (!verify(from, h(H_SIG), rkeyGetSigningBytes(route.inbox, from, Number(h(H_TS))))) return end(401);
-      if (h(MEMBER_HEADER) !== CERT) return end(403);
+      const no = await this.certStatus(from, h(MEMBER_HEADER));
+      if (no) return end(no);
       this.keyGets.set(route.inbox, (this.keyGets.get(route.inbox) ?? 0) + 1);
       const r = inbox ? currentRkey(inbox.rkeys, Date.now()) : null;
       return r ? end(200, JSON.stringify(r)) : end(404);
@@ -245,7 +300,8 @@ export class FakeServer {
       if (wait !== undefined) return end(429, '', { 'Retry-After': String(wait) });
       const env = parseEnvelope(JSON.parse(Buffer.from(body).toString('utf8')));
       if (!env || env.to !== route.inbox) return end(400);
-      if (h(MEMBER_HEADER) !== CERT) return end(403);
+      const no = await this.certStatus(env.from, h(MEMBER_HEADER));
+      if (no) return end(no);
       if (!verify(env.from, env.sig, envelopeSigningBytes(env))) return end(400);
       if (!envKeyOk(env, Date.now())) return end(410);
       if (this.stale.delete(route.inbox)) return end(410);
@@ -264,7 +320,8 @@ export class FakeServer {
       if (readers === null || (readers && from !== route.inbox)) return end(400);
       const signed = readers ? blobSharePutSigningBytes(route.inbox, route.blobId, route.idx, total, ts, hash, readers) : blobPutSigningBytes(route.inbox, route.blobId, route.idx, total, ts, hash);
       if (!verify(from, h(H_SIG), signed)) return end(401);
-      if (h(MEMBER_HEADER) !== CERT) return end(403);
+      const no = await this.certStatus(from, h(MEMBER_HEADER));
+      if (no) return end(no);
       if (inbox) {
         const blob = inbox.blobs.get(route.blobId) ?? { chunks: [], readers: readers ?? null, from };
         blob.chunks[route.idx] = body;

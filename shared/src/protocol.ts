@@ -304,6 +304,8 @@ export type ServerFrame =
       rk?: RkeyState | null;
       /** The server's time (ms): the app corrects a wrong device clock with it (clock.ts). */
       now?: number;
+      /** A membership certificate for the next 7 days (cert.ts): the app uses it from now on. */
+      cert?: string;
     }
   /** Answer to an `rkeys` frame: 200 stored, 409 refused (keys are there already, or differ); `rk` as in hello, after the change. */
   | { t: 'rkeys'; s: number; rk: RkeyState | null }
@@ -478,17 +480,17 @@ export function parseApiPath(segments: string[]): ApiAction | null {
 }
 
 export type InboxRoute =
-  | { inbox: string; action: 'ws' | 'send' | 'key' | 'lock' }
+  | { inbox: string; action: 'ws' | 'send' | 'key' | 'lock' | 'cert' }
   | { inbox: string; action: 'blob'; blobId: string; idx: number };
 
 /**
- * Path check used by the Pages Function before any DO is touched:
- * /inbox/<pub>/ws, /inbox/<pub>/send, /inbox/<pub>/key, /inbox/<pub>/lock, /inbox/<pub>/blob/<id>/<idx>.
+ * Path check at the front door, before any DO is touched:
+ * /inbox/<pub>/ws, /inbox/<pub>/send, /inbox/<pub>/key, /inbox/<pub>/lock, /inbox/<pub>/cert, /inbox/<pub>/blob/<id>/<idx>.
  */
 export function parseInboxPath(segments: string[]): InboxRoute | null {
   const [inbox, action] = segments;
   if (!inbox || !PUBKEY_RE.test(inbox)) return null;
-  if (segments.length === 2 && (action === 'ws' || action === 'send' || action === 'key' || action === 'lock')) return { inbox, action };
+  if (segments.length === 2 && (action === 'ws' || action === 'send' || action === 'key' || action === 'lock' || action === 'cert')) return { inbox, action };
   if (segments.length === 4 && action === 'blob') {
     const [, , blobId, idxRaw] = segments;
     if (!/^[A-Za-z0-9_-]{22}$/.test(blobId) || !/^\d{1,2}$/.test(idxRaw)) return null;

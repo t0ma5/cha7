@@ -1,6 +1,25 @@
 # Federation card and server directory (plan, 15.12.26)
 
-Not approved for building. Nothing was run, nothing was deployed, no other server was called.
+Parts 1 and 2 are built (15.12.26, with federation step 0; not deployed yet). Parts 3 and 4 are
+not approved for building. No other server was called.
+
+**Built, and where it differs from this plan:**
+- Part 1 as planned: `/version.json` is `{"build","v","built"}` (`shared/src/version.ts`,
+  `web/vite.config.ts`). The update check looks at `build` only. The landing page's file stays
+  `{"build":"static-site"}`.
+- Part 2, `GET /api/instance?n=<value>` (`worker/src/instance.ts`): answered by the Worker, no
+  Durable Object, no rows. It returns `{ v, key, n, sig }`.
+  - **`listed` is left out.** It is the switch of the opt-in public list (part 4): it needs an
+    admin setting, so a Durable Object read on every call (or a copy kept somewhere), and
+    nothing reads it before the list exists. It comes with part 4b. The signature therefore
+    covers `cha7-instance-v1 | origin | key | v | n` (no `listed`); adding the field later is a
+    new context string, not a silent change.
+  - `n` may be empty (an empty value is signed): the monthly re-check of part 4 can do without.
+- The key: Ed25519, seed = HKDF-SHA256(`CERT_KEY`, label `cha7-server-key-v1`), derived once
+  per running instance and kept in memory. The CPU question at the end of this plan: one
+  derivation is an HKDF and two key imports, done once; a request after that is one signature.
+  Not measured on Cloudflare itself.
+- Details: DOCS.md, "The server's key", "Membership certificate", "`GET /api/instance`".
 
 - Code facts: read from the repo on 15.12.26 (`web/vite.config.ts` `versionFile`,
   `shared/src/protocol.ts` `PROTOCOL_VERSION = 5`, `worker/src/registry.ts` `checkSigned`,
@@ -339,13 +358,15 @@ Against the idea as given, at 1,000 servers:
 
 ## Order and dependencies
 
-The README order stays: Deploy button (done), Update workflow (done), live move, guest
-accounts, step 0 when convenient, step 1 only when a real second admin asks.
+The README order: Deploy button (done), Update workflow (done), live move (done), step 0
+(built 15.12.26, waits for its deploy), guest accounts, step 1 only when a real second admin
+asks.
 
-1. **Now, or with the live move: step 1** (`v` and `built`). No dependency. From then on you
-   can see any known server's version with one `curl.exe`, for free.
+1. **Step 1** (`v` and `built`): built 15.12.26. Once deployed you can see any known server's
+   version with one `curl.exe`, for free.
 2. **Now: adoption by hand** (step 5). Nothing to build.
-3. **With federation step 0: step 2.** Needs the server key and `/api/instance`.
+3. **Step 2** (`/api/instance` with `n` and `sig`): built 15.12.26 with federation step 0,
+   without `listed` (see the top).
 4. **With federation step 1: step 3.** Needs the trusted list, the signed server-to-server
    call and one hosting mode. No second admin, no card: there is nothing to show.
 5. **Only when about 5 admins ask to be found: steps 4a and 4b.** Then 4c past about 10 entries.

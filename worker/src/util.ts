@@ -1,4 +1,4 @@
-import { CLOCK_HEADER, PUBKEY_RE, WAIT_HEADER, canonB64url, certBytes, fromB64url, toB64url, utf8 } from '@cha7/shared';
+import { CLOCK_HEADER, PUBKEY_RE, WAIT_AUTH_S, WAIT_HEADER, canonB64url, certShape, fromB64url, serverKeyFrom, signCert, toB64url, utf8, verifyCert, type ServerKey } from '@cha7/shared';
 
 /**
  * On every server response: never sniffed as another type, and if a browser
@@ -125,21 +125,41 @@ export async function safeEqual(a: string, b: string): Promise<boolean> {
   return crypto.subtle.timingSafeEqual(ha, hb);
 }
 
-async function certKey(env: Env): Promise<CryptoKey> {
-  const raw = fromB64url(env.CERT_KEY ?? '');
-  if (!raw || raw.length < 32) throw new Error('CERT_KEY secret missing or too short');
-  return crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+/**
+ * The server's signing key (shared/src/cert.ts), derived from the secret
+ * CERT_KEY once per running instance and kept in memory: nothing is stored.
+ * The Worker and both Durable Object classes derive the same key.
+ */
+let serverKeyMemo: { secret: string; key: Promise<ServerKey> } | null = null;
+export function serverKey(env: Env): Promise<ServerKey> {
+  const secret = env.CERT_KEY ?? '';
+  if (serverKeyMemo?.secret !== secret) {
+    const raw = fromB64url(secret);
+    const key = raw && raw.length >= 32 ? serverKeyFrom(raw) : Promise.reject(new Error('CERT_KEY secret missing or too short'));
+    // A failed derivation is not kept: the next request tries again.
+    key.catch(() => {
+      if (serverKeyMemo?.key === key) serverKeyMemo = null;
+    });
+    serverKeyMemo = { secret, key };
+  }
+  return serverKeyMemo.key;
 }
 
-/** Membership certificate: HMAC-SHA256(CERT_KEY, cert context | pub). */
-export async function issueCert(env: Env, pub: string): Promise<string> {
-  const mac = await crypto.subtle.sign('HMAC', await certKey(env), certBytes(pub));
-  return toB64url(new Uint8Array(mac));
+/** A membership certificate for `pub`, good for 7 days: the server key's signature (shared/src/cert.ts). */
+export async function issueCert(env: Env, pub: string, now = Date.now()): Promise<string> {
+  return signCert(await serverKey(env), pub, now);
 }
 
-export async function verifyCert(env: Env, pub: string, cert: string | null): Promise<boolean> {
-  if (!cert) return false;
-  const mac = fromB64url(cert);
-  if (!mac || mac.length !== 32) return false;
-  return crypto.subtle.verify('HMAC', await certKey(env), mac, certBytes(pub));
+/**
+ * Checks the membership certificate of a request from `pub`. Null: it is
+ * good. Else the answer to give:
+ * - ended: 401 with the server's time and no wait (the app gets a new one
+ *   from its own inbox and asks again);
+ * - anything else: 403, and 15 minutes of quiet.
+ */
+export async function certRefused(env: Env, pub: string, cert: string | null, now = Date.now()): Promise<Response | null> {
+  const shape = certShape(cert, now);
+  if (shape === 'expired') return stale(now);
+  if (shape !== 'ok') return text(403, '', WAIT_AUTH_S);
+  return (await verifyCert((await serverKey(env)).pub, pub, cert, now)) ? null : text(403, '', WAIT_AUTH_S);
 }

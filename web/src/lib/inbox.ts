@@ -21,6 +21,7 @@
 
 import { diag } from './diag.ts';
 import { HeldError, RefusedError, clockNow, clockOffset, heldFetch, heldGo, heldOver, heldText, heldTill, heldUntil, holdFor, noteTime, resumeHeld, signedFetch, syncClock } from './clock.ts';
+import { CertError, certRefused, certTake, memberCert } from './cert.ts';
 import {
   CLOCK_STEP_MS,
   GIVE_UP_MS,
@@ -836,6 +837,8 @@ export class Inbox {
       }
       // Taken again: a wait the server had asked for is over (a person's try, after the admin raised a limit).
       heldOver(this.own);
+      // A membership certificate for the next 7 days comes with every hello (lib/cert.ts).
+      certTake(h.cert);
       if (typeof h.device === 'string' && Array.isArray(h.devices) && typeof h.vapid === 'string') {
         await this.keysHello(ws, h).catch(() => diag('keys: could not be stored'));
         this.opts.onHello(h);
@@ -1075,19 +1078,24 @@ export class Inbox {
     if (this.ended) throw new SendError('Account removed, sorry.', false, 403);
     let res: Response;
     try {
+      // A certificate that is good now (a new one is fetched first if not): one that ended is never sent.
+      const cert = await memberCert(this.me);
       // (Signed again with the server's time if a wrong clock got it refused; not asked at all while the server keeps refusing this device.)
       res = await signedFetch(
         (ts) => ({
           url: `/inbox/${to}/key`,
-          init: { headers: { [H_FROM]: this.me.pub, [H_TS]: String(ts), [H_SIG]: this.me.sign(rkeyGetSigningBytes(to, this.me.pub, ts)), [MEMBER_HEADER]: this.me.cert } },
+          init: { headers: { [H_FROM]: this.me.pub, [H_TS]: String(ts), [H_SIG]: this.me.sign(rkeyGetSigningBytes(to, this.me.pub, ts)), [MEMBER_HEADER]: cert } },
         }),
         true,
       );
     } catch (e) {
       if (e instanceof RefusedError) throw refusedError();
       if (e instanceof HeldError) throw heldError(e.until);
+      if (e instanceof CertError) throw certWaitError();
       throw new SendError('No connection.', true);
     }
+    // The certificate was not taken: once, the next try fetches a new one first.
+    if ((res.status === 401 || res.status === 403) && certRefused()) throw certWaitError();
     if (res.status !== 200 && res.status !== 404) throw statusError(res.status);
     const now = Date.now(); // for the waits below; the keys go by the app's clock
     const record: unknown = res.status === 200 ? await res.json().catch(() => null) : null;
@@ -1245,11 +1253,13 @@ export class Inbox {
     if (this.ended) return all(new SendError('Account removed, sorry.', false, 403));
     let res: Response;
     try {
+      // A certificate that is good now (a new one is fetched first if not): one that ended is never sent.
+      const cert = await memberCert(this.me);
       res = await heldFetch(`/inbox/${to}/send`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          [MEMBER_HEADER]: this.me.cert,
+          [MEMBER_HEADER]: cert,
           [PUSH_HEADER]: ring ? PUSH_RING : push ? '1' : '0',
           ...(retry ? { [RETRY_HEADER]: '1' } : {}),
         },
@@ -1257,8 +1267,12 @@ export class Inbox {
       });
     } catch (e) {
       if (e instanceof HeldError) return all(heldError(e.until));
+      if (e instanceof CertError) return all(certWaitError());
       return all(new SendError('No connection.', true));
     }
+    // The certificate was not taken (ended by the server's clock, or not its own): once, the
+    // next try fetches a new one first. The message stays in the outbox meanwhile.
+    if ((res.status === 401 || res.status === 403) && certRefused()) return all(certWaitError());
     // 429 with a reason: not "too fast" but this sender's daily share of their inbox is used up (it works again after 00:00 UTC).
     if (res.status === 429 && /daily limit/i.test(await res.text().catch(() => '')))
       return all(new SendError("You reached today's limit at their inbox. It goes out by itself after 00:00 UTC.", true, 429));
@@ -1293,6 +1307,8 @@ function junkKey(raw: unknown, k: number | undefined): { from: string; id: strin
   return k ? { from: o.from, id: o.id, k } : { from: o.from, id: o.id };
 }
 
+/** This device is getting a new membership certificate from its inbox: the message waits in the outbox. */
+const certWaitError = () => new SendError('Checking in with the server. It goes out by itself in a moment.', true, 503);
 /** They have no usable rotating key published: the message waits in the outbox. */
 const noKeyError = () => new SendError("They haven't opened the updated cha7 yet. It goes out by itself once they do.", true, 404);
 /** Their published keys have no ML-KEM key: their app is from before hybrid sealing. The message waits; it is never sealed the old way. */

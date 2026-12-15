@@ -11,8 +11,10 @@ import { randomBytes as nodeRandom } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import {
+  CERT_RE,
   PROTOCOL_VERSION,
   RKEY_AHEAD,
+  certExp,
   blobAD,
   chunkNonce,
   currentRkey,
@@ -33,7 +35,7 @@ import {
 import { signWith, verify } from '../../web/src/lib/identity.ts';
 import { openDetailed, seal } from '../../web/src/lib/e2e.ts';
 import { KeyRing } from '../../web/src/lib/keys.ts';
-import { openState } from '../src/state.ts';
+import { Store, openState } from '../src/state.ts';
 import { FakeServer } from './fake-server.ts';
 import { Peer } from './peer.ts';
 
@@ -442,6 +444,70 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   check('alone again: nothing is sent', r7.code === 0 && toSelf().length === 3);
 }
 
+// ---------- the membership certificate (7 days, renewed by itself) ----------
+
+{
+  const file = path.join(home, 'default.json');
+  const stored = async () => (await openState(fs.readFileSync(file, 'utf8'), PASS)).data.cert;
+  const setCert = async (cert: string) => (await Store.open(file, PASS)).update((d) => void (d.cert = cert));
+  const gets = () => server.certGets.get(bot) ?? 0;
+  const got = (text: string) => take(owner).some((x) => x.payload?.t === 'text' && x.payload.text === text);
+  const DAY = 86_400_000;
+
+  const joined = await stored();
+  check('after joining: a certificate in the new format, good for about 7 days', CERT_RE.test(joined) && certExp(joined) > Date.now() + 6 * DAY && certExp(joined) <= Date.now() + 7 * DAY, joined);
+  const g0 = gets();
+  const r0 = await cha7(['send', '--to', 'me', 'cert: as usual']);
+  check('a send with a good certificate asks for no new one', r0.code === 0 && got('cert: as usual') && gets() === g0, r0.err);
+  check('a connect a moment later does not rewrite the stored certificate (it adds less than 2 days)', (await stored()) === joined);
+
+  // A state file from before 15.12.26: the old certificate format. Nothing to do by hand.
+  await setCert('c'.repeat(43));
+  const r1 = await cha7(['send', '--to', 'me', 'cert: from an old state file']);
+  check('a state file with the old certificate format: the send goes out', r1.code === 0 && got('cert: from an old state file'), r1.err);
+  check('...with the certificate from the hello, now stored; the old one was never sent', CERT_RE.test(await stored()) && gets() === g0 && !server.refused.some((x) => / 503$/.test(x)), server.refused.join(' | '));
+
+  // The stored certificate ended (the bot was not used for over a week). The hello brings a new one.
+  const ended = await server.issueAt(bot, -8 * DAY);
+  await setCert(ended);
+  const r2 = await cha7(['send', '--to', 'me', 'cert: after a week away']);
+  check('an ended certificate: the send goes out with the one from the hello', r2.code === 0 && got('cert: after a week away') && certExp(await stored()) > Date.now() + 6 * DAY && gets() === g0, r2.err);
+
+  // The same, but this hello carries none: the bot asks its own inbox over HTTP, once.
+  await setCert(ended);
+  server.helloCert = false;
+  const r3 = await cha7(['send', '--to', 'me', 'cert: asked for']);
+  check('an ended certificate and none in the hello: fetched from the bot\'s own inbox, once, then sent', r3.code === 0 && got('cert: asked for') && gets() === g0 + 1 && certExp(await stored()) > Date.now() + 6 * DAY, r3.err);
+  server.helloCert = true;
+
+  // A certificate with 3 days left is still used; the newer one from the hello replaces it in the file.
+  const threeLeft = await server.issueAt(bot, -4 * DAY);
+  await setCert(threeLeft);
+  const r4 = await cha7(['send', '--to', 'me', 'cert: three days left']);
+  check('a certificate with 3 days left: sent, and the hello\'s newer one is stored (it adds 4 days)', r4.code === 0 && got('cert: three days left') && certExp(await stored()) > certExp(threeLeft) + 3 * DAY && gets() === g0 + 1, r4.err);
+
+  // The server says the certificate ended (its clock, not ours): one new certificate, one more try.
+  server.refuseCertOnce = true;
+  const s0 = server.sends.get(owner.pub) ?? 0;
+  const k0 = server.keyGets.get(owner.pub) ?? 0;
+  const r5 = await cha7(['send', '--to', 'me', 'cert: refused once']);
+  const tries = (server.sends.get(owner.pub) ?? 0) - s0 + ((server.keyGets.get(owner.pub) ?? 0) - k0);
+  check('a 401 for the certificate: a new one is fetched and the request made once more', r5.code === 0 && got('cert: refused once') && gets() === g0 + 2, `${r5.err} gets=${gets() - g0} tries=${tries}`);
+
+  // A removed bot: no inbox, so no certificate.
+  await setCert(ended);
+  server.helloCert = false;
+  // (The stand-in keeps the socket side working; only the certificate route says "no such inbox".)
+  server.certGone = true;
+  const r6 = await cha7(['send', '--to', 'me', 'cert: removed']);
+  check('no certificate to be had: exit 1, says so, nothing is sent', r6.code === 1 && /does not know this bot/.test(r6.err) && !got('cert: removed'), r6.err);
+  server.certGone = false;
+  server.helloCert = true;
+  // Back to normal for what follows.
+  const r7 = await cha7(['send', '--to', 'me', 'cert: back']);
+  check('with the hello\'s certificate again: sends go out', r7.code === 0 && got('cert: back'), r7.err);
+}
+
 // ---------- told to wait ----------
 // (Last: the waits stay in the state file for 10 minutes.)
 
@@ -486,7 +552,7 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   await new Promise((r) => child.once('close', r));
 }
 
-check('the bot sent nothing the test did not expect to be refused', server.refused.every((x) => /key 404|join 403|send 410|send 429|ws 1013|ws auth/.test(x)), server.refused.join(' | '));
+check('the bot sent nothing the test did not expect to be refused', server.refused.every((x) => /key 404|join 403|send 410|send 429|ws 1013|ws auth|key 401|send 401|cert 404/.test(x)), server.refused.join(' | '));
 server.close();
 fs.rmSync(home, { recursive: true, force: true });
 console.log(failures === 0 ? '\nAll CLI flow tests passed.' : `\n${failures} FAILED`);

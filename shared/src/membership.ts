@@ -6,9 +6,8 @@ import { canonB64url, fromB64url, fromUtf8, toB64url, utf8 } from './bytes.ts';
 
 export const CTX_JOIN = 'cha7-join-v1';
 export const CTX_ADMIN = 'cha7-admin-v1';
-export const CTX_CERT = 'cha7-cert-v1';
 
-/** Request header carrying the sender's membership certificate on /send. */
+/** Request header carrying the sender's membership certificate (its format and rules: cert.ts). */
 export const MEMBER_HEADER = 'Cha7-Member';
 
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -18,17 +17,10 @@ export const TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
 export const REDEEM_RE = /^[A-Za-z0-9_-]{43}$/;
 /** Bootstrap secret: at least 16 bytes, base64url. */
 export const BOOTSTRAP_RE = /^[A-Za-z0-9_-]{22,128}$/;
-/** HMAC-SHA256 certificate, 32 bytes base64url. */
-export const CERT_RE = /^[A-Za-z0-9_-]{43}$/;
 /** SHA-256, base64url. */
 export const HASH_RE = /^[A-Za-z0-9_-]{43}$/;
 
 export const MAX_NAME_CHARS = 32;
-
-/** What the server signs (HMAC) to say "this key is a member". */
-export function certBytes(pub: string): Uint8Array {
-  return canonical(CTX_CERT, [pub]);
-}
 
 /**
  * The joining key proves possession by signing the invite token (or the

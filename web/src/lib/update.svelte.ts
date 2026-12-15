@@ -13,6 +13,7 @@
 // that changes only other things (the start page's text, the demo, pictures,
 // documents) is not an update.
 
+import { updateBuild } from '@cha7/shared';
 import { noteReply } from './clock.ts';
 import { lock } from './lock.svelte.ts';
 import { tab } from './tab.svelte.ts';
@@ -134,9 +135,10 @@ async function check(front = false): Promise<void> {
     // The answer also tells the server's time: a wrong device clock is corrected with it (lib/clock.ts).
     noteReply(res, sent, Date.now());
     if (!res.ok) return;
-    const v = (await res.json()) as { build?: unknown };
-    if (typeof v.build !== 'string' || !v.build || v.build === (own ??= ownBuild())) return;
-    next = v.build;
+    // Only `build` counts (the file also says the protocol version and the build day: shared/src/version.ts).
+    const newer = updateBuild(await res.json(), (own ??= ownBuild()));
+    if (!newer) return;
+    next = newer;
     update.ready = true;
     if (document.hidden) reloadSoon();
     else if (front) autoReload();

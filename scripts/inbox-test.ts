@@ -96,7 +96,9 @@ type Taken = import('../web/src/lib/inbox.ts').Taken;
 const seed = ed25519.utils.randomSecretKey();
 const pub = toB64url(ed25519.getPublicKey(seed));
 const me = {
-  v: 1 as const, seed, name: 'Me', cert: 'c'.repeat(43), admin: false, created: 0, backedUpAt: null, pub,
+  // A membership certificate with days left (by shape and date: the fake server checks no signature),
+  // so no send has to fetch one first (that is scripts/certclient-test.ts).
+  v: 1 as const, seed, name: 'Me', cert: `${Date.now() + 6 * 86_400_000}.${'s'.repeat(86)}`, admin: false, created: 0, backedUpAt: null, pub,
   sign: (d: Uint8Array) => toB64url(ed25519.sign(d, seed)),
   xSecret: () => new Uint8Array(32),
 };

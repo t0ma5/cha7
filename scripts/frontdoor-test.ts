@@ -3,7 +3,7 @@
 // junk never reach a Durable Object; a good request reaches the right one,
 // unchanged. Run: node scripts/frontdoor-test.ts
 
-import { MEMBER_HEADER, REGISTRY_NAME, WAIT_HEADER, frontDoor, splitPath, type DoorNamespace } from '../shared/src/index.ts';
+import { CLOCK_HEADER, MEMBER_HEADER, REGISTRY_NAME, WAIT_HEADER, frontDoor, splitPath, type DoorNamespace } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -46,6 +46,8 @@ const go = async (path: string, init: RequestInit & { headers?: Record<string, s
   return { res, req, hit: hits[0] as Hit | undefined, n: hits.length };
 };
 const json = { 'Content-Type': 'application/json' };
+/** A membership certificate by shape and date (the front door looks at no more): the end, a dot, a signature. */
+const GOOD_CERT = `${now + 86_400_000}.${'s'.repeat(86)}`;
 
 // Not ours: 404, nothing woken.
 for (const p of ['/', '/wp-login.php', '/.env', '/api', '/inbox', '/apix/join', '/assets/x.js', '/api/', '/api/nope', '/api/join/', '/api/join/x', '/inbox/', '/inbox/not-a-key/ws', `/inbox/${pub}`, `/inbox/${pub}/`, `/inbox/${pub}/nope`, `/inbox/${pub}/ws/x`, `/inbox//ws`, '/api/%E0%A4%A']) {
@@ -75,12 +77,22 @@ for (const p of ['/', '/wp-login.php', '/.env', '/api', '/inbox', '/apix/join', 
 
 // /inbox: to that member's inbox.
 {
-  const cert = { [MEMBER_HEADER]: 'c'.repeat(43), ...json };
+  const cert = { [MEMBER_HEADER]: GOOD_CERT, ...json };
   const r = await go(`/inbox/${pub}/send`, { method: 'POST', headers: cert, body: '{}' });
   check('inbox: a good send reaches that inbox', r.res.status === 299 && r.n === 1 && r.hit?.ns === 'inbox' && r.hit.name === pub);
   check('inbox: the request is passed on unchanged', r.hit?.req === r.req);
   const noCert = await go(`/inbox/${pub}/send`, { method: 'POST', headers: json, body: '{}' });
   check('inbox: a send without a certificate -> 403 before the inbox', noCert.res.status === 403 && noCert.n === 0);
+  // A certificate that ended, or one in the format from before: answered here, no inbox wakes.
+  const ended = await go(`/inbox/${pub}/send`, { method: 'POST', headers: { ...json, [MEMBER_HEADER]: `${now - 1000}.${'s'.repeat(86)}` }, body: '{}' });
+  check('inbox: a send with an ended certificate -> 401 before the inbox, with the time and no wait', ended.res.status === 401 && ended.n === 0 && ended.res.headers.get(CLOCK_HEADER) === String(now) && ended.res.headers.get(WAIT_HEADER) === null);
+  const old = await go(`/inbox/${pub}/send`, { method: 'POST', headers: { ...json, [MEMBER_HEADER]: 'c'.repeat(43) }, body: '{}' });
+  check('inbox: a send with the certificate format from before -> 503 before the inbox (try later)', old.res.status === 503 && old.n === 0 && old.res.headers.get(WAIT_HEADER) !== null);
+  // The owner asks their own inbox for a new certificate.
+  const renew = await go(`/inbox/${pub}/cert`, { headers: { 'Cha7-Ts': String(now), 'Cha7-Sig': sig } });
+  check('inbox: a request for a new certificate reaches that inbox', renew.res.status === 299 && renew.hit?.ns === 'inbox' && renew.hit.name === pub);
+  const renewBad = await go(`/inbox/${pub}/cert`, { method: 'POST', headers: { 'Cha7-Ts': String(now), 'Cha7-Sig': sig } });
+  check('inbox: ...with a wrong method -> 405 before the inbox', renewBad.res.status === 405 && renewBad.n === 0);
 
   const q = `ts=${now}&s=${sig}&d=${id22}`;
   const ws = await go(`/inbox/${pub}/ws?${q}`, { headers: { Upgrade: 'websocket', Origin: O } });
@@ -99,7 +111,7 @@ for (const p of ['/', '/wp-login.php', '/.env', '/api', '/inbox', '/apix/join', 
 // Each inbox is its own object: the name is the key in the path, nothing else.
 {
   const other = 'b'.repeat(43);
-  const cert = { [MEMBER_HEADER]: 'c'.repeat(43), ...json };
+  const cert = { [MEMBER_HEADER]: GOOD_CERT, ...json };
   const a = await go(`/inbox/${pub}/send`, { method: 'POST', headers: cert, body: '{}' });
   const b = await go(`/inbox/${other}/send`, { method: 'POST', headers: cert, body: '{}' });
   check('inbox: the object is named by the key in the path', a.hit?.name === pub && b.hit?.name === other);

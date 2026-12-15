@@ -247,7 +247,9 @@ Maybe:
     set up) and publish it at `/api/instance`. Membership certificates
     become signatures that expire after 7 days and renew on connect, so a
     friend server can check them, and a member removed there can write for
-    at most a week more.
+    at most a week more. **This is step 0, built 15.12.26, not deployed
+    yet** ([how it works](DOCS.md#membership-cert), [the deploy and what
+    members see](DOCS.md#deploy)).
   - **Trusted servers** (Settings › Admin, at most 10): add by address,
     compare the fingerprint, pause or remove. Contact links carry the
     person's server (`#c=…&h=friend.pages.dev`).
@@ -270,13 +272,15 @@ Maybe:
     servers (since 15.12.26), so forwarding is built and tested once. To check: Cloudflare may refuse a Worker
     fetching another `workers.dev` Worker on the same account (error 1042),
     which matters for testing two servers on one account.
-  - **Effort:** about 65–90 hours in five steps. Step 0 (signed, expiring
-    certificates, 10–14 h) is useful on its own and is shared with the
-    standby server below; step 1 (1:1 text between two servers) 22–30 h;
-    files, push and calls 10–14 h; groups 14–20 h; domain moves and
-    hardening 8–12 h.
-  - **Order:** Deploy button, its Update workflow, guest accounts, step 0
-    when convenient, step 1 only when a real second admin asks.
+  - **Effort:** about 55–76 hours left, in four steps. Step 0 (signed,
+    expiring certificates, the server's key, `/api/instance`, `v` and
+    `built` in `/version.json`) is built; it is useful on its own and is
+    shared with the standby server below. Step 1 (1:1 text between two
+    servers) 22–30 h; files, push and calls 10–14 h; groups 14–20 h; domain
+    moves and hardening 8–12 h.
+  - **Order:** Deploy button, its Update workflow, the live move, step 0
+    (all done; step 0 waits for its deploy), guest accounts, step 1 only
+    when a real second admin asks.
   - **A standby server** (later, on top of step 0–1): my account lives on two
     instances, for when one runs out of its free plan's daily requests or a
     country blocks it (as `pages.dev` in Turkey in December 2026). My

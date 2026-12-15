@@ -32,6 +32,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   originAllowed,
+  certGetSigningBytes,
+  type CertResponse,
   WAIT_AUTH_S,
   untilMidnight,
   untilNextMinute,
@@ -133,7 +135,7 @@ import {
   type InboxStore,
   STORE_IDLE_DAYS,
 } from '@cha7/shared';
-import { SAFE_HEADERS, json, noContent, readBodyCapped, readBytesCapped, sha256b64, stale, text, verifyCert, verifyEd25519 } from './util.ts';
+import { SAFE_HEADERS, certRefused, issueCert, json, noContent, readBodyCapped, readBytesCapped, sha256b64, stale, text, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
 import { meteredSql, type Metered } from './meter.ts';
 
@@ -273,6 +275,8 @@ const DEVICE_SEEN_GRANULARITY_MS = DAY_MS;
 const CLEANUP_SOON_MS = 60_000;
 /** Rotating-key lookups one member may make per minute at one inbox (the app needs one per contact and week at most). */
 const KEY_LOOKUPS_PER_MINUTE = 20;
+/** New membership certificates an owner may fetch a minute (GET /inbox/<key>/cert); a hello carries one anyway. */
+const CERTS_PER_MINUTE = 6;
 /** `rkeys` frames an owner may send per minute (the app sends about one a week). */
 const KEY_PUBLISHES_PER_MINUTE = 12;
 
@@ -761,7 +765,8 @@ export class InboxDO extends DurableObject<Env> {
     if (readers === null || (readers && from !== inbox)) return text(400);
     const signed = readers ? blobSharePutSigningBytes(inbox, id, idx, total, ts, hash, readers) : blobPutSigningBytes(inbox, id, idx, total, ts, hash);
     if (!(await verifyEd25519(from, sig, signed))) return text(401, '', WAIT_AUTH_S);
-    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403, '', WAIT_AUTH_S);
+    const noCert = await certRefused(this.env, from, req.headers.get(MEMBER_HEADER));
+    if (noCert) return noCert;
     // Blocked by the owner, or past today's read budget: turned away before a row is read.
     // Blocked gets the same answer as a stored chunk: blocked senders learn nothing.
     const gate = this.gateFor(from, inbox);
@@ -849,7 +854,8 @@ export class InboxDO extends DurableObject<Env> {
   ): Promise<Response> {
     if (!PUBKEY_RE.test(from)) return text(400);
     if (!(await verifyEd25519(from, sig, blobGetSigningBytes(inbox, id, idx, ts, nonce)))) return text(401, '', WAIT_AUTH_S);
-    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403, '', WAIT_AUTH_S);
+    const noCert = await certRefused(this.env, from, req.headers.get(MEMBER_HEADER));
+    if (noCert) return noCert;
     // Past today's read budget: turned away before a row is read.
     if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET, untilMidnight(Date.now()));
     // The reader list first (one row): only a real reader can make this inbox ask the registry about them.
@@ -1058,6 +1064,7 @@ export class InboxDO extends DurableObject<Env> {
     if (route.action === 'ws') return this.handleWs(req, url, route.inbox);
     if (route.action === 'key') return this.handleKey(req, route.inbox);
     if (route.action === 'lock') return this.handleLock(req, route.inbox);
+    if (route.action === 'cert') return this.handleCert(req, route.inbox);
     if (route.action === 'blob') {
       if (req.method === 'PUT') return this.handleBlobPut(req, url, route.inbox, route.blobId, route.idx);
       if (req.method === 'GET') return this.handleBlobGet(req, route.inbox, route.blobId, route.idx);
@@ -1169,7 +1176,12 @@ export class InboxDO extends DurableObject<Env> {
 
     // From here on it is the device's socket (survives hibernation).
     ws.serializeAttachment({ ...rest, since: now, ...(o ? { o } : {}) } satisfies Attachment);
-    ws.send(JSON.stringify(this.hello(device)));
+    // A membership certificate for the next 7 days goes with every hello: this inbox exists,
+    // so its owner is a member (a removed member's inbox is wiped). Signed here, from the
+    // server's key: no registry call, nothing read, nothing written.
+    const cert = await issueCert(this.env, att.inbox, now).catch(() => '');
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN || this.owner() !== att.inbox) return;
+    ws.send(JSON.stringify(this.hello(device, cert)));
     // My other open devices hold a list that calls it away, with a "last seen" up to a day old:
     // told over their sockets on every connect, from memory. Nothing is read or written for it.
     const seen = JSON.stringify({ t: 'devseen', id: device, seen: now } satisfies ServerFrame);
@@ -1184,7 +1196,7 @@ export class InboxDO extends DurableObject<Env> {
     this.deliverPending(ws, device);
   }
 
-  private hello(device: string): ServerFrame {
+  private hello(device: string, cert = ''): ServerFrame {
     // Who is connected now (from memory, no rows): "seen" is only written on connect.
     const online = new Set(this.sockets().map((ws) => this.deviceOf(ws)));
     const devices = this.sql
@@ -1198,7 +1210,30 @@ export class InboxDO extends DurableObject<Env> {
       maxGroup: this.cfg().maxGroupSize,
       rk: this.rkState(Date.now()),
       now: Date.now(),
+      ...(cert ? { cert } : {}),
     };
+  }
+
+  /**
+   * GET /inbox/<key>/cert: the owner asks for a new membership certificate
+   * without a socket (the command line between connects, an app whose socket
+   * has been open for days). Signed with the account key. This inbox
+   * existing is the proof of membership (see onAuth). One Durable Object
+   * request, nothing written.
+   */
+  private async handleCert(req: Request, inbox: string): Promise<Response> {
+    if (req.method !== 'GET') return text(405);
+    const tsRaw = req.headers.get(H_TS) ?? '';
+    const sig = req.headers.get(H_SIG) ?? '';
+    if (!/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig)) return text(400);
+    const ts = Number(tsRaw);
+    const now = Date.now();
+    if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
+    if (!(await verifyEd25519(inbox, sig, certGetSigningBytes(inbox, ts)))) return text(401, '', WAIT_AUTH_S);
+    // No such inbox (never a member, or removed): nothing to hand out.
+    if (this.owner() !== inbox) return text(404, '', WAIT_AUTH_S);
+    if (!this.rateOk('cert', CERTS_PER_MINUTE)) return text(429, '', untilNextMinute(now));
+    return json(200, { cert: await issueCert(this.env, inbox, now) } satisfies CertResponse);
   }
 
   // ---------- Rotating keys (published by the owner, read by senders) ----------
@@ -1263,7 +1298,8 @@ export class InboxDO extends DurableObject<Env> {
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
     if (!(await verifyEd25519(from, sig, rkeyGetSigningBytes(inbox, from, ts)))) return text(401, '', WAIT_AUTH_S);
-    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403, '', WAIT_AUTH_S);
+    const noCert = await certRefused(this.env, from, req.headers.get(MEMBER_HEADER));
+    if (noCert) return noCert;
     if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET, untilMidnight(now));
     // No such inbox, or the asker was removed: nothing to hand out.
     if (this.as(from === inbox ? null : from, () => this.owner()) !== inbox || !(await this.memberOk(from))) return text(404);
@@ -2141,7 +2177,8 @@ export class InboxDO extends DurableObject<Env> {
     const envs = raw.map((x) => parseEnvelope(x));
     const from = envs[0]?.from;
     if (!from || envs.some((e) => e !== null && e.from !== from)) return text(400);
-    if (!(await verifyCert(this.env, from, req.headers.get(MEMBER_HEADER)))) return text(403, '', WAIT_AUTH_S);
+    const noCert = await certRefused(this.env, from, req.headers.get(MEMBER_HEADER));
+    if (noCert) return noCert;
     const dropped = () => (batch ? json(200, { s: envs.map(() => 202) }) : text(202));
     // Blocked by the owner, or past today's read budget: turned away before a row is read.
     // Blocked gets the usual answer (they learn nothing); over budget is 429, the sender's app tries again later.

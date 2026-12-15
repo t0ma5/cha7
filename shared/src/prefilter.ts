@@ -11,6 +11,7 @@
 import { H_FROM, H_NONCE, H_READERS, H_SIG, H_TS, MAX_CHUNK_BODY, MAX_READERS_HEADER } from './blob.ts';
 import { LINK_ID_RE, LINK_PART_BYTES, MAX_LINK_PARTS, DEVICE_RE } from './devices.ts';
 import { MEMBER_HEADER } from './membership.ts';
+import { certShape } from './cert.ts';
 import { MAX_LOCK_BODY } from './lock.ts';
 import { MAX_PK_DATA_BYTES, PK_ID_RE } from './passkey.ts';
 import { CLOCK_HEADER } from './clock.ts';
@@ -19,7 +20,21 @@ import { AUTH_SKEW_MS, MAX_BATCH_BODY_BYTES, NONCE16_RE, PUBKEY_RE, SIG_RE, type
 
 /** Registry JSON bodies are small (signed actions, joins). */
 const MAX_API_JSON_BYTES = 4 * 1024;
-const CERT_RE = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * The membership certificate of a request, by its shape and date alone (the
+ * Durable Object checks the signature). Null: go on.
+ * - ended: 401. The answer carries the server's time, and no wait: the app
+ *   gets a new certificate from its own inbox and asks again.
+ * - the format from before 15.12.26: 503. An app that was not updated yet
+ *   keeps the message and tries later, instead of telling its person they
+ *   are no member; its "Update" banner does the rest.
+ * - missing or junk: 403.
+ */
+function certRefusal(req: Request, now: number): number | null {
+  const shape = certShape(req.headers.get(MEMBER_HEADER), now);
+  return shape === 'ok' ? null : shape === 'expired' ? 401 : shape === 'old' ? 503 : 403;
+}
 
 /**
  * The answer for a request refused here. A 401 says what time it is on the
@@ -72,13 +87,22 @@ export function prefilterInbox(route: InboxRoute, req: Request, now = Date.now()
     const ts = freshTs(req.headers.get(H_TS), now);
     if (ts === 'bad') return 400;
     if (ts === 'stale') return 401;
-    if (!CERT_RE.test(req.headers.get(MEMBER_HEADER) ?? '')) return 403;
+    if (certRefusal(req, now) !== null) return certRefusal(req, now);
+    return null;
+  }
+  if (route.action === 'cert') {
+    // The owner asks their own inbox for a new membership certificate (signed with the account key).
+    if (req.method !== 'GET') return 405;
+    if (!SIG_RE.test(req.headers.get(H_SIG) ?? '')) return 400;
+    const ts = freshTs(req.headers.get(H_TS), now);
+    if (ts === 'bad') return 400;
+    if (ts === 'stale') return 401;
     return null;
   }
   if (route.action === 'send') {
     if (req.method !== 'POST') return 405;
     if (!lengthOk(req, MAX_BATCH_BODY_BYTES)) return 413;
-    if (!CERT_RE.test(req.headers.get(MEMBER_HEADER) ?? '')) return 403;
+    if (certRefusal(req, now) !== null) return certRefusal(req, now);
     return null;
   }
   if (route.action === 'lock') {
@@ -103,7 +127,7 @@ export function prefilterInbox(route: InboxRoute, req: Request, now = Date.now()
     const ts = freshTs(req.headers.get(H_TS), now);
     if (ts === 'bad') return 400;
     if (ts === 'stale') return 401;
-    if (!CERT_RE.test(req.headers.get(MEMBER_HEADER) ?? '')) return 403;
+    if (certRefusal(req, now) !== null) return certRefusal(req, now);
     return null;
   }
   if (req.method === 'GET') {
@@ -113,7 +137,7 @@ export function prefilterInbox(route: InboxRoute, req: Request, now = Date.now()
     const from = req.headers.get(H_FROM);
     if (from !== null) {
       if (!PUBKEY_RE.test(from)) return 400;
-      if (!CERT_RE.test(req.headers.get(MEMBER_HEADER) ?? '')) return 403;
+      if (certRefusal(req, now) !== null) return certRefusal(req, now);
     }
     return null;
   }

@@ -52,6 +52,17 @@ import {
   PK_WRAP_HEADER,
   pkDataSigningBytes,
   WAIT_HEADER,
+  WAIT_AUTH_S,
+  CLOCK_HEADER,
+  PUBKEY_RE,
+  CERT_RE,
+  CERT_TTL_MS,
+  certExp,
+  certGetSigningBytes,
+  serverKeyFrom,
+  signCert,
+  verifyCert,
+  verifyInstance,
   closeWait,
   untilMidnight,
 } from '../shared/src/index.ts';
@@ -424,6 +435,87 @@ async function main() {
   check("send with someone else's certificate -> 403", (await post(b.pub, JSON.stringify(envelope(a, b.pub, 'x')), b.cert)) === 403);
   check('send to non-member inbox -> 202 (uniform)', (await post(stranger.pub, JSON.stringify(envelope(a, stranger.pub, 'x')))) === 202);
 
+  // ---------- The server's key, /api/instance, and certificates that end (shared/src/cert.ts) ----------
+  {
+    const DAY = 86_400_000;
+    // Who the server is: its public key, proven with a signature over my random value.
+    const n = toB64url(randomBytes(16));
+    const res = await fetch(`${BASE}/api/instance?n=${n}`);
+    const inst = (await res.json().catch(() => null)) as { v?: unknown; key?: unknown; n?: unknown; sig?: unknown } | null;
+    check('instance: answers with the key, the protocol version and my value, and is never cached', res.status === 200 && typeof inst?.key === 'string' && PUBKEY_RE.test(inst.key) && inst.v === PROTOCOL_VERSION && inst.n === n && res.headers.get('Cache-Control') === 'no-store', JSON.stringify(inst));
+    check('instance: nothing else is in the answer', !!inst && Object.keys(inst).sort().join() === 'key,n,sig,v');
+    check('instance: the signature proves the answerer holds that key, at this address, now', await verifyInstance(new URL(BASE).origin, n, inst));
+    check('instance: an answer is no proof for another value or another address', !(await verifyInstance(new URL(BASE).origin, toB64url(randomBytes(16)), inst)) && !(await verifyInstance('https://evil.example', n, inst)));
+    const again = (await (await fetch(`${BASE}/api/instance?n=${n}`)).json()) as { key?: string };
+    check('instance: the same key every time', again.key === inst?.key);
+    check('instance: without a value it still answers (an empty one is signed)', await verifyInstance(new URL(BASE).origin, '', await (await fetch(`${BASE}/api/instance`)).json()));
+    check('instance: a value that is too long or not url-safe -> 400', (await fetch(`${BASE}/api/instance?n=${'a'.repeat(33)}`)).status === 400 && (await fetch(`${BASE}/api/instance?n=a%20b`)).status === 400);
+    check('instance: POST -> 405', (await fetch(`${BASE}/api/instance`, { method: 'POST', body: '{}' })).status === 405);
+    check('instance: a path next to it is not it', (await fetch(`${BASE}/api/instance/x`)).status === 404 && (await fetch(`${BASE}/api/instances`)).status === 404);
+    const serverPub = typeof inst?.key === 'string' ? inst.key : '';
+
+    // A member's certificate: the new format, 7 days, and checkable with the PUBLIC key alone.
+    check('cert: a join gives <end>.<signature>, good for 7 days', CERT_RE.test(a.cert) && certExp(a.cert) > Date.now() + CERT_TTL_MS - 5 * 60_000 && certExp(a.cert) <= Date.now() + CERT_TTL_MS + 5000, a.cert);
+    check('cert: anyone can check it with the key from /api/instance (another server could)', (await verifyCert(serverPub, a.pub, a.cert, Date.now())) && !(await verifyCert(serverPub, b.pub, a.cert, Date.now())));
+
+    // Every hello carries a new one.
+    const conn = await open(wsUrl(a));
+    const helloCert: string = conn.hello?.cert ?? '';
+    await close(conn);
+    check('cert: the hello carries a new certificate for the account', CERT_RE.test(helloCert) && certExp(helloCert) >= certExp(a.cert) && (await verifyCert(serverPub, a.pub, helloCert, Date.now())), helloCert);
+    check('cert: the renewed certificate is accepted', (await post(b.pub, JSON.stringify(envelope(a, b.pub, 'with the hello cert')), helloCert)) === 202);
+
+    // Asked for over HTTP, by the owner only.
+    const certGet = async (owner: User, signer: User = owner, ts = Date.now()) =>
+      fetch(`${BASE}/inbox/${owner.pub}/cert`, { headers: { Origin: ORIGIN, [H_TS]: String(ts), [H_SIG]: signer.sign(certGetSigningBytes(owner.pub, ts)) } });
+    const got = await certGet(a);
+    const gotCert = ((await got.json().catch(() => null)) as { cert?: string } | null)?.cert ?? '';
+    check('cert: the owner gets a new one from their inbox over HTTP', got.status === 200 && (await verifyCert(serverPub, a.pub, gotCert, Date.now())), `${got.status}`);
+    check('cert: ...and it is accepted', (await post(b.pub, JSON.stringify(envelope(a, b.pub, 'with the fetched cert')), gotCert)) === 202);
+    check('cert: nobody else gets one for that account', (await certGet(a, b)).status === 401);
+    check('cert: a stale request -> 401 with the server time', await certGet(a, a, Date.now() - 10 * 60_000).then((r) => r.status === 401 && r.headers.get(CLOCK_HEADER) !== null));
+    check('cert: no inbox, no certificate (a key that never joined) -> 404', (await certGet(stranger)).status === 404);
+    check('cert: POST -> 405', (await fetch(`${BASE}/inbox/${a.pub}/cert`, { method: 'POST', headers: { Origin: ORIGIN } })).status === 405);
+
+    // Certificates the server did not make, or made long ago. The local server's CERT_KEY is known
+    // (worker/.dev.vars): the same key is derived here, as the Worker derives it.
+    const local = fromB64url(process.env.CERT_KEY ?? 'bG9jYWwtZGV2LW9ubHktY2VydC1rZXktMzItYnl0ZXMhIQ');
+    const key = local && local.length >= 32 ? await serverKeyFrom(local) : null;
+    const sendWith = async (cert: string) => {
+      const r = await fetch(`${BASE}/inbox/${b.pub}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGIN, [MEMBER_HEADER]: cert }, body: JSON.stringify(envelope(a, b.pub, 'cert check')) });
+      await r.arrayBuffer().catch(() => {});
+      return { status: r.status, wait: r.headers.get(WAIT_HEADER), clock: r.headers.get(CLOCK_HEADER) };
+    };
+    if (!key || key.pub !== serverPub) {
+      console.log('SKIP  expired and forged certificates (this server\'s CERT_KEY is not the local dev one; set CERT_KEY to test them)');
+    } else {
+      check('key: the Worker derives the same server key from CERT_KEY as this test does', key.pub === serverPub);
+      const ended = await signCert(key, a.pub, Date.now() - CERT_TTL_MS - 1000);
+      const e1 = await sendWith(ended);
+      check('cert: an expired certificate is refused: 401, with the server time, and no wait', e1.status === 401 && e1.clock !== null && e1.wait === null, JSON.stringify(e1));
+      const aWeekOld = await signCert(key, a.pub, Date.now() - 8 * DAY);
+      check('cert: a removed member\'s last certificate would end the same way (8 days old -> 401)', (await sendWith(aWeekOld)).status === 401);
+      const almost = await signCert(key, a.pub, Date.now() - CERT_TTL_MS + 60_000);
+      check('cert: one with a minute left is still accepted', (await sendWith(almost)).status === 202);
+      const far = await signCert(key, a.pub, Date.now() + 30 * DAY);
+      const f1 = await sendWith(far);
+      check('cert: one that claims to last 37 days is refused (403)', f1.status === 403 && f1.wait === String(WAIT_AUTH_S), JSON.stringify(f1));
+      const other = await serverKeyFrom(randomBytes(32));
+      check('cert: one signed by another server\'s key is refused (403)', (await sendWith(await signCert(other, a.pub, Date.now()))).status === 403);
+      check('cert: a real one for another account is refused (403)', (await sendWith(await signCert(key, b.pub, Date.now()))).status === 403);
+      const [exp, sig] = a.cert.split('.');
+      check('cert: the end date cannot be moved', (await sendWith(`${Number(exp) + 1000}.${sig}`)).status === 403);
+      // The key lookup and files check the same way.
+      const ts = Date.now();
+      const keyWith = (cert: string) => fetch(`${BASE}/inbox/${b.pub}/key`, { headers: { Origin: ORIGIN, [H_FROM]: a.pub, [H_TS]: String(ts), [H_SIG]: a.sign(rkeyGetSigningBytes(b.pub, a.pub, ts)), [MEMBER_HEADER]: cert } }).then((r) => r.status);
+      check('cert: a key lookup with an expired certificate -> 401, with a good one not', (await keyWith(ended)) === 401 && ![401, 403, 503].includes(await keyWith(a.cert)));
+    }
+    // The format from before 15.12.26 (43 characters): an app that was not updated yet keeps its message.
+    const old = await sendWith('c'.repeat(43));
+    check('cert: the old format -> 503 and a wait, never "not a member"', old.status === 503 && old.wait === String(WAIT_AUTH_S), JSON.stringify(old));
+    check('cert: junk -> 403', (await sendWith('junk')).status === 403);
+  }
+
   // Routing / validation in the Pages Function
   check('bad path -> 404', (await fetch(`${BASE}/inbox/not-a-key/ws`)).status === 404);
   check('static page bypasses Functions', (await fetch(`${BASE}/`)).status === 200);
@@ -655,6 +747,13 @@ async function main() {
   const invC2 = await makeInvite(admin);
   check('removed key cannot rejoin', (await api('join', joinBody(c, 'invite', invC2.token))).status === 403);
   check('remove non-member -> 404', (await api('remove', { ...signedReq(admin, 'remove', [c.pub]), target: c.pub })).status === 404);
+  {
+    // A removed member gets no new certificate: the inbox that would hand it out is gone.
+    const ts = Date.now();
+    const r = await fetch(`${BASE}/inbox/${c.pub}/cert`, { headers: { Origin: ORIGIN, [H_TS]: String(ts), [H_SIG]: c.sign(certGetSigningBytes(c.pub, ts)) } });
+    check('removed member: no new certificate (404), so the last one runs out within 7 days', r.status === 404, String(r.status));
+    check('removed member: cannot connect either (where a hello would carry one)', (await status(open(wsUrl(c)))) === '401');
+  }
 
   const del = await api('delete', signedReq(fresh, 'delete', [fresh.pub]));
   check('member deletes own account -> 204', del.status === 204);

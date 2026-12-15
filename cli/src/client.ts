@@ -42,6 +42,11 @@ import {
   authSigningBytes,
   challengeSigningBytes,
   CHALLENGE_RE,
+  CERT_MARGIN_MS,
+  certExp,
+  certGetSigningBytes,
+  certUsable,
+  certWorthStoring,
   blobPutSigningBytes,
   blobSharePutSigningBytes,
   cleanFileName,
@@ -237,6 +242,59 @@ export class Bot {
     return res;
   }
 
+  // ---------- The membership certificate (shared/src/cert.ts) ----------
+
+  /** The newest certificate known: the stored one, or a newer one from this run's hello. */
+  private certNow = '';
+
+  /** A certificate from the inbox. Kept if newer; written to the state file only when it adds 2 days. */
+  private takeCert(cert: unknown): void {
+    if (typeof cert !== 'string' || certExp(cert) <= certExp(this.certNow || this.d.cert)) return;
+    this.certNow = cert;
+    if (certWorthStoring(this.d.cert, cert)) this.store.update((d) => void (d.cert = cert));
+  }
+
+  /**
+   * The certificate to send with a request. Every connect brings a new one
+   * (the inbox's hello); without a usable one (a state file not used for
+   * over a week, or one from before 15.12.26) it is fetched from the bot's
+   * own inbox first. `force`: the server just refused the one there is.
+   */
+  private async cert(force = false): Promise<string> {
+    const cur = certExp(this.certNow) > certExp(this.d.cert) ? this.certNow : this.d.cert;
+    if (!force && certUsable(cur, Date.now(), CERT_MARGIN_MS)) return cur;
+    const ts = Date.now();
+    const res = await this.http(`/inbox/${this.pub}/cert`, { headers: { [H_TS]: String(ts), [H_SIG]: this.sign(certGetSigningBytes(this.pub, ts)) } });
+    const body = res.ok ? ((await res.json().catch(() => null)) as { cert?: unknown } | null) : null;
+    if (!res.ok) await res.arrayBuffer().catch(() => {});
+    if (typeof body?.cert !== 'string' || !certUsable(body.cert, Date.now())) {
+      if (res.status === 404) throw new CliError('The server does not know this bot any more (was it removed?).', 1);
+      if (res.status === 401) throw new CliError("The server refused the bot's signature. Is this computer's clock right?", 1);
+      throw new CliError(`Could not get a membership certificate from the server (${res.status}).`, 1);
+    }
+    this.takeCert(body.cert);
+    return body.cert;
+  }
+
+  /**
+   * A request that carries the certificate. If the server answers 401 (the
+   * certificate ended by its clock, or a signature it does not take), a new
+   * certificate is fetched and the request made once more. `make`: the
+   * request for a given certificate.
+   */
+  private async withCert(path: string, make: (cert: string) => { method?: string; headers?: Record<string, string>; body?: string | Uint8Array<ArrayBuffer> }, timeout = HTTP_TIMEOUT_MS): Promise<Response> {
+    const res = await this.http(path, make(await this.cert()), timeout);
+    if (res.status !== 401) return res;
+    await res.arrayBuffer().catch(() => {});
+    let fresh: string;
+    try {
+      fresh = await this.cert(true);
+    } catch {
+      return res; // no new one to be had: the first answer stands
+    }
+    return this.http(path, make(fresh), timeout);
+  }
+
   /** My own inbox, as the waits are kept. */
   private get own(): string {
     return `/inbox/${this.pub}`;
@@ -429,6 +487,8 @@ export class Bot {
     if (typeof f !== 'object' || f === null) return;
     if (f.t === 'hello') {
       const now = Date.now();
+      // A membership certificate for the next 7 days comes with every hello.
+      this.takeCert((f as { cert?: unknown }).cert);
       this.alone = !Array.isArray(f.devices) || f.devices.length <= 1;
       this.others = (Array.isArray(f.devices) ? f.devices : [])
         .map((x) => (x as { id?: unknown } | null)?.id)
@@ -559,9 +619,9 @@ export class Bot {
   /** Their current rotating key, from their own inbox. Throws CliError; `status` 404: none published. */
   private async lookup(to: string): Promise<RKey> {
     const ts = Date.now();
-    const res = await this.http(`/inbox/${to}/key`, {
-      headers: { [H_FROM]: this.pub, [H_TS]: String(ts), [H_SIG]: this.sign(rkeyGetSigningBytes(to, this.pub, ts)), [MEMBER_HEADER]: this.d.cert },
-    });
+    const res = await this.withCert(`/inbox/${to}/key`, (cert) => ({
+      headers: { [H_FROM]: this.pub, [H_TS]: String(ts), [H_SIG]: this.sign(rkeyGetSigningBytes(to, this.pub, ts)), [MEMBER_HEADER]: cert },
+    }));
     const now = Date.now();
     if (res.status === 200) {
       const record: unknown = await res.json().catch(() => null);
@@ -602,16 +662,16 @@ export class Bot {
       const head = { v: PROTOCOL_VERSION, id, from: this.pub, to, ts, k: their.e, re: mine.e, rk: mine.x, ...(tell ? { rm: mine.m } : {}) };
       const unsigned = seal(this.seed, head, their, payload);
       const env: Envelope = { ...unsigned, sig: this.sign(envelopeSigningBytes(unsigned)) };
-      const res = await this.http(`/inbox/${to}/send`, {
+      const res = await this.withCert(`/inbox/${to}/send`, (cert) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          [MEMBER_HEADER]: this.d.cert,
+          [MEMBER_HEADER]: cert,
           [PUSH_HEADER]: push ? '1' : '0',
           ...(retry ? { [RETRY_HEADER]: '1' } : {}),
         },
         body: JSON.stringify(env),
-      });
+      }));
       await res.arrayBuffer().catch(() => {});
       // 410: their inbox says that key is too old to seal to. Ask for the current one, once.
       if (res.status === 410 && attempt === 0) {
@@ -722,16 +782,16 @@ export class Bot {
       const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
       const ts = Date.now();
       const signed = readers ? blobSharePutSigningBytes(to, id, i, chunks.length, ts, hash, readers) : blobPutSigningBytes(to, id, i, chunks.length, ts, hash);
-      const res = await this.http(
+      const res = await this.withCert(
         `/inbox/${to}/blob/${id}/${i}?n=${chunks.length}`,
-        {
+        (cert) => ({
           method: 'PUT',
           headers: {
-            'Content-Type': 'application/octet-stream', [H_FROM]: this.pub, [H_TS]: String(ts), [H_SIG]: this.sign(signed), [MEMBER_HEADER]: this.d.cert,
+            'Content-Type': 'application/octet-stream', [H_FROM]: this.pub, [H_TS]: String(ts), [H_SIG]: this.sign(signed), [MEMBER_HEADER]: cert,
             ...(readers ? { [H_READERS]: readers.join(',') } : {}),
           },
           body,
-        },
+        }),
         UPLOAD_TIMEOUT_MS,
       );
       await res.arrayBuffer().catch(() => {});
