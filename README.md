@@ -137,6 +137,11 @@ plan is enough.
    **save a backup right away** (Settings › Backup): the admin account can't
    be replaced later.
 5. **Invite people:** Settings › Invite makes single-use links.
+6. **Add the call relay** (optional, about 5 minutes, no card): the button
+   can't set it up, and without it calls and P2P chats often fail on mobile
+   data. Make a TURN key in the Cloudflare dashboard and add it to the Worker:
+   [how, step by step](DOCS.md#turn-relay). Settings › Admin reminds you
+   until it's there.
 
 Good to know:
 - **Pick your address before you invite anyone.** Accounts, passkeys and

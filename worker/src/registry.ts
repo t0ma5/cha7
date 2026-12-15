@@ -536,7 +536,8 @@ export class RegistryDO extends DurableObject<Env> {
       this.cfg = cfg;
       await this.toAllInboxes('config', '');
     }
-    return json(200, { config: this.config(), defaults: DEFAULT_CONFIG });
+    // relay: is a TURN key set (the call and P2P chat relay)? Settings > Admin says how when not.
+    return json(200, { config: this.config(), defaults: DEFAULT_CONFIG, relay: !!((this.env as OptionalEnv).TURN_KEY_ID && (this.env as OptionalEnv).TURN_KEY_API_TOKEN) });
   }
 
   /**

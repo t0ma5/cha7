@@ -332,6 +332,8 @@
   // ---------- Admin: server settings ----------
   let cfg = $state<ServerConfig | null>(null);
   let cfgDefaults = $state<ServerConfig | null>(null);
+  /** Does the server have a TURN key (the relay of calls and P2P chats)? null: not known yet. */
+  let relaySet = $state<boolean | null>(null);
   let cfgBusy = $state(false);
   let cfgMsg = $state('');
   type NumKey = keyof typeof CONFIG_RANGES;
@@ -408,6 +410,7 @@
       const r = await serverConfig(me, set);
       cfg = r.config;
       cfgDefaults = r.defaults;
+      relaySet = r.relay;
       if (set) cfgMsg = 'Saved. Inboxes pick it up within a few minutes.';
     } catch (err) {
       cfgMsg = err instanceof Error ? err.message : 'Could not load the settings.';
@@ -1346,6 +1349,17 @@
         </section>
       {:else if mePanel === 'admin' && me.admin}
         <Usage {me} nameOf={memberName} />
+        {#if relaySet === false}
+          <!-- No TURN key on this server (the Deploy button can't make one): say what that means and where the how-to is. -->
+          <section class="panel">
+            <h2>Call relay: not set up</h2>
+            <p class="muted small">
+              Calls and P2P chats only connect when the two devices can reach each other directly, which often fails on mobile
+              data or strict Wi-Fi, and "Relay only" can't be used. Cloudflare's relay is free up to 1,000 GB a month and needs no
+              card. <a href="https://github.com/t0ma5/cha7/blob/main/DOCS.md#turn-relay" target="_blank" rel="noopener noreferrer">How to set it up</a> (about 5 minutes).
+            </p>
+          </section>
+        {/if}
         <Federation {me} />
         <section class="panel">
           <h2>Server settings</h2>

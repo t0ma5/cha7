@@ -161,9 +161,10 @@ export async function listMembers(me: Identity): Promise<MembersResponse['member
 }
 
 /** Admin: the server settings (and their defaults); with `set`, changes them first. */
-export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig }> {
+/** `relay`: whether the server has a TURN key (the relay of calls and P2P chats). */
+export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig; relay: boolean }> {
   const json = set ? JSON.stringify(set) : '';
-  return post<{ config: ServerConfig; defaults: ServerConfig }>('/api/config', (ts) => ({ ...signed(me, 'config', [json], ts), set: json }));
+  return post<{ config: ServerConfig; defaults: ServerConfig; relay: boolean }>('/api/config', (ts) => ({ ...signed(me, 'config', [json], ts), set: json }));
 }
 
 /**

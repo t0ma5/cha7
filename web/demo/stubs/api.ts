@@ -23,9 +23,10 @@ export const relayAllowanceGone = (): boolean => false;
 export async function listMembers(me: Identity): Promise<MembersResponse['members']> {
   return demoMembers(me.pub);
 }
-export async function serverConfig(_me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig }> {
+export async function serverConfig(_me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig; relay: boolean }> {
   if (set) config = { ...config, ...set };
-  return { config, defaults: DEFAULT_CONFIG };
+  // The demo shows the hint an admin of a new server sees (no TURN key yet).
+  return { config, defaults: DEFAULT_CONFIG, relay: false };
 }
 /** The Federation card in the demo: one made-up friend server, connected. Nothing is asked of anyone; changes are not kept. */
 export async function fedAdmin(_me: Identity, op: FedOp, _host = '', _key = ''): Promise<FedResponse> {

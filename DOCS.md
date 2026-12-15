@@ -5996,9 +5996,9 @@ git push
 **Optional extras** (Settings › Variables and Secrets › Add, type Secret;
 they are kept across deploys):
 
-- *P2P chat relay*, for calls and P2P chat through strict networks: make a
-  TURN key (dashboard, Realtime › TURN Server), then add `TURN_KEY_ID` and
-  `TURN_KEY_API_TOKEN`. Without them, calls try the direct way only.
+- *The call relay* (TURN), for calls and P2P chats through mobile data and
+  strict Wi-Fi: the Deploy button can't make it, so add it by hand once.
+  How, step by step: [the call relay](#turn-relay).
 - *Usage today* (Settings › Admin in the app): an API token with Account ›
   Account Analytics › Read as `CF_ANALYTICS_TOKEN`, and your 32-character
   account id as `CF_ACCOUNT_ID`.
@@ -6010,6 +6010,51 @@ account, all its projects together: 100,000 Worker requests, 100,000
 Durable Object requests, 5 million rows read, 100,000 rows written, among
 others ([Staying within the Cloudflare Free plan](#staying-within-the-cloudflare-free-plan)).
 When one runs out, cha7 stops until 00:00 UTC. The app's files don't count.
+
+### <a id="turn-relay"></a>The call relay (TURN): add it later
+
+Calls and P2P chats try a direct path between the two devices first
+(STUN). On mobile data and strict Wi-Fi that often fails; then a relay
+passes the encrypted traffic along. cha7 uses Cloudflare's TURN relay.
+**The Deploy button can't set it up** (a TURN key is made in the dashboard,
+not by a deploy), so a new server starts without it, and Settings › Admin
+says so ("Call relay: not set up").
+
+Without it: calls and P2P chats work only where a direct path exists, and
+"Relay only" (which hides your IP address from the other person) can't be
+used.
+
+**Set it up, about 5 minutes:**
+
+1. Cloudflare dashboard › **Realtime › TURN Server** › **Create a TURN
+   key**. Any name.
+2. Cloudflare shows a **key ID** and a **secret** (it may call it "API
+   token"). **The secret is shown only this once:** copy both now. Lost it?
+   Make a new key.
+3. **Workers & Pages › your Worker › Settings › Variables and Secrets › Add**,
+   type **Secret**, twice:
+   - `TURN_KEY_ID` = the key ID;
+   - `TURN_KEY_API_TOKEN` = the secret.
+   No redeploy needed; the secrets are kept across deploys.
+   (From the command line instead: `npx wrangler secret put TURN_KEY_ID`,
+   then `TURN_KEY_API_TOKEN`, in the folder of your Worker's config.)
+4. Check: Settings › Admin no longer shows "Call relay: not set up". Then
+   turn on "Relay only" (Settings › General › Privacy) and make a call: it
+   connects through the relay.
+
+**What it costs** (Cloudflare's Realtime pricing, checked December 2026):
+
+- No card needed: it works on the free plan as it is. The live instance
+  uses it this way.
+- The first **1,000 GB a month** of relayed data are free, on the whole
+  account. That is a lot: a relayed voice call uses some tens of MB an hour.
+- Settings › Admin › Usage today shows this month's relay data against the
+  1,000 GB (needs the Usage card's token).
+- Two points Cloudflare's pages leave open: one page says TURN alone (without
+  its video service) costs $0.05 a GB, while the pricing page says the
+  1,000 GB are free for TURN too; and none says what happens past 1,000 GB
+  on an account without a card. Watch the Usage card if your server makes
+  many relayed video calls.
 
 ### <a id="one-worker-cli"></a>The same from the command line
 
@@ -6301,10 +6346,7 @@ longer wait for group receipts changed only the app (and the `src` field of
 a file in the sync copy between my own devices; every device updates).
 
 Secrets (`CERT_KEY`, `ADMIN_BOOTSTRAP`, `VAPID_PRIVATE_JWK`) are set once with
-`wrangler secret put`. Optional, for the P2P chat relay: create a TURN key in
-the Cloudflare dashboard (Realtime › TURN Server), then set `TURN_KEY_ID` and
-`TURN_KEY_API_TOKEN` the same way (`cd worker`, `npx wrangler secret put
-TURN_KEY_ID`, then `TURN_KEY_API_TOKEN`). Without them P2P chat uses STUN only.
+`wrangler secret put`. Optional: the call relay, see [the call relay](#turn-relay).
 
 Files up to 25 MB (`MAX_MEDIA_BYTES`; admin setting *File sharing limit*
 now 1 to 25, still 10 by default) need **Worker and app deployed
