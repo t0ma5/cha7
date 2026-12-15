@@ -1220,7 +1220,10 @@ class Planner {
       // Newly a contact, on another device of mine: that device sends them my profile photo, this one counts it as sent.
       const mine = this.s.contacts.get(me)?.av?.at;
       const sent = p.status === 'accepted' && had?.status !== 'accepted' && mine !== undefined ? { avSent: mine } : {};
-      this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias, ...sent });
+      // The server they live on, if another one than mine: taken from my own device for a contact
+      // new here; one this device has already keeps the server it has (see shared/src/fed.ts `homeMatches`).
+      const home = !had && p.h ? { home: p.h } : {};
+      this.save({ ...c, status: p.status, name: c.name || p.name, alias: p.alias, ...sent, ...home });
       // Tell the server too (idempotent): the device that made the change may have been offline.
       this.effects.push({ t: 'frame', frame: { t: 'contact', pub: peer, state: p.status } });
       return;

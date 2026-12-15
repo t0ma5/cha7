@@ -3,6 +3,10 @@
 //   /inbox/<pub>/(ws|send|key|lock|cert|blob/..) -> InboxDO (one per member)
 //   /api/<action> -> RegistryDO (single instance)
 //   /api/instance -> answered here, no Durable Object (instance.ts)
+// and, between servers (fed.ts):
+//   /inbox/<pub>/(send|key) with Cha7-Home   -> passed on to that server
+//   /inbox/<pub>/(send|key) with Cha7-Server -> taken from a trusted server
+//   /api/peer                                -> "do you take my requests?"
 // Anything else is 404.
 //
 // It is one Worker that also serves the app's files as static assets
@@ -12,13 +16,23 @@
 
 import { frontDoor } from '@cha7/shared';
 import { INSTANCE_PATH, instance } from './instance.ts';
+import { fedForget, fedInbound, fedKind, fedOutbound, fedPeer } from './fed.ts';
 
 export { InboxDO } from './inbox.ts';
 export { RegistryDO } from './registry.ts';
 
 export default {
-  fetch(request, env): Promise<Response> {
-    if (new URL(request.url).pathname === INSTANCE_PATH) return instance(request, env);
-    return frontDoor(request, env);
+  async fetch(request, env): Promise<Response> {
+    const { pathname } = new URL(request.url);
+    if (pathname === INSTANCE_PATH) return instance(request, env);
+    // A request for, or from, another server. Without one of its two headers nothing here runs.
+    const fed = fedKind(request, pathname);
+    if (fed === 'peer') return fedPeer(request, env);
+    if (fed === 'in') return fedInbound(request, env);
+    if (fed === 'out') return fedOutbound(request, env);
+    const res = await frontDoor(request, env);
+    // The admin changed the trusted list, or a member was removed: this Worker forgets what it remembered (fed.ts).
+    fedForget(pathname, res.status);
+    return res;
   },
 } satisfies ExportedHandler<Env>;

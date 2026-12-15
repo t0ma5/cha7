@@ -29,6 +29,8 @@
     "smoke": "node scripts/smoke.ts",
     "smoke:cli": "node scripts/cli-smoke.ts",
     "smoke:rows": "node scripts/rows-test.ts",
+    "smoke:fed": "node scripts/fed-smoke.ts",
+    "test:fed": "node scripts/fed-test.ts",
     "build:cli": "node cli/build.mjs",
     "test:cli": "node cli/build.mjs && node cli/test/cli-test.ts && node cli/test/flow-test.ts",
     "test:e2e": "node scripts/e2e-test.ts",

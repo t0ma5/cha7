@@ -31,6 +31,16 @@ import {
   adminSigningBytes,
   joinSigningBytes,
   parseApiPath,
+  FED_OPS,
+  HOST_RE,
+  MAX_FED_PEERS,
+  PROTOCOL_VERSION,
+  cleanHost,
+  fedOrigin,
+  type FedOp,
+  type FedPeer,
+  type FedResponse,
+  type FedRow,
   type InviteResponse,
   type JoinResponse,
   type InvitesResponse,
@@ -70,7 +80,8 @@ import {
   untilNextMinute,
 } from '@cha7/shared';
 import { meteredSql } from './meter.ts';
-import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, sha256b64, stale, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
+import { issueCert, json, noContent, readBytesCapped, readJsonObject, safeEqual, serverKey, sha256b64, stale, text, verifyEd25519, SAFE_HEADERS, isCanonicalPub } from './util.ts';
+import { fedAsk, fedProbe, fedVersionFile } from './fed.ts';
 
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
@@ -289,6 +300,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (action === 'pkput') return this.pkPut(body);
     if (action === 'pkdel') return this.pkDel(body);
     if (action === 'pklist') return this.pkList(body);
+    if (action === 'fed') return this.fedAction(body, new URL(req.url).host);
     return this.join(action as 'bootstrap' | 'join', body);
   }
 
@@ -557,6 +569,114 @@ export class RegistryDO extends DurableObject<Env> {
 
   private adminGate = (by: string): Response | null => (this.isMember(by)?.admin ? null : text(403, '', WAIT_AUTH_S));
   private memberGate = (by: string): Response | null => (this.isMember(by) ? null : text(403, '', WAIT_AUTH_S));
+
+  // ---------- Federation: the servers this admin trusts (shared/src/fed.ts) ----------
+  // The list is one stored value (at most 10 servers), read once per wake and kept in
+  // memory. It is written only when the admin changes it or a check finds another state.
+
+  private fedCache: FedPeer[] | undefined;
+
+  private fedList(): FedPeer[] {
+    if (!this.fedCache) {
+      const raw = this.kv.get<unknown>('fed');
+      this.fedCache = Array.isArray(raw) ? (raw as FedPeer[]).filter((p) => p && HOST_RE.test(p.host) && PUBKEY_RE.test(p.key)).slice(0, MAX_FED_PEERS) : [];
+    }
+    return this.fedCache;
+  }
+
+  private fedSave(list: FedPeer[]): void {
+    this.fedCache = list;
+    this.kv.put('fed', list);
+  }
+
+  /**
+   * RPC from the Worker (worker/src/fed.ts), which keeps the answer in its
+   * memory for a few minutes (FED_KEEP_MS): the admin's whole list, and, if
+   * asked, whether `from` is a member. The whole list, so that a server that
+   * is not on it never needs a second question.
+   */
+  async fedState(from: string | null): Promise<{ peers: FedPeer[]; member: boolean | null }> {
+    try {
+      return { peers: this.fedList(), member: from === null ? null : this.isMember(from) !== null };
+    } finally {
+      this.meter('registry:fedState');
+    }
+  }
+
+  /** What a check of `host` finds: its state now, and the protocol version it said. */
+  private async fedLook(p: FedPeer): Promise<Pick<FedPeer, 'state' | 'v'>> {
+    const seen = await fedProbe(this.env, p.host);
+    if (!seen) return { state: 'down', v: p.v };
+    // Another key than the one the admin compared: not that server any more, until the admin says so.
+    if (seen.key !== p.key) return { state: 'key', v: seen.v };
+    if (seen.v !== PROTOCOL_VERSION) return { state: 'version', v: seen.v };
+    const said = await fedAsk(this.env, p.host);
+    return { state: said === 'ok' ? 'ok' : said === 'refused' ? 'refused' : said === 'behind' || said === 'ahead' ? 'version' : 'down', v: seen.v };
+  }
+
+  /**
+   * The admin's Federation card (signed, admin only). `op`: list, probe, add,
+   * pause, resume, remove, check. Only `list` and `check` look at other
+   * servers' /version.json (a static file: free for them); nothing here runs
+   * on a timer.
+   */
+  private async fedAction(b: Record<string, unknown>, self: string): Promise<Response> {
+    const op = (FED_OPS as readonly string[]).includes(b.op as string) ? (b.op as FedOp) : null;
+    const hostRaw = typeof b.host === 'string' ? b.host : '';
+    const keyRaw = typeof b.key === 'string' ? b.key : '';
+    if (!op || hostRaw.length > 300 || keyRaw.length > 64) return text(400);
+    const by = await this.checkSigned(b, 'fed', [op, hostRaw, keyRaw], this.adminGate);
+    if (by instanceof Response) return by;
+    const dev = String(this.env.DEV_MODE) === '1';
+    const host = cleanHost(hostRaw);
+    const mine = await serverKey(this.env);
+    const answer = async (more: Partial<FedResponse> = {}, look = false): Promise<Response> => {
+      const list = this.fedList();
+      const files = look ? await Promise.all(list.map((p) => fedVersionFile(this.env, p.host))) : [];
+      const peers: FedRow[] = list.map((p, i) => ({ ...p, online: files[i]?.online ?? false, fileV: files[i]?.v ?? null, built: files[i]?.built ?? null }));
+      return json(200, { key: mine.pub, v: PROTOCOL_VERSION, max: MAX_FED_PEERS, peers, ...more } satisfies FedResponse);
+    };
+    if (op === 'list') return answer({}, true);
+    if (host !== hostRaw || !fedOrigin(host, dev)) return answer({ error: 'That is not a server address. Type it like chat.example.org.' });
+    const list = this.fedList();
+    const at = list.findIndex((p) => p.host === host);
+    const now = Date.now();
+
+    if (op === 'probe' || op === 'add') {
+      if (host === self) return answer({ error: 'That is this server itself.' });
+      if (at >= 0) return answer({ error: `${host} is on the list already.` });
+      if (list.length >= MAX_FED_PEERS) return answer({ error: `The list is full (${MAX_FED_PEERS} servers). Remove one first.` });
+      const seen = await fedProbe(this.env, host);
+      if (!seen) return answer({ error: `No cha7 server answered at ${host}. Check the address; the server must run a current cha7.` });
+      if (seen.key === mine.pub) return answer({ error: 'That is this server itself (the same key).' });
+      if (list.some((p) => p.key === seen.key)) return answer({ error: 'A server with that key is on the list already, under another address.' });
+      if (op === 'probe') return answer({ probe: { host, key: seen.key, v: seen.v } });
+      // The key the admin looked at (its fingerprint) must be the one the server shows now.
+      if (!PUBKEY_RE.test(keyRaw) || seen.key !== keyRaw) return answer({ error: 'The server shows another key than the one you compared. Nothing was added: check again.' });
+      const peer: FedPeer = { host, key: seen.key, added: now, paused: false, state: seen.v === PROTOCOL_VERSION ? 'added' : 'version', v: seen.v, at: now };
+      // Asked once, right away: does the other side have this server on its list already?
+      if (peer.state === 'added') {
+        const said = await fedAsk(this.env, host);
+        peer.state = said === 'ok' ? 'ok' : said === 'refused' ? 'refused' : said === 'behind' || said === 'ahead' ? 'version' : 'added';
+      }
+      this.fedSave([...list, peer]);
+      return answer();
+    }
+    if (at < 0) return answer({ error: `${host} is not on the list.` });
+    if (op === 'remove') {
+      this.fedSave(list.filter((_, i) => i !== at));
+      return answer();
+    }
+    if (op === 'pause' || op === 'resume') {
+      const paused = op === 'pause';
+      if (list[at].paused !== paused) this.fedSave(list.map((p, i) => (i === at ? { ...p, paused } : p)));
+      return answer();
+    }
+    // check: written only if something changed.
+    const found = await this.fedLook(list[at]);
+    if (found.state !== list[at].state || found.v !== list[at].v) this.fedSave(this.fedList().map((p) => (p.host === host ? { ...p, ...found, at: now } : p)));
+    return answer({}, true);
+  }
 
   // ---------- P2P chat: TURN relay credentials ----------
 

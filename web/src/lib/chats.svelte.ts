@@ -4,6 +4,7 @@
 
 import {
   clockOffText,
+  fedReasonText,
   DELETE_WINDOW_MS,
   EDIT_WINDOW_MS,
   MAX_FUTURE_MS,
@@ -420,6 +421,7 @@ export class Chats {
     // written back only now and then (lib/cert.ts), never on every connect.
     certInit(me, (cert) => void kvUpdate<StoredIdentity | undefined>('identity', certIntoIdentity(cert)).catch(() => {}));
     this.inbox = new Inbox(me, {
+      homeOf: (pub) => this.homeOf(pub),
       keepAliveHidden: () => this.keepAliveHidden,
       onKeys: (s) => {
         if (s === 'waiting') {
@@ -984,6 +986,12 @@ export class Chats {
       // Stored is stored: the messages are acked whatever went wrong on the screen.
       diag(`stored a batch but could not show it: ${(e as { name?: string } | null)?.name ?? 'error'}`);
     }
+    // Someone new wrote from another server: their contact row remembers which one (answers go there).
+    // Only for a row this batch made: for a known contact the inbox has checked the server already.
+    for (const [pub, home] of new Map(items.filter((m) => m.home && m.from !== this.me.pub).map((m) => [m.from, m.home!]))) {
+      const c = await getContact(pub).catch(() => undefined);
+      if (c && !c.group && c.home === undefined) await this.save({ ...c, home });
+    }
     // How long received messages take to store (a slow chat opening may be waiting for this).
     if (items.length > 1) diag(`batch: ${items.length} messages stored in ${Math.round(performance.now() - t0)} ms`);
     return plan.unknown.map((trusted, i) => (trusted && this.mayWait(items[i]) ? 'wait' : 'done'));
@@ -1124,7 +1132,7 @@ export class Chats {
   private async syncContact(pub: string): Promise<void> {
     const c = await getContact(pub);
     if (c && c.status !== 'request') {
-      await this.syncOut({ t: 'sync', op: 'contact', peer: pub, status: c.status, name: c.name, alias: c.alias });
+      await this.syncOut({ t: 'sync', op: 'contact', peer: pub, status: c.status, name: c.name, alias: c.alias, ...(c.home ? { h: c.home } : {}) });
     }
   }
 
@@ -2025,7 +2033,8 @@ export class Chats {
     if (!mine || this.inbox.ended) return;
     let queued = false;
     for (const c of await listContacts()) {
-      if (c.group || c.status !== 'accepted' || c.pub === this.me.pub || c.avWait || c.avSent === mine.at) continue;
+      // (Not to someone on another server: only text goes there for now.)
+      if (c.group || c.home || c.status !== 'accepted' || c.pub === this.me.pub || c.avWait || c.avSent === mine.at) continue;
       // No photo now, and they never had one of mine: nothing to take back.
       if (!mine.img && c.avSent === undefined) continue;
       // They had no keys when last asked: the photo waits on their row, not in the outbox (see `avatarWaits`).
@@ -2057,18 +2066,41 @@ export class Chats {
 
   // ---------- Contacts ----------
 
-  /** Adds (or re-accepts) a contact from their link or key. Returns the pub. */
-  async add(pubIn: string, name: string): Promise<string> {
+  /** Where a contact lives, for the inbox: undefined = nobody I know yet, '' = my own server, else the other server's host. */
+  homeOf(pub: string): string | undefined {
+    if (pub === this.me.pub) return '';
+    const c = this.contacts.find((x) => x.pub === pub && !x.group);
+    return c ? (c.home ?? '') : undefined;
+  }
+
+  /** Files, photos and voice messages don't go to someone on another server yet: said before anything is uploaded. */
+  private textOnly(pub: string): void {
+    const home = this.homeOf(pub);
+    if (home) throw new Error(fedReasonText('unsupported', home));
+  }
+
+  /**
+   * Adds (or re-accepts) a contact from their link or key. Returns the pub.
+   * `homeIn`: the server their link names. Another one than mine: my server
+   * must have it on its admin's list (asked now, with a key lookup), and
+   * from then on only text goes to them, through my server.
+   */
+  async add(pubIn: string, name: string, homeIn = ''): Promise<string> {
     const pub = canonB64url(pubIn, 32);
     if (!pub) throw new Error('That is not a valid contact key.');
     if (pub === this.me.pub) throw new Error("That's your own link.");
+    const home = homeIn && homeIn !== location.host ? homeIn : '';
     const existing = await getContact(pub);
+    // A contact's server is fixed when they are added (see shared/src/fed.ts `homeMatches`).
+    if (existing && (existing.home ?? '') !== home)
+      throw new Error(existing.home ? `You have this contact on ${existing.home}. Remove them first if they moved.` : 'You have this contact on your own server. Remove them first if they moved.');
+    if (home && !existing) await this.inbox.reachable(pub, home);
     const before = existing?.status;
-    const c = existing ?? this.blank(pub, name, 'accepted');
+    const c = existing ?? { ...this.blank(pub, name, 'accepted'), ...(home ? { home } : {}) };
     c.status = 'accepted';
     if (!c.name && name) c.name = cleanName(name);
     // Someone I just added may not know me: my profile photo waits for my first message to them (`avWait`).
-    await this.save({ ...c, ...(!before ? { avWait: true } : {}) });
+    await this.save({ ...c, ...(!before && !home ? { avWait: true } : {}) });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
     await this.syncContact(pub);
     // A new chat starts with my default timer. Someone whose request I answer knows me; someone I just added may not.
@@ -2103,7 +2135,8 @@ export class Chats {
 
   /** May a P2P chat be started with this contact? Accepted contacts only, never my notes. */
   canP2p(c: Contact | undefined): boolean {
-    return !!c && c.status === 'accepted' && !this.isNotes(c.pub) && this.status !== 'removed' && p2pSupported();
+    // (Not with someone on another server: only text goes there for now.)
+    return !!c && c.status === 'accepted' && !c.home && !this.isNotes(c.pub) && this.status !== 'removed' && p2pSupported();
   }
 
   /**
@@ -2359,6 +2392,9 @@ export class Chats {
     const ok = new Set(this.people.map((c) => c.pub));
     const list = [...new Set(pubs)];
     if (list.some((p) => !ok.has(p))) throw new Error('Only your contacts can be added to a group.');
+    // Groups don't cross servers yet.
+    const far = list.map((p) => this.contacts.find((c) => c.pub === p && !c.group)).find((c) => c?.home);
+    if (far) throw new Error(`${displayName(far)} is on another server (${far.home}). Groups can't include people from other servers yet.`);
     return list;
   }
 
@@ -3249,6 +3285,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false, mentions?: string[], once = false, al?: string, flush = true,
     share?: { ref: BlobRef; readers: string[] },
   ): Promise<void> {
+    this.textOnly(pub);
     caption = cleanLinks(caption);
     if (al && (a.kind !== 'image' || once)) al = undefined;
     if (once) {
@@ -3297,6 +3334,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * All of them are queued first and then sent, one upload after another.
    */
   async sendAlbum(pub: string, photos: Attachment[], caption: string, reply?: Quote, mentions?: string[], once = false): Promise<void> {
+    this.textOnly(pub);
     const list = photos.filter((a) => a.kind === 'image').slice(0, MAX_ALBUM);
     if (!list.length) return;
     if (once) this.onceOk(pub, false);

@@ -1,7 +1,7 @@
 // Demo stand-in for lib/api.ts: the registry's answers made up in memory.
 // Nothing that would make a real invite or change a real account works here.
 
-import { DAY_MS, DEFAULT_CONFIG, FREE_LIMITS, TURN_FREE_BYTES, USAGE_KEYS, type MembersResponse, type InvitesResponse, type JoinResponse, type ServerConfig, type UsageResponse } from '@cha7/shared';
+import { DAY_MS, DEFAULT_CONFIG, FREE_LIMITS, MAX_FED_PEERS, PROTOCOL_VERSION, TURN_FREE_BYTES, USAGE_KEYS, type FedOp, type FedResponse, type MembersResponse, type InvitesResponse, type JoinResponse, type ServerConfig, type UsageResponse } from '@cha7/shared';
 import type { Identity } from '../../src/lib/identity.ts';
 import { demoMembers } from '../people.ts';
 
@@ -26,6 +26,15 @@ export async function listMembers(me: Identity): Promise<MembersResponse['member
 export async function serverConfig(_me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig }> {
   if (set) config = { ...config, ...set };
   return { config, defaults: DEFAULT_CONFIG };
+}
+/** The Federation card in the demo: one made-up friend server, connected. Nothing is asked of anyone; changes are not kept. */
+export async function fedAdmin(_me: Identity, op: FedOp, _host = '', _key = ''): Promise<FedResponse> {
+  const key = 'q'.repeat(43);
+  const list: FedResponse = {
+    key: 'd'.repeat(43), v: PROTOCOL_VERSION, max: MAX_FED_PEERS,
+    peers: [{ host: 'chat.friends.example', key, added: Date.now() - 12 * DAY_MS, paused: false, state: 'ok', v: PROTOCOL_VERSION, at: Date.now() - DAY_MS, online: true, fileV: PROTOCOL_VERSION, built: new Date(Date.now() - 3 * DAY_MS).toISOString().slice(0, 10) }],
+  };
+  return op === 'list' ? list : { ...list, error: NOT_HERE };
 }
 /** Made-up numbers in line with a real small instance's day (a handful of people chatting): all at 2% or less. */
 export async function usageToday(me: Identity, _fresh = false): Promise<UsageResponse> {

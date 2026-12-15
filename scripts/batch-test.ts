@@ -360,6 +360,18 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   check('Notes: a note deleted on another device is dropped here, and the chat line is asked again', !d.messages.has(rowKey(ME, 'n1')) && q.dropped.length === 1 && eff(q, 'relast').length === 1);
 }
 {
+  // Federation (shared/src/fed.ts): a contact on another server, added on another device of mine.
+  const d = fresh(contact(BOB, 'accepted'));
+  d.run([
+    env(ME, { t: 'sync', op: 'contact', peer: ANN, status: 'accepted', name: 'Ann', alias: '', h: 'chat.example.org' }),
+    env(ME, { t: 'sync', op: 'contact', peer: BOB, status: 'accepted', name: 'Bob', alias: 'Bobby', h: 'evil.example' }),
+  ]);
+  check('a contact on another server, added on another device: this device learns which server', d.contacts.get(ANN)?.home === 'chat.example.org' && d.contacts.get(ANN)?.status === 'accepted');
+  check('a contact this device has already keeps the server it has (a sync item never moves it)', d.contacts.get(BOB)?.home === undefined && d.contacts.get(BOB)?.alias === 'Bobby');
+  d.run([env(ME, { t: 'sync', op: 'contact', peer: ANN, status: 'blocked', name: 'Ann', alias: '' })]);
+  check('...and a later item without a server leaves it where it is', d.contacts.get(ANN)?.home === 'chat.example.org' && d.contacts.get(ANN)?.status === 'blocked');
+}
+{
   const d = fresh(contact(ANN, 'accepted'));
   const lacking: Message = { peer: ANN, id: 'w1', out: false, kind: 'image', text: '', ts: NOW - 10, status: 'seen', media: { ...blob('bw'), kind: 'image', mime: 'image/jpeg', have: false, error: 'gone' } };
   d.messages.set(rowKey(ANN, 'w1'), lacking);

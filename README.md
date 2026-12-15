@@ -231,10 +231,11 @@ Maybe:
   can make a guest a full member, or remove them, in Settings › Admin.
   Covers most of what federation would be used for on a small server, on
   the server that exists. Effort: about 8–12 hours.
-- **Federation: talk to friends on their own cha7 servers.** Not now: worth
-  it only once a second real cha7 server exists with its own admin; until
-  then an invite (or a guest account) does the job. Planned in detail
-  (December 2026):
+- **Federation: talk to friends on their own cha7 servers.** **Step 1 is
+  built (15.12.26), not deployed:** 1:1 text between two servers whose
+  admins added each other, and the Federation card in Settings › Admin
+  ([how it works, costs, limits](DOCS.md#federation)). Still to do: files,
+  push for calls, calls, groups, domain moves. The plan (December 2026):
   - **The app keeps talking only to its own server.** The existing
     `/inbox/*` forwarder passes a send, key request or file chunk on to the
     friend server (no queue, no retries: the app's outbox retries). So the
@@ -253,9 +254,10 @@ Maybe:
   - **Trusted servers** (Settings › Admin, at most 10): add by address,
     compare the fingerprint, pause or remove. Contact links carry the
     person's server (`#c=…&h=friend.pages.dev`).
-  - **Limits per friend server** on top of today's per-sender ones: sends a
-    minute, requests a day per inbox, 3 messages and no files from its
-    strangers. A friend server that turns hostile can still spend my free
+  - **Limits per friend server** on top of today's per-sender ones: 120
+    requests a minute per server, 30 a minute and 500 a day per inbox. Its
+    strangers get what local strangers get (the receiver's setting, 10
+    messages by default), no files. A friend server that turns hostile can still spend my free
     plan's Worker or Function requests until blocked; only a firewall rule on an own
     domain stops that for free.
   - **Versions:** other servers run other versions, which the
@@ -269,18 +271,18 @@ Maybe:
     move from `workers.dev` to an own domain is not a new server. Never
     replace `CERT_KEY`.
   - **One hosting mode:** the live site runs as one Worker, like button
-    servers (since 15.12.26), so forwarding is built and tested once. To check: Cloudflare may refuse a Worker
-    fetching another `workers.dev` Worker on the same account (error 1042),
-    which matters for testing two servers on one account.
-  - **Effort:** about 55–76 hours left, in four steps. Step 0 (signed,
-    expiring certificates, the server's key, `/api/instance`, `v` and
-    `built` in `/version.json`) is built; it is useful on its own and is
-    shared with the standby server below. Step 1 (1:1 text between two
-    servers) 22–30 h; files, push and calls 10–14 h; groups 14–20 h; domain
-    moves and hardening 8–12 h.
-  - **Order:** Deploy button, its Update workflow, the live move, step 0
-    (all done; step 0 waits for its deploy), guest accounts, step 1 only
-    when a real second admin asks.
+    servers (since 15.12.26), so forwarding is built and tested once. Cloudflare refuses a Worker
+    fetching another Worker on the same zone (error 1042) unless the flag
+    `global_fetch_strictly_public` is set: both configs set it; not tested
+    on Cloudflare yet.
+  - **Effort:** about 32–46 hours left. Step 0 (signed, expiring
+    certificates, the server's key, `/api/instance`, `v` and `built` in
+    `/version.json`) and step 1 (1:1 text between two servers) are built.
+    Left: files, push and calls 10–14 h; groups 14–20 h; domain moves and
+    hardening 8–12 h.
+  - **Order:** Deploy button, its Update workflow, the live move, step 0,
+    step 1 (all done; steps 0 and 1 wait for their deploy), guest accounts,
+    the rest of federation only when a real second admin asks.
   - **A standby server** (later, on top of step 0–1): my account lives on two
     instances, for when one runs out of its free plan's daily requests or a
     country blocks it (as `pages.dev` in Turkey in December 2026). My
@@ -288,9 +290,10 @@ Maybe:
     and the inbox drops duplicates by message id. About 6–8 hours
     more, most of the groundwork shared with federation. A Deploy button
     server on a second account is that standby.
-  - **Seeing other servers** (a Federation card in Settings › Admin): my
-    trusted servers with online, version and connected, read from their
-    free static `/version.json` when I open the card. No pings between
+  - **Seeing other servers** (the Federation card in Settings › Admin,
+    built with step 1): my trusted servers with online, version and
+    connected, read from their free static `/version.json` when I open the
+    card. No pings between
     servers, no directory on my account; a public list only opt-in, on
     GitHub. Adoption from GitHub's clone numbers. Planned in detail:
     [docs/plans/federation-directory.md](docs/plans/federation-directory.md).

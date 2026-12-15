@@ -2837,9 +2837,9 @@
           aria-controls="chat-menu"
           onclick={() => (menu = !menu)}>
           <span class="name">{#if grp}<Icon name="group" />{/if}<span class="nm">{displayName(c)}</span>{#if c.verified && !grp}<span class="vtick"><Icon name="verified" label="Safety number verified" /></span>{/if}<Icon name="down" /></span>
-          {#if gOut || grp || (c.ttl && !gOut)}
+          {#if gOut || grp || (c.ttl && !gOut) || c.home}
             <span class="sub">
-              {#if gOut}{gOut === 'left' ? 'you left' : gOut === 'removed' ? 'you were removed' : 'invited'}{:else if grp}{gMembers.length} members{/if}
+              {#if gOut}{gOut === 'left' ? 'you left' : gOut === 'removed' ? 'you were removed' : 'invited'}{:else if grp}{gMembers.length} members{:else if c.home}<span title="On another server. Only text goes there for now.">on {c.home} · text only</span>{/if}
               {#if c.ttl && !gOut}<span class="subttl" title="Disappearing messages"><Icon name="timer" label="Disappearing messages" /> {ttlLabel(c.ttl)}</span>{/if}
             </span>
           {/if}

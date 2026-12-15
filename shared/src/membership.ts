@@ -3,6 +3,7 @@
 
 import { canonical } from './protocol.ts';
 import { canonB64url, fromB64url, fromUtf8, toB64url, utf8 } from './bytes.ts';
+import { HOST_RE } from './fed.ts';
 
 export const CTX_JOIN = 'cha7-join-v1';
 export const CTX_ADMIN = 'cha7-admin-v1';
@@ -32,7 +33,7 @@ export function joinSigningBytes(kind: 'invite' | 'bootstrap', secret: string, p
   return canonical(CTX_JOIN, [kind, secret, pub, String(ts)]);
 }
 
-export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config' | 'turn' | 'invites' | 'uninvite' | 'usage' | 'pkput' | 'pkdel' | 'pklist';
+export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config' | 'turn' | 'invites' | 'uninvite' | 'usage' | 'pkput' | 'pkdel' | 'pklist' | 'fed';
 
 /**
  * Admin actions (invite, members, remove), a member deleting their own
@@ -105,9 +106,14 @@ export function cleanName(raw: string): string {
 
 // ---------- Fragment links ----------
 
-/** https://host/#c=<pub>.<b64url(name)> */
-export function contactFragment(pub: string, name: string): string {
-  return `c=${pub}.${toB64url(utf8(cleanName(name)))}`;
+/**
+ * https://host/#c=<pub>.<b64url(name)>&h=<host>
+ * `host`: the server the person lives on (shared/src/fed.ts), so someone on
+ * another server can add them. Left out inside an invite link (an invite is
+ * for this server).
+ */
+export function contactFragment(pub: string, name: string, host = ''): string {
+  return `c=${pub}.${toB64url(utf8(cleanName(name)))}${HOST_RE.test(host) ? `&h=${host}` : ''}`;
 }
 
 /** https://host/#invite=<token>&c=<pub>.<b64url(name)> — the inviter's contact rides along. */
@@ -137,7 +143,8 @@ export async function inviteProof(token: string): Promise<string> {
 
 export type FragmentAction =
   | { kind: 'link'; id: string; key: string }
-  | { kind: 'contact'; pub: string; name: string }
+  /** `h`: the server the person lives on, if the link says so ('' if not). */
+  | { kind: 'contact'; pub: string; name: string; h: string }
   | { kind: 'invite'; token: string; inviter: { pub: string; name: string } }
   | { kind: 'bootstrap'; secret: string };
 
@@ -162,6 +169,18 @@ export function parseFragment(hash: string): FragmentAction | null {
     return m ? { kind: 'link', id: m[1], key: m[2] } : null;
   }
   if (key === 'c') {
+    // After the key and name: `&h=<host>`, the person's server. Nothing else may follow.
+    const amp = val.indexOf('&');
+    const tail = amp < 0 ? '' : val.slice(amp + 1);
+    if (amp >= 0 && !(tail.startsWith('h=') && HOST_RE.test(tail.slice(2)))) return null;
+    const h = amp >= 0 ? tail.slice(2) : '';
+    return contactOf(amp < 0 ? val : val.slice(0, amp), h);
+  }
+  return null;
+}
+
+function contactOf(val: string, h: string): FragmentAction | null {
+  {
     const dot = val.indexOf('.');
     const raw = dot < 0 ? val : val.slice(0, dot);
     if (!/^[A-Za-z0-9_-]{43}$/.test(raw)) return null;
@@ -177,7 +196,6 @@ export function parseFragment(hash: string): FragmentAction | null {
         return null;
       }
     }
-    return { kind: 'contact', pub, name };
+    return { kind: 'contact', pub, name, h };
   }
-  return null;
 }

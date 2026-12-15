@@ -1,7 +1,10 @@
 # Federation card and server directory (plan, 15.12.26)
 
-Parts 1 and 2 are built (15.12.26, with federation step 0; not deployed yet). Parts 3 and 4 are
-not approved for building. No other server was called.
+Parts 1 and 2 are built (15.12.26, with federation step 0; not deployed yet). Part 3 (the
+Federation card) is built with federation step 1 (15.12.26, not deployed; DOCS.md, "Federation").
+As built: "connected" comes from a signed `GET /api/peer` on add and on "Check now", not from
+every opening of the card; "built N days before yours" is shown as the build day. Part 4 (the
+public list) is not approved for building. No other server was called.
 
 **Built, and where it differs from this plan:**
 - Part 1 as planned: `/version.json` is `{"build","v","built"}` (`shared/src/version.ts`,

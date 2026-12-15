@@ -2,6 +2,7 @@
 
 import { MAX_PAYLOAD_BYTES, MAX_TEXT_BYTES, MSG_ID_RE, PUBKEY_RE } from './protocol.ts';
 import { cleanName, MAX_NAME_CHARS } from './membership.ts';
+import { HOST_RE } from './fed.ts';
 import { fromUtf8, utf8 } from './bytes.ts';
 import { BLOB_ID_RE, MAX_CHUNKS, MAX_MEDIA_BYTES } from './blob.ts';
 import { HANDOFF_EPOCH, MKEY_RE, XKEY_RE } from './rkey.ts';
@@ -330,7 +331,8 @@ export type SyncPayload =
   | { t: 'sync'; op: 'delete'; peer: string; id: string }
   | { t: 'sync'; op: 'react'; peer: string; id: string; e: Reaction | '' }
   | { t: 'sync'; op: 'read'; peer: string }
-  | { t: 'sync'; op: 'contact'; peer: string; status: 'accepted' | 'blocked'; name: string; alias: string }
+  /** `h`: the server the contact lives on, if it is another one than mine (shared/src/fed.ts). */
+  | { t: 'sync'; op: 'contact'; peer: string; status: 'accepted' | 'blocked'; name: string; alias: string; h?: string }
   | { t: 'sync'; op: 'remove'; peer: string }
   /** A device without this message's file asks my other devices to put it on the server again. */
   | { t: 'sync'; op: 'want'; peer: string; id: string }
@@ -877,7 +879,8 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (inGroup) return null; // a group is no contact
       if (o.status !== 'accepted' && o.status !== 'blocked') return null;
       if (typeof o.name !== 'string' || typeof o.alias !== 'string') return null;
-      return { t: 'sync', op: 'contact', peer, status: o.status, name: cleanName(o.name), alias: cleanName(o.alias) };
+      if (o.h !== undefined && (typeof o.h !== 'string' || !HOST_RE.test(o.h))) return null;
+      return { t: 'sync', op: 'contact', peer, status: o.status, name: cleanName(o.name), alias: cleanName(o.alias), ...(o.h ? { h: o.h } : {}) };
     case 'remove':
       return { t: 'sync', op: 'remove', peer };
     case 'want':

@@ -31,6 +31,7 @@
   import Devices from './Devices.svelte';
   import LockSettings from './LockSettings.svelte';
   import Usage from './Usage.svelte';
+  import Federation from './Federation.svelte';
   import { lock, lockNow, setLockBusy } from '../lib/lock.svelte.ts';
   import { watchCover } from '../lib/cover.ts';
   import { TTL_CHOICES } from '../lib/expire.ts';
@@ -57,7 +58,7 @@
     inviter = null,
   }: {
     me: Identity;
-    contactLink?: { pub: string; name: string } | null;
+    contactLink?: { pub: string; name: string; h?: string } | null;
     /** Just joined with an invite that named its sender: connect to them. */
     inviter?: { pub: string; name: string; token: string } | null;
   } = $props();
@@ -523,7 +524,7 @@
     if (view === 'add' || shared || avatarFile || inviteBusy || (inviteLink && view === 'me' && mePanel === 'invite')) return holdReload('home');
   });
 
-  const myLink = $derived(`${location.origin}/#${contactFragment(me.pub, me.name)}`);
+  const myLink = $derived(`${location.origin}/#${contactFragment(me.pub, me.name, location.host)}`);
 
   type BadgeNavigator = Navigator & {
     setAppBadge?: (n?: number) => Promise<void>;
@@ -1345,6 +1346,7 @@
         </section>
       {:else if mePanel === 'admin' && me.admin}
         <Usage {me} nameOf={memberName} />
+        <Federation {me} />
         <section class="panel">
           <h2>Server settings</h2>
           {#if cfg}

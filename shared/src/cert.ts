@@ -147,6 +147,11 @@ async function verify(serverPub: string, sig: string, data: Uint8Array): Promise
   }
 }
 
+/** The server key's signature over `data` (for a request to another server: shared/src/fed.ts). */
+export const signServer = (key: ServerKey, data: Uint8Array): Promise<string> => sign(key, data);
+/** Is `sig` the signature of the server with the public key `serverPub` over `data`? */
+export const verifyServer = (serverPub: string, sig: string, data: Uint8Array): Promise<boolean> => verify(serverPub, sig, data);
+
 /** A certificate for `pub`, good until `now + CERT_TTL_MS`. */
 export async function signCert(key: ServerKey, pub: string, now: number): Promise<string> {
   const exp = Math.floor(now + CERT_TTL_MS);

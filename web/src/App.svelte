@@ -47,7 +47,7 @@
     action?.kind === 'invite' ? `${location.origin}/#${inviteFragment(action.token, action.inviter.pub, action.inviter.name)}` : null,
   );
   // svelte-ignore state_referenced_locally
-  const contactLink = action?.kind === 'contact' ? { pub: action.pub, name: action.name } : null;
+  const contactLink = action?.kind === 'contact' ? { pub: action.pub, name: action.name, h: action.h } : null;
   const deviceLink = $derived(action?.kind === 'link' ? { id: action.id, key: action.key } : null);
   /** Set only when this session created the account from an invite that names its sender. */
   let joinedVia = $state<{ pub: string; name: string; token: string } | null>(null);

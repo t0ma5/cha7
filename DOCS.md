@@ -25,6 +25,7 @@ signed envelopes along and deletes them once they're delivered.
 - [Identity, membership and invites](#identity-membership-and-invites)
 - [Encryption and protocol](#encryption-and-protocol)
 - [Delivery](#delivery)
+- [Federation: text between two servers](#federation)
 - [Media](#media)
 - [The app](#the-app)
 - [Demo (/demo)](#demo)
@@ -1713,8 +1714,8 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   - **Answered by the Worker itself**: no Durable Object wakes, no row is
     read or written. Cost: one Worker request, the same as any junk
     `/api/...` path. `Cache-Control: no-store`.
-  - Nobody calls it on a timer. An admin's server calls it once when a
-    server is added (federation step 1).
+  - Nobody calls it on a timer. An admin's server calls it when a server
+    is added and on "Check now" ([Federation](#federation)).
   - Never in it: a name, the admin, members, counts, activity, or which
     servers this one trusts.
   - Not in it yet: the `listed` flag of
@@ -3188,6 +3189,288 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   count is loaded first, also right after the inbox wakes: skipping that let
   the counts drift upward until a sender was refused). Bulk deletes forget
   them and they are counted again.
+
+## <a id="federation"></a>Federation: text between two servers
+
+Step 1, **built 15.12.26, not deployed yet.** A member of my server and a
+member of a friend's cha7 server write each other text. Both admins must
+have added the other server first.
+
+**What crosses, and what does not**
+
+- Crosses: 1:1 text, edits, deletes, reactions, replies, delivered and read
+  receipts, the disappearing-messages timer, locations, pins, shared contact
+  cards (`FED_PAYLOADS` in `shared/src/fed.ts`).
+- Does not cross yet:
+  - photos, files, voice messages, avatars;
+  - calls, P2P chats, Nearby;
+  - groups (someone on another server can't be picked for a group);
+  - push for a call (a text wakes the other person's devices as usual);
+  - the command line (`cha7 send` writes only inside its own server).
+- The app says so before anything is uploaded ("…only text for now"), and
+  the chat header shows "on friend.example.org · text only".
+- Encryption is the same as inside one server: end to end, between the two
+  people's devices. Neither server can read a message.
+
+**Contact links name the server**
+
+- My contact link is now `https://my.server/#c=<key>.<name>&h=my.server`.
+- Add contact takes the full link, the part from `#` on, or a bare key
+  (`parseContactLink`):
+  - `&h=` names another server than mine: the contact lives there;
+  - no `&h=` (an older link): the address the link points at counts;
+  - a link that names one server and points at another is refused;
+  - a bare key: a contact on my server.
+- A friend's link opened in a browser opens **their** server's app. Paste it
+  into Add contact in my own app.
+- The server is fixed when the contact is added (`home` on the contact row,
+  synced to my other devices). From then on:
+  - my app writes to them only through that server;
+  - a message that claims to be from them but came through another server
+    (or from my own) is dropped;
+  - a person who moves to another server is a new contact.
+- Adding someone on another server asks my server first: is that server on
+  the admin's list, and does it answer? If not, the contact is not added and
+  the reason is shown.
+- An invite link carries no server: an invite is always for this server.
+
+**How a message travels**
+
+1. My app talks only to my own server, as always (`connect-src 'self'`
+   stays). A send or a key lookup for someone on another server carries the
+   header `Cha7-Home: friend.example.org`.
+2. My server's Worker (`worker/src/fed.ts`, `fedOutbound`):
+   - checks my membership certificate with its own key;
+   - checks from its memory: am I still a member, is that server on the
+     list and usable, am I under my limit (see "What the Worker
+     remembers" below: the registry is not asked per message);
+   - signs the request with the server key and passes it on to
+     `https://friend.example.org/inbox/<their key>/send` (or `/key`). No
+     queue, no retry: the app's outbox tries again.
+3. The friend's Worker (`fedInbound`) takes it only if:
+   - the server signature is valid for **its own address**, this path, this
+     body, this time (5 minutes either way);
+   - the signing key is on its admin's list, not paused, the same key as
+     when it was added;
+   - both servers speak the same protocol version;
+   - my certificate is signed by my server's pinned key (a server speaks
+     only for its own members);
+   - every envelope is from me and for that inbox.
+4. The friend's inbox gets it by RPC (`fedSend`, `fedKey`), which nothing
+   outside the Worker can call. It goes through everything a local send
+   goes through (my signature, blocked, strangers, rate limits, full inbox)
+   except the local membership check.
+5. The inbox marks the envelope with the server it came through (`h`). The
+   mark is added by the receiving server from its own list. A sender or a
+   server can't set it: an envelope that arrives with an `h` is refused.
+6. The answer goes back the same way.
+
+Headers between servers:
+
+| Header | What |
+|--------|------|
+| `Cha7-Server` | the sending server's public key |
+| `Cha7-Server-Ts` | the time, ms |
+| `Cha7-Server-V` | its protocol version |
+| `Cha7-Server-Sig` | its signature over (`cha7-fed-v1`, key, receiving host, method, path, time, SHA-256 of the body, member key, member certificate) |
+| `Cha7-From` | the member's key |
+| `Cha7-Member` | the member's certificate (signed by the sending server) |
+| `Cha7-Fed` | in a refusal: the reason |
+
+- `GET /api/peer`, signed the same way: "do you take my requests?" 204 or a
+  refusal. Used when a server is added and by "Check now". Answered only to
+  a server about itself: nobody learns who else is on a list.
+- No new path runs Worker code: `/api/*` and `/inbox/*` as before. Button
+  servers need no config change.
+
+**What the Worker remembers** (so a message between servers costs what a
+local one costs)
+
+- The Worker keeps in its memory, per Worker instance, for **5 minutes**
+  (`FED_KEEP_MS`):
+  - the admin's whole list (at most 10 servers: address, pinned key,
+    paused, state);
+  - for each member who wrote to another server: member or not (at most
+    2,000 keys, yes and no alike).
+- Within those 5 minutes no message asks the registry. After them the next
+  message asks once (1 registry request) and the 5 minutes start again.
+- Why 5 minutes and not 1: on a small server messages come minutes apart,
+  so with 1 minute nearly every message would still ask. 5 minutes is also
+  the longest a pause or removal waits on another Worker instance.
+- **The admin's own change applies at once** on the Worker instance that
+  handled it: after an accepted `/api/fed` action (add, pause, resume,
+  remove, check) that instance forgets the list; after a member is removed
+  or deletes their account it forgets the members.
+  - Other instances (Cloudflare may run several, in other places) follow
+    within 5 minutes at most.
+  - A request that was not accepted (not signed by the admin) makes
+    nothing forget.
+- **A server that is not on the list can't make the Worker ask the
+  registry.** The whole list is remembered, so "not on it" is answered from
+  memory. One exception, bounded: if the copy is older than 1 minute
+  (`FED_MISS_MS`) an unknown server triggers one fresh read, so a server
+  added a moment ago on another instance works within a minute. Junk can
+  cause at most 1 registry request a minute per instance.
+- A removed member can still write to other servers for up to 5 minutes
+  through an instance that remembers them (inside the server a removal
+  applies at once, as before).
+- Nothing is stored for this: no row, no timer, no alarm. A new Worker
+  instance starts empty and asks once.
+- The Federation card (`/api/fed`) and its checks always go to the
+  registry. `GET /api/peer` is answered from the Worker's memory.
+
+**Refusals, as the member reads them** (`fedReasonText`)
+
+| `Cha7-Fed` | Status | Meaning | The message |
+|-----------|--------|---------|-------------|
+| `untrusted` | 403 | not on my admin's list | fails, with the reason |
+| `refused` | 403 | the other server does not take my server's requests (not added there, paused there, or my server's key changed) | fails |
+| `key` | 403 | the other server's key changed; my admin must compare again | fails |
+| `unsupported` | 403 | not text (a file, a call) | fails |
+| `paused` | 503 | my admin paused that server | waits in the outbox |
+| `behind` | 503 | the other server runs an older version: its admin has to update | waits |
+| `ahead` | 503 | my server runs an older version: my admin has to update | waits |
+| `down` | 502 | no answer | waits |
+| `busy` | 429 | over a per-minute limit | waits |
+
+**Trust: the Federation card** (Settings › Admin, `Federation.svelte`)
+
+- Shows this server's address and key fingerprint (20 hex characters).
+- Add a server:
+  1. type its address; my server asks it who it is (`/api/instance`);
+  2. the card shows its fingerprint. Ask its admin to read theirs to you,
+     not over cha7;
+  3. "It is the same: add". The key is pinned.
+- The other admin does the same with my server. **One-sided trust carries
+  nothing**, in either direction.
+- Per server: connected / added, not confirmed / the other side has not
+  added you / paused / key changed / another version (and which side is
+  behind); online and build day from its static `/version.json`.
+- Check now, Pause / Resume, Remove.
+- At most 10 servers. One server, one row: the same key under a second
+  address is refused. This server itself is refused.
+- Nothing runs on a timer. Opening the card reads each server's
+  `/version.json` (a static file: free for them).
+- The list is one stored value in the registry (`fed`). It is written only
+  when the admin changes it or a check finds another state.
+- **A changed key** (`CERT_KEY` replaced, or another machine answering at
+  that address): what that server signs is refused at once. After "Check
+  now" the card says "key changed" and my members' messages to it fail.
+  Fix: remove, compare the new fingerprint, add again.
+- **Not removed with a server:** contacts that live there stay in members'
+  lists; their messages fail with "isn't trusted by your admin".
+
+**What each server learns**
+
+- My server: which of my members writes to which key on which server, and
+  when. Never the text. (Inside one server it learns the same about two
+  members.)
+- The friend's server: my member's key, my server's address, the time and
+  size. Never my member's IP address, device, or push details.
+- A third party: nothing new. `/api/instance` and `/version.json` are as
+  before; the list of trusted servers is never shown to anyone but the
+  admin.
+
+**Limits** (on top of the per-sender ones)
+
+| Limit | Value | Counted |
+|-------|-------|---------|
+| requests from one friend server | 120 a minute | the Worker, in memory, per Worker instance |
+| requests from one friend server to one inbox | 30 a minute, 500 a day | that inbox, in memory |
+| requests passed on for one of my members | 60 a minute | the Worker, in memory, per Worker instance |
+| strangers | the receiver's own setting (10 messages by default), no files | the inbox, as for local strangers |
+| a call to another server | 8 seconds, no redirects | |
+
+- Counted in memory; no row is written for a limit.
+  - The two Worker limits are per Worker instance: with several instances
+    a server could get a multiple of 120 a minute past the Worker. The
+    per-inbox limits are exact (one inbox, one Durable Object).
+- **A friend server that turns hostile can still spend my daily Worker
+  requests** until I pause or remove it (and up to 5 minutes longer on
+  other Worker instances). A request refused for the per-minute limit, a
+  pause or a bad signature costs 1 Worker request and no Durable Object. A
+  firewall rule on an own domain stops it for free.
+- A request from a server that is not on the list: 1 Worker request, no
+  Durable Object (at most 1 registry request a minute, see above).
+
+**Cost of one message between servers**
+
+| | Worker requests | Durable Object requests | Rows written |
+|---|---|---|---|
+| The same message inside one server | 1 | 1 (inbox) | 0 if delivered live, else 1 |
+| My server (sending) | 1 | 0 | 0 |
+| The friend's server (receiving) | 1 | 1 (inbox) | 0 if delivered live, else 1 |
+
+- Receiving costs exactly what a local message costs. Sending costs less:
+  the inbox is on the other server.
+- On top, per Worker instance: 1 registry request (1 row read) when its 5
+  minutes are over or it is new, and on the sending side 1 per member and
+  5 minutes. A chat with a message every 10 minutes pays it for every
+  message; a busy chat nearly never.
+- Not measured on Cloudflare: how many Worker instances run at once, and
+  how long one lives, decides how often the list is read again.
+- A key lookup costs the same as a message. The app asks when it needs
+  the other person's current key.
+- The fetch to the other server is a subrequest: not counted as a request
+  on my account.
+- **A server that does not federate pays nothing:** no request, no row, no
+  timer. The check "is this a request between servers?" is two header
+  lookups.
+
+**Versions**
+
+- Both servers must speak the same `PROTOCOL_VERSION`. A mismatch is told
+  apart: `behind` (their admin has to update) or `ahead` (mine has to).
+- Every envelope format change cuts federation until both admins have
+  updated. Messages wait in the outbox meanwhile (503).
+- A button server updates when its owner runs the "Update cha7" workflow.
+
+**Two servers on one Cloudflare account, and error 1042**
+
+- Cloudflare's docs: a Worker's `fetch()` to another Worker **on the same
+  zone** fails with error 1042 unless the compatibility flag
+  `global_fetch_strictly_public` is set. Two `workers.dev` Workers of one
+  account share one zone (`<account>.workers.dev`), and so do two custom
+  domains under one domain name.
+- Both wrangler configs set the flag, so this works without the admin doing
+  anything. It makes every `fetch()` of the Worker go through the public
+  internet, which is what cha7's fetches (push services, the Cloudflare
+  API) do anyway.
+- **Not tested on Cloudflare** (the flag does nothing in local
+  development). Test it with the first real pair of servers.
+- 1042 also comes back when the other Worker has its `workers.dev` address
+  switched off: add it by the address it really answers at.
+- Two servers on different accounts, or on different domains: no flag
+  needed.
+- A service binding would also work on one account but ties two servers
+  together in the config. Not used.
+
+**Local development and tests**
+
+- `http://` and a loopback address (`127.0.0.1:8802`) are taken as a server
+  only with `DEV_MODE=1`. Otherwise only `https://` and a real host name
+  (no bare IP address).
+- `npm run test:fed` (`scripts/fed-test.ts`): addresses, links, the list's
+  rules, the signed request, the limits' counter, what the Worker
+  remembers, versions, the mark.
+- `npm run smoke:fed` (`scripts/fed-smoke.ts`): starts two local servers
+  (8801, 8802) with their own data and keys, plus a made-up third server
+  inside the script (8803), and stops them. Trust both ways, text and
+  receipts both ways, pause, remove, key change (also a real restart with
+  another `CERT_KEY`), versions, strangers, the three per-minute limits.
+  About four minutes. Needs `npm run build` first.
+
+**Known limits of step 1**
+
+- After the other server's key changes, my server keeps passing messages on
+  to that address until an admin presses "Check now" (answers are not
+  signed by the receiving server). The messages are end-to-end encrypted;
+  what leaks is who writes to whom. Inbound is refused at once.
+- A shared contact card does not carry the person's server.
+- The per-day limit per inbox is in memory: it starts again when the inbox
+  sleeps.
+- The public list of servers (the `listed` flag) is not built.
+- Nothing tells my members when a server is removed.
 
 ## Media
 
@@ -5481,6 +5764,8 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `scripts/smoke.ts` | End-to-end test against local dev servers (app lock and unlock token, per-sender read budget and the call push included). |
 | `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (one file: `dist/cha7.mjs`), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
 | `scripts/cli-smoke.ts` | End-to-end test of the command line against local dev servers (`npm run smoke:cli`). |
+| `scripts/fed-smoke.ts` | Federation end to end: starts two local servers and a made-up third, and stops them (`npm run smoke:fed`). |
+| `scripts/fed-test.ts` | Unit test of federation: addresses, links, the trusted list, the signed request, limits (`npm run test:fed`). |
 | `web/src/lib/blobcrypt.ts` | A file's key and its encrypted chunks: the pure half of `media.ts`, shared with the command line. |
 | `scripts/setup-instance.mjs` | A new instance from the command line. `--worker`: the name into the root `wrangler.jsonc`, an admin secret, the commands to run. Without it (Pages plus Worker): makes the secrets (`.instance-secrets.json`, git-ignored) and writes the app's address, push key and project name into the two `wrangler.jsonc` files. See [Run your own cha7](#run-your-own). |
 | `scripts/deploy-worker.mjs`, `deploy-logic.mjs`, `instance-keys.mjs` | `npm run deploy`: the deploy of cha7 as one Worker (the button's deploy command). Makes the missing keys once, keeps the rest, never prints a value ([what the deploy makes](#deploy-makes)). Its decisions, apart from the commands (testable). The keys themselves, shared with `setup-instance.mjs`. Tests: `scripts/deploy-test.ts` (`npm run test:deploy`). |
@@ -5876,6 +6161,30 @@ deployed yet**): one `npm run deploy:live`, the server and the app together.
   Worker request, no Durable Object; nothing in cha7 calls it yet.
 - Button instances get this with their next update; nothing to set.
   Their `CERT_KEY` (made by the first deploy) gives each its own key.
+
+Federation step 1 (1:1 text between two servers, the Federation card;
+**built 15.12.26, not deployed yet**): one `npm run deploy:live`, after or
+together with step 0.
+- **What members see: one thing.** Their contact link now ends in
+  `&h=<this server>`. An app still running the old code can't read such a
+  link ("That doesn't look like a cha7 contact link") until it reloads;
+  it reloads by itself when it sees the new build. Old links without `&h=`
+  keep working.
+- Everything inside one server works as before: no envelope, certificate or
+  stored format changed, `PROTOCOL_VERSION` stays 5, no inbox migrates.
+- A new card in Settings › Admin: Federation, with an empty list. Until the
+  admin adds a server there, nothing can cross and nothing is asked of
+  anyone.
+- Requests and rows: none added while the list is empty. Opening the card:
+  1 Worker request, 1 registry request, 1 row read. Changing the list: 1
+  row written. With a server on the list: see
+  [the cost of one message](#federation).
+- Config: both wrangler files get the compatibility flag
+  `global_fetch_strictly_public` ([why](#federation)). Button servers get it
+  with their next update.
+- Rollback is possible: the old Worker ignores the stored list and old apps
+  ignore a contact's `home`. Contacts on other servers would then send to
+  nobody (their messages are dropped by my own server as "no such inbox").
 
 **The landing page** `cha7.pages.dev` (static, no app, no Functions; only
 when the start page's text or look changed):

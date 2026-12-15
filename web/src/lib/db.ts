@@ -156,6 +156,12 @@ export interface Contact {
   /** Muted chats make no notifications and don't count in the badge. */
   muted?: boolean;
   /**
+   * The server this person lives on, if it is another one than mine (a host,
+   * shared/src/fed.ts). Set when they are added and never changed by what
+   * arrives. With it, only text goes to them, through my server.
+   */
+  home?: string;
+  /**
    * Their profile photo as they last sent it: `img`, a small WebP or JPEG as
    * base64url (shared/src/avatar.ts); without it, they removed their photo.
    * `at`: when they changed it (their clock); an older change that arrives

@@ -32,6 +32,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   originAllowed,
+  FED_REQUESTS_PER_DAY_PER_INBOX,
+  fedCount,
+  FED_SENDS_PER_MINUTE_PER_INBOX,
   certGetSigningBytes,
   type CertResponse,
   WAIT_AUTH_S,
@@ -2165,6 +2168,63 @@ export class InboxDO extends DurableObject<Env> {
     if (req.method !== 'POST') return text(405);
     const body = await readBodyCapped(req, MAX_BATCH_BODY_BYTES);
     if (body === null) return text(413);
+    return this.takeSend(inbox, body, req.headers.get(PUSH_HEADER), req.headers.get(RETRY_HEADER) === '1', req.headers.get(MEMBER_HEADER), null);
+  }
+
+  /**
+   * RPC from the Worker (worker/src/fed.ts): envelopes for this inbox that
+   * another server passed on for one of its members. The Worker has checked
+   * that server (on the admin's list, its signature, its member's
+   * certificate); here the per-server limits and everything a local send
+   * goes through, except this server's own membership check. Each envelope
+   * taken is marked with the server it came through (`peer.host`).
+   */
+  async fedSend(inbox: string, body: string, push: boolean, retry: boolean, peer: { key: string; host: string }): Promise<Response> {
+    try {
+      if (!this.hasSchema) return text(202); // no such inbox: the usual answer, nothing written
+      if (this.overReadCap()) return text(503, 'This inbox reached its daily limit. It works again after 00:00 UTC.', untilMidnight(Date.now()));
+      const over = this.fedLimit(peer.key);
+      if (over) return over;
+      return await this.takeSend(inbox, body, push ? '1' : '0', retry, null, peer);
+    } finally {
+      this.settle('inbox:fedsend');
+    }
+  }
+
+  /** RPC from the Worker: a member of another server asks for this inbox's current rotating key. */
+  async fedKey(inbox: string, from: string, peer: { key: string; host: string }): Promise<Response> {
+    try {
+      const now = Date.now();
+      if (!this.hasSchema || this.owner() !== inbox) return text(404);
+      if (this.overReadCap()) return text(503, 'This inbox reached its daily limit. It works again after 00:00 UTC.', untilMidnight(now));
+      const over = this.fedLimit(peer.key);
+      if (over) return over;
+      if (this.gateFor(from, inbox) === 'over') return text(429, OVER_BUDGET, untilMidnight(now));
+      if (!this.rateOk(`key:${from}`, KEY_LOOKUPS_PER_MINUTE)) return text(429, '', untilNextMinute(now));
+      const r = currentRkey(this.rkeys(), now);
+      if (!r) return text(404);
+      return new Response(JSON.stringify(r), { status: 200, headers: { ...SAFE_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+    } finally {
+      this.settle('inbox:fedkey');
+    }
+  }
+
+  /** Requests one friend server made to this inbox today (UTC), in memory: a flood keeps the inbox awake, so the count holds while it matters. */
+  private fedDay = new Map<string, { win: number; n: number }>();
+
+  /** The per-server limits for this inbox. Null: go on. */
+  private fedLimit(serverKey: string): Response | null {
+    const now = Date.now();
+    if (!fedCount(this.fedDay, serverKey, FED_REQUESTS_PER_DAY_PER_INBOX, now, DAY_MS, 50)) return text(429, '', untilMidnight(now));
+    if (!this.rateOk(`fed:${serverKey}`, FED_SENDS_PER_MINUTE_PER_INBOX)) return text(429, '', untilNextMinute(now));
+    return null;
+  }
+
+  /**
+   * The envelopes of one send, from a member of this server (`cert`) or
+   * passed on by another server (`remote`, checked by the Worker).
+   */
+  private async takeSend(inbox: string, body: string, mark: string | null, retry: boolean, cert: string | null, remote: { key: string; host: string } | null): Promise<Response> {
     let parsed: unknown;
     try {
       parsed = JSON.parse(body);
@@ -2177,8 +2237,10 @@ export class InboxDO extends DurableObject<Env> {
     const envs = raw.map((x) => parseEnvelope(x));
     const from = envs[0]?.from;
     if (!from || envs.some((e) => e !== null && e.from !== from)) return text(400);
-    const noCert = await certRefused(this.env, from, req.headers.get(MEMBER_HEADER));
-    if (noCert) return noCert;
+    if (!remote) {
+      const noCert = await certRefused(this.env, from, cert);
+      if (noCert) return noCert;
+    } else if (from === inbox) return text(400); // nobody writes to themselves through another server
     const dropped = () => (batch ? json(200, { s: envs.map(() => 202) }) : text(202));
     // Blocked by the owner, or past today's read budget: turned away before a row is read.
     // Blocked gets the usual answer (they learn nothing); over budget is 429, the sender's app tries again later.
@@ -2189,12 +2251,10 @@ export class InboxDO extends DurableObject<Env> {
     const who = from === inbox ? null : from;
     // Inactive inbox: answer like any other send, write nothing.
     if (this.as(who, () => this.owner()) !== inbox) return dropped();
-    // Removed or deleted: dropped with the usual answer (see the blob PUT).
-    if (!(await this.memberOk(from))) return dropped();
-    const mark = req.headers.get(PUSH_HEADER);
+    // Removed or deleted: dropped with the usual answer (see the blob PUT). (Someone on another
+    // server is no member here: their own server vouched for them, and the Worker checked that.)
+    if (!remote && !(await this.memberOk(from))) return dropped();
     const push = (mark === '1' || mark === PUSH_RING) && from !== inbox;
-    // Only an envelope the sender's app tried before can already be here: only then is a copy looked for.
-    const retry = req.headers.get(RETRY_HEADER) === '1';
     // The sender's row on the owner's list: read once for the whole request.
     let st: string | undefined | null = null;
     const state = () => (st === null ? (st = this.contactState(from)) : st);
@@ -2224,7 +2284,10 @@ export class InboxDO extends DurableObject<Env> {
           wake = true;
           for (const d of m) missed.add(d);
         };
-        if (this.rateOk(from)) return this.acceptEnv(env, now, undefined, onWake, retry, state);
+        // From another server: the envelope is kept and handed out with that server's address (`h`),
+        // so the owner's app knows where an answer goes. The sender can't set it (parseEnvelope takes no such field).
+        const kept = remote ? ({ ...env, h: remote.host } as Envelope) : env;
+        if (this.rateOk(from)) return this.acceptEnv(kept, now, undefined, onWake, retry, state);
         fast = true;
         return 429;
       }),
@@ -2238,7 +2301,7 @@ export class InboxDO extends DurableObject<Env> {
     // a member of a group the owner is in (a group call rings every member),
     // and a few times a minute; anything else marked so is pushed as a message.
     const ring =
-      push && wake && mark === PUSH_RING && !batch &&
+      push && wake && mark === PUSH_RING && !batch && !remote &&
       ['accepted', 'group'].includes(this.as(who, () => this.contactState(from)) ?? '') &&
       this.rateOk(`ring:${from}`, RINGS_PER_MINUTE);
     // Wake apps for real messages: closed or hidden devices (a hidden one is

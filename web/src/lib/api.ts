@@ -28,6 +28,9 @@ import {
   type ServerConfig,
   type SignedAction,
   type UsageResponse,
+  cleanHost,
+  type FedOp,
+  type FedResponse,
 } from '@cha7/shared';
 import { pubFromSeed, signWith, type Identity } from './identity.ts';
 import { kvUpdate } from './db.ts';
@@ -170,6 +173,17 @@ export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): P
 export async function usageToday(me: Identity, fresh = false): Promise<UsageResponse> {
   const f = fresh ? '1' : '';
   return post<UsageResponse>('/api/usage', (ts) => ({ ...signed(me, 'usage', [f], ts), fresh: f }));
+}
+
+/**
+ * Admin: the Federation card (shared/src/fed.ts). `op`: list (the trusted
+ * servers, each one's /version.json read now), probe (who answers at `host`:
+ * its key, nothing stored), add (`host` with the `key` I compared), pause,
+ * resume, remove, check (ask that server whether it takes us).
+ */
+export async function fedAdmin(me: Identity, op: FedOp, host = '', key = ''): Promise<FedResponse> {
+  const h = op === 'list' ? '' : cleanHost(host) || host.trim().slice(0, 300);
+  return post<FedResponse>('/api/fed', (ts) => ({ ...signed(me, 'fed', [op, h, key], ts), op, host: h, key }));
 }
 
 /** Admin: open invites (not used, not expired), newest first. */

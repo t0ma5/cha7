@@ -16,6 +16,7 @@ export * from './frontdoor.ts';
 export * from './origin.ts';
 export * from './cert.ts';
 export * from './version.ts';
+export * from './fed.ts';
 export * from './config.ts';
 export * from './usage.ts';
 export * from './stored.ts';
