@@ -242,7 +242,8 @@
     align-items: center;
     gap: 8px;
     margin: 0 0 6px;
-    padding: 4px 10px;
+    /* 45 px tall (the 40 px field, this padding, the border); the chat's own search bar matches. */
+    padding: 1.5px 10px;
     background: var(--panel-2);
     border: 1px solid transparent;
     border-radius: var(--radius-ctl);
@@ -255,7 +256,11 @@
     border: 0;
     color: var(--text);
     padding: 4px 0;
-    min-height: 34px; /* with the box's padding: a 44 px field */
+  }
+  /* The clear x is no taller than the field, so the box keeps its height. */
+  .filter .icon-btn {
+    width: 36px;
+    height: 36px;
   }
   /* Our own clear x is beside the field: the browser's one would be a second x. */
   .filter input::-webkit-search-cancel-button {

@@ -6,7 +6,6 @@ import {
   inRects,
   textAtPoint,
   type CaretDoc,
-  SWIPE_DELETE_TRIGGER,
   SWIPE_NO_START,
   SWIPE_SLOP,
   SWIPE_TRIGGER,
@@ -28,7 +27,7 @@ const mine = (patch: Partial<SwipeAllowed> = {}): SwipeAllowed => ({
   out: true,
   deleted: false,
   canEdit: true,
-  canReply: false,
+  canReply: true,
   ...patch,
 });
 const theirs = (patch: Partial<SwipeAllowed> = {}): SwipeAllowed => ({
@@ -46,10 +45,12 @@ check('a clear vertical drag locks vertical', swipeAxis(10, 30) === -1);
 check('a diagonal drag gives the axis to the larger move', swipeAxis(-20, 25) === -1 && swipeAxis(25, -20) === 1);
 check('the slop is symmetric', swipeAxis(SWIPE_SLOP - 1, 0) === 0 && swipeAxis(SWIPE_SLOP + 1, 0) === 1);
 
-// Own messages: right = edit, left = delete for me
-check('own message swiped right edits', swipeAction(40, mine()) === 'edit');
-check('own message swiped left deletes for me', swipeAction(-40, mine()) === 'delete');
-check('own message swiped right outside the edit window does nothing', swipeAction(40, mine({ canEdit: false })) === null);
+// Own messages: left = edit, right = reply; no swipe deletes
+check('own message swiped left edits', swipeAction(-40, mine()) === 'edit');
+check('own message swiped right quotes', swipeAction(40, mine()) === 'reply');
+check('own message swiped left outside the edit window does nothing', swipeAction(-40, mine({ canEdit: false })) === null);
+check('own message swiped right still quotes outside the edit window', swipeAction(40, mine({ canEdit: false })) === 'reply');
+check('own message: no reply when replying is off', swipeAction(40, mine({ canReply: false })) === null);
 check('a deleted message ignores both directions', swipeAction(40, mine({ deleted: true })) === null && swipeAction(-40, mine({ deleted: true })) === null);
 check('no movement is not an action', swipeAction(0, mine()) === null && swipeAction(0, theirs()) === null);
 
@@ -60,8 +61,8 @@ check('replying is blocked when the contact is blocked', swipeAction(40, theirs(
 
 // Photo, audio and file messages: the same table (the caller passes canEdit /
 // canReply; a media message's caption can be edited like a text).
-check('own media swiped right edits its caption', swipeAction(40, mine({ canEdit: true })) === 'edit');
-check('own media past the edit window does nothing on a right swipe', swipeAction(40, mine({ canEdit: false })) === null);
+check('own media swiped left edits its caption', swipeAction(-40, mine({ canEdit: true })) === 'edit');
+check('own media past the edit window does nothing on a left swipe', swipeAction(-40, mine({ canEdit: false })) === null);
 check("someone else's media swiped right quotes", swipeAction(40, theirs()) === 'reply');
 // Where a swipe may not start (a CSS selector the component matches the touch against).
 {
@@ -71,15 +72,13 @@ check("someone else's media swiped right quotes", swipeAction(40, theirs()) === 
 }
 
 // Arming and thresholds
-check('short drags do not arm', !swipeArmed(SWIPE_TRIGGER - 1, 'edit') && !swipeArmed(-(SWIPE_DELETE_TRIGGER - 1), 'delete'));
-check('a full drag arms edit and reply', swipeArmed(SWIPE_TRIGGER, 'edit') && swipeArmed(SWIPE_TRIGGER, 'reply'));
-check('delete needs a longer pull than edit', SWIPE_DELETE_TRIGGER > SWIPE_TRIGGER);
-check('a delete-length pull does not arm delete early', !swipeArmed(SWIPE_DELETE_TRIGGER - 1, 'delete') && swipeArmed(-SWIPE_DELETE_TRIGGER, 'delete'));
+check('short drags do not arm', !swipeArmed(-(SWIPE_TRIGGER - 1), 'edit') && !swipeArmed(SWIPE_TRIGGER - 1, 'reply'));
+check('a full drag arms edit and reply', swipeArmed(-SWIPE_TRIGGER, 'edit') && swipeArmed(SWIPE_TRIGGER, 'reply'));
 check('nothing arms without an action', !swipeArmed(500, null));
 
 // Visual cap
 check('travel is capped past the threshold', swipeClamp(500, 'edit') === SWIPE_TRIGGER + 32);
-check('travel keeps its direction', swipeClamp(-500, 'delete') === -(SWIPE_DELETE_TRIGGER + 32));
+check('travel keeps its direction', swipeClamp(-500, 'edit') === -(SWIPE_TRIGGER + 32));
 check('small travel is untouched', swipeClamp(12, 'reply') === 12);
 
 // Message menu keys (web/src/lib/focus.ts): six reactions in a row, then four items.

@@ -68,7 +68,7 @@
   // svelte-ignore state_referenced_locally
   const chats = new Chats(initial);
 
-  type View = 'list' | 'chat' | 'add' | 'group' | 'me';
+  type View = 'list' | 'chat' | 'add' | 'me';
   // svelte-ignore state_referenced_locally
   let view = $state<View>(contactLink ? 'add' : 'list');
   // svelte-ignore state_referenced_locally
@@ -520,7 +520,7 @@
     if (chats.inCall || chats.p2p.session !== null) return holdReload('call');
   });
   $effect(() => {
-    if (view === 'add' || view === 'group' || shared || avatarFile || inviteBusy || (inviteLink && view === 'me' && mePanel === 'invite')) return holdReload('home');
+    if (view === 'add' || shared || avatarFile || inviteBusy || (inviteLink && view === 'me' && mePanel === 'invite')) return holdReload('home');
   });
 
   const myLink = $derived(`${location.origin}/#${contactFragment(me.pub, me.name)}`);
@@ -757,7 +757,7 @@
 
   /** Switch screens. Leaving a chat by any route closes it, so new messages
    *  are not marked read while the user looks at something else. */
-  function show(v: 'list' | 'add' | 'group' | 'me') {
+  function show(v: 'list' | 'add' | 'me') {
     if (chats.active) chats.close();
     view = v;
   }
@@ -840,9 +840,8 @@
         {#if lock.on}
           <button type="button" class="icon-btn" aria-label="Lock now" title="Lock now" onclick={lockNow}><Icon name="lock" /></button>
         {/if}
-        <!-- Wide screens only: phones have Add and Settings in the tab bar, and New group on the Add page. -->
+        <!-- Wide screens only: phones have Add and Settings in the tab bar. New group is on the Add page. -->
         <button type="button" class="icon-btn wide-only" aria-label="Add contact" title="Add contact" aria-pressed={view === 'add'} onclick={() => show('add')}><Icon name="add-user" /></button>
-        <button type="button" class="icon-btn wide-only" aria-label="New group" title="New group" aria-pressed={view === 'group'} onclick={() => show('group')}><Icon name="group" /></button>
         <button type="button" class="icon-btn wide-only" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><Icon name="gear" /></button>
       </div>
     </header>
@@ -987,15 +986,13 @@
   {:else if view === 'chat'}
     {#key chats.active}<ChatView {chats} myPub={me.pub} onBack={back} onOpenChat={openChat} />{/key}
   {:else if view === 'add'}
-    <header class="pane-head"><h1>Add contact</h1></header>
-    <AddContact {chats} initial={contactLink} onAdded={openChat} onCancel={() => (view = 'list')} />
-    <!-- Phones have no "New group" button of their own in the tab bar: it is here, next to adding a contact. -->
-    <div class="newgroup">
-      <button type="button" class="ghost" onclick={() => show('group')}><Icon name="group" /> New group</button>
+    <!-- Add page: a contact, and below it a new group (the cards have no title of their own: the one above says it). -->
+    <div class="scroll col">
+      <header class="pane-head"><h1>Add contact</h1></header>
+      <AddContact {chats} initial={contactLink} onAdded={openChat} onCancel={() => (view = 'list')} />
+      <header class="pane-head"><h1>New group</h1></header>
+      <NewGroup {chats} onCreated={openChat} onCancel={() => (view = 'list')} />
     </div>
-  {:else if view === 'group'}
-    <header class="pane-head"><h1>New group</h1></header>
-    <NewGroup {chats} onCreated={openChat} onCancel={() => (view = 'list')} />
   {:else if view === 'me'}
     <div class="scroll col">
       <header class="pane-head">
@@ -1492,12 +1489,12 @@
   </main>
 
   <nav class="tabbar" aria-label="Main">
-    <button type="button" aria-pressed={view === 'list'} onclick={() => show('list')}>
+    <!-- Icons only: the names are for screen readers and long presses. -->
+    <button type="button" aria-label="Chats" title="Chats" aria-pressed={view === 'list'} onclick={() => show('list')}>
       <span class="ti"><Icon name="chats" />{#if chats.unreadTotal}<span class="count">{chats.unreadTotal}</span>{/if}</span>
-      Chats
     </button>
-    <button type="button" aria-pressed={view === 'add' || view === 'group'} onclick={() => show('add')}><span class="ti"><Icon name="add-user" /></span>Add</button>
-    <button type="button" aria-pressed={view === 'me'} onclick={() => show('me')}><span class="ti"><Icon name="gear" /></span>Settings</button>
+    <button type="button" aria-label="Add" title="Add" aria-pressed={view === 'add'} onclick={() => show('add')}><span class="ti"><Icon name="add-user" /></span></button>
+    <button type="button" aria-label="Settings" title="Settings" aria-pressed={view === 'me'} onclick={() => show('me')}><span class="ti"><Icon name="gear" /></span></button>
   </nav>
 </div>
 
@@ -1551,12 +1548,10 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
     background: none;
     color: var(--muted);
-    font-size: 0.7rem;
-    font-weight: 600;
-    padding: 4px 0 2px;
+    /* Same height as when the names were under the icons (50 px). */
+    padding: 4px 0;
   }
   .tabbar button[aria-pressed='true'] {
     color: var(--text);
@@ -1565,10 +1560,10 @@
     position: relative;
     display: grid;
     place-items: center;
-    width: 54px;
-    height: 26px;
-    border-radius: 8px;
-    font-size: 1.1rem;
+    width: 72px;
+    height: 42px;
+    border-radius: 12px;
+    font-size: 1.6rem;
     transition: background-color 0.15s ease;
   }
   .tabbar button[aria-pressed='true'] .ti {
@@ -1577,8 +1572,8 @@
   }
   .ti .count {
     position: absolute;
-    top: -4px;
-    right: 2px;
+    top: 0;
+    right: 8px;
   }
 
   /* A voice message is being recorded for a chat that is not on screen: tap to open it. */
@@ -1665,7 +1660,7 @@
       display: none;
     }
   }
-  /* Phones: Add and Settings are in the tab bar (New group on the Add page);
+  /* Phones: Add and Settings are in the tab bar;
      "Lock now" stays up here. (After the base .side-actions rule would win
      over it, so the hiding is per button.) */
   @media (max-width: 879px) {
@@ -1689,9 +1684,6 @@
   }
   .pane-head {
     padding: 4px 0 2px;
-  }
-  .newgroup {
-    margin-top: 10px;
   }
   /* Settings > General: my profile photo and its buttons. */
   .myphoto {

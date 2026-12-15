@@ -26,7 +26,8 @@
   /** Why the group can't be created yet ('' = it can). */
   const reason = $derived.by(() => {
     if (people.length < MIN_GROUP_CREATE - 1) return 'A group needs at least 3 people: add two contacts first.';
-    if (size < MIN_GROUP_CREATE) return `Pick at least ${MIN_GROUP_CREATE - 1} contacts: a group needs 3 people.`;
+    // Too few picked: the text below the list says "Pick at least 2 contacts", and the button stays off.
+    if (size < MIN_GROUP_CREATE) return ' ';
     if (size > chats.maxGroup) return `At most ${chats.maxGroup} people in a group here (you and ${chats.maxGroup - 1} contacts).`;
     if (!cleanName(name)) return 'Give the group a name.';
     return '';
@@ -52,9 +53,7 @@
 </script>
 
 <form class="panel" onsubmit={create}>
-  <h2>New group</h2>
-  <label for="gname">Group name</label>
-  <input id="gname" bind:value={name} maxlength="32" placeholder="Name" autocomplete="off" />
+  <input id="gname" bind:value={name} maxlength="32" placeholder="Group name" aria-label="Group name" autocomplete="off" />
   <span class="label">Members · {size} of {chats.maxGroup}</span>
   {#if people.length}
     <ul class="picklist">
@@ -69,10 +68,9 @@
     </ul>
   {/if}
   <p class="muted small">
-    Only your contacts can be picked. Every message goes to each member separately, end-to-end encrypted; you
-    are the owner and can rename the group, add and remove members.
+    Pick at least 2 contacts. You are the owner and can rename the group, add and remove members.
   </p>
-  {#if reason}<p class="muted small" role="status">{reason}</p>{/if}
+  {#if reason.trim()}<p class="muted small" role="status">{reason}</p>{/if}
   <div class="actions">
     <button type="submit" disabled={!!reason || busy}>Create group</button>
     <button type="button" class="ghost" onclick={onCancel}>Cancel</button>

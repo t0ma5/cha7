@@ -74,10 +74,10 @@ signed envelopes along and deletes them once they're delivered.
   member with the same encryption as any chat and sent to each member's
   inbox, so the server can't tell a group message from a 1:1 one (see
   "Group chats" under Encryption and protocol).
-  - *Creating one:* **New group** (the two-people icon next to Add contact;
-    on phones under Add). A name and at least two of your contacts: a group
-    needs 3 people. The Create button stays off, with the reason, under 3
-    people or over the limit. Only accepted contacts can be picked. Any
+  - *Creating one:* **New group**, the second card on the Add page (under
+    Add contact). A name and at least two of your contacts: a group
+    needs 3 people. The Create button stays off under 3 people, and off
+    with the reason over the limit or without a name. Only accepted contacts can be picked. Any
     member of cha7 can create groups.
   - *The owner* (who created it) can rename the group, add contacts (up to
     the limit), remove members, and make another member the owner. Nobody
@@ -331,7 +331,7 @@ signed envelopes along and deletes them once they're delivered.
     directly, the photo icon inside the empty box opens photos and videos
     only, mic / Send). The same message menu (right-click, long-press,
     the ⋮ button): the six reactions, **Reply** and **Copy**;
-    double-click on a message or its row, or swipe right on theirs,
+    double-click on a message or its row, or swipe right on any message,
     replies; double-tap gives ❤️. Replies show the same quote, reactions
     the same pill (one each, tap again to take it back). My messages get
     **one tick** when the other side has them (a file: all of it); there
@@ -836,9 +836,9 @@ signed envelopes along and deletes them once they're delivered.
     swipe or a selection); only a click in the message box also puts the
     cursor there. A right-click on another message moves the menu to it.
 - **Swipe a message** (touch screens only; a mouse drag selects text): right
-  on someone else's message starts a reply, right on my own starts an edit
-  (while it can still be edited: an hour), left on my own deletes it for
-  me (a longer pull). Photo, audio and file messages swipe like text ones:
+  on any message, mine or theirs, starts a reply; left on my own starts an
+  edit (while it can still be edited: an hour). No swipe deletes: Delete is
+  in the message menu. Photo, audio and file messages swipe like text ones:
   editing one of mine edits its caption, as Edit in the message menu does.
   A swipe can start anywhere on the bubble, also on the photo or on the play
   and speed buttons, but not on the audio seek bar, a link or the Save link
@@ -1059,7 +1059,7 @@ signed envelopes along and deletes them once they're delivered.
 
   | Keys | What |
   |---|---|
-  | Esc | Closes what is on top: a message menu, the photo viewer, the calendar, "Shared in this chat", the chat info page, search, a selection, an attachment preview, an edit, a reply. With nothing open: back from the chat to the list. In Add, New group and Settings: back to the list. |
+  | Esc | Closes what is on top: a message menu, the photo viewer, the calendar, "Shared in this chat", the chat info page, search, a selection, an attachment preview, an edit, a reply. With nothing open: back from the chat to the list. In Add and Settings: back to the list. |
   | Ctrl+F (Cmd+F) | Search in the open chat. Only with a chat open; elsewhere it is the browser's own find. |
   | Alt+↑ / Alt+↓ | The previous / next chat in the chat list's order (pinned first; not the archived ones). With no chat open: the last / first one. |
   | Ctrl+Enter (Cmd+Enter) | Sends the message, also where Enter alone makes a new line (touch keyboards). |
@@ -3238,10 +3238,11 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   CSP loads images from the site only, and the start page asks no third
   party for anything).
 - **Layout:** chat list and chat side by side on wide screens (≥ 880 px);
-  one screen at a time with a bottom tab bar (Chats / Add / Settings) on phones.
-- **Group chats in the app:** **New group** sits next to Add contact (wide
-  screens: the two-people icon in the top bar; phones: a button on the Add
-  screen). Groups are in the chat list like chats, with a group icon as
+  one screen at a time with a bottom tab bar on phones: three large icons (Chats, Add, Settings), no text
+  under them; the names are for screen readers and long presses.
+- **Group chats in the app:** **New group** is the second card on the Add
+  page, under Add contact (wide screens: the add-contact icon in the top bar;
+  phones: Add in the tab bar). Groups are in the chat list like chats, with a group icon as
   avatar, "Name: text" as the last line, and an **@** badge for unread
   mentions. The create screen is a name and a checkbox per contact. The
   group info page is the chat info page of a group (see [Features](#features)). A group
@@ -3271,7 +3272,9 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   them as icons with those names as tooltips; phones (under 880 px) show one
   ⋯ button that opens a list with icon and name each (a tap elsewhere or Esc
   closes it). The search bar and the date picker close when you tap the
-  messages or the message box.
+  messages or the message box. The count beside the search shows "3/7"
+  (match 3 of 7), or "0/0" when nothing is found. The search bar and the
+  chat list's search box are the same height (45 px).
 - **Settings tabs,** in this order: General, Devices, Invite, My link,
   Backup, Admin (admin only).
   The image button opens photos, audio & links; the calendar button opens a
@@ -3280,7 +3283,8 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 - **Back gesture:** a chat, Add or Settings is one step in the browser
   history, so the phone's back swipe or back button returns to the chat list
   instead of leaving cha7.
-- **Keyboard:** text fields show a green focus ring; the gallery, photo viewer
+- **Keyboard:** text fields show a green focus ring; round icon buttons show
+  it inside the circle, so it never runs over the button next to it; the gallery, photo viewer
   and calendar keep focus inside while open and give it back on close; the
   message menu moves with the arrow keys, Home and End (Left / Right inside
   the reaction row, which Up / Down treat as one line). The shortcuts are

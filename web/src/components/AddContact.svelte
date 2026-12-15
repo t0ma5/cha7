@@ -50,7 +50,6 @@
 </script>
 
 <form class="panel" onsubmit={add}>
-  <h2>Add contact</h2>
   <label for="link">Their contact link</label>
   <input
     id="link"
@@ -63,10 +62,6 @@
   {#if input.length > 0 && !parsed}<p class="error small">That doesn't look like a cha7 contact link.</p>{/if}
   <label for="cname">Name</label>
   <input id="cname" bind:value={name} maxlength="64" placeholder="How you'll see them" />
-  <p class="muted small">
-    Only add links you got from the person directly. To be sure nobody swapped the link, compare the safety
-    number in the chat's info with theirs.
-  </p>
   <div class="actions">
     <button type="submit" disabled={!parsed || busy}>Add and open chat</button>
     <button type="button" class="ghost" onclick={onCancel}>Cancel</button>

@@ -1960,8 +1960,8 @@
   }
 
   // ---------- Swipe gestures ----------
-  // Right on mine: edit (a photo, audio or file: its caption). Left on mine:
-  // delete for me. Right on theirs: quote reply. The same for text, photo,
+  // Right on any message: quote reply. Left on mine: edit (a photo, audio or
+  // file: its caption). No swipe deletes. The same for text, photo,
   // audio and file messages. Vertical drags are released to the scroller, so
   // the log scrolls.
 
@@ -2041,7 +2041,7 @@
       out: m.out,
       deleted: !!m.deleted,
       canEdit: chats.canEdit(m) && !frozen,
-      canReply: !m.out && !!c && !frozen,
+      canReply: !!c && !frozen,
     };
   }
 
@@ -2105,14 +2105,7 @@
     const m = chats.messages.find((x) => x.id === st.id) ?? s.m;
     navigator.vibrate?.(8);
     if (st.action === 'edit') startEdit(m);
-    else if (st.action === 'reply') startReply(m);
-    else if (undoable(m)) void delForMe(m).catch((err) => fail(err, 'Delete failed.'));
-    else {
-      // Photos, audio and unsent messages can't be undone: ask via the menu instead.
-      menuFor = m.id;
-      confirmAll = null;
-      delAsk = null;
-    }
+    else startReply(m);
   }
 
   function swipeCancel(e: PointerEvent) {
@@ -2895,7 +2888,7 @@
         {#if query}
           <button type="button" class="icon-btn sclear" aria-label="Clear search" onmousedown={(e) => e.preventDefault()} onclick={clearQuery}><Icon name="close" /></button>
         {/if}
-        <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo}/${matches.length}` : scanning ? '…' : 'None') : ''}</span>
+        <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo}/${matches.length}` : scanning ? '…' : '0/0') : ''}</span>
         <button type="button" class="icon-btn" aria-label="Previous match" onclick={() => searchStep(-1)} disabled={!matches.length}><Icon name="up" /></button>
         <button type="button" class="icon-btn" aria-label="Next match" onclick={() => searchStep(1)} disabled={!matches.length}><Icon name="down" /></button>
         <button type="button" class="icon-btn" aria-label="Close search" onclick={() => closeSearch()}><Icon name="close" /></button>
@@ -3538,8 +3531,7 @@
               class:left={(swipe?.dx ?? 0) > 0}
               class:right={(swipe?.dx ?? 0) < 0}
               class:armed={swipe?.armed}
-              class:del={swipe?.action === 'delete'}
-              aria-hidden="true"><Icon name={swipe?.action === 'delete' ? 'trash' : swipe?.action === 'edit' ? 'edit' : 'reply'} /></span>
+              aria-hidden="true"><Icon name={swipe?.action === 'edit' ? 'edit' : 'reply'} /></span>
           {/if}
           <div class="wrap">
           {#if grp && !m.out && m.from && first}
@@ -4614,9 +4606,6 @@
     transform: scale(1.15);
     color: var(--accent-text);
   }
-  .swipe-hint.armed.del {
-    color: var(--danger);
-  }
   .out .bubble {
     background: var(--out);
   }
@@ -5550,7 +5539,8 @@
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 4px 6px;
+    /* 45 px tall, the same as the chat list's search box. */
+    padding: 1.5px 6px;
   }
   .search input {
     flex: 1;
@@ -5579,7 +5569,9 @@
     display: none;
   }
   .search .icon-btn {
+    /* Round: the hover circle is as wide as it is tall. */
     width: 36px;
+    height: 36px;
   }
   .search .sclear {
     width: 28px;

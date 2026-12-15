@@ -8,14 +8,12 @@
 // The table doesn't look at what kind of message it is: a photo, audio or
 // file message swipes like a text one (edit on mine = edit its caption).
 
-export type SwipeAction = 'edit' | 'delete' | 'reply';
+export type SwipeAction = 'edit' | 'reply';
 
 /** Movement below this is a tap, not a drag. Same slop on both axes. */
 export const SWIPE_SLOP = 8;
 /** Distance a bubble must travel before its action is armed. */
 export const SWIPE_TRIGGER = 56;
-/** Deleting is destructive and local-only (no undo), so it needs a longer pull. */
-export const SWIPE_DELETE_TRIGGER = 104;
 
 /**
  * A touch that starts on one of these never becomes a swipe: they have a drag
@@ -48,22 +46,20 @@ export function swipeAxis(dx: number, dy: number): 0 | 1 | -1 {
 
 /**
  * The action a drag of `dx` would perform right now, or null when that
- * direction does nothing (swipe left on a received message, swipe right when
- * editing is not allowed).
+ * direction does nothing. Right: reply, on any message. Left: edit, on my own
+ * while it can still be edited; nothing on theirs. No swipe deletes (that is
+ * in the message menu).
  */
 export function swipeAction(dx: number, ctx: SwipeAllowed): SwipeAction | null {
   if (ctx.deleted) return null;
-  if (dx > 0) {
-    if (ctx.out) return ctx.canEdit ? 'edit' : null;
-    return ctx.canReply ? 'reply' : null;
-  }
-  if (dx < 0) return ctx.out ? 'delete' : null;
+  if (dx > 0) return ctx.canReply ? 'reply' : null;
+  if (dx < 0) return ctx.out && ctx.canEdit ? 'edit' : null;
   return null;
 }
 
-/** Distance that commits `action`. */
-export function swipeThreshold(action: SwipeAction): number {
-  return action === 'delete' ? SWIPE_DELETE_TRIGGER : SWIPE_TRIGGER;
+/** Distance that commits `action` (the same for both). */
+export function swipeThreshold(_action: SwipeAction): number {
+  return SWIPE_TRIGGER;
 }
 
 /** True while the bubble has travelled far enough to commit `action` on release. */

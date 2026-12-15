@@ -287,6 +287,10 @@ button.link {
   background: var(--panel-2);
   color: var(--green);
 }
+/* The focus ring sits inside the circle: outside it would run over the next button. */
+.icon-btn:focus-visible {
+  outline-offset: -2px;
+}
 
 /* Tag chip (beta, admin). */
 .tag {
