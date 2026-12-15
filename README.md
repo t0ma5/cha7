@@ -116,12 +116,34 @@ More, with the keys and groups: the [white paper](WHITEPAPER.md).
 ## <a id="self-hosting"></a>Run your own cha7
 
 One instance serves one community, on your own Cloudflare account. The Free
-plan is enough.
+plan is enough. You need a [Cloudflare account](https://dash.cloudflare.com/sign-up)
+and a GitHub account. Two ways; the first is the one to keep up to date.
+
+**A. Fork, then import (recommended: updates are one click)**
+
+1. **Fork** this repository on GitHub (the Fork button, top right).
+2. **Import it:** Cloudflare dashboard › **Workers & Pages › Create ›
+   Import a repository** › pick your fork. The build command (`npm run
+   build`) and deploy command (`npm run deploy`) fill in by themselves.
+   - *Project name:* it becomes your address,
+     `https://NAME.YOUR-SUBDOMAIN.workers.dev`.
+   - *Build variables* (under advanced settings): add `ADMIN_BOOTSTRAP`, your
+     one-time admin secret. Make it up: 22 or more letters and digits (also
+     `-` and `_`), no spaces. Keep it for step 4.
+3. **Deploy.** About a minute. The first deploy makes the keys your
+   instance needs. After it, you may delete the `ADMIN_BOOTSTRAP` build
+   variable: the Worker keeps its own copy.
+4. **Become the admin**, **invite people**, **add the call relay**: steps 4
+   to 6 of way B.
+5. **To update:** on your fork's GitHub page, **Sync fork › Update branch**.
+   Cloudflare deploys it by itself. Keys, members and messages stay; open
+   apps offer the update.
+
+**B. The Deploy to Cloudflare button (fastest start)**
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/t0ma5/cha7)
 
-1. **Press the button.** You need a [Cloudflare account](https://dash.cloudflare.com/sign-up)
-   and a GitHub account. If Cloudflare first asks to connect GitHub: connect,
+1. **Press the button.** If Cloudflare first asks to connect GitHub: connect,
    then press the button again.
 2. **Fill in the form.**
    - *Project name:* it becomes your address,
@@ -129,19 +151,23 @@ plan is enough.
    - *ADMIN_BOOTSTRAP:* your one-time admin secret. Make it up: 22 or more
      letters and digits (also `-` and `_`), no spaces. Keep it for step 4.
    - Turn **Enable Preview builds** off.
-3. **Deploy.** About a minute. Cloudflare makes a private copy of the code
-   on your GitHub, builds it, and makes the keys your instance needs.
+3. **Deploy.** About a minute. Cloudflare makes a private **copy** of the
+   code on your GitHub (not a fork), builds it, and makes the keys.
 4. **Become the admin.** Open your address with `/#admin=` and your secret
    at the end, for example `https://cha7.example.workers.dev/#admin=YOUR-SECRET`.
    Once, on the phone or computer that should hold the admin account. Then
    **save a backup right away** (Settings › Backup): the admin account can't
    be replaced later.
 5. **Invite people:** Settings › Invite makes single-use links.
-6. **Add the call relay** (optional, about 5 minutes, no card): the button
-   can't set it up, and without it calls and P2P chats often fail on mobile
+6. **Add the call relay** (optional, about 5 minutes, no card): neither way
+   can set it up, and without it calls and P2P chats often fail on mobile
    data. Make a TURN key in the Cloudflare dashboard and add it to the Worker:
    [how, step by step](DOCS.md#turn-relay). Settings › Admin reminds you
    until it's there.
+
+The button's copy has no "Sync fork": it updates through a weekly pull
+request instead, which needs a one-time setup
+([updating a button copy](DOCS.md#updating-button)).
 
 Good to know:
 - **Pick your address before you invite anyone.** Accounts, passkeys and
@@ -156,7 +182,8 @@ Good to know:
 Everything else is in [Run your own cha7 (DOCS)](DOCS.md#run-your-own): what
 the deploy makes, the checklist after a deploy, trimming the build token,
 updating, optional extras (relay, Usage today), and how to do it all from
-the command line.
+the command line. Way A was set up from the same files as the button, but
+has not had a full run on a fresh account yet.
 
 ## Development
 

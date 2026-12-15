@@ -66,6 +66,12 @@ const yaml = readFileSync(join(root, WORKFLOW_SOURCE), 'utf8');
 // ---------- the workflow file ----------
 check('workflow: the file in .github and the text the deploy links to are the same', readFileSync(join(root, WORKFLOW_PATH), 'utf8') === yaml);
 check('workflow: never runs in cha7\'s own repo', yaml.includes(`if: github.repository != '${UPSTREAM_REPO}'`));
+{
+  // A fork updates with GitHub's Sync fork: the workflow does nothing there (every later step waits for copy == true).
+  const steps = yaml.split('\n      - ').slice(1);
+  const later = steps.filter((st) => !st.startsWith('name: Fork or copy?'));
+  check('workflow: does nothing in a fork (asks GitHub, then every later step is skipped)', yaml.includes('--jq .fork') && later.length >= 4 && later.every((st) => st.includes("steps.where.outputs.copy == 'true'")));
+}
 check('workflow: takes cha7 from its public address', yaml.includes(`git clone --quiet https://github.com/${UPSTREAM_REPO}.git`));
 check("workflow: runs the copy's own update script, never the one just fetched", yaml.includes('run: node scripts/update-copy.mjs --upstream') && !yaml.includes('RUNNER_TEMP/cha7/scripts/'));
 check('workflow: may write the branch and the pull request, nothing more', /permissions:\n  contents: write\n  pull-requests: write\n/.test(yaml) && !/(actions|workflows|id-token|packages|deployments): write/.test(yaml));

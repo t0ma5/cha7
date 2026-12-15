@@ -17,17 +17,32 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # Not in a fork either: a fork updates with GitHub's "Sync fork".
+      - name: Fork or copy?
+        id: where
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .fork)" = "true" ]; then
+            echo "This is a fork: update it with Sync fork on GitHub. Nothing to do here."
+            echo "copy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "copy=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
+        if: steps.where.outputs.copy == 'true'
       - name: Get cha7
+        if: steps.where.outputs.copy == 'true'
         run: git clone --quiet https://github.com/t0ma5/cha7.git "$RUNNER_TEMP/cha7"
       # The copy's OWN update script runs, the one its owner already merged,
       # never the newest one from cha7: code fetched just now gets no write
       # access here. A newer script arrives in the pull request like any file.
       - name: Take what changed
+        if: steps.where.outputs.copy == 'true'
         id: take
         run: node scripts/update-copy.mjs --upstream "$RUNNER_TEMP/cha7" --body "$RUNNER_TEMP/body.md"
       - name: Open the pull request
-        if: steps.take.outputs.changed == 'true'
+        if: steps.where.outputs.copy == 'true' && steps.take.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: Update cha7 to ${{ steps.take.outputs.short }}

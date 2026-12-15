@@ -5794,11 +5794,57 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 
 ## <a id="run-your-own"></a>Run your own cha7
 
-One instance serves one community, on your own Cloudflare account. Two
-ways, both give the same thing (one Worker), the first is the short one:
+One instance serves one community, on your own Cloudflare account. Three
+ways; all give the same thing (one Worker):
 
-- [the Deploy to Cloudflare button](#button): a form, a minute;
+- [fork, then import](#fork-import) (recommended): updates are "Sync fork",
+  one click on GitHub;
+- [the Deploy to Cloudflare button](#button): the fastest start, but its
+  copy updates through a weekly pull request;
 - [the same from the command line](#one-worker-cli).
+
+### <a id="fork-import"></a>Fork, then import (recommended)
+
+The Deploy button can't make a fork: it always makes a **new** repo (a copy
+that shares no history with cha7), so GitHub's "Sync fork" doesn't exist
+there. With a fork, Cloudflare watches **the fork itself**, and an update is
+GitHub's own Sync fork button.
+
+1. **Fork** `t0ma5/cha7` on GitHub. A fork of a public repository is public;
+   the repository holds no secret, so that is fine.
+2. Cloudflare dashboard › **Workers & Pages › Create › Import a
+   repository** › connect GitHub if asked › pick the fork.
+   - The build command `npm run build` and the deploy command `npm run
+     deploy` come from the root `package.json`, as with the button. The
+     root `wrangler.jsonc` is the config, as with the button.
+   - **Project name:** the Worker's name and your address,
+     `https://NAME.YOUR-SUBDOMAIN.workers.dev`.
+   - **Build variables** (advanced settings): `ADMIN_BOOTSTRAP`, your
+     one-time admin secret (22 to 128 letters, digits, `-` or `_`). There is
+     no form here to ask for it: the deploy script takes it from the build
+     environment when the Worker has none yet, and stops without it.
+   - Leave preview builds off.
+3. **Deploy.** The first deploy makes `CERT_KEY` and the push keys and puts
+   them, with the admin secret, on the Worker (as with the button). Later
+   deploys keep them. Afterwards the `ADMIN_BOOTSTRAP` build variable may be
+   deleted: the Worker has its own copy.
+4. Become the admin, invite people, add the call relay: as with the
+   button (README, steps 4 to 6).
+
+**Updating:** on the fork's GitHub page, **Sync fork › Update branch**.
+That is a push to the fork's main branch, so Cloudflare builds and deploys
+it. Keys, members and messages stay; open apps offer the update. GitHub
+shows "This branch is N commits behind" when there is something new.
+- Before syncing, read the notes for versions that need care: [Deploy](#deploy).
+- Your own changes in the fork: Sync fork merges; on a conflict GitHub asks
+  you to resolve it.
+- The "Update cha7" workflow (for button copies) does not run in a fork:
+  Sync fork does its job.
+
+**Not tested yet:** this way was set up from the same root config, scripts
+and `package.json` as the button (tested 15.12.26), but has not had a full
+run on a fresh account: that Import picks up the commands, that a build
+variable reaches the deploy script, and that Sync fork deploys.
 
 ### <a id="button"></a>The Deploy to Cloudflare button
 
