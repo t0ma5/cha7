@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0d12">
+<meta name="description" content="cha7: a private messenger you host yourself. End-to-end encrypted, invite only, no phone number, free on Cloudflare.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/whitepaper.css">
+<title>cha7: a private messenger you host yourself</title>
+</head>
+<body>
+<nav class="top"><a class="home" href="/"><img src="/icon.svg" alt="" width="28" height="28"> cha7</a><a class="pdf" href="/demo">Try the demo</a><a href="/whitepaper">How it works</a><a href="https://github.com/t0ma5/cha7" rel="noopener noreferrer">GitHub</a></nav>
+<main>
+<h1>A private messenger you host yourself</h1>
+<p><strong>End-to-end encrypted, invite only, no phone number, free on Cloudflare.</strong></p>
+<p>cha7 is an invite-only messenger: 1:1 chats and small groups, photos, voice, video, files, voice and video calls, all end-to-end encrypted in the browser. No phone number, no email: an account is a key that lives on your device. The server only passes sealed envelopes along and deletes them once they are delivered. It installs as an app on phones and computers.</p>
+<p><a href="/demo">Try the demo</a>: the real app on made-up chats. No account needed, nothing leaves the page.</p>
+<p><a href="/demo"><img src="/demo-still.webp" alt="The cha7 app with a few chats" width="320" height="640"></a></p>
+
+<h2>What it does</h2>
+<ul>
+<li>End-to-end encryption for text, photos, videos, audio, files, receipts and the sync between your own devices.</li>
+<li>Post-quantum: every message is sealed with X25519 and ML-KEM-768 together.</li>
+<li>Keys rotate daily and old ones are deleted. Safety numbers show that nobody swapped a key.</li>
+<li>Voice and video calls, group voice calls, and a P2P chat where nothing is saved. Nearby chats work with no internet at all.</li>
+<li>Several devices on one account, an encrypted backup file, and a passkey backup.</li>
+<li>An app lock with a PIN or Face ID, and a panic PIN that wipes the device.</li>
+<li>Notifications carry no content: "New message" or "Incoming call", no name, no text.</li>
+<li>No third-party scripts, fonts or images.</li>
+</ul>
+
+<h2>Run your own</h2>
+<p>One instance serves one community, on your own Cloudflare account. The free plan is enough, and it takes a few minutes. The code, the guide and the full documentation are on <a href="https://github.com/t0ma5/cha7" rel="noopener noreferrer">GitHub</a>.</p>
+
+<h2>How it works</h2>
+<p>The security design, what the server can and cannot see, and the honest limits: the <a href="/whitepaper">white paper</a> (<a href="/whitepaper.pdf">PDF</a>).</p>
+</main>
+</body>
+</html>

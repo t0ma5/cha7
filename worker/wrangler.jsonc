@@ -1,28 +1,51 @@
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
-  // Holds the InboxDO class. Not reachable from the internet on its own:
-  // no workers.dev URL, no preview URLs, no routes. The Pages project "cha7"
-  // reaches it through a Durable Object binding (script_name "cha7-inbox").
-  // Renaming this Worker later orphans the stored Durable Object data.
+  // The live instance: the Worker "cha7-inbox". It holds the two Durable
+  // Object classes (all accounts and messages), answers /api/* and /inbox/*,
+  // and serves the app's files at https://cha7.boxtaiwan.com.
+  // Renaming this Worker, or its classes, orphans the stored data: never.
+  //
+  // During the move period the Pages project "cha7" (web/wrangler.jsonc,
+  // https://cha7.pages.dev) still serves the same app and reaches the same
+  // Durable Objects through bindings (script_name "cha7-inbox").
+  // The move and its steps: docs/plans/live-move.md.
   "name": "cha7-inbox",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
+  // No workers.dev address and no preview addresses: the app has one address.
   "workers_dev": false,
   "preview_urls": false,
+  // The app's address, a custom domain of this Worker (Cloudflare makes the
+  // DNS record and the certificate). It must stay in this file: a deploy
+  // without it would take the address away from the Worker.
+  "routes": [{ "pattern": "cha7.boxtaiwan.com", "custom_domain": true }],
+  // The app, built by `npm run build` at the repository root (run it before
+  // `wrangler deploy` and before `wrangler dev` here).
+  "assets": {
+    "directory": "../web/dist",
+    // Only these paths run code and count as Worker requests. Everything
+    // else is a file, or the 404 page.
+    "run_worker_first": ["/api/*", "/inbox/*"],
+    // Needs web/dist/404.html. Without that file every unknown path
+    // (/wp-login.php, /.env) would run the Worker.
+    "not_found_handling": "404-page"
+  },
   // Off: persisted request logs would keep every member key, device id and
   // send time for days. Message content is never in them (end-to-end
   // encrypted). Live debugging still works with `wrangler tail`.
   "observability": { "enabled": false },
   "vars": {
     // Comma-separated. Local dev overrides this in worker/.dev.vars.
-    // cha7.boxtaiwan.com: a temporary second address for a member where
-    // pages.dev is blocked (Turkey, December 2026). Remove it when done.
+    // https://cha7.pages.dev stays until the move period is over
+    // (docs/plans/live-move.md, phase B); then only cha7.boxtaiwan.com.
     "ALLOWED_ORIGINS": "https://cha7.pages.dev,https://cha7.boxtaiwan.com",
     // "1" lets the bootstrap secret be reused. Local dev only (.dev.vars).
     "DEV_MODE": "0",
-    // This instance's Pages project as Cloudflare's analytics name it, for the
-    // admin Usage card (its own count and the loop warning). Your own instance:
-    // take it from the card's "Busiest Pages projects" list, or remove the line.
+    // The Pages project as Cloudflare's analytics name it, for the admin Usage
+    // card (cha7's own Pages Functions and the loop warning). While it is set
+    // the card is in Pages mode and shows this Worker's requests on a line of
+    // their own. After the move period: remove it and set
+    // "WORKER_NAME": "cha7-inbox" instead (phase B).
     "CF_PAGES_SCRIPT": "pages-worker--24208041-production",
     // Web Push (VAPID) public key; the private key is the secret VAPID_PRIVATE_JWK.
     "VAPID_PUBLIC": "BG6f2XWP_0J__HL378anzZlsGZ8V5zj_UPtE9qxNzT1iNbYd3zJ7C-4-yB497xg1kS9tGS49RSaiXHhOJTX3nOA"

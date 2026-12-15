@@ -19,6 +19,8 @@
   "scripts": {
     "build": "npm run build -w web",
     "deploy": "node scripts/deploy-worker.mjs",
+    "deploy:live": "npm run build && cd worker && wrangler deploy",
+    "build:pages-site": "node web/pages-site/build.mjs",
     "dev:one": "wrangler dev --var DEV_MODE:1 --var WORKER_NAME:cha7",
     "dev:worker": "npm run dev -w worker",
     "dev:web": "npm run dev -w web",
@@ -49,6 +51,7 @@
     "test:deploy": "node scripts/deploy-test.ts",
     "test:config": "node scripts/config-test.ts",
     "test:update": "node scripts/update-test.ts",
+    "test:pages-site": "node scripts/pages-site-test.ts",
     "test:link": "node scripts/link-test.ts",
     "test:import": "node scripts/import-test.ts",
     "test:media": "node --experimental-transform-types --no-warnings scripts/media-test.ts",

@@ -13,3 +13,5 @@ dist/
 web/demo/media/not-used/
 # Secrets made by scripts/setup-instance.mjs (delete after deploying)
 .instance-secrets.json
+# The static site for cha7.pages.dev after the move (built by web/pages-site/build.mjs)
+web/dist-pages/

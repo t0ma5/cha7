@@ -344,7 +344,8 @@ Maybe:
     `cha7.boxtaiwan.com` moves to the `cha7-inbox` Worker (same address, so
     members keep their data), devices on `cha7.pages.dev` link themselves
     there, and pages.dev becomes a plain static site (the demo, the
-    features, a link to GitHub). 4–6 hours.
+    features, a link to GitHub). Prepared; the switch and its steps are in
+    [docs/plans/live-move.md](docs/plans/live-move.md).
 
   Planned in detail:
   [docs/plans/deploy-button.md](docs/plans/deploy-button.md).

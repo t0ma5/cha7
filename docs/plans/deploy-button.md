@@ -77,6 +77,19 @@ Not approved for building. Nothing was deployed. A local spike ran (see Spike re
        pinned version.
 2. **The live instance moves to the same Worker setup: one hosting mode** (owner, 15.12.26;
    replaces "the live instance stays on Pages").
+   - **Prepared 15.12.26, not switched.** The runbook is [live-move.md](live-move.md): the
+     switch minute by minute, the way back, the message to members, phase B.
+     - Decided in the build: the live config stays `worker/wrangler.jsonc` (name `cha7-inbox`,
+       its vars, now with `assets` and the route `cha7.boxtaiwan.com`). The root config stays
+       the button's. `test:config` keeps the two in step.
+     - The first `wrangler deploy` in `worker/` with this config is the switch. wrangler can take
+       the address over from the Pages project in that one step (it asks); if Cloudflare
+       refuses, the runbook has the longer way.
+     - Phase B is built but not used: the static site (`web/pages-site`, `web/dist-pages`) and
+       its test. Its service worker only removes the old app's one.
+     - Found: the start page refuses a pasted device link that names another host, so moving a
+       pages.dev device needs "paste from the `#` on". A small app change would make it plain
+       "paste the link" (not built; in the runbook as the owner's choice).
    - Why: one setup to test and deploy; the two Pages Functions and `_routes.json` go; federation
      forwards in one place; the live site runs the same code as every button copy.
    - Same cost: the Worker runs only on `/api/*` and `/inbox/*` (as Pages Functions do today);
@@ -594,4 +607,5 @@ to this design.
 7. Button run 2 with the real build, on the owner's own fresh account (the checklist above).
    Then push: the button in the README is live from that push.
 8. Move the live site (point 2): `cha7.boxtaiwan.com` to `cha7-inbox`, the move period, then
-   pages.dev as the plain static site.
+   pages.dev as the plain static site. Prepared 15.12.26 (config, static site, tests, runbook
+   [live-move.md](live-move.md)). The switch itself, the message and phase B wait for the owner.

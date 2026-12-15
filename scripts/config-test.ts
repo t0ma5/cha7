@@ -6,6 +6,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// @ts-expect-error plain .mjs module, no types
+import { pagesWorkerConfig } from './instance-config.mjs';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -54,13 +56,41 @@ check('no preview URLs in either', one.preview_urls === false && inbox.preview_u
 check('every secret the live Worker needs is required of the one Worker too', inbox.secrets.required.every((s: string) => one.secrets.required.includes(s)), one.secrets.required.join());
 check('the one Worker also needs VAPID_PUBLIC as a secret (a plain var in worker/wrangler.jsonc)', one.secrets.required.includes('VAPID_PUBLIC') && typeof inbox.vars.VAPID_PUBLIC === 'string' && same([...one.secrets.required].sort(), ['ADMIN_BOOTSTRAP', 'CERT_KEY', 'VAPID_PRIVATE_JWK', 'VAPID_PUBLIC']));
 
-// ---------- what only the one Worker has ----------
-check('the app is served as static assets from web/dist', one.assets?.directory === 'web/dist' && inbox.assets === undefined);
+// ---------- the app's files, in both ----------
+check('both serve the app as static assets from web/dist', one.assets?.directory === 'web/dist' && inbox.assets?.directory === '../web/dist');
 check('code runs only on /api/* and /inbox/*', same(one.assets.run_worker_first, ['/api/*', '/inbox/*']));
+check('...the same in the live config, and nothing more in either assets block', same({ ...one.assets, directory: '' }, { ...inbox.assets, directory: '' }), JSON.stringify(inbox.assets));
+
+// ---------- what only the live Worker has ----------
+check('the live Worker keeps its name (a new name would orphan every account and message)', inbox.name === 'cha7-inbox' && one.name !== 'cha7-inbox');
+check('the live address is a custom domain of the live Worker, and its only route', same(inbox.routes, [{ pattern: 'cha7.boxtaiwan.com', custom_domain: true }]) && inbox.route === undefined);
+check('...and that address may connect', inbox.vars.ALLOWED_ORIGINS.split(',').includes('https://cha7.boxtaiwan.com'));
+check('the button config claims no address and no route', one.routes === undefined && one.route === undefined);
+// With a route in the config, local `wrangler dev` would show every request as coming to that host.
+check('local dev of the live Worker keeps the real local address', JSON.parse(read('worker/package.json')).scripts.dev.includes('--infer-origin-from-routes=false'));
+check('one command builds and deploys the live instance', JSON.parse(read('package.json')).scripts['deploy:live'] === 'npm run build && cd worker && wrangler deploy');
+{
+  // Move period: the Pages project still serves the app and reaches the same Durable Objects.
+  const pages = jsonc(read('web/wrangler.jsonc'));
+  check('move period: the Pages project binds the live Worker\'s classes', same(pages.durable_objects.bindings.map((b: any) => [b.name, b.class_name, b.script_name]), inbox.durable_objects.bindings.map((b: any) => [b.name, b.class_name, inbox.name])));
+  check('move period: pages.dev may still connect', inbox.vars.ALLOWED_ORIGINS.split(',').includes('https://cha7.pages.dev'));
+}
+{
+  // Someone else's instance, set up by hand as Pages plus Worker: the live address and the app files go.
+  const made = pagesWorkerConfig(read('worker/wrangler.jsonc'), 'https://my-cha7.pages.dev', 'B'.repeat(87));
+  const mine = made.text ? jsonc(made.text) : {};
+  check('setup-instance (Pages plus Worker): still a config that reads', !made.error && mine.name === 'cha7-inbox', made.error ?? '');
+  check('...without the live address and without app files', mine.routes === undefined && mine.assets === undefined && !made.text.includes('boxtaiwan.com,') && mine.workers_dev === false);
+  check('...with the new address and push key, and no Pages script name of ours', mine.vars?.ALLOWED_ORIGINS === 'https://my-cha7.pages.dev' && mine.vars?.VAPID_PUBLIC === 'B'.repeat(87) && mine.vars?.CF_PAGES_SCRIPT === '');
+  check('...same Durable Objects, migrations and secrets as before', same(mine.durable_objects, inbox.durable_objects) && same(mine.migrations, inbox.migrations) && same(mine.secrets, inbox.secrets));
+  check('...a file changed by hand is refused, not half edited', !!pagesWorkerConfig('{ "name": "x" }', 'https://a.example', 'B').error);
+}
+
+// ---------- what only the one Worker of the button has ----------
 check('...the same paths Pages gives its Functions (_routes.json)', same([...JSON.parse(read('web/public/_routes.json')).include].sort(), [...one.assets.run_worker_first].sort()));
 check('unknown paths get the 404 page', one.assets.not_found_handling === '404-page' && existsSync(join(root, 'web/public/404.html')));
 check('_routes.json is not served as a file by the one Worker', read('web/public/.assetsignore').split('\n').map((l) => l.trim()).includes('_routes.json'));
-check('the one Worker has a public address, the live one has none', one.workers_dev === true && inbox.workers_dev === false);
+check('the button\'s Worker lives on workers.dev, the live one only on its own domain', one.workers_dev === true && inbox.workers_dev === false);
 // The Deploy form shows every var as a field to fill in.
 check('no vars in the root config (the Deploy form would ask for each)', one.vars === undefined, JSON.stringify(one.vars));
 check('no DEV_MODE, ALLOWED_ORIGINS or CF_PAGES_SCRIPT anywhere in the root config', !/"(DEV_MODE|ALLOWED_ORIGINS|CF_PAGES_SCRIPT)"\s*:/.test(read('wrangler.jsonc')));

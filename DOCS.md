@@ -1590,8 +1590,24 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   encrypted media chunks, sends Web Push.
 - **RegistryDO** (single): admin, invites, members, removals, device-link
   drops.
-- **Pages Functions** only forward `/inbox/*` and `/api/*` to the Durable
-  Objects; static files never touch a Function.
+- <a id="hosting"></a>**Where it runs** (the live instance):
+  - **One Worker, `cha7-inbox`** (`worker/wrangler.jsonc`): it holds the two
+    Durable Object classes, serves the app's files as static assets at
+    `https://cha7.boxtaiwan.com` (a custom domain of the Worker), and runs
+    its code only on `/api/*` and `/inbox/*`. Files cost no request.
+  - **The move period:** the Pages project `cha7` (`https://cha7.pages.dev`)
+    still serves the same app. Its two Functions pass `/api/*` and `/inbox/*`
+    to the same Durable Objects through bindings. Both addresses are in
+    `ALLOWED_ORIGINS`. Members on pages.dev link their devices over to
+    `cha7.boxtaiwan.com`; afterwards pages.dev becomes a plain static site
+    (`web/pages-site`: start page, demo, white paper; no app, no Functions).
+  - Until the switch is made, `cha7.boxtaiwan.com` is still a custom domain
+    of the Pages project. The switch, its checks, the way back and what
+    comes after: [docs/plans/live-move.md](docs/plans/live-move.md).
+  - A button instance is the same thing under another name: one Worker
+    (the root `wrangler.jsonc`), on `workers.dev` or its own domain.
+- **Pages Functions** (move period only) forward `/inbox/*` and `/api/*` to
+  the Durable Objects; static files never touch a Function.
 - <a id="front-door"></a>**The front door** (`shared/src/frontdoor.ts`): the one
   "check, then pass to the Durable Object" step.
   - It checks the path (a random URL never creates a Durable Object), runs
@@ -1601,10 +1617,10 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     `/api/` or `/inbox/`, split at `/`, each piece decoded. An empty piece
     (`/api/join/`) fits no route: 404.
   - Both Pages Functions call it, and so does the Worker's own fetch handler
-    (`worker/src/index.ts`). So cha7 can also run as one Worker that serves
-    the app's files as static assets (the root `wrangler.jsonc`), with the
-    same checks. The live instance is still Pages plus `cha7-inbox`; there
-    the Worker's handler is never reached (no public URL).
+    (`worker/src/index.ts`). So the same checks run whether a request comes
+    in through the Worker's own address (the live instance on
+    `cha7.boxtaiwan.com`, every button instance) or through Pages (the live
+    instance on `cha7.pages.dev` during the move period).
   - Anything that is not a known `/api` or `/inbox` path: 404.
 - <a id="not-found"></a>**Unknown paths get a 404 page** (`web/public/404.html`:
   no script, the white paper's stylesheet, fits the CSP).
@@ -5366,11 +5382,14 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `SECURITY.md`, `.github/ISSUE_TEMPLATE/config.yml` | How to report a security problem privately (GitHub's private vulnerability reporting is on), what counts, the known limits that aren't bugs; the links a new issue offers (security, Discussions Q&A, Ideas). |
 | `WHITEPAPER.md` | Security design: threat model, what the server sees, the crypto, limits, comparison with Signal / WhatsApp / Telegram. |
 | `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, rotating-key rules (`rkey.ts`), invite and link helpers. |
-| `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts the one push with a payload (RFC 8291); `src/meter.ts` counts rows read and written (SQL and key-value), per sender too. |
+| `worker/` | Worker `cha7-inbox`, [the live instance](#hosting): `InboxDO` and `RegistryDO`, the front door, and (its `wrangler.jsonc`) the app's files from `web/dist` at the custom domain `cha7.boxtaiwan.com`. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts the one push with a payload (RFC 8291); `src/meter.ts` counts rows read and written (SQL and key-value), per sender too. |
 | `scripts/webpush-test.ts` | Unit test (`npm run test:webpush`): the RFC 8291 example byte for byte, round trips, the `push` frame with its keys, and the per-sender read budget's arithmetic. |
 | `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`, two files that call the front door), `public/_headers` (CSP), `_routes.json`, `404.html`, `.assetsignore`, `sw.js`, icons. |
 | `shared/src/frontdoor.ts`, `origin.ts` | [The front door](#front-door): path split, cheap checks, forward to the Durable Object; used by the Pages Functions and the Worker. Which page addresses may connect and which one a push names ([origins](#origins)). Tests: `scripts/frontdoor-test.ts` (`npm run test:frontdoor`), `scripts/origin-test.ts` (`npm run test:origin`). |
-| `wrangler.jsonc` (root) | cha7 as one Worker: the app's files as static assets, code only on `/api/*` and `/inbox/*`, the 404 page for the rest. For local development and the smoke test of that setup today (port 8801); not deployed yet. |
+| `wrangler.jsonc` (root) | cha7 as one Worker for a button instance: the app's files as static assets, code only on `/api/*` and `/inbox/*`, the 404 page for the rest. No route, no vars. Also for local runs (`npm run dev:one`, port 8801). The live instance uses `worker/wrangler.jsonc`; `scripts/config-test.ts` keeps the two in step. |
+| `web/pages-site/`, `scripts/pages-site-test.ts` | The static site `cha7.pages.dev` becomes after the move: start page, 404 page, a service worker that only removes the old app's one, and `build.mjs` (`npm run build:pages-site`, into `web/dist-pages`, with the demo and the white paper from `web/dist`). Its test (`npm run test:pages-site`): no app, no Functions, nothing about where the app is. |
+| `scripts/instance-config.mjs` | Turns `worker/wrangler.jsonc` (the live config) into the config of someone else's Pages-plus-Worker instance: their address and push key in, the live address and the app files out. Used by `setup-instance.mjs`, tested in `config-test.ts`. |
+| `docs/plans/live-move.md` | The runbook of the live move: the switch of `cha7.boxtaiwan.com` to the Worker minute by minute, the way back, the message to members, and phase B. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (app lock and unlock token, per-sender read budget and the call push included). |
 | `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (one file: `dist/cha7.mjs`), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
 | `scripts/cli-smoke.ts` | End-to-end test of the command line against local dev servers (`npm run smoke:cli`). |
@@ -5407,8 +5426,9 @@ ways, the first is the short one:
 
 - [the Deploy to Cloudflare button](#button): one Worker, a form, a minute;
 - [the same from the command line](#one-worker-cli);
-- [by hand as a Pages project plus a Worker](#by-hand-pages): how the live
-  instance `cha7.pages.dev` runs today.
+- [by hand as a Pages project plus a Worker](#by-hand-pages): the older
+  way. The live instance is leaving it ([where it runs](#hosting)), and it
+  goes from this guide when that move is over.
 
 ### <a id="button"></a>The Deploy to Cloudflare button
 
@@ -5655,9 +5675,10 @@ node scripts/setup-instance.mjs --worker --name my-cha7
 
 ### <a id="by-hand-pages"></a>By hand: a Pages project plus the Worker
 
-The older way, and how `cha7.pages.dev` runs today: the app on Cloudflare
-Pages, the server as the Worker `cha7-inbox` with no public address. About
-15 minutes. The commands work in PowerShell, Terminal and bash alike; run
+The older way: the app on Cloudflare Pages, the server as the Worker
+`cha7-inbox` with no public address. `worker/wrangler.jsonc` in the repo is
+the live instance's own config; step 3 turns it into yours (your address
+in, the live address and the app's files out). About 15 minutes. The commands work in PowerShell, Terminal and bash alike; run
 them one at a time.
 
 1. **Get the code** (fork the repository first if you want to keep your
@@ -5745,8 +5766,9 @@ Open apps offer the update by themselves. Release notes that need care
 ```bash
 npm install
 cp worker/.dev.vars.example worker/.dev.vars   # local-only secrets, DEV_MODE=1
+npm run build                                   # the app into web/dist (the Worker serves it: needed before dev:worker)
 npm run dev:worker                              # terminal 1: Worker on 8787
-cd web && npm run build && npx wrangler pages dev --port 8790   # terminal 2
+cd web && npx wrangler pages dev --port 8790    # terminal 2
 BASE=http://127.0.0.1:8790 npm run smoke
 npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the command line, end to end
 ```
@@ -5761,6 +5783,14 @@ npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the comman
   - not set or empty: only the address the request itself came to. A new
     instance needs no setting, and a custom domain added later just works;
   - a request with no `Origin` is never let in, whatever the list says.
+- **The Worker on 8787 serves the whole app now** (the live config has the
+  app's files): `http://127.0.0.1:8787` is the live setup, port 8790 (Pages
+  in front of it) the move period's. For the first, `ALLOWED_ORIGINS` in
+  `worker/.dev.vars` must hold `http://127.0.0.1:8787`.
+  - `npm run dev:worker` passes `--infer-origin-from-routes=false`. Without
+    it wrangler shows the Worker every local request as coming to
+    `https://cha7.boxtaiwan.com` (the route in the config), and no local
+    page may connect (403).
 - **As one Worker** (the root `wrangler.jsonc`), the other way to run it
   locally:
   ```bash
@@ -5797,9 +5827,43 @@ npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the comman
 
 Setting up a new instance, step by step: [Run your own cha7](#run-your-own)
 (the button, the command line, or by hand). What follows is for updating
-the live instance (a Pages project plus the Worker), and the notes of
-changes that needed care. A one-Worker instance updates with one step:
-`npm run build`, `npm run deploy`, or a push to the button's copy.
+the live instance, and the notes of changes that needed care. A button
+instance updates with one step: `npm run build`, `npm run deploy`, or a
+push to the button's copy.
+
+**The live instance** ([where it runs](#hosting)): build once, deploy the
+Worker (the server and the app at `cha7.boxtaiwan.com`), and during the
+move period Pages too (the same app at `cha7.pages.dev`):
+
+```bash
+npm run deploy:live        # = npm run build, then wrangler deploy in worker/
+cd web && npx wrangler pages deploy dist --project-name cha7 --branch main
+```
+
+- Both from the same build, so `version.json` is the same on both addresses.
+- The Worker deploy needs `web/dist` (it uploads the app's files): always
+  build first. `npm run deploy:live` does.
+- A bad version: `npx wrangler rollback` in `worker/` (app and server go
+  back together).
+
+The live move (the app's files in `cha7-inbox`, and `cha7.boxtaiwan.com` as
+its custom domain): **the first Worker deploy with this config IS the
+switch.**
+- `worker/wrangler.jsonc` now names the route `cha7.boxtaiwan.com`. The next
+  `wrangler deploy` in `worker/` takes that address from the Pages project.
+  Do it only by the runbook, [docs/plans/live-move.md](docs/plans/live-move.md):
+  Pages first from the same build, then the Worker, then the checks.
+- Until then, do not deploy the Worker for anything else. (For an urgent
+  server fix before the switch: take the `routes` line out for that deploy.)
+- The server's code did not change; no inbox migrates; no row is written.
+- Members on `cha7.boxtaiwan.com` keep everything (same address). Open apps
+  reconnect by themselves, as after any deploy.
+- No request is added: a call that was one Pages Function request becomes
+  one Worker request.
+- The Usage card stays in Pages mode during the move period: "cha7's own
+  Pages Functions" is pages.dev, "The Worker cha7-inbox" is
+  cha7.boxtaiwan.com. The loop warning watches only the pages.dev part
+  until phase B sets `WORKER_NAME`.
 
 wrangler 4.173.1 (from 4.163.0) and the "Update cha7" workflow: **nothing
 to deploy for the live instance.**
@@ -5818,12 +5882,8 @@ instance.** The root `wrangler.jsonc` lost its `vars`, `setup-instance.mjs`
 got `--worker`, and the README's button is live from the push on. The
 Worker and the app did not change.
 
-Worker first, then Pages:
-
-```bash
-cd worker && npx wrangler deploy
-cd ../web && npm run build && npx wrangler pages deploy dist --project-name cha7 --branch main
-```
+(Before the live move the order was "Worker first, then Pages", with the
+app built in `web/`; the notes below were written for that.)
 
 [Usage today in Worker mode](#usage-mode): **Worker and app, in any
 order.** The live instance has `CF_PAGES_SCRIPT` set, so its card shows the

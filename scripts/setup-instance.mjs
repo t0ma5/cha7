@@ -34,6 +34,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeVapidPair, randomSecret } from './instance-keys.mjs';
+import { pagesWorkerConfig } from './instance-config.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -108,10 +109,13 @@ const secrets = {
 writeFileSync(out, JSON.stringify(secrets, null, 2) + '\n', { mode: 0o600 });
 
 const origins = [`https://${name}.pages.dev`, ...(domain ? [domain] : [])].join(',');
-edit('worker/wrangler.jsonc', [
-  [/"ALLOWED_ORIGINS": "[^"]*"/, `"ALLOWED_ORIGINS": "${origins}"`],
-  [/"VAPID_PUBLIC": "[^"]*"/, `"VAPID_PUBLIC": "${vapid.VAPID_PUBLIC}"`],
-]);
+{
+  // Your address and push key in; the live instance's own address and app files out.
+  const p = join(root, 'worker/wrangler.jsonc');
+  const made = pagesWorkerConfig(readFileSync(p, 'utf8'), origins, vapid.VAPID_PUBLIC);
+  if (made.error) fail(made.error);
+  writeFileSync(p, made.text);
+}
 edit('web/wrangler.jsonc', [
   [/"name": "[^"]*"/, `"name": "${name}"`],
   [/\/\/ Pages project "[^"]*" -> https:\/\/[^\s]*/, `// Pages project "${name}" -> https://${name}.pages.dev`],
