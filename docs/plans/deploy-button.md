@@ -99,6 +99,26 @@ Not approved for building. Nothing was deployed. A local spike ran (see Spike re
    - Effort: about 4-6 hours (custom domain switch, live config, the static pages.dev site, the
      admin message, docs), after the button works.
 3. **One secret in the form; the deploy makes the rest** (the Ember way, see Prior art).
+   - **Settled by the first button run (15.12.26, see Button run 1):**
+     - the form puts `ADMIN_BOOTSTRAP` on the Worker as a secret **before** the build. The
+       deploy's environment does not get it. So the script finds it on the Worker and keeps it;
+     - the Worker exists before the first build, so "no Worker yet" never happens from the
+       button. It is only for a first deploy from the command line, where the admin secret comes
+       from the environment (kept as the second way);
+     - neither on the Worker nor in the environment: the script stops;
+     - the form shows every `vars` entry as a field (`DEV_MODE` was shown). So the root config
+       has no `vars` at all: the script passes `WORKER_NAME`, `npm run dev:one` passes `DEV_MODE`
+       for local runs;
+     - the form drops anything in angle brackets from the description. The text has none now;
+     - a commented line in `.dev.vars.example` and the `secrets.required` names add no fields;
+     - a project renamed in the form: the build sets `CLOUDFLARE_CI_OVERRIDE_WORKER_NAME`. The
+       script uses it as the Worker's name (for the secret list, the deploy and `WORKER_NAME`).
+   - As built: `scripts/deploy-worker.mjs`, its decisions in `scripts/deploy-logic.mjs`, the keys
+     in `scripts/instance-keys.mjs` (shared with `setup-instance.mjs`). It also passes
+     `--keep-vars` (variables set in the dashboard stay), stops if `web/dist` has no `index.html`
+     or `404.html`, and has `CHA7_NEW_WORKER=1` for a first command-line deploy whose
+     "no such Worker" words it does not know.
+   - The design as planned before the run:
    - The button's deploy command is the root `npm run deploy` = `node scripts/deploy-worker.mjs`:
      1. `wrangler secret list` (it prints JSON by default) for the Worker's secret names. No
         Worker yet = none. Any other failure stops the deploy, so existing secrets are never
@@ -247,80 +267,103 @@ touched Cloudflare or GitHub. All of it to be seen again on Cloudflare in the bu
 - **c. `_routes.json`.** Served to anyone (200) without `.assetsignore`; 404 with it.
   `_headers` and `_redirects` are never served.
 - **d. `wrangler secret list` for a Worker that doesn't exist.** Not run: it needs the account.
-  It is step 6 of the checklist.
+  After run 1: the button never meets this (the Worker exists before the build). It is only a
+  first deploy from the command line, still not seen; the script knows Cloudflare's code 10007
+  and the usual words, and has `CHA7_NEW_WORKER=1` for the rest.
 
-### The owner's button run (throwaway repo, fresh Cloudflare account, no card)
-The test branch is ready, local only, not pushed: branch `deploy-button-spike`, in the worktree
-`D:\WEBSITES\cha7-button-spike`. It is throwaway; nothing of it goes to main as it is.
+### Button run 1 (15.12.26, a friend's Cloudflare account, the test branch)
+From the branch `deploy-button-spike`, pushed as `t0ma5/cha7-button-test`. The whole run took
+about 45 seconds.
 
-What the branch has:
-- root `wrangler.jsonc` (Worker `cha7-button-test`, assets `web/dist`, Worker code on `/api/*`
-  and `/inbox/*` only, `secrets.required` with four names);
-- root `package.json`: `build`, `deploy`, the form text for `ADMIN_BOOTSTRAP`, wrangler 4.163.0;
-- `scripts/deploy-worker.mjs`: prints lines that start with `[cha7]`, names only, never a value;
-- root `.dev.vars.example`: `ADMIN_BOOTSTRAP=""` and one commented line, `# TEST_COMMENTED=...`;
-- `web/public/404.html` and `web/public/.assetsignore`;
-- the real fetch handler in `worker/src/index.ts`, and the own-address default for the
-  WebSocket check in `inbox.ts`. So the admin link, invites, messages, photos and calls can be
-  tried.
+- **The form.**
+  - A "Git account" picker and "Create private Git repository" (ticked by default).
+  - Project name (typed: `cha7`).
+  - One secret field, `ADMIN_BOOTSTRAP`, with our description. Bold and code show. But
+    `https://<your address>/#admin=<this secret>` showed as just `https://`: the parts in angle
+    brackets were dropped as HTML.
+  - Not shown: the commented `TEST_COMMENTED` line, and the `secrets.required` names (`CERT_KEY`,
+    the VAPID pair).
+  - Shown as a plain field to edit: `DEV_MODE` (value 0), because it was in the root `vars`.
+  - Build command `npm run build`, deploy command `npm run deploy`, preview command
+    `npx wrangler preview`. "Enable Preview builds" is ON by default. "Protect with Cloudflare
+    Access" off. "Advanced settings" closed.
+  - No card asked (the account was not brand new, so not fully confirmed).
+- **The build.**
+  - The copy is a NEW private repo seeded from ours ("Cloning seed repository... Pushing to
+    destination"), not a fork. So "Sync fork" does not exist for it.
+  - No "No package.json was found" failure.
+  - node 24.22.1, npm 10.9.2; `npm clean-install`, 99 packages, 8 s; "3 high severity
+    vulnerabilities" from npm audit (see Audit).
+  - The script's lines: Worker name `cha7`; in the deploy environment none of `ADMIN_BOOTSTRAP`,
+    `TEST_COMMENTED`, `CERT_KEY`, the VAPID names; secrets on the Worker: `ADMIN_BOOTSTRAP`.
+    So the form sets the secret on the Worker before the build, and the Worker exists already.
+  - Build variables present: `CI`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_BASE_URL`,
+    `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_CI_MATCH_WORKER_TAG`, `CLOUDFLARE_CI_OVERRIDE_WORKER_NAME`,
+    `WORKERS_CI`, `WORKERS_CI_BRANCH`, `WORKERS_CI_BUILD_UUID`, `WORKERS_CI_COMMIT_SHA`.
+  - Kept `ADMIN_BOOTSTRAP`; made `CERT_KEY`, `VAPID_PRIVATE_JWK`, `VAPID_PUBLIC`. 45 files
+    uploaded. No value printed.
+- **After it.**
+  - Secrets: `ADMIN_BOOTSTRAP`, `CERT_KEY`, `VAPID_PRIVATE_JWK`, `VAPID_PUBLIC`. Variables:
+    `DEV_MODE=0`, `WORKER_NAME=cha7`. Durable Objects: `INBOX` and `REGISTRY`.
+  - With curl on the new address: `/` 200, `/demo` 200; `/wp-login.php`, `/.env`,
+    `/_routes.json` 404; `GET /api/join` 405, `/api/junk` 404; `version.json` is `no-store`; the
+    CSP header is there; `POST /share` answers 303 to `/`.
+- **Not tested in run 1** (moved to run 2): a second deploy (secrets kept), the admin link, an
+  invite, a message, a photo, a call, push, and the request count against the Usage card.
+- **What it changed in the build:** see point 3 ("Settled by the first button run").
 
-What the branch cannot answer:
-- the Usage card in Worker mode (not built; `WORKER_NAME` is only set, see step 7);
-- the push `sub` (not built: a push from the test instance still names `https://cha7.pages.dev`
-  as contact. Push itself works; a handful of test pushes do no harm);
-- calls over the relay (no TURN keys: direct only, so try a call on one Wi-Fi);
-- the "Update cha7" workflow.
+### Audit (15.12.26)
+- `npm audit`: 3 high, all one thing: `ws` 8.21.0 inside `miniflare`, inside `wrangler` 4.163.0
+  ("memory exhaustion by unbounded automatic pong responses", GHSA-37g9-w4hg-h9qr).
+- It is the local dev server's WebSocket code. It is a build and development tool only: nothing
+  of it is in the Worker or in the app that gets deployed.
+- `miniflare` pins `ws` to exactly 8.21.0, so no small update fixes it. The fix is wrangler
+  4.171 or newer (4.173.1 today), which brings a new `workerd` (a new line in `allowScripts`)
+  and about 140 changed packages.
+- Not done with this change: a wrangler update is its own step, with the smoke test in both
+  setups. Until then a button owner sees "3 high severity vulnerabilities" in the build log.
 
-Steps. Commands are PowerShell; run them one at a time.
+### Button run 2: the owner's checklist (own fresh Cloudflare account, the real build)
+Run 2 uses `main` with the real deploy script. Commands are PowerShell; run them one at a time.
 
-1. **Make an empty public repo** on GitHub, in the browser: `cha7-button-test`, public, no
-   README, no licence. (Not a fork: an empty repo takes the branch as its `main`.)
-2. **Push the branch to it** (put your GitHub name in):
+1. **Put `main` in the throwaway repo** `t0ma5/cha7-button-test` (public; it may be the one from
+   run 1), after the work is committed locally:
    ```powershell
-   git -C D:\WEBSITES\cha7-button-spike push https://github.com/YOUR-NAME/cha7-button-test.git deploy-button-spike:main
+   git -C D:\WEBSITES\cha7 push --force https://github.com/t0ma5/cha7-button-test.git main:main
    ```
-3. **Open the button**, signed in to the fresh Cloudflare account:
-   `https://deploy.workers.cloudflare.com/?url=https://github.com/YOUR-NAME/cha7-button-test`
+2. **Open the button**, signed in to the fresh Cloudflare account:
+   `https://deploy.workers.cloudflare.com/?url=https://github.com/t0ma5/cha7-button-test`
    - If Cloudflare first asks to connect GitHub: connect, then open the address again.
-4. **Look at the form. Note (a screenshot is best):**
-   - is the config found, or does it say "No Wrangler configuration detected" (= stop, send that)?
-   - which secret fields are there: only `ADMIN_BOOTSTRAP`? Also `TEST_COMMENTED`? Also
-     `CERT_KEY`, `VAPID_PRIVATE_JWK`, `VAPID_PUBLIC`?
-   - is the text "Your one-time admin secret: 22 or more..." under `ADMIN_BOOTSTRAP`?
-   - the build command and the deploy command, as filled in (expected: `npm run build` and
-     `npm run deploy`);
-   - are two Durable Objects listed? Is a card asked for anywhere?
-   - if `CERT_KEY` or the VAPID names are asked for: leave them empty if the form lets you; if
-     not, stop and send the screenshot.
-5. **Type the admin secret**: 22 or more letters and digits (keep it, step 10 needs it). Leave
-   the Worker's name as it is, or change it and note the new name. Press Deploy.
-   - Note the time from the press to "Success".
-   - If the first build fails with "No package.json ... was found": push any commit to the copy
-     Cloudflare made on your GitHub, and note that it happened.
-6. **Open the build log** (Workers & Pages > the Worker > Deployments or Builds > the first
-   build). Copy every line that starts with `[cha7]`. They say:
-   - the Worker's name the script saw;
-   - whether `ADMIN_BOOTSTRAP` came "from the deploy environment" or was "on the Worker
-     already", or neither;
-   - which build variables exist (names);
-   - what `wrangler secret list` said for a Worker that does not exist yet (the `|` lines);
-   - which secrets were made.
-   - If the build failed, copy the last 30 lines too.
-7. **Worker > Settings > Variables and Secrets.** Note the names there. Expected: secrets
-   `CERT_KEY`, `VAPID_PRIVATE_JWK`, `VAPID_PUBLIC`, `ADMIN_BOOTSTRAP`; variables `DEV_MODE` and
-   `WORKER_NAME`.
-8. **Deploy a second time**: Deployments or Builds > "Retry" on the last build (or push an empty
-   commit to the copy). In the new log, the lines must read `secrets made now: (none)` and
-   `secrets kept: CERT_KEY, VAPID_PRIVATE_JWK, VAPID_PUBLIC, ADMIN_BOOTSTRAP`. Copy them.
-9. **Note the Worker's request count now** (Worker > Metrics, requests, last 30 minutes).
-10. **In a browser, on the new address** (`https://<name>.<subdomain>.workers.dev`):
-    - open `/#admin=<your secret>`: are you the admin?
+3. **Look at the form. Note:**
+   - only one field to fill in, `ADMIN_BOOTSTRAP`? (`DEV_MODE` must be gone.)
+   - its text is whole now, ending "...with `/#admin=` and this secret at the end, once, to
+     become the admin"?
+   - is a card asked for anywhere? (This account is fresh: this settles it.)
+4. **Turn "Enable Preview builds" off.** Type an admin secret of 22 or more letters and digits
+   and keep it. Press Deploy. Note the time.
+5. **The build log.** Copy the lines that start with `[cha7]`. Expected:
+   `secrets on the Worker: ADMIN_BOOTSTRAP`, `ADMIN_BOOTSTRAP: on the Worker already, kept`,
+   `secrets made now: CERT_KEY, VAPID_PRIVATE_JWK, VAPID_PUBLIC`.
+6. **Deploy a second time, first of all** (Builds > the last build > "Retry build", or push an
+   empty commit to the copy). Expected in the new log: `secrets made now: (none)` and
+   `secrets kept: CERT_KEY, VAPID_PRIVATE_JWK, VAPID_PUBLIC, ADMIN_BOOTSTRAP`. Copy them. If a
+   key is made again here: stop, do not go on.
+7. **Settings > Variables and Secrets.** Expected: the four secrets, and one variable,
+   `WORKER_NAME`. No `DEV_MODE`.
+8. **The seeded copy on GitHub** (the private repo Cloudflare made): is there a `.github`
+   folder in it? Note yes or no. (It decides how the "Update cha7" workflow gets there.) And its
+   history (the "commits" link): cha7's own commits, or one new commit? With one new commit,
+   `git pull upstream main` (the update steps in DOCS) needs `--allow-unrelated-histories`:
+   then DOCS must say so.
+9. **Note the Worker's request count** (Worker > Metrics, requests, last 30 minutes).
+10. **In a browser, on the new address:**
+    - open it with `/#admin=` and your secret at the end: are you the admin? Save a backup;
     - make an invite, join with a second browser or phone, send a message and a photo each way;
-    - a call between the two (same Wi-Fi);
+    - a call between the two (same Wi-Fi: there is no relay key);
     - on a phone: install the app, allow notifications, close it, send it a message: does the
       push come?
-    - reload the app after step 8's deploy: no "update" loop, and it still opens offline.
-11. **Junk and headers.** Put the address in, then run:
+    - reload: no "update" loop, and it opens offline.
+11. **Junk.** Put the address in, then run:
     ```powershell
     $b = 'https://NAME.SUBDOMAIN.workers.dev'
     ```
@@ -328,31 +371,30 @@ Steps. Commands are PowerShell; run them one at a time.
     foreach ($p in '/wp-login.php','/.env','/x/y.js','/_routes.json','/_headers','/api','/some/page','/wp-login.php','/.env','/x/y.js') { curl.exe -s -o NUL -w "%{http_code} $p`n" "$b$p" }
     ```
     ```powershell
-    curl.exe -s -o NUL -w "%{http_code} POST /xmlrpc.php`n" -X POST "$b/xmlrpc.php"
+    curl.exe -s -o NUL -w "%{http_code} /api/junk`n" "$b/api/junk"
     ```
-    ```powershell
-    curl.exe -s -o NUL -w "%{http_code} %{redirect_url} POST /share`n" -X POST "$b/share"
-    ```
-    ```powershell
-    foreach ($p in '/','/version.json','/sw.js','/api/junk') { "== $p"; curl.exe -s -D - -o NUL "$b$p" | Select-String -Pattern '^HTTP|cache-control|content-security-policy|x-frame-options' }
-    ```
-    Expected: 404 for the ten GETs, 405 for the POST, 303 to `/` for `/share`; a CSP on `/`,
-    `no-store` on `/version.json`, `no-cache` on `/sw.js`, no CSP on `/api/junk`. Copy the
-    output.
-12. **Wait 5 minutes, then read the request count again** (as in step 9). The junk in step 11
-    must have added 1 (only `/api/junk`), not 12. Note both numbers.
-13. **After an hour of normal use**: the account's requests today against 100,000.
-14. **Send back:** the form screenshot (4), the time (5), the `[cha7]` lines of both builds
-    (6, 8), the names (7), what worked in step 10, the output of step 11, the two counts
-    (9, 12), and the number from step 13.
-15. **Clean up.** On Cloudflare: delete the Worker (its Durable Objects go with it). On GitHub:
-    delete `cha7-button-test` and the copy Cloudflare made. Here:
+    Expected: 404 for all eleven.
+12. **Wait 5 minutes, read the request count again** (as in step 9). The eleven requests of
+    step 11 must have added 1 (only `/api/junk`), not 11. Note both numbers.
+13. **The Usage card** (needs the two optional secrets `CF_ANALYTICS_TOKEN` and `CF_ACCOUNT_ID`
+    on the Worker; skip if you don't want to make a token for a throwaway):
+    - does it say "Worker requests" and "cha7's own Worker requests (NAME)"?
+    - is that number close to the dashboard's count for the Worker? If it is much higher, the
+      Workers numbers count the free static files too: note it.
+14. **After an hour of normal use:** the account's requests today against 100,000.
+15. **Send back:** what the form showed (3), the time (4), the `[cha7]` lines of both builds
+    (5, 6), the names (7), `.github` yes or no (8), what worked in step 10, the two counts
+    (9, 12), the Usage card (13), the number from step 14.
+16. **Clean up.** On Cloudflare: delete the Worker. On GitHub: delete the seeded copy and
+    `cha7-button-test`. Here, the old test branch:
     ```powershell
     git -C D:\WEBSITES\cha7 worktree remove --force D:\WEBSITES\cha7-button-spike
     ```
     ```powershell
     git -C D:\WEBSITES\cha7 branch -D deploy-button-spike
     ```
+17. Only then push `main`: the button in the README points at `t0ma5/cha7` and is live from
+    that push on.
 
 ## Prior art: elm-chat (checked 15.12.26)
 [shawnbure/elm-chat](https://github.com/shawnbure/elm-chat) is an E2EE chat on Cloudflare with a
@@ -449,48 +491,63 @@ to this design.
     Worker mode; neither = Pages mode with no name;
   - Worker mode counts the Worker named by `WORKER_NAME` from the Workers numbers already asked
     for (no new query), lists the busiest Workers, and says "Worker requests";
-  - the root `wrangler.jsonc` sets `WORKER_NAME` to `cha7`; the deploy script will pass the real
-    name;
+  - the deploy script passes the Worker's real name as `WORKER_NAME`; `npm run dev:one` passes
+    `cha7` for local runs (the root config has no `vars` since run 1);
   - after the live move: remove `CF_PAGES_SCRIPT`, set `WORKER_NAME` to `cha7-inbox`;
   - `test:usage`: 154 checks (22 new: the rule, Worker mode, the neither case, the moved live
     instance);
   - not checked against real numbers (no token used): whether Cloudflare's Workers numbers count
     only the requests that ran code, or the free static files too. One line to look at in the
     button run (the card's own count against the dashboard's).
+- The Usage card is committed (adfd059) and live.
+- **The deploy and the button** (points 3 and 7; built after run 1, not committed yet):
+  - `scripts/deploy-worker.mjs` (`npm run deploy`), `scripts/deploy-logic.mjs`,
+    `scripts/instance-keys.mjs`; `setup-instance.mjs` uses the same keys module and has
+    `--worker`;
+  - root `package.json`: `build`, `deploy`, `dev:one`, the form text, wrangler 4.163.0 as a root
+    dependency; root `.dev.vars.example` with the one line;
+  - root `wrangler.jsonc` without `vars`;
+  - `test:deploy` (58 checks: the keys, the Worker's name, the secret list, what is made and
+    kept, the script itself in dry mode, no value printed) and `test:config` (26 checks: root
+    config against `worker/wrangler.jsonc`, and what the form reads);
+  - the smoke test against `npm run dev:one`'s setup: all passed;
+  - README: the button and a short "Run your own". DOCS: "Run your own cha7" in full (what the
+    deploy makes, the address, the build token, the checklist after a deploy, updating, by hand
+    with Pages);
+  - `npm audit`: see Audit. Nothing changed for it.
 
 ## Effort (agent hours)
 - Worker fetch handler with the shared path split and shared forward function, root config,
-  `404.html`, `.assetsignore`: done. Root build and deploy scripts: 0.5-1 left.
+  `404.html`, `.assetsignore`, root build and deploy scripts: done.
 - Deploy script (secrets made once then kept, both ways for the admin secret, the Worker's name),
-  shared key-making module: 2.5-3.5. Origin default: done.
+  shared key-making module, origin default: done.
 - Push `sub` from the subscription's own origin (new column): done.
 - Usage card in Worker mode (usage.ts and Usage.svelte): done.
 - `.dev.vars.example`, package.json descriptions, button, README, DOCS, setup-instance `--worker`:
-  2-3.
+  done.
 - Tests:
-  - unit tests: origin default, fetch routing, path split: done. Secrets made once then kept: left;
-  - the smoke test in both modes: done by hand (three dev servers started by hand). A one-command
-    start that also writes the root `.dev.vars`: left;
-  - the config check (root vs worker, see Prior art): left;
-
-  2-3 left.
-- The button run with the owner (the branch for it, the run, what it changes): 1-2.
+  - unit tests: origin default, fetch routing, path split, secrets made once then kept: done;
+  - the config check (root vs worker, see Prior art): done;
+  - the smoke test in both modes: done by hand (dev servers started by hand). A one-command
+    start that also writes the root `.dev.vars`: left, 0.5-1.
+- Button run 1: done. Button run 2 with the owner, and what it changes: 1-2.
 - Total: about 16.5-22.5 hours, plus 2-3 for the optional Update workflow (required before
   federation), plus 4-6 to move the live site (point 2).
-- Left after 15.12.26: about 8.5-12.5 hours of that total (deploy script, docs and button, the
-  remaining tests, the button run).
+- Left after 15.12.26: about 1.5-3 hours of that total (button run 2 and the one-command smoke
+  start). Then, each on its own: the wrangler update for the audit (1-2), the Update workflow
+  (2-3), the live move (4-6).
 - Was 11-16 before the review. More because of: the push `sub`, the Usage card's Worker branch,
   the smoke test in both modes, `404.html` and the button run as its own step.
 
 ## Order
 1. Local spike. Done 15.12.26 (see Spike results).
-2. The button run with the owner, on a bare branch (the checklist above). Its answers fix point 3
-   and the `.dev.vars.example` before the real work.
+2. The button run on a bare branch. Done 15.12.26 on a friend's account (Button run 1).
 3. Worker mode works locally (`wrangler dev` at the root) with the smoke test. Done 15.12.26.
 4. Origin default and push `sub`, with tests. Done 15.12.26. Deploy script (secrets made once,
-   then kept): waits for step 2.
+   then kept). Done 15.12.26.
 5. Usage card in Worker mode. Done 15.12.26.
-6. A second button run with the real build.
-7. Button, docs, push.
+6. Button and docs. Done 15.12.26, not pushed.
+7. Button run 2 with the real build, on the owner's own fresh account (the checklist above).
+   Then push: the button in the README is live from that push.
 8. Move the live site (point 2): `cha7.boxtaiwan.com` to `cha7-inbox`, the move period, then
    pages.dev as the plain static site.

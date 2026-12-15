@@ -116,91 +116,42 @@ More, with the keys and groups: the [white paper](WHITEPAPER.md).
 ## <a id="self-hosting"></a>Run your own cha7
 
 One instance serves one community, on your own Cloudflare account. The Free
-plan is enough (see [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan)).
-About 15 minutes. You need a [Cloudflare account](https://dash.cloudflare.com/sign-up),
-[Node.js](https://nodejs.org) 22 or newer, and git. The commands work in
-PowerShell, Terminal and bash alike; run them one at a time.
+plan is enough.
 
-1. **Get the code** (fork the repository first if you want to keep your
-   changes on GitHub):
-   ```bash
-   git clone https://github.com/t0ma5/cha7.git
-   ```
-   ```bash
-   cd cha7
-   ```
-   ```bash
-   npm install
-   ```
-2. **Log in to Cloudflare** (a browser window opens):
-   ```bash
-   npx wrangler login
-   ```
-3. **Make your instance's secrets and settings.** Pick a name for the app:
-   it becomes `https://<name>.pages.dev` and must be free on pages.dev.
-   ```bash
-   node scripts/setup-instance.mjs --name my-cha7
-   ```
-   This makes the three secrets (the membership key, the one-time admin
-   secret, the Web Push key pair), saves them in `.instance-secrets.json`
-   (git-ignored), and writes your app's address and push key into
-   `worker/wrangler.jsonc` and your name into `web/wrangler.jsonc`. Nothing
-   is sent anywhere. Add `--domain https://chat.example.org` if you will use
-   your own domain.
-4. **Deploy the server with its secrets** (the Worker; keep its name
-   `cha7-inbox`: all data is stored under it). The secrets go along with
-   the first deploy: a new Worker is refused without them.
-   ```bash
-   cd worker
-   ```
-   ```bash
-   npx wrangler deploy --secrets-file ../.instance-secrets.json
-   ```
-5. **Create and deploy the app** (Cloudflare Pages; use your name from step 3):
-   ```bash
-   cd ../web
-   ```
-   ```bash
-   npx wrangler pages project create my-cha7 --production-branch main
-   ```
-   ```bash
-   npm run build
-   ```
-   ```bash
-   npx wrangler pages deploy dist --project-name my-cha7 --branch main
-   ```
-6. **Become the admin.** Step 3 printed a link like
-   `https://my-cha7.pages.dev/#admin=…`. Open it once, on the phone or
-   computer that should hold the admin account, and pick your name. The
-   link works once; the admin account can't be moved or replaced later, so
-   **save a backup right away** (Settings › Backup).
-7. **Delete `.instance-secrets.json`.** Cloudflare keeps the secrets; the
-   admin link is used up. (A new membership key would lock every member
-   out, so never set new secrets on a running instance.)
-8. **Invite people:** Settings › Invite makes single-use links.
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/t0ma5/cha7)
 
-**Optional**
-- *Your own domain:* add it to the Pages project in the Cloudflare dashboard
-  (Workers & Pages › your project › Custom domains). If you didn't pass
-  `--domain` in step 3, add it to `ALLOWED_ORIGINS` in
-  `worker/wrangler.jsonc` (comma-separated) and deploy the Worker again.
-- *P2P chat relay* (helps P2P chat and calls through strict networks):
-  create a TURN key in the dashboard (Realtime › TURN Server), then in
-  `worker/` run `npx wrangler secret put TURN_KEY_ID` and
-  `npx wrangler secret put TURN_KEY_API_TOKEN`.
-- *Usage today* (Settings › Admin shows how much of the free plan is used):
-  make a Cloudflare API token with Account › Account Analytics › Read, then in
-  `worker/` run `npx wrangler secret put CF_ANALYTICS_TOKEN` and
-  `npx wrangler secret put CF_ACCOUNT_ID` (your 32-character account id).
-- *Rate limiting:* a free instance can be stopped for the day by a flood of
-  junk requests; a custom domain with a Cloudflare rate-limiting rule
-  closes that (see [Known limits](DOCS.md#limits-flood)).
+1. **Press the button.** You need a [Cloudflare account](https://dash.cloudflare.com/sign-up)
+   and a GitHub account. If Cloudflare first asks to connect GitHub: connect,
+   then press the button again.
+2. **Fill in the form.**
+   - *Project name:* it becomes your address,
+     `https://NAME.YOUR-SUBDOMAIN.workers.dev`.
+   - *ADMIN_BOOTSTRAP:* your one-time admin secret. Make it up: 22 or more
+     letters and digits (also `-` and `_`), no spaces. Keep it for step 4.
+   - Turn **Enable Preview builds** off.
+3. **Deploy.** About a minute. Cloudflare makes a private copy of the code
+   on your GitHub, builds it, and makes the keys your instance needs.
+4. **Become the admin.** Open your address with `/#admin=` and your secret
+   at the end, for example `https://cha7.example.workers.dev/#admin=YOUR-SECRET`.
+   Once, on the phone or computer that should hold the admin account. Then
+   **save a backup right away** (Settings › Backup): the admin account can't
+   be replaced later.
+5. **Invite people:** Settings › Invite makes single-use links.
 
-**Updating:** `git pull`, then deploy the Worker first (`cd worker`,
-`npx wrangler deploy`) and the app after it (`cd web`, `npm run build`,
-`npx wrangler pages deploy dist --project-name my-cha7 --branch main`).
-Open apps offer the update by themselves. Release notes that need care
-(order, one-time steps) are in [Deploy](DOCS.md#deploy).
+Good to know:
+- **Pick your address before you invite anyone.** Accounts, passkeys and
+  push belong to the address. Want your own domain? Add it to the Worker
+  first (Settings › Domains & Routes), then invite.
+- **The free plan's limits** are per day and for your whole Cloudflare
+  account: 100,000 requests, among others. A small group stays far below.
+  See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
+- **Never delete or replace the secret `CERT_KEY`.** It is the membership
+  key: a new one locks every member out.
+
+Everything else is in [Run your own cha7 (DOCS)](DOCS.md#run-your-own): what
+the deploy makes, the checklist after a deploy, trimming the build token,
+updating, optional extras (relay, Usage today), and how to do it all from
+the command line.
 
 ## Development
 
@@ -378,22 +329,20 @@ Maybe:
   then a chat shows a "messages may be missing" line. About 165–240 hours
   (100–135 for a text-only first version). Planned in detail:
   [docs/plans/tui.md](docs/plans/tui.md).
-- **Deploy to Cloudflare button** in the repo. Cloudflare's button deploys
-  Workers only (not Pages) and doesn't fully support monorepos (the
-  subfolder must build on its own, but `web/` and `worker/` share
-  `shared/`). So it first needs: the web app served as Workers static assets
-  from the same Worker (replacing Pages and its Functions prefilter), one
-  self-contained build, a deploy step that makes the keys once and keeps
-  them (`CERT_KEY`, VAPID), a form that asks only for `ADMIN_BOOTSTRAP`
-  (TURN optional, added later), and Durable Object bindings with default
-  names. Button instances are one Worker serving the app and the API,
-  with one admin secret to give in the form (the first deploy makes the
-  keys). Then the live site moves to the same setup, so there is one
-  hosting mode: `cha7.boxtaiwan.com` moves to the `cha7-inbox` Worker
-  (same address, so members keep their data), devices on `cha7.pages.dev`
-  link themselves there, and pages.dev becomes a plain static site (the
-  demo, the features, a link to GitHub). About 17–23 hours for the button,
-  4–6 for the move. Planned in detail:
+- **After the Deploy to Cloudflare button** (the button is
+  [built](#self-hosting): one Worker that serves the app and the API, one
+  admin secret in the form, the first deploy makes the keys). Still to do:
+  - an "Update cha7" workflow for button copies (they are seeded copies,
+    not forks, so there is no "Sync fork"), 2–3 hours;
+  - the wrangler update that clears the `npm audit` note in the build log
+    (a development tool only), 1–2 hours;
+  - the live site moves to the same setup, so there is one hosting mode:
+    `cha7.boxtaiwan.com` moves to the `cha7-inbox` Worker (same address, so
+    members keep their data), devices on `cha7.pages.dev` link themselves
+    there, and pages.dev becomes a plain static site (the demo, the
+    features, a link to GitHub). 4–6 hours.
+
+  Planned in detail:
   [docs/plans/deploy-button.md](docs/plans/deploy-button.md).
 - **Deniable messages (a new envelope version).** Today every envelope is
   signed by the sender, so a recipient whose modified app keeps the signed

@@ -1,0 +1,87 @@
+// Checks the two ways of hosting stay in step: the root wrangler.jsonc (cha7
+// as one Worker, what the "Deploy to Cloudflare" button deploys) against
+// worker/wrangler.jsonc (the Worker "cha7-inbox" of the live instance), and
+// the files the button's form and build read. Run: node scripts/config-test.ts
+
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+let failures = 0;
+const check = (name: string, ok: boolean, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  (${detail})`}`);
+  if (!ok) failures++;
+};
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (p: string) => readFileSync(join(root, p), 'utf8');
+
+/** JSON with // and block comments (none inside strings are touched). */
+function jsonc(text: string): any {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === '\\') out += text[++i];
+      else if (c === '"') inString = false;
+    } else if (c === '"') {
+      inString = true;
+      out += c;
+    } else if (c === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+    } else if (c === '/' && text[i + 1] === '*') {
+      i = text.indexOf('*/', i + 2) + 1;
+    } else out += c;
+  }
+  return JSON.parse(out);
+}
+
+const one = jsonc(read('wrangler.jsonc'));
+const inbox = jsonc(read('worker/wrangler.jsonc'));
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+// ---------- the same server in both ----------
+check('same Durable Object bindings (names and classes)', same(one.durable_objects, inbox.durable_objects), JSON.stringify(one.durable_objects));
+check('same migrations', same(one.migrations, inbox.migrations), JSON.stringify(one.migrations));
+check('SQLite-backed classes (the Free plan has no others)', one.migrations.every((m: any) => !m.new_classes) && one.migrations[0].new_sqlite_classes.join() === 'InboxDO,RegistryDO');
+check('same compatibility date', one.compatibility_date === inbox.compatibility_date, `${one.compatibility_date} / ${inbox.compatibility_date}`);
+check('same code: the root config runs worker/src/index.ts', one.main === 'worker/src/index.ts' && inbox.main === 'src/index.ts');
+check('logs off in both (they would keep member keys and send times)', one.observability?.enabled === false && inbox.observability?.enabled === false);
+check('no preview URLs in either', one.preview_urls === false && inbox.preview_urls === false);
+check('every secret the live Worker needs is required of the one Worker too', inbox.secrets.required.every((s: string) => one.secrets.required.includes(s)), one.secrets.required.join());
+check('the one Worker also needs VAPID_PUBLIC as a secret (a plain var in worker/wrangler.jsonc)', one.secrets.required.includes('VAPID_PUBLIC') && typeof inbox.vars.VAPID_PUBLIC === 'string' && same([...one.secrets.required].sort(), ['ADMIN_BOOTSTRAP', 'CERT_KEY', 'VAPID_PRIVATE_JWK', 'VAPID_PUBLIC']));
+
+// ---------- what only the one Worker has ----------
+check('the app is served as static assets from web/dist', one.assets?.directory === 'web/dist' && inbox.assets === undefined);
+check('code runs only on /api/* and /inbox/*', same(one.assets.run_worker_first, ['/api/*', '/inbox/*']));
+check('...the same paths Pages gives its Functions (_routes.json)', same([...JSON.parse(read('web/public/_routes.json')).include].sort(), [...one.assets.run_worker_first].sort()));
+check('unknown paths get the 404 page', one.assets.not_found_handling === '404-page' && existsSync(join(root, 'web/public/404.html')));
+check('_routes.json is not served as a file by the one Worker', read('web/public/.assetsignore').split('\n').map((l) => l.trim()).includes('_routes.json'));
+check('the one Worker has a public address, the live one has none', one.workers_dev === true && inbox.workers_dev === false);
+// The Deploy form shows every var as a field to fill in.
+check('no vars in the root config (the Deploy form would ask for each)', one.vars === undefined, JSON.stringify(one.vars));
+check('no DEV_MODE, ALLOWED_ORIGINS or CF_PAGES_SCRIPT anywhere in the root config', !/"(DEV_MODE|ALLOWED_ORIGINS|CF_PAGES_SCRIPT)"\s*:/.test(read('wrangler.jsonc')));
+check('the live Worker never runs in dev mode', inbox.vars.DEV_MODE === '0');
+
+// ---------- what the button's form and build read ----------
+const pkg = JSON.parse(read('package.json'));
+check('build and deploy commands for the button', pkg.scripts.build === 'npm run build -w web' && pkg.scripts.deploy === 'node scripts/deploy-worker.mjs');
+check('wrangler is a root dependency, pinned to one version', /^\d+\.\d+\.\d+$/.test(pkg.devDependencies.wrangler ?? ''), pkg.devDependencies.wrangler);
+{
+  const lock = JSON.parse(read('package-lock.json'));
+  check('...the version the lock file installs', lock.packages['node_modules/wrangler']?.version === pkg.devDependencies.wrangler, lock.packages['node_modules/wrangler']?.version);
+}
+const example = read('.dev.vars.example').split('\n').map((l) => l.trim()).filter(Boolean);
+check('the form asks for ADMIN_BOOTSTRAP and nothing else (.dev.vars.example has that one line, no comments)', example.length === 1 && /^ADMIN_BOOTSTRAP=/.test(example[0]), example.join(' | '));
+const text = pkg.cloudflare?.bindings?.ADMIN_BOOTSTRAP?.description ?? '';
+check('the form explains ADMIN_BOOTSTRAP', text.includes('22') && text.includes('#admin='));
+// The form drops anything in angle brackets as HTML ("https://<your address>" became "https://").
+check('...with no angle brackets in the text', !/[<>]/.test(text), text);
+check('every description is for a secret the form asks for', Object.keys(pkg.cloudflare.bindings).every((k) => example.some((l) => l.startsWith(`${k}=`))));
+check('local runs of the one Worker pass DEV_MODE and WORKER_NAME themselves', /--var DEV_MODE:1/.test(pkg.scripts['dev:one']) && /--var WORKER_NAME:[a-z0-9-]+/.test(pkg.scripts['dev:one']));
+
+console.log(failures ? `\n${failures} check(s) failed.` : '\nAll checks passed.');
+process.exit(failures ? 1 : 0);

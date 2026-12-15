@@ -1453,8 +1453,9 @@ signed envelopes along and deletes them once they're delivered.
       today. It wins if both are set.
     - else `WORKER_NAME` set: **Worker mode**. cha7 runs as one Worker (the
       root `wrangler.jsonc`), and the variable holds that Worker's own name
-      (a Worker can't read it by itself; the root config sets `cha7`, and
-      the deploy script will pass `--var WORKER_NAME:<name>`).
+      (a Worker can't read it by itself; `scripts/deploy-worker.mjs` passes
+      `--var WORKER_NAME:<name>` on every deploy, `npm run dev:one` passes
+      `cha7` locally).
     - neither: Pages mode with no name (cha7's own count is known only when
       it is the one project with Functions).
     - A value that is no script name (letters, digits, `-`, `_`, up to 100)
@@ -5374,7 +5375,10 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (one file: `dist/cha7.mjs`), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
 | `scripts/cli-smoke.ts` | End-to-end test of the command line against local dev servers (`npm run smoke:cli`). |
 | `web/src/lib/blobcrypt.ts` | A file's key and its encrypted chunks: the pure half of `media.ts`, shared with the command line. |
-| `scripts/setup-instance.mjs` | A new instance: makes the secrets (`.instance-secrets.json`, git-ignored) and writes the app's address, push key and project name into the two `wrangler.jsonc` files. See [Run your own cha7](README.md#self-hosting). |
+| `scripts/setup-instance.mjs` | A new instance from the command line. `--worker`: the name into the root `wrangler.jsonc`, an admin secret, the commands to run. Without it (Pages plus Worker): makes the secrets (`.instance-secrets.json`, git-ignored) and writes the app's address, push key and project name into the two `wrangler.jsonc` files. See [Run your own cha7](#run-your-own). |
+| `scripts/deploy-worker.mjs`, `deploy-logic.mjs`, `instance-keys.mjs` | `npm run deploy`: the deploy of cha7 as one Worker (the button's deploy command). Makes the missing keys once, keeps the rest, never prints a value ([what the deploy makes](#deploy-makes)). Its decisions, apart from the commands (testable). The keys themselves, shared with `setup-instance.mjs`. Tests: `scripts/deploy-test.ts` (`npm run test:deploy`). |
+| `scripts/config-test.ts` | `npm run test:config`: the root `wrangler.jsonc` against `worker/wrangler.jsonc` (Durable Object classes, bindings, migrations, date, secrets), and what the button's form reads (`.dev.vars.example`, the form text, the build and deploy commands, no `vars`). |
+| `.dev.vars.example` (root) | One line, `ADMIN_BOOTSTRAP`: the one field the Deploy form asks for. Its text is in the root `package.json` (`cloudflare.bindings`). Not a template for local runs (that is `worker/.dev.vars.example`). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
 | `shared/src/groups.ts`, `web/src/lib/groups.ts`, `web/src/components/NewGroup.svelte` | Group chats: the signed state and its rules; members, per-member delivery, lines, names, @mentions; the create screen. (`web/src/lib/group.ts` is something else: it groups bubbles into runs.) |
 | `web/src/lib/once.ts`, `web/src/components/OnceView.svelte` | View once: the states of such a message and what is left of it; the one showing. |
@@ -5394,6 +5398,290 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `web/demo/`, `web/demo.html`, `web/vite.demo.config.ts` | The [demo](#demo): lockdown, stand-ins (`stubs/`), the made-up people and chats, the build check (`check.mjs`), the start page's still picture (`still.mjs`). |
 | `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
+
+## <a id="run-your-own"></a>Run your own cha7
+
+One instance serves one community, on your own Cloudflare account. Three
+ways, the first is the short one:
+
+- [the Deploy to Cloudflare button](#button): one Worker, a form, a minute;
+- [the same from the command line](#one-worker-cli);
+- [by hand as a Pages project plus a Worker](#by-hand-pages): how the live
+  instance `cha7.pages.dev` runs today.
+
+### <a id="button"></a>The Deploy to Cloudflare button
+
+The button is in the [README](README.md#self-hosting). What it does:
+
+- Cloudflare makes a **new private repo** on your GitHub, seeded with
+  cha7's code. It is a copy, not a fork.
+- It makes a Worker with your project name and the two Durable Object
+  classes (`InboxDO`, `RegistryDO`, SQLite-backed, fine on the Free plan).
+- It connects the repo to the Worker (Workers Builds): every push to the
+  copy builds and deploys again.
+- The build is `npm run build` (the app, into `web/dist`); the deploy is
+  `npm run deploy` (`scripts/deploy-worker.mjs`).
+
+The Worker (the root `wrangler.jsonc`) serves the app's files as static
+assets. Its code runs only on `/api/*` and `/inbox/*`
+([the front door](#front-door)); everything else is a file or the
+[404 page](#not-found), and costs no Worker request.
+
+**The form**
+
+- *Project name*: the Worker's name and the first part of your address,
+  `https://NAME.YOUR-SUBDOMAIN.workers.dev`. You can rename it there: the
+  deploy follows the new name.
+- *ADMIN_BOOTSTRAP*: your one-time admin secret.
+  - Make it up: 22 to 128 letters and digits, also `-` and `_`. No spaces,
+    no other signs.
+  - The form does not check it. One that does not fit is refused later as
+    "Invite is invalid". Before you have used it, you can change it: the
+    Worker's Settings › Variables and Secrets, then deploy again.
+  - It works once. After the admin exists, it does nothing.
+- *Enable Preview builds*: turn it **off**. cha7 has no use for preview
+  versions, and each would be built for nothing.
+- Leave the rest as it is (build command `npm run build`, deploy command
+  `npm run deploy`).
+- If Cloudflare first asks to connect GitHub: connect, then press the
+  button again.
+
+**<a id="deploy-makes"></a>What the deploy makes**
+
+`scripts/deploy-worker.mjs` runs on every deploy. It prints names only,
+never a value (the build log hides nothing).
+
+1. It lists the Worker's secrets.
+2. It makes the ones that are missing, once:
+   - `CERT_KEY`: the membership key (32 random bytes). It signs every
+     member's certificate;
+   - `VAPID_PRIVATE_JWK` and `VAPID_PUBLIC`: the Web Push key pair.
+3. `ADMIN_BOOTSTRAP`: the form has put it on the Worker already; it is
+   kept. (From the command line it is taken from the environment variable
+   of that name. Neither: the deploy stops and says so.)
+4. It uploads code, files and the new secrets in one step, and tells the
+   Worker its own name (the variable `WORKER_NAME`, for
+   [Usage today](#usage-mode)).
+
+A secret that is there is **never replaced**. Later deploys say
+`secrets made now: (none)`.
+
+- **Never delete or replace `CERT_KEY`.** A new one makes every member's
+  certificate worthless: nobody can send any more, and everyone would have
+  to be invited again. There is no way back, Cloudflare does not show a
+  secret's value.
+- A new Web Push pair would only stop notifications until each device
+  opens the app again.
+- If the list of secrets can't be read (no network, a token without the
+  right), the deploy stops. It never guesses "there are none".
+- Half a push pair, or a push pair without `CERT_KEY`: it stops too. That
+  is a Worker set up by hand halfway; finish it by hand.
+- There are no settings to fill in. `ALLOWED_ORIGINS` is not needed: the
+  Worker lets in its own address only ([origins](#origins)).
+
+**<a id="address-first"></a>Pick the address before you invite anyone**
+
+- A member's account, chats, passkeys and push subscription belong to the
+  address they opened the app on. On a new address a member starts from a
+  backup or links the device again, and a passkey backup does not open.
+- So if you want your own domain: add it to the Worker first (Settings ›
+  Domains & Routes › Add › Custom domain), open cha7 there, and become the
+  admin there.
+- Nothing else is needed for it: no setting, no new deploy.
+- `workers.dev` is blocked in some countries, as `pages.dev` is. An own
+  domain is the way around that too, and the only place a free
+  rate-limiting rule can stand ([Known limits](#limits-flood)).
+
+**After the first deploy: a short checklist**
+
+1. The build log ends with `[cha7] deployed.` and shows
+   `secrets made now: CERT_KEY, VAPID_PRIVATE_JWK, VAPID_PUBLIC`.
+2. Settings › Variables and Secrets: four secrets (`ADMIN_BOOTSTRAP`,
+   `CERT_KEY`, `VAPID_PRIVATE_JWK`, `VAPID_PUBLIC`), one variable
+   (`WORKER_NAME`).
+3. Open your address with `/#admin=` and your secret at the end. Pick your
+   name. Save a backup (Settings › Backup).
+4. Make an invite, open it in a second browser, send a message both ways.
+5. `https://YOUR-ADDRESS/wp-login.php` answers "Nothing here" (404). That
+   page is what keeps junk away from the Worker's code.
+6. Trim the build token (next point).
+
+**<a id="build-token"></a>Trim the build token**
+
+- Workers Builds makes an API token named `NAME build token` on your
+  account, with edit rights to much more than this Worker.
+- My Profile › API Tokens › that token › Edit. Keep only what a deploy
+  needs: Account › Workers Scripts › Edit, Account › Account Settings ›
+  Read, User › User Details › Read, User › Memberships › Read. Remove the
+  rest.
+- Then press "Retry build" once: the log must still end with `deployed.`
+
+**<a id="updating-button"></a>Updating a button instance**
+
+Your copy does not follow cha7 by itself. To take a newer version, in a
+clone of **your** copy:
+
+```bash
+git remote add upstream https://github.com/t0ma5/cha7.git
+```
+```bash
+git pull upstream main
+```
+```bash
+git push
+```
+
+- The push builds and deploys. Keys and data stay; open apps offer the
+  update by themselves.
+- Not tried yet on a real copy. If git answers "refusing to merge
+  unrelated histories" (the copy started as one new commit), pull once with
+  `git pull upstream main --allow-unrelated-histories` and settle what it
+  asks in favour of upstream.
+- Notes for versions that need care are in [Deploy](#deploy).
+- Instances never talk to each other, so a version behind only means you
+  don't have the newer features.
+- Planned: an "Update cha7" workflow that offers each new version as a
+  pull request.
+
+**Optional extras** (Settings › Variables and Secrets › Add, type Secret;
+they are kept across deploys):
+
+- *P2P chat relay*, for calls and P2P chat through strict networks: make a
+  TURN key (dashboard, Realtime › TURN Server), then add `TURN_KEY_ID` and
+  `TURN_KEY_API_TOKEN`. Without them, calls try the direct way only.
+- *Usage today* (Settings › Admin in the app): an API token with Account ›
+  Account Analytics › Read as `CF_ANALYTICS_TOKEN`, and your 32-character
+  account id as `CF_ACCOUNT_ID`.
+- Variables you add in the dashboard stay too (the deploy passes
+  `--keep-vars`).
+
+**The free plan's limits** are per day and for the whole Cloudflare
+account, all its projects together: 100,000 Worker requests, 100,000
+Durable Object requests, 5 million rows read, 100,000 rows written, among
+others ([Staying within the Cloudflare Free plan](#staying-within-the-cloudflare-free-plan)).
+When one runs out, cha7 stops until 00:00 UTC. The app's files don't count.
+
+**"3 high severity vulnerabilities" in the build log**: one finding, in
+`ws` inside wrangler's local development server. It is a build tool; none
+of it is in the Worker or the app. It goes with the next wrangler update.
+
+### <a id="one-worker-cli"></a>The same from the command line
+
+You need [Node.js](https://nodejs.org) 22 or newer and git.
+
+```bash
+git clone https://github.com/t0ma5/cha7.git
+```
+```bash
+cd cha7
+```
+```bash
+npm install
+```
+```bash
+npx wrangler login
+```
+```bash
+node scripts/setup-instance.mjs --worker --name my-cha7
+```
+
+- That writes the name into the root `wrangler.jsonc`, makes your admin
+  secret, and prints the next commands: set `ADMIN_BOOTSTRAP`, then
+  `npm run build` and `npm run deploy`.
+- The deploy is the same script the button runs. On the very first deploy
+  there is no Worker yet: the script reads that from wrangler's answer and
+  goes on. Should it stop there instead, and only if a Worker of that name
+  was never deployed, run it again with `CHA7_NEW_WORKER=1`. Never on a
+  Worker that exists: it would get a new `CERT_KEY`.
+- Later: `git pull`, `npm install`, `npm run build`, `npm run deploy`.
+- Extra arguments go to wrangler: `npm run deploy -- --name other-name`.
+
+### <a id="by-hand-pages"></a>By hand: a Pages project plus the Worker
+
+The older way, and how `cha7.pages.dev` runs today: the app on Cloudflare
+Pages, the server as the Worker `cha7-inbox` with no public address. About
+15 minutes. The commands work in PowerShell, Terminal and bash alike; run
+them one at a time.
+
+1. **Get the code** (fork the repository first if you want to keep your
+   changes on GitHub):
+   ```bash
+   git clone https://github.com/t0ma5/cha7.git
+   ```
+   ```bash
+   cd cha7
+   ```
+   ```bash
+   npm install
+   ```
+2. **Log in to Cloudflare** (a browser window opens):
+   ```bash
+   npx wrangler login
+   ```
+3. **Make your instance's secrets and settings.** Pick a name for the app:
+   it becomes `https://<name>.pages.dev` and must be free on pages.dev.
+   ```bash
+   node scripts/setup-instance.mjs --name my-cha7
+   ```
+   This makes the three secrets (the membership key, the one-time admin
+   secret, the Web Push key pair), saves them in `.instance-secrets.json`
+   (git-ignored), and writes your app's address and push key into
+   `worker/wrangler.jsonc` and your name into `web/wrangler.jsonc`. Nothing
+   is sent anywhere. Add `--domain https://chat.example.org` if you will use
+   your own domain.
+4. **Deploy the server with its secrets** (the Worker; keep its name
+   `cha7-inbox`: all data is stored under it). The secrets go along with
+   the first deploy: a new Worker is refused without them.
+   ```bash
+   cd worker
+   ```
+   ```bash
+   npx wrangler deploy --secrets-file ../.instance-secrets.json
+   ```
+5. **Create and deploy the app** (Cloudflare Pages; use your name from step 3):
+   ```bash
+   cd ../web
+   ```
+   ```bash
+   npx wrangler pages project create my-cha7 --production-branch main
+   ```
+   ```bash
+   npm run build
+   ```
+   ```bash
+   npx wrangler pages deploy dist --project-name my-cha7 --branch main
+   ```
+6. **Become the admin.** Step 3 printed a link like
+   `https://my-cha7.pages.dev/#admin=…`. Open it once, on the phone or
+   computer that should hold the admin account, and pick your name. The
+   link works once; the admin account can't be moved or replaced later, so
+   **save a backup right away** (Settings › Backup).
+7. **Delete `.instance-secrets.json`.** Cloudflare keeps the secrets; the
+   admin link is used up. (A new membership key would lock every member
+   out, so never set new secrets on a running instance.)
+8. **Invite people:** Settings › Invite makes single-use links.
+
+Optional, this way:
+- *Your own domain:* add it to the Pages project in the Cloudflare dashboard
+  (Workers & Pages › your project › Custom domains). If you didn't pass
+  `--domain` in step 3, add it to `ALLOWED_ORIGINS` in
+  `worker/wrangler.jsonc` (comma-separated) and deploy the Worker again.
+- *P2P chat relay:* create a TURN key in the dashboard (Realtime › TURN
+  Server), then in `worker/` run `npx wrangler secret put TURN_KEY_ID` and
+  `npx wrangler secret put TURN_KEY_API_TOKEN`.
+- *Usage today:* make a Cloudflare API token with Account › Account
+  Analytics › Read, then in `worker/` run
+  `npx wrangler secret put CF_ANALYTICS_TOKEN` and
+  `npx wrangler secret put CF_ACCOUNT_ID` (your 32-character account id).
+- *Rate limiting:* a free instance can be stopped for the day by a flood of
+  junk requests; a custom domain with a Cloudflare rate-limiting rule
+  closes that (see [Known limits](#limits-flood)).
+
+Updating, this way: `git pull`, then deploy the Worker first (`cd worker`,
+`npx wrangler deploy`) and the app after it (`cd web`, `npm run build`,
+`npx wrangler pages deploy dist --project-name my-cha7 --branch main`).
+Open apps offer the update by themselves. Release notes that need care
+(order, one-time steps) are in [Deploy](#deploy).
 
 ## Development
 
@@ -5419,22 +5707,30 @@ npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the comman
 - **As one Worker** (the root `wrangler.jsonc`), the other way to run it
   locally:
   ```bash
-  npm run build -w web
-  # .dev.vars next to the root wrangler.jsonc: the lines of worker/.dev.vars without ALLOWED_ORIGINS
-  npx wrangler dev                               # the app and the server on 8801
+  npm run build
+  # .dev.vars next to the root wrangler.jsonc: the lines CERT_KEY, ADMIN_BOOTSTRAP, VAPID_PRIVATE_JWK, VAPID_PUBLIC of worker/.dev.vars
+  npm run dev:one                                # the app and the server on 8801
   BASE=http://127.0.0.1:8801 npm run smoke
   ```
   The smoke test passes both ways. It also checks that junk paths get the
   404 page and that a connect with no Origin, or another site's, is refused.
-  The root config names its secrets (`secrets.required`), and wrangler then
-  reads only those names from `.dev.vars`. So `VAPID_PUBLIC` is on that
-  list there (in `worker/wrangler.jsonc` it is a plain variable).
+  - The root config names its secrets (`secrets.required`), and wrangler then
+    reads only those names from `.dev.vars`. So `VAPID_PUBLIC` is on that
+    list there (in `worker/wrangler.jsonc` it is a plain variable).
+  - The root config has no `vars`: the Deploy form would show each as a
+    field. `npm run dev:one` passes the two a local run needs
+    (`--var DEV_MODE:1 --var WORKER_NAME:cha7`); a `DEV_MODE` line in the
+    root `.dev.vars` is not read.
+  - `CHA7_DEPLOY_DRY=1 npm run deploy` shows what a deploy would do. It
+    asks nothing of Cloudflare and sends nothing (`CHA7_DRY_SECRETS`: the
+    secret names to pretend the Worker has, comma-separated).
 - After changing `worker/.dev.vars`, restart both dev servers (hot reload
   keeps the old values); the first requests after a restart can fail while
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:frontdoor` (the shared check-then-forward step),
-  `test:origin` (allowed addresses, the push contact), `test:media`, `test:outbox`, `test:text`,
+  `test:origin` (allowed addresses, the push contact), `test:deploy` (the one-Worker deploy: keys made once then kept, dry runs; needs `npm run build` first for the dry runs),
+  `test:config` (the two `wrangler.jsonc` files in step, what the Deploy form reads), `test:media`, `test:outbox`, `test:text`,
   `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`,
   `test:webpush` (the encrypted call push against the RFC 8291 example, the per-sender read budget),
   `test:share`, `test:safety` (safety number and its QR code), `test:photoedit` (the photo editor's geometry and pixelation), `test:video` (the video plan, the `video` kind),
@@ -5442,9 +5738,16 @@ npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the comman
 
 ## Deploy
 
-Setting up a new instance, step by step: [Run your own cha7](README.md#self-hosting)
-(`scripts/setup-instance.mjs` makes the secrets and the settings). What
-follows is for updating one, and the notes of changes that needed care.
+Setting up a new instance, step by step: [Run your own cha7](#run-your-own)
+(the button, the command line, or by hand). What follows is for updating
+the live instance (a Pages project plus the Worker), and the notes of
+changes that needed care. A one-Worker instance updates with one step:
+`npm run build`, `npm run deploy`, or a push to the button's copy.
+
+The Deploy button and its deploy script: **nothing to deploy for the live
+instance.** The root `wrangler.jsonc` lost its `vars`, `setup-instance.mjs`
+got `--worker`, and the README's button is live from the push on. The
+Worker and the app did not change.
 
 Worker first, then Pages:
 
