@@ -66,8 +66,8 @@
   {#if input.length > 0 && !parsed}<p class="error small">That doesn't look like a cha7 contact link.</p>{/if}
   {#if parsed?.home}
     <p class="muted small">
-      On another server: <strong>{parsed.home}</strong>. Your admin must have that server on the trusted list. Only text
-      goes there for now: no photos, files, calls or groups.
+      On another server: <strong>{parsed.home}</strong>. Your admin must have that server on the trusted list. Messages,
+      files and calls work; groups don't yet.
     </p>
   {/if}
   <label for="cname">Name</label>

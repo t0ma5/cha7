@@ -89,8 +89,8 @@
 <section class="panel">
   <h2>Federation</h2>
   <p class="muted small">
-    Servers you trust. A member here and a member there can write each other text once <strong>both</strong> admins have
-    added the other server and compared fingerprints. No photos, files, calls or groups between servers yet.
+    Servers you trust. A member here and a member there can chat (messages, files, calls) once <strong>both</strong>
+    admins have added the other server and compared fingerprints. No groups between servers yet.
   </p>
   {#if fed}
     <div class="box">
@@ -143,8 +143,8 @@
       </div>
     {/if}
     <p class="muted small">
-      A trusted server can send your members messages and use your server's daily requests until you pause or remove
-      it. Your server learns which people on other servers your members write to, never what.
+      A trusted server can send your members messages and files and use your server's daily requests and storage until
+      you pause or remove it. Your server learns which people on other servers your members write to, never what.
     </p>
     <button type="button" class="ghost" disabled={busy || !canRefresh} onclick={load}>{canRefresh ? 'Refresh' : 'Refreshed'}</button>
   {:else if !error}

@@ -158,7 +158,7 @@ export interface Contact {
   /**
    * The server this person lives on, if it is another one than mine (a host,
    * shared/src/fed.ts). Set when they are added and never changed by what
-   * arrives. With it, only text goes to them, through my server.
+   * arrives. With it, everything for them goes through my server, and no group can include them.
    */
   home?: string;
   /**

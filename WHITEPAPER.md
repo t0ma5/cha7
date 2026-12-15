@@ -315,10 +315,10 @@ are no "safety number changed" events to train people to ignore. Whoever
 connects two people (an invite link, a shared contact card) is trusted to
 pass the right key; comparing the number removes that trust.
 
-### 5.9 Federation: text with a friend's server
+### 5.9 Federation: chats with a friend's server
 
 ([Details](DOCS.md#federation).) Two cha7 servers whose admins added each
-other can carry 1:1 text between their members.
+other can carry 1:1 chats between their members.
 
 - **Trust is mutual and pinned.** Each admin adds the other server by
   address and compares its fingerprint (the server key from
@@ -330,15 +330,20 @@ other can carry 1:1 text between their members.
   over the friend's address, the path, the time and a hash of the body.
   The friend's server checks that signature, its trust list, the protocol
   version, and my certificate against my server's pinned key: a server can
-  speak only for its own members. The friend's server never sees my IP
-  address or devices.
+  speak only for its own members. It signs its answer over my request, so
+  my server knows the pinned server answered; one that can't prove it is
+  asked who it is, and a changed key stops everything going there. The
+  friend's server never sees my IP address or devices.
 - **Encryption does not change.** Messages are sealed end to end between
   the two people's devices exactly as inside one server; neither server
   can read them. A contact's server is fixed when the contact is added, so
   a message in their name that comes through another server is dropped.
-- **Only text crosses so far:** text, edits, reactions, receipts, timers,
-  locations, pins and contact cards. No photos, files, voice, calls or
-  groups between servers.
+- **What crosses:** text and everything of a 1:1 chat, photos, files and
+  voice messages (each file lies once, end-to-end encrypted, in the
+  recipient's inbox on the recipient's server), calls and P2P chats (only
+  their setup crosses, sealed like any message; the call goes device to
+  device), and push. Groups do not cross yet. Only an accepted contact on
+  another server may send files.
 - **Limits per friend server** (per minute and per day, kept in memory) on
   top of the usual ones; strangers from there get the same small allowance
   as local strangers.

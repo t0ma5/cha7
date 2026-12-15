@@ -604,6 +604,26 @@ export class RegistryDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * RPC from the Worker: `host` proved (a signed /api/instance answer) that
+   * it now holds another key than `pinned`, the one the admin compared. The
+   * row is marked "key changed", once (1 row written), and nothing goes there
+   * until the admin removes it and adds it again. Returns the list as it is now.
+   */
+  async fedKeyChanged(host: string, pinned: string, v: number): Promise<FedPeer[]> {
+    try {
+      const list = this.fedList();
+      const at = list.findIndex((p) => p.host === host && p.key === pinned);
+      if (at >= 0 && list[at].state !== 'key') {
+        const now = Date.now();
+        this.fedSave(list.map((p, i) => (i === at ? { ...p, state: 'key' as const, v: Number.isInteger(v) && v > 0 ? v : p.v, at: now } : p)));
+      }
+      return this.fedList();
+    } finally {
+      this.meter('registry:fedKeyChanged');
+    }
+  }
+
   /** What a check of `host` finds: its state now, and the protocol version it said. */
   private async fedLook(p: FedPeer): Promise<Pick<FedPeer, 'state' | 'v'>> {
     const seen = await fedProbe(this.env, p.host);

@@ -33,6 +33,9 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   originAllowed,
   FED_REQUESTS_PER_DAY_PER_INBOX,
+  FED_BLOB_BYTES_PER_DAY_PER_INBOX,
+  BLOB_ID_RE,
+  FED_CHUNKS_PER_MINUTE_PER_INBOX,
   fedCount,
   FED_SENDS_PER_MINUTE_PER_INBOX,
   certGetSigningBytes,
@@ -763,13 +766,72 @@ export class InboxDO extends DurableObject<Env> {
     if (body === null) return text(413);
     if (body.length < 17) return text(400);
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
+    return this.takeChunk(inbox, id, idx, total, from, ts, sig, hash, body, req.headers.get(H_READERS), req.headers.get(MEMBER_HEADER), null);
+  }
+
+  /**
+   * RPC from the Worker (worker/src/fed.ts): one chunk of a file for this
+   * inbox's owner, passed on by another server for one of its members. The
+   * Worker has checked that server (on the admin's list, its signature over
+   * the chunk's hash, its member's certificate) and made the hash; here the
+   * per-server limits, the member's own signature on the chunk, and
+   * everything a local upload goes through except this server's membership
+   * check. The file is stored here like any other and downloaded by the
+   * owner from this server. Someone the owner has not accepted may send no
+   * file from another server.
+   */
+  async fedBlob(
+    inbox: string, id: string, idx: number, total: number, from: string, ts: number, sig: string, hash: string, body: Uint8Array,
+    peer: { key: string; host: string },
+  ): Promise<Response> {
+    try {
+      if (!this.hasSchema) return text(202); // no such inbox: the usual answer, nothing written
+      const now = Date.now();
+      if (this.overReadCap()) return text(503, 'This inbox reached its daily limit. It works again after 00:00 UTC.', untilMidnight(now));
+      if (!PUBKEY_RE.test(from) || !SIG_RE.test(sig) || !BLOB_ID_RE.test(id) || !Number.isInteger(ts) || !Number.isInteger(idx) || !Number.isInteger(total)) return text(400);
+      const maxChunks = Math.min(MAX_CHUNKS, Math.ceil((this.cfg().maxFileMB * MB) / CHUNK_BYTES));
+      if (total < 1 || total > maxChunks || idx < 0 || idx >= total) return text(total > maxChunks ? 413 : 400);
+      if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
+      if (body.length < 17 || body.length > MAX_CHUNK_BODY) return text(body.length > MAX_CHUNK_BODY ? 413 : 400);
+      const over = this.fedChunkLimit(peer.key, body.length);
+      if (over) return over;
+      return await this.takeChunk(inbox, id, idx, total, from, ts, sig, hash, body, null, null, peer);
+    } finally {
+      this.settle('inbox:fedblob');
+    }
+  }
+
+  /** The per-server limits for file chunks into this inbox (in memory, like `fedLimit`). Null: go on. */
+  private fedChunkLimit(serverKey: string, bytes: number): Response | null {
+    const now = Date.now();
+    if (!this.rateOk(`fedblob:${serverKey}`, FED_CHUNKS_PER_MINUTE_PER_INBOX)) return text(429, '', untilNextMinute(now));
+    if (!fedCount(this.fedBytes, serverKey, FED_BLOB_BYTES_PER_DAY_PER_INBOX, now, DAY_MS, 50, bytes)) return text(429, '', untilMidnight(now));
+    return null;
+  }
+
+  /** File bytes one friend server sent to this inbox today (UTC), in memory. */
+  private fedBytes = new Map<string, { win: number; n: number }>();
+
+  /**
+   * One chunk, from a member of this server (`cert`) or passed on by another
+   * server (`remote`, checked by the Worker). `hash`: SHA-256 of `body`.
+   */
+  private async takeChunk(
+    inbox: string, id: string, idx: number, total: number, from: string, ts: number, sig: string, hash: string, body: Uint8Array,
+    readersRaw: string | null, cert: string | null, remote: { key: string; host: string } | null,
+  ): Promise<Response> {
+    const now = Date.now();
     // Readers: at most MAX_BLOB_READERS different keys, and only on the owner's own upload.
-    const readers = parseReaders(req.headers.get(H_READERS), inbox);
+    const readers = parseReaders(readersRaw, inbox);
     if (readers === null || (readers && from !== inbox)) return text(400);
+    // Nobody uploads into an inbox as its owner through another server.
+    if (remote && from === inbox) return text(400);
     const signed = readers ? blobSharePutSigningBytes(inbox, id, idx, total, ts, hash, readers) : blobPutSigningBytes(inbox, id, idx, total, ts, hash);
     if (!(await verifyEd25519(from, sig, signed))) return text(401, '', WAIT_AUTH_S);
-    const noCert = await certRefused(this.env, from, req.headers.get(MEMBER_HEADER));
-    if (noCert) return noCert;
+    if (!remote) {
+      const noCert = await certRefused(this.env, from, cert);
+      if (noCert) return noCert;
+    }
     // Blocked by the owner, or past today's read budget: turned away before a row is read.
     // Blocked gets the same answer as a stored chunk: blocked senders learn nothing.
     const gate = this.gateFor(from, inbox);
@@ -778,8 +840,9 @@ export class InboxDO extends DurableObject<Env> {
     const who = from === inbox ? null : from;
     if (this.as(who, () => this.owner()) !== inbox) return text(202); // inactive inbox: write nothing
     // Removed or deleted: dropped with the usual answer, so an ex-member can't
-    // tell active accounts from inactive ones (audit L7).
-    if (!(await this.memberOk(from))) return text(202);
+    // tell active accounts from inactive ones (audit L7). (Someone on another server is no
+    // member here: their own server vouched for them, and the Worker checked that.)
+    if (!remote && !(await this.memberOk(from))) return text(202);
     if (!this.rateOk(`blob:${from}`, BLOB_RATE_PER_MINUTE)) return text(429, '', untilNextMinute(Date.now()));
     let stored = false;
     // One synchronous piece: its rows are counted for the sender.
@@ -791,8 +854,9 @@ export class InboxDO extends DurableObject<Env> {
       // so nobody can fill this inbox's file quota with files nobody asked for.
       // A member of one of the owner's groups is no stranger. The owner's own
       // uploads (copies for their devices, group media) may use the whole inbox.
+      // From another server only an accepted contact may send files: a stranger there gets no file budget at all.
       const senderCap =
-        from === inbox ? MAX_BLOB_BYTES_TOTAL : state === 'accepted' || state === 'group' ? MAX_BLOB_BYTES_PER_SENDER : this.cfg().strangerFileMB * MB;
+        from === inbox ? MAX_BLOB_BYTES_TOTAL : state === 'accepted' || (state === 'group' && !remote) ? MAX_BLOB_BYTES_PER_SENDER : remote ? 0 : this.cfg().strangerFileMB * MB;
       if (senderCap === 0) return 202; // strangers may send no files at all
       const existing = this.sql
         .exec<{ sender: string; total: number }>('SELECT sender, total FROM blobs WHERE id = ? LIMIT 1', id)
@@ -2179,13 +2243,14 @@ export class InboxDO extends DurableObject<Env> {
    * goes through, except this server's own membership check. Each envelope
    * taken is marked with the server it came through (`peer.host`).
    */
-  async fedSend(inbox: string, body: string, push: boolean, retry: boolean, peer: { key: string; host: string }): Promise<Response> {
+  async fedSend(inbox: string, body: string, mark: string, retry: boolean, peer: { key: string; host: string }): Promise<Response> {
     try {
       if (!this.hasSchema) return text(202); // no such inbox: the usual answer, nothing written
       if (this.overReadCap()) return text(503, 'This inbox reached its daily limit. It works again after 00:00 UTC.', untilMidnight(Date.now()));
       const over = this.fedLimit(peer.key);
       if (over) return over;
-      return await this.takeSend(inbox, body, push ? '1' : '0', retry, null, peer);
+      // `mark`: '1' wakes the owner's devices, 'ring' is a call's offer (takeSend decides if it may ring).
+      return await this.takeSend(inbox, body, mark === PUSH_RING || mark === '1' ? mark : '0', retry, null, peer);
     } finally {
       this.settle('inbox:fedsend');
     }
@@ -2301,7 +2366,7 @@ export class InboxDO extends DurableObject<Env> {
     // a member of a group the owner is in (a group call rings every member),
     // and a few times a minute; anything else marked so is pushed as a message.
     const ring =
-      push && wake && mark === PUSH_RING && !batch && !remote &&
+      push && wake && mark === PUSH_RING && !batch &&
       ['accepted', 'group'].includes(this.as(who, () => this.contactState(from)) ?? '') &&
       this.rateOk(`ring:${from}`, RINGS_PER_MINUTE);
     // Wake apps for real messages: closed or hidden devices (a hidden one is

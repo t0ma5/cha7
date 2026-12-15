@@ -28,6 +28,7 @@ import {
   adminSigningBytes, concat, decodePayload, encodePayload, envelopeSigningBytes, epochOf, fedReasonText, fedSigningBytes, fedStateText, fromB64url, joinSigningBytes, padPlain,
   parseContactLink, contactFragment, parseEnvelope, randomBytes, rkeyGetSigningBytes, rkeySigningBytes, serverKeyFrom, signCert, signInstance, signServer, takeHome, toB64url,
   unpadPlain, utf8, verifyCert, verifyInstance, homeMatches,
+  fedAnswerBytes, blobPutSigningBytes, blobGetSigningBytes, H_NONCE, H_READERS,
   type Envelope, type FedOp, type FedResponse, type Payload, type ServerKey,
 } from '../shared/src/index.ts';
 import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
@@ -338,6 +339,42 @@ async function getKey(u: User, of: string, home: string | null, opt: { cert?: st
   try { json = JSON.parse(t); } catch {}
   return { status: res.status, fed: res.headers.get(FED_REASON_HEADER), wait: res.headers.get(WAIT_HEADER), json };
 }
+/**
+ * A member uploads one chunk of a file for `to` through their own server (step 2). `home`: the
+ * other person's server. `signer`: who signs the chunk (another key = a forged upload).
+ */
+async function putChunk(u: User, to: string, home: string | null, id: string, idx: number, n: number, chunk: Uint8Array, opt: { signer?: User; readers?: string } = {}): Promise<Sent> {
+  const ts = Date.now();
+  const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', chunk)));
+  const headers: Record<string, string> = { [H_FROM]: u.pub, [H_TS]: String(ts), [H_SIG]: (opt.signer ?? u).sign(blobPutSigningBytes(to, id, idx, n, ts, hash)), [MEMBER_HEADER]: u.cert };
+  if (home) headers[HOME_HEADER] = home;
+  if (opt.readers) headers[H_READERS] = opt.readers;
+  const res = await fetch(`${u.home.base}/inbox/${to}/blob/${id}/${idx}?n=${n}`, { method: 'PUT', headers, body: chunk });
+  const t = await res.text();
+  let json: any = null;
+  try { json = JSON.parse(t); } catch {}
+  return { status: res.status, fed: res.headers.get(FED_REASON_HEADER), wait: res.headers.get(WAIT_HEADER), json };
+}
+/** The owner downloads a chunk from their OWN server (a file lies in the recipient's inbox). Null: not there. */
+async function getChunk(owner: User, id: string, idx: number): Promise<Uint8Array | null> {
+  const ts = Date.now();
+  const nonce = toB64url(randomBytes(16));
+  const res = await fetch(`${owner.home.base}/inbox/${owner.pub}/blob/${id}/${idx}`, {
+    headers: { [H_TS]: String(ts), [H_NONCE]: nonce, [H_SIG]: owner.sign(blobGetSigningBytes(owner.pub, id, idx, ts, nonce)) },
+  });
+  if (res.status !== 200) {
+    await res.arrayBuffer();
+    return null;
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+/** Random bytes of any size (getRandomValues fills at most 64 KB at a time). */
+function bigRandom(n: number): Uint8Array {
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i += 65_536) crypto.getRandomValues(out.subarray(i, Math.min(n, i + 65_536)));
+  return out;
+}
+const sameBytes = (x: Uint8Array | null, y: Uint8Array) => !!x && x.length === y.length && x.every((v, i) => v === y[i]);
 const tell = (r: Sent) => `${r.status} ${r.fed ?? '-'} wait ${r.wait ?? '-'}`;
 const toNextMinute = (wait: string | null) => wait !== null && /^\d+$/.test(wait) && Number(wait) >= 1 && Number(wait) <= 60;
 
@@ -353,6 +390,15 @@ const fake = {
   got: [] as { method: string; path: string; headers: Record<string, string | string[] | undefined>; body: string }[],
   /** When it made requests of its own (to count a minute's worth). */
   asked: [] as number[],
+  /**
+   * How it answers requests from other servers (step 2: a real cha7 signs every answer):
+   * 'sign' with its key; 'none' unsigned (an older cha7, or a proxy in between);
+   * 'other' signed with another key than its own (something else at its address);
+   * 'down': no answer at all, /api/instance included.
+   */
+  answer: 'sign' as 'sign' | 'none' | 'other' | 'down',
+  /** Every request that reached it, answered or not. */
+  hits: 0,
 };
 async function fakeStart(): Promise<void> {
   fake.key = await serverKeyFrom(randomBytes(32));
@@ -362,6 +408,8 @@ async function fakeStart(): Promise<void> {
     req.on('data', (c) => (body += c));
     req.on('end', () => {
       void (async () => {
+        fake.hits++;
+        if (fake.answer === 'down') return req.socket.destroy();
         if (url.pathname === '/api/instance') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify(await signInstance(fake.key, `http://${req.headers.host ?? FAKE_HOST}`, fake.v, url.searchParams.get('n') ?? '')));
@@ -371,9 +419,15 @@ async function fakeStart(): Promise<void> {
           return res.end(JSON.stringify({ build: 'fake0001', v: fake.v, built: '2026-12-01' }));
         }
         fake.got.push({ method: req.method ?? '', path: url.pathname, headers: req.headers, body });
-        if (url.pathname === '/api/peer') return res.writeHead(204).end();
-        if (url.pathname.endsWith('/send')) return res.writeHead(202).end();
-        res.writeHead(404).end();
+        const status = url.pathname === '/api/peer' ? 204 : url.pathname.endsWith('/send') || url.pathname.includes('/blob/') ? 202 : 404;
+        // Step 2: the answer carries the server's signature over the request's signature and the status.
+        const asked = String(req.headers['cha7-server-sig'] ?? '');
+        const headers: Record<string, string> = {};
+        if (asked && fake.answer !== 'none') {
+          const signer = fake.answer === 'other' ? await serverKeyFrom(randomBytes(32)) : fake.key;
+          headers[FED_SIG_HEADER] = await signServer(signer, fedAnswerBytes(fake.key.pub, asked, status));
+        }
+        res.writeHead(status, headers).end();
       })();
     });
   };
@@ -572,14 +626,48 @@ async function main(): Promise<void> {
     check('out: a sender cannot mark a message with a server of their choice -> 400', marked.status === 400, tell(marked));
     const mixed = await send(a, b.pub, [text(a, b.pub, 'mine'), text(adminA, b.pub, 'not mine')], { home: B.host });
     check('out: a batch from two senders -> 400', mixed.status === 400, tell(mixed));
-    // Only the key lookup and the send cross. A file, a certificate, a socket: not there.
+    // Only the key lookup, the send and a file chunk's upload cross. A certificate, a socket, a download: not there.
     const ts = Date.now();
     const cert = await fetch(`${A.base}/inbox/${b.pub}/cert`, { headers: { [HOME_HEADER]: B.host, [H_TS]: String(ts), [H_SIG]: a.sign(utf8('x')) } });
     await cert.arrayBuffer();
-    check('out: anything but a text send or a key lookup -> unsupported', cert.status === 403 && cert.headers.get(FED_REASON_HEADER) === 'unsupported', `${cert.status} ${cert.headers.get(FED_REASON_HEADER)}`);
-    const blob = await fetch(`${A.base}/inbox/${b.pub}/blob/${toB64url(randomBytes(16))}/0?n=1`, { method: 'PUT', headers: { [HOME_HEADER]: B.host, [H_FROM]: a.pub, [H_TS]: String(ts), [H_SIG]: a.sign(utf8('x')), [MEMBER_HEADER]: a.cert }, body: new Uint8Array(64) });
-    await blob.arrayBuffer();
-    check('out: a file for another server -> unsupported (no photos or files yet)', blob.status === 403 && blob.headers.get(FED_REASON_HEADER) === 'unsupported', `${blob.status} ${blob.headers.get(FED_REASON_HEADER)}`);
+    check('out: anything but a send, a key lookup or a chunk upload -> unsupported', cert.status === 403 && cert.headers.get(FED_REASON_HEADER) === 'unsupported', `${cert.status} ${cert.headers.get(FED_REASON_HEADER)}`);
+  }
+
+  // ----- files across servers (step 2) -----
+  {
+    const MBYTES = 1024 * 1024;
+    // b has not accepted a yet: someone on another server gets no file budget there.
+    const sid = toB64url(randomBytes(16));
+    const sbytes = randomBytes(5000);
+    const sput = await putChunk(a, b.pub, B.host, sid, 0, 1, sbytes);
+    check('files: from someone not accepted on the other server -> answered 202, nothing kept', sput.status === 202 && (await getChunk(b, sid, 0)) === null, tell(sput));
+    // b accepts a: a two-chunk file goes A -> B and lies in b's inbox on B.
+    bcon.ws.send(JSON.stringify({ t: 'contact', pub: a.pub, state: 'accepted' }));
+    await sleep(300);
+    const id = toB64url(randomBytes(16));
+    const c0 = bigRandom(Math.floor(1.4 * MBYTES));
+    const c1 = bigRandom(300_000);
+    const p0 = await putChunk(a, b.pub, B.host, id, 0, 2, c0);
+    const p1 = await putChunk(a, b.pub, B.host, id, 1, 2, c1);
+    check('files: A -> B, a two-chunk file (1.4 MB + 300 KB) is taken', p0.status === 202 && p1.status === 202, `${tell(p0)} | ${tell(p1)}`);
+    check('...and b downloads both chunks from their own server, byte for byte', sameBytes(await getChunk(b, id, 0), c0) && sameBytes(await getChunk(b, id, 1), c1));
+    check('...A keeps nothing of it (a file lies once, with the recipient)', (await getChunk(a, id, 0)) === null);
+    // The other way: a accepts b, b sends a voice-message-sized file to a.
+    ac.ws.send(JSON.stringify({ t: 'contact', pub: b.pub, state: 'accepted' }));
+    await sleep(300);
+    const vid = toB64url(randomBytes(16));
+    const voice = bigRandom(60_000);
+    const vp = await putChunk(b, a.pub, A.host, vid, 0, 1, voice);
+    check('files: B -> A, a small file is taken and lies in a\'s inbox on A', vp.status === 202 && sameBytes(await getChunk(a, vid, 0), voice), tell(vp));
+    // What may not pass.
+    const forged = await putChunk(a, b.pub, B.host, toB64url(randomBytes(16)), 0, 1, randomBytes(2000), { signer: c });
+    check('files: a chunk signed by someone else is refused at the sender\'s own server (401), never passed on', forged.status === 401 && forged.fed === null, tell(forged));
+    const shared = await putChunk(a, b.pub, B.host, toB64url(randomBytes(16)), 0, 1, randomBytes(2000), { readers: b.pub });
+    check('files: a file shared with several readers (group media) -> unsupported', shared.status === 403 && shared.fed === 'unsupported', tell(shared));
+    const bad = await putChunk(a, b.pub, B.host, toB64url(randomBytes(16)), 3, 2, randomBytes(2000));
+    check('files: a chunk number past the end -> 400 at the sender\'s server', bad.status === 400, tell(bad));
+    const untrusted = await putChunk(a, b.pub, FAKE_HOST, toB64url(randomBytes(16)), 0, 1, randomBytes(2000));
+    check('files: to a server not on the list -> untrusted, nothing asked of it', untrusted.status === 403 && untrusted.fed === 'untrusted' && fake.got.length === 0, tell(untrusted));
   }
 
   // ----- the made-up server: on B's list, the same version -----
@@ -775,6 +863,45 @@ async function main(): Promise<void> {
     // but an address already there under another name is.
     const dup = await fed(adminB, 'probe', `localhost:${FAKE_PORT}`);
     check('add: the same server under another address is refused (one key, one row)', (dup.json?.error ?? '').includes('under another address'), JSON.stringify(dup.json?.error));
+  }
+
+  // ----- answers that cannot be checked (step 2: every answer is signed) -----
+  // The last use of the made-up server: after "down" it is not asked again for a minute.
+  {
+    const ok = await send(b, fm.pub, text(b, fm.pub, 'signed answer'), { home: FAKE_HOST });
+    check('answers: a signed answer from the friend server is taken (202)', ok.status === 202, tell(ok));
+    fake.answer = 'none';
+    const unsigned = await send(b, fm.pub, text(b, fm.pub, 'unsigned answer'), { home: FAKE_HOST });
+    check('answers: an unsigned answer (an older cha7) -> "behind" (503), the message waits in the outbox', unsigned.status === 503 && unsigned.fed === 'behind', tell(unsigned));
+    fake.answer = 'other';
+    const forged = await send(b, fm.pub, text(b, fm.pub, 'answer signed by another key'), { home: FAKE_HOST });
+    check('answers: an answer signed with another key, while /api/instance still shows the pinned one -> "behind"', forged.status === 503 && forged.fed === 'behind', tell(forged));
+    // Its key changes for real: the answer no longer checks, the re-probe shows another key.
+    fake.answer = 'sign';
+    const pinned = fake.key;
+    fake.key = await serverKeyFrom(randomBytes(32));
+    const changed = await send(b, fm.pub, text(b, fm.pub, 'to a new key'), { home: FAKE_HOST });
+    check('answers: the friend server\'s key changed -> "key" at once, from the sending side too', changed.status === 403 && changed.fed === 'key', tell(changed));
+    const listed = await fed(adminB, 'list');
+    check('...and B\'s card shows "key changed" without anyone pressing "Check now"', row(listed, FAKE_HOST)?.state === 'key' && row(listed, FAKE_HOST)?.key === pinned.pub, JSON.stringify(row(listed, FAKE_HOST)));
+    const sent = fake.got.length;
+    const after = await send(b, fm.pub, text(b, fm.pub, 'after the change'), { home: FAKE_HOST });
+    check('...and nothing more is passed on to it', after.status === 403 && after.fed === 'key' && fake.got.length === sent, tell(after));
+    // The admin compares the new fingerprint: remove, add again.
+    await fed(adminB, 'remove', FAKE_HOST);
+    const p = await fed(adminB, 'probe', FAKE_HOST);
+    const again = await fed(adminB, 'add', FAKE_HOST, p.json?.probe?.key ?? '');
+    const fm3 = await fakeMember();
+    const back = await send(b, fm3.pub, text(b, fm3.pub, 'with the new key'), { home: FAKE_HOST });
+    check('...added again with the new key: messages go out again', row(again, FAKE_HOST)?.state === 'ok' && back.status === 202, `${row(again, FAKE_HOST)?.state} ${tell(back)}`);
+    // Down: no answer at all, and /api/instance does not answer either.
+    fake.answer = 'down';
+    const down = await send(b, fm3.pub, text(b, fm3.pub, 'into the void'), { home: FAKE_HOST });
+    check('answers: a friend server that does not answer -> "down" (502), the message waits', down.status === 502 && down.fed === 'down', tell(down));
+    const hits = fake.hits;
+    const down2 = await send(b, fm3.pub, text(b, fm3.pub, 'again at once'), { home: FAKE_HOST });
+    check('...and for a minute it is not even asked: "down" at once', down2.status === 502 && down2.fed === 'down' && fake.hits === hits, `${tell(down2)} hits +${fake.hits - hits}`);
+    fake.answer = 'sign';
   }
 
   // ----- remove -----

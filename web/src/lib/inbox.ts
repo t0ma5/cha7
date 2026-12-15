@@ -1161,7 +1161,7 @@ export class Inbox {
   /** Encrypts and signs one envelope. Throws SendError (not retryable) on bad input. */
   private seal(to: string, o: Outgoing, k: { their: RKey; mine: RKey }, tell = false): Envelope {
     const payload = o.payload;
-    // To someone on another server only text goes for now (no files, calls, groups): refused here, before anything is sealed.
+    // To someone on another server everything of a 1:1 chat goes; nothing of a group (FED_PAYLOADS): refused here, before anything is sealed.
     const home = this.homeOf(to);
     if (home && !FED_PAYLOADS.includes(payload.t)) throw new SendError(fedReasonText('unsupported', home), false, 403);
     if (payload.t === 'text') {

@@ -1,15 +1,20 @@
-// Federation, step 1: 1:1 text between two cha7 servers whose admins trust
-// each other. Pure rules and types; the Worker's part is worker/src/fed.ts.
+// Federation, steps 1 and 2: a 1:1 chat between members of two cha7 servers
+// whose admins trust each other (text, files, calls and P2P chats). Pure
+// rules and types; the Worker's part is worker/src/fed.ts.
 //
 // - The app talks only to its own server. For a contact who lives on another
-//   server (their "home"), the app adds the header Cha7-Home to the two
-//   requests a text message needs (the key lookup and the send); its server
-//   passes them on.
-// - Server to server: the same two requests, with the sending server's key,
-//   the time and its signature. The receiving server takes them only from a
-//   server on its admin's list (the key pinned when it was added), and tells
-//   its member which server a message came through (`h` on the envelope).
-// - Nothing else crosses: no files, no calls, no groups, no P2P.
+//   server (their "home"), the app adds the header Cha7-Home to the three
+//   requests a chat needs (the key lookup, the send, the upload of a file
+//   chunk); its server passes them on.
+// - Server to server: the same three requests, with the sending server's
+//   key, the time and its signature. The receiving server takes them only
+//   from a server on its admin's list (the key pinned when it was added),
+//   tells its member which server a message came through (`h` on the
+//   envelope), and signs its answer, so the sending server knows who answered.
+// - A file lies once, in the recipient's inbox on the recipient's server.
+// - A call or P2P chat: only its signaling crosses (it rides in envelopes);
+//   each side asks its own server for relay (TURN) credentials.
+// - Not across servers: groups and group calls.
 
 import { canonical, PROTOCOL_VERSION, PUBKEY_RE } from './protocol.ts';
 import { parseFragment } from './membership.ts';
@@ -121,7 +126,7 @@ export type FedReason =
   | 'down'
   /** Too many requests to or from that server right now. */
   | 'busy'
-  /** Not possible between servers yet (files, calls, groups). */
+  /** Not possible between servers yet (groups, group calls, a file read from another server). */
   | 'unsupported';
 
 export function fedBlocked(p: FedPeer | undefined | null): FedReason | null {
@@ -160,7 +165,7 @@ export function fedReasonText(reason: FedReason | string, host: string): string 
     case 'busy':
       return `Too much is going to ${host} right now. It goes out by itself in a moment.`;
     case 'unsupported':
-      return `Only text can go to someone on another server (${host}) for now: no files, calls or groups.`;
+      return `That can't go to someone on another server (${host}) yet: no groups or group calls.`;
     default:
       return `Could not reach ${host}.`;
   }
@@ -179,13 +184,24 @@ export const FED_SENDS_PER_MINUTE_PER_INBOX = 30;
 export const FED_REQUESTS_PER_DAY_PER_INBOX = 500;
 /** Requests this server passes on to friend servers for one of its own members a minute. */
 export const FED_OUT_PER_MINUTE_PER_MEMBER = 60;
+// File chunks (step 2) are counted apart from messages, so a photo does not use up the minute's messages.
+/** File chunks one friend server may send a minute, all its members together (Worker memory, per Worker instance). 1 chunk = up to 1.5 MB. */
+export const FED_CHUNKS_PER_MINUTE = 120;
+/** File chunks one friend server may send to one inbox a minute (two files of the largest size). */
+export const FED_CHUNKS_PER_MINUTE_PER_INBOX = 40;
+/** File bytes one friend server may send to one inbox a UTC day (counted in the inbox's memory). */
+export const FED_BLOB_BYTES_PER_DAY_PER_INBOX = 100 * 1024 * 1024;
+/** File chunks this server passes on to friend servers for one of its own members a minute. */
+export const FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER = 60;
+/** How long passing on one file chunk (up to 1.5 MB) may take. */
+export const FED_CHUNK_TIMEOUT_MS = 20_000;
 /**
  * One more request for `key` in the current window (`windowMs`: a minute, or
  * a UTC day)? Counted in `counts`, which the caller keeps in memory. False:
  * over `limit`, not counted. The map is emptied when it holds more than `cap`
  * keys, so it can't grow without end.
  */
-export function fedCount(counts: Map<string, { win: number; n: number }>, key: string, limit: number, now: number, windowMs = 60_000, cap = 2000): boolean {
+export function fedCount(counts: Map<string, { win: number; n: number }>, key: string, limit: number, now: number, windowMs = 60_000, cap = 2000, add = 1): boolean {
   const win = Math.floor(now / windowMs);
   let r = counts.get(key);
   if (!r || r.win !== win) {
@@ -193,8 +209,9 @@ export function fedCount(counts: Map<string, { win: number; n: number }>, key: s
     r = { win, n: 0 };
     counts.set(key, r);
   }
-  if (r.n >= limit) return false;
-  r.n++;
+  // `add`: how much this request counts (1, or a file chunk's bytes). One that would go over is not counted.
+  if (r.n + add > limit) return false;
+  r.n += add;
   return true;
 }
 
@@ -308,6 +325,45 @@ export class FedMembers {
 /** How long a call to another server may take. */
 export const FED_TIMEOUT_MS = 8000;
 
+// ---------- is the server that answers still the one the admin compared? ----------
+
+/**
+ * A friend server whose answer was not signed with its pinned key (or that
+ * gave no answer) is asked who it is before anything more is passed on to
+ * it: at most once in this time. Until then nothing goes there.
+ */
+export const FED_PROBE_EVERY_MS = 60_000;
+
+/**
+ * Servers whose last answer could not be checked, per Worker instance, in
+ * memory. `state`: 'clear' = pass requests on; 'probe' = ask the server who
+ * it is first; 'wait' = it was asked less than FED_PROBE_EVERY_MS ago and
+ * did not prove itself: pass nothing on.
+ */
+export class FedSuspects {
+  private readonly seen = new Map<string, number>();
+  private readonly everyMs: number;
+  constructor(everyMs = FED_PROBE_EVERY_MS) {
+    this.everyMs = everyMs;
+  }
+  state(host: string, now: number): 'clear' | 'probe' | 'wait' {
+    const probed = this.seen.get(host);
+    if (probed === undefined) return 'clear';
+    return now >= probed && now - probed < this.everyMs ? 'wait' : 'probe';
+  }
+  /** The server was just asked who it is (and is a suspect until `clear`). */
+  probed(host: string, now: number): void {
+    if (!this.seen.has(host) && this.seen.size >= 50) this.seen.clear();
+    this.seen.set(host, now);
+  }
+  clear(host: string): void {
+    this.seen.delete(host);
+  }
+  get size(): number {
+    return this.seen.size;
+  }
+}
+
 // ---------- the request between servers ----------
 
 /** The app to its own server: this contact lives on that server. */
@@ -321,6 +377,8 @@ export const FED_SIG_HEADER = 'Cha7-Server-Sig';
 export const FED_REASON_HEADER = 'Cha7-Fed';
 
 export const CTX_FED = 'cha7-fed-v1';
+/** The receiving server's signature on its answer (response header `Cha7-Server-Sig`). */
+export const CTX_FED_ANSWER = 'cha7-fed-answer-v1';
 
 /**
  * What the sending server signs with its server key (shared/src/cert.ts):
@@ -334,13 +392,26 @@ export function fedSigningBytes(o: { key: string; to: string; method: string; pa
 }
 
 /**
- * What may go to someone on another server in step 1: text and what belongs
- * to a text chat. Not: files (`media`, `avatar`), calls and P2P chats
- * (`p2p`, `gcall`), groups (`gstate`, `gleave`, `gjoin`), and what is only
- * ever for my own devices (`sync`, `keys`). The app refuses the rest before
- * sealing; the servers pass on no file route at all.
+ * What the receiving server signs on its answer: its own key, the signature
+ * of the request it answers (so the answer belongs to that request and no
+ * other) and the status. The sending server checks it with the key its admin
+ * pinned: an answer without it did not come from that server (its key
+ * changed, or something else answers at its address).
  */
-export const FED_PAYLOADS: readonly string[] = ['text', 'edit', 'delete', 'react', 'receipt', 'timer', 'hello', 'loc', 'pin', 'contact'];
+export function fedAnswerBytes(key: string, requestSig: string, status: number): Uint8Array {
+  return canonical(CTX_FED_ANSWER, [key, requestSig, String(status)]);
+}
+
+/**
+ * What may go to someone on another server (steps 1 and 2): everything of a
+ * 1:1 chat. Text and what belongs to it, files (`media`: the chunks go
+ * through both servers into the other person's inbox), profile photos
+ * (`avatar`), calls and P2P chats (`p2p`: only the signaling crosses, the
+ * call itself is device to device). Not: groups (`gstate`, `gleave`,
+ * `gjoin`), group calls (`gcall`), and what is only ever for my own devices
+ * (`sync`, `keys`). The app refuses the rest before sealing.
+ */
+export const FED_PAYLOADS: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'timer', 'hello', 'loc', 'pin', 'contact', 'avatar', 'p2p'];
 
 // ---------- which server a message came through ----------
 

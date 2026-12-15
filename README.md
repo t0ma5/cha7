@@ -265,9 +265,12 @@ Maybe:
   the server that exists. Effort: about 8–12 hours.
 - **Federation: talk to friends on their own cha7 servers.** **Step 1 is
   live (15.12.26):** 1:1 text between two servers whose
-  admins added each other, and the Federation card in Settings › Admin
-  ([how it works, costs, limits](DOCS.md#federation)). Still to do: files,
-  push for calls, calls, groups, domain moves. The plan (December 2026):
+  admins added each other, and the Federation card in Settings › Admin.
+  **Step 2 is live (16.12.26):** files, photos, voice
+  messages, calls, P2P chats and ringing between servers, and every answer
+  between servers signed
+  ([how it works, costs, limits](DOCS.md#federation)). Still to do: groups,
+  domain moves. The plan (December 2026):
   - **The app keeps talking only to its own server.** The existing
     `/inbox/*` forwarder passes a send, key request or file chunk on to the
     friend server (no queue, no retries: the app's outbox retries). So the

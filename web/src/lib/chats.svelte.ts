@@ -4,7 +4,6 @@
 
 import {
   clockOffText,
-  fedReasonText,
   DELETE_WINDOW_MS,
   EDIT_WINDOW_MS,
   MAX_FUTURE_MS,
@@ -2033,8 +2032,7 @@ export class Chats {
     if (!mine || this.inbox.ended) return;
     let queued = false;
     for (const c of await listContacts()) {
-      // (Not to someone on another server: only text goes there for now.)
-      if (c.group || c.home || c.status !== 'accepted' || c.pub === this.me.pub || c.avWait || c.avSent === mine.at) continue;
+      if (c.group || c.status !== 'accepted' || c.pub === this.me.pub || c.avWait || c.avSent === mine.at) continue;
       // No photo now, and they never had one of mine: nothing to take back.
       if (!mine.img && c.avSent === undefined) continue;
       // They had no keys when last asked: the photo waits on their row, not in the outbox (see `avatarWaits`).
@@ -2073,17 +2071,11 @@ export class Chats {
     return c ? (c.home ?? '') : undefined;
   }
 
-  /** Files, photos and voice messages don't go to someone on another server yet: said before anything is uploaded. */
-  private textOnly(pub: string): void {
-    const home = this.homeOf(pub);
-    if (home) throw new Error(fedReasonText('unsupported', home));
-  }
-
   /**
    * Adds (or re-accepts) a contact from their link or key. Returns the pub.
    * `homeIn`: the server their link names. Another one than mine: my server
    * must have it on its admin's list (asked now, with a key lookup), and
-   * from then on only text goes to them, through my server.
+   * from then on everything for them goes through my server.
    */
   async add(pubIn: string, name: string, homeIn = ''): Promise<string> {
     const pub = canonB64url(pubIn, 32);
@@ -2100,7 +2092,7 @@ export class Chats {
     c.status = 'accepted';
     if (!c.name && name) c.name = cleanName(name);
     // Someone I just added may not know me: my profile photo waits for my first message to them (`avWait`).
-    await this.save({ ...c, ...(!before && !home ? { avWait: true } : {}) });
+    await this.save({ ...c, ...(!before ? { avWait: true } : {}) });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
     await this.syncContact(pub);
     // A new chat starts with my default timer. Someone whose request I answer knows me; someone I just added may not.
@@ -2135,8 +2127,8 @@ export class Chats {
 
   /** May a P2P chat be started with this contact? Accepted contacts only, never my notes. */
   canP2p(c: Contact | undefined): boolean {
-    // (Not with someone on another server: only text goes there for now.)
-    return !!c && c.status === 'accepted' && !c.home && !this.isNotes(c.pub) && this.status !== 'removed' && p2pSupported();
+    // (Also with someone on another server: the signaling goes through both servers, the chat or call itself is device to device.)
+    return !!c && c.status === 'accepted' && !this.isNotes(c.pub) && this.status !== 'removed' && p2pSupported();
   }
 
   /**
@@ -3285,7 +3277,6 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     pub: string, a: Attachment, caption: string, reply?: Quote, fwd = false, mentions?: string[], once = false, al?: string, flush = true,
     share?: { ref: BlobRef; readers: string[] },
   ): Promise<void> {
-    this.textOnly(pub);
     caption = cleanLinks(caption);
     if (al && (a.kind !== 'image' || once)) al = undefined;
     if (once) {
@@ -3334,7 +3325,6 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * All of them are queued first and then sent, one upload after another.
    */
   async sendAlbum(pub: string, photos: Attachment[], caption: string, reply?: Quote, mentions?: string[], once = false): Promise<void> {
-    this.textOnly(pub);
     const list = photos.filter((a) => a.kind === 'image').slice(0, MAX_ALBUM);
     if (!list.length) return;
     if (once) this.onceOk(pub, false);
@@ -3574,7 +3564,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   /** Who reads a file sent to this chat: the contact, or the group's other members; nobody in my notes or a group I am out of. */
   private async fileReaders(pub: string): Promise<string[]> {
     if (this.isNotes(pub)) return [];
-    if (!isGroupId(pub)) return [pub];
+    // Someone on another server can't read a file from my inbox: their chat gets an upload of its own, into their inbox.
+    if (!isGroupId(pub)) return this.homeOf(pub) ? [] : [pub];
     const g = (await getContact(pub))?.group;
     return g && !g.out ? otherMembers(g, this.me.pub) : [];
   }
@@ -3648,7 +3639,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           // This device has the file: only my other devices and the readers hold the server copy.
           this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
           if (m.src) await this.noteSharedUpload(m.src);
-        } else await upload(this.me, msg.peer, ref, chunks);
+        } else await upload(this.me, msg.peer, ref, chunks, undefined, this.homeOf(msg.peer) || '');
       }
       // In one transaction: a receipt or reaction that arrives meanwhile is not written over.
       const now = await updateMessage(msg.peer, msg.id, (cur) => {

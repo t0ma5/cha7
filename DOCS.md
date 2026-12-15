@@ -25,7 +25,7 @@ signed envelopes along and deletes them once they're delivered.
 - [Identity, membership and invites](#identity-membership-and-invites)
 - [Encryption and protocol](#encryption-and-protocol)
 - [Delivery](#delivery)
-- [Federation: text between two servers](#federation)
+- [Federation: chats between two servers](#federation)
 - [Media](#media)
 - [The app](#the-app)
 - [Demo (/demo)](#demo)
@@ -3190,25 +3190,34 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   the counts drift upward until a sender was refused). Bulk deletes forget
   them and they are counted again.
 
-## <a id="federation"></a>Federation: text between two servers
+## <a id="federation"></a>Federation: chats between two servers
 
-Step 1, **live since 15.12.26.** A member of my server and a
-member of a friend's cha7 server write each other text. Both admins must
-have added the other server first.
+Step 1 (text) **live since 15.12.26**; step 2 (files, calls, push) **live since
+16.12.26**. A member of my server and a member of a friend's cha7 server have
+a 1:1 chat as if they were on one server. Both admins must have added the
+other server first.
 
 **What crosses, and what does not**
 
-- Crosses: 1:1 text, edits, deletes, reactions, replies, delivered and read
-  receipts, the disappearing-messages timer, locations, pins, shared contact
-  cards (`FED_PAYLOADS` in `shared/src/fed.ts`).
+- Crosses (`FED_PAYLOADS` in `shared/src/fed.ts`):
+  - 1:1 text, edits, deletes, reactions, replies, delivered and read
+    receipts, the disappearing-messages timer, locations, pins, shared
+    contact cards (step 1);
+  - photos, videos, files, voice messages and profile photos (step 2, see
+    "Files between servers");
+  - calls and P2P chats (step 2): only their setup crosses, inside normal
+    envelopes; the call itself goes device to device, and each side gets
+    relay (TURN) credentials from its **own** server;
+  - push: a message wakes the other person's devices; a call's offer from
+    an accepted contact rings ("Incoming call"), from anyone else it does
+    not.
 - Does not cross yet:
-  - photos, files, voice messages, avatars;
-  - calls, P2P chats, Nearby;
-  - groups (someone on another server can't be picked for a group);
-  - push for a call (a text wakes the other person's devices as usual);
+  - groups and group calls (someone on another server can't be picked for
+    a group; group media with readers is refused `unsupported`);
+  - Nearby;
   - the command line (`cha7 send` writes only inside its own server).
-- The app says so before anything is uploaded ("…only text for now"), and
-  the chat header shows "on friend.example.org · text only".
+- The chat header shows "on friend.example.org"; the app refuses what
+  does not cross before anything is uploaded.
 - Encryption is the same as inside one server: end to end, between the two
   people's devices. Neither server can read a message.
 
@@ -3333,6 +3342,56 @@ local one costs)
 | `down` | 502 | no answer | waits |
 | `busy` | 429 | over a per-minute limit | waits |
 
+**Files between servers** (step 2)
+
+- A file lies **once**, in the recipient's inbox on the recipient's
+  server, exactly as inside one server. The sender's app uploads each
+  chunk to its own server with `Cha7-Home`; the sender's server checks the
+  member (certificate and their signature on the chunk) and passes the
+  chunk on, signed, to `PUT /inbox/<key>/blob/<id>/<n>?n=<total>` on the
+  friend's server. The recipient downloads from their own server as
+  always. Nothing is stored on the sender's server.
+- The friend's server checks the server signature (which covers the
+  query, so `?n=` cannot be changed on the way) and the member's
+  certificate, then the inbox runs everything a local upload goes through
+  (the member's own signature on the chunk, blocked senders, the admin's
+  file-size limit, 50 MB waiting per sender), except this server's own
+  membership check.
+- Only an **accepted** contact on another server may send files. Someone
+  not accepted there gets no file budget: the chunk is answered 202 and
+  dropped, so they learn nothing.
+- Group media (a file with several readers) never crosses: `unsupported`.
+- Limits per friend server, counted in memory like the others: 120 chunks
+  a minute (per Worker instance), 40 chunks a minute and 100 MB a day per
+  inbox, 60 chunks a minute passed on per member of mine. A chunk (up to
+  1.5 MB) may take 20 seconds to pass on.
+
+| One file chunk | Worker requests | Durable Object requests | Rows written |
+|---|---|---|---|
+| Inside one server | 1 | 1 (inbox) | 1 |
+| My server (sending) | 1 | 0 | 0 |
+| The friend's server (receiving) | 1 | 1 (inbox) | 1 |
+
+**Every answer is signed** (step 2)
+
+- The friend's server signs its answer: its key, the signature of the
+  request it answers, and the status (`fedAnswerBytes`, header
+  `Cha7-Server-Sig`). My server checks it with the key its admin pinned.
+- An answer that does not check (no signature, another key, or no answer)
+  makes my server ask that server who it is (`/api/instance`), at most
+  once a minute (`FedSuspects`, in memory):
+  - it shows **another key**: the registry marks the row "key changed"
+    (1 request, 1 row, once), the member gets `key`, and nothing more is
+    passed on until the admin compares the new fingerprint. The card shows
+    it without anyone pressing "Check now";
+  - the **same key** but the answer was unsigned: `behind` (an older cha7
+    there; the message waits in the outbox);
+  - **no answer**: `down`, and for a minute nothing is passed on to it at
+    all (the message waits).
+- So a machine that took over a friend server's address gets at most one
+  request, and a key change is noticed on the first message, from both
+  sides.
+
 **Trust: the Federation card** (Settings › Admin, `Federation.svelte`)
 
 - Shows this server's address and key fingerprint (20 hex characters).
@@ -3354,9 +3413,10 @@ local one costs)
 - The list is one stored value in the registry (`fed`). It is written only
   when the admin changes it or a check finds another state.
 - **A changed key** (`CERT_KEY` replaced, or another machine answering at
-  that address): what that server signs is refused at once. After "Check
-  now" the card says "key changed" and my members' messages to it fail.
-  Fix: remove, compare the new fingerprint, add again.
+  that address): what that server signs is refused at once, and since
+  step 2 my server notices it on the first message it passes on too (its
+  answer no longer checks). The card says "key changed" and my members'
+  messages to it fail. Fix: remove, compare the new fingerprint, add again.
 - **Not removed with a server:** contacts that live there stay in members'
   lists; their messages fail with "isn't trusted by your admin".
 
@@ -3379,6 +3439,10 @@ local one costs)
 | requests from one friend server to one inbox | 30 a minute, 500 a day | that inbox, in memory |
 | requests passed on for one of my members | 60 a minute | the Worker, in memory, per Worker instance |
 | strangers | the receiver's own setting (10 messages by default), no files | the inbox, as for local strangers |
+| file chunks from one friend server | 120 a minute | the Worker, in memory, per Worker instance |
+| file chunks from one friend server to one inbox | 40 a minute, 100 MB a day | that inbox, in memory |
+| file chunks passed on for one of my members | 60 a minute | the Worker, in memory, per Worker instance |
+| a file chunk to another server | 20 seconds | |
 | a call to another server | 8 seconds, no redirects | |
 
 - Counted in memory; no row is written for a limit.
@@ -3451,21 +3515,32 @@ local one costs)
   only with `DEV_MODE=1`. Otherwise only `https://` and a real host name
   (no bare IP address).
 - `npm run test:fed` (`scripts/fed-test.ts`): addresses, links, the list's
-  rules, the signed request, the limits' counter, what the Worker
-  remembers, versions, the mark.
+  rules, the signed request (with its query), the signed answer, the
+  limits' counter (also by bytes), what the Worker remembers, the servers
+  whose answer could not be checked, what crosses, versions, the mark.
 - `npm run smoke:fed` (`scripts/fed-smoke.ts`): starts two local servers
   (8801, 8802) with their own data and keys, plus a made-up third server
   inside the script (8803), and stops them. Trust both ways, text and
-  receipts both ways, pause, remove, key change (also a real restart with
-  another `CERT_KEY`), versions, strangers, the three per-minute limits.
-  About four minutes. Needs `npm run build` first.
+  receipts both ways, files both ways (a two-chunk file, byte for byte;
+  nothing kept on the sender's server; none from someone not accepted; a
+  forged chunk; group media), pause, remove, key change (also a real
+  restart with another `CERT_KEY`, and noticed from the sending side),
+  answers unsigned, signed by another key or missing, versions, strangers,
+  the three per-minute limits. About four minutes. Needs `npm run build`
+  first.
 
-**Known limits of step 1**
+**Known limits**
 
-- After the other server's key changes, my server keeps passing messages on
-  to that address until an admin presses "Check now" (answers are not
-  signed by the receiving server). The messages are end-to-end encrypted;
-  what leaks is who writes to whom. Inbound is refused at once.
+- Not tested on two real servers on Cloudflare yet (only two local ones):
+  the CPU a 1.5 MB chunk costs (its hash and three signatures) on the Free
+  plan, a chunk over a slow link within 20 seconds, and a call between
+  servers with real devices.
+- A step-2 server sending to a step-1 server gets `behind` (that server's
+  answers are unsigned), although the message was delivered; the app's
+  retry is then dropped as a duplicate. Both servers should update.
+- A proxy that strips the answer's signature header makes my server see
+  `behind`.
+- The file limits per minute are per Worker instance, like the others.
 - A shared contact card does not carry the person's server.
 - The per-day limit per inbox is in memory: it starts again when the inbox
   sleeps.

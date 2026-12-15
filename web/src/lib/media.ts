@@ -13,6 +13,10 @@ import {
   isAvatar,
   FILE_MIME,
   H_FROM,
+  HOME_HEADER,
+  FED_REASON_HEADER,
+  fedReasonText,
+  fedRetryable,
   H_NONCE,
   H_READERS,
   H_SIG,
@@ -418,10 +422,14 @@ export { encryptChunks, newBlobRef } from './blobcrypt.ts';
  * Uploads every chunk to the recipient's inbox. Idempotent: safe to retry.
  * `readers` (only to my own inbox): a shared upload, which these members may
  * download from there (group media: one upload for the whole group).
+ * `home`: the server `to` lives on, if it is another one than mine
+ * (shared/src/fed.ts): my server passes each chunk on into their inbox there.
  */
-export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunks: Uint8Array[], readers?: string[]): Promise<void> {
+export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunks: Uint8Array[], readers?: string[], home = ''): Promise<void> {
   const share = readers?.length ? readers : null;
   if (share && (to !== me.pub || share.length > MAX_BLOB_READERS)) throw new SendError('Too many people for one file.', false);
+  // A file shared with several readers stays on my own server.
+  if (share || to === me.pub) home = '';
   const id = blobKey(ref);
   for (let i = 0; i < chunks.length; i++) {
     const body = chunks[i];
@@ -443,6 +451,7 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
               [H_SIG]: me.sign(share ? blobSharePutSigningBytes(to, id, i, ref.n, ts, hash, share) : blobPutSigningBytes(to, id, i, ref.n, ts, hash)),
               [MEMBER_HEADER]: cert,
               ...(share ? { [H_READERS]: share.join(',') } : {}),
+              ...(home ? { [HOME_HEADER]: home } : {}),
             },
             body: body as Uint8Array<ArrayBuffer>,
           },
@@ -456,6 +465,9 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
       throw new SendError('No connection.', true);
     }
     if (res.status === 202) continue;
+    // The other server could not be reached, or does not take it: say why (not trusted, paused, another version, no answer).
+    const why = home ? res.headers.get(FED_REASON_HEADER) : null;
+    if (why) throw new SendError(fedReasonText(why, home), fedRetryable(why), res.status);
     // The certificate was not taken: once, the next try fetches a new one first.
     if ((res.status === 401 || res.status === 403) && certRefused()) throw new SendError('Checking in with the server. It goes out by itself in a moment.', true, 503);
     throw new SendError(

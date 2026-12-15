@@ -10,6 +10,7 @@ import {
   cleanHost, contactFragment, decodePayload, encodePayload, fedBlocked, fedOrigin, fedReasonText, fedRetryable, fedSigningBytes, fedStateText, fedUsable,
   homeMatches, inviteFragment, isLoopbackHost, parseContactLink, parseEnvelope, parseFragment, randomBytes, serverKeyFrom, signCert, signServer, takeHome, toB64url, utf8,
   verifyCert, verifyServer, versionGap, FED_KEEP_MS, FED_MEMBERS_KEPT, FED_MISS_MS, FedKept, FedMembers, type FedPeer, type FedReason,
+  FedSuspects, FED_PROBE_EVERY_MS, fedAnswerBytes, FED_BLOB_BYTES_PER_DAY_PER_INBOX, FED_CHUNKS_PER_MINUTE, FED_CHUNKS_PER_MINUTE_PER_INBOX, FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER,
 } from '../shared/src/index.ts';
 
 let failures = 0;
@@ -218,10 +219,48 @@ check('words: a version gap says which admin has to update', fedReasonText('behi
 check('words: an unknown reason still gives a sentence', fedReasonText('whatever', 'x.example').includes('x.example'));
 check('words: what waits in the outbox, and what does not', ['paused', 'behind', 'ahead', 'down', 'busy'].every(fedRetryable) && ['untrusted', 'key', 'refused', 'unsupported', 'whatever'].every((r) => !fedRetryable(r)));
 
-// ---------- only text crosses ----------
+// ---------- what crosses (step 2: a whole 1:1 chat) ----------
 check('payloads: text and what belongs to a text chat cross', ['text', 'edit', 'delete', 'react', 'receipt', 'timer'].every((t) => FED_PAYLOADS.includes(t)));
-check('payloads: files, calls, P2P, groups and my own devices\' items never cross', ['media', 'avatar', 'p2p', 'gcall', 'gstate', 'gleave', 'gjoin', 'sync', 'keys'].every((t) => !FED_PAYLOADS.includes(t)));
+check('payloads: files, profile photos, calls and P2P chats cross (step 2)', ['media', 'avatar', 'p2p'].every((t) => FED_PAYLOADS.includes(t)));
+check('payloads: groups, group calls and my own devices\' items never cross', ['gcall', 'gstate', 'gleave', 'gjoin', 'sync', 'keys'].every((t) => !FED_PAYLOADS.includes(t)));
 check('payloads: every type that crosses is a real payload type', FED_PAYLOADS.every((t) => PAYLOAD_TYPES.includes(t)));
+check('words: "unsupported" now names groups, not files or calls', /group/.test(fedReasonText('unsupported', 'x.example')) && !/files|calls\b/.test(fedReasonText('unsupported', 'x.example').replace('group calls', '')));
+
+// ---------- file chunks: counted by amount ----------
+{
+  const MIN = 60_000;
+  const DAY = 86_400_000;
+  const t0 = Date.UTC(2026, 11, 16, 10);
+  const bytes = new Map<string, { win: number; n: number }>();
+  const MB = 1024 * 1024;
+  check('bytes: a chunk counts its size', fedCount(bytes, 'srv', 3 * MB, t0, DAY, 50, 1.5 * MB) && bytes.get('srv')!.n === 1.5 * MB);
+  check('bytes: a second one up to the limit exactly is taken', fedCount(bytes, 'srv', 3 * MB, t0 + 1, DAY, 50, 1.5 * MB) && bytes.get('srv')!.n === 3 * MB);
+  check('bytes: one that would go over is refused and not counted', !fedCount(bytes, 'srv', 3 * MB, t0 + 2, DAY, 50, 1) && bytes.get('srv')!.n === 3 * MB);
+  check('bytes: a new UTC day starts at zero', fedCount(bytes, 'srv', 3 * MB, t0 + DAY, DAY, 50, 1.5 * MB) && bytes.get('srv')!.n === 1.5 * MB);
+  const one = new Map<string, { win: number; n: number }>();
+  check('bytes: a single chunk bigger than the whole limit is refused', !fedCount(one, 'srv', MB, t0, DAY, 50, 2 * MB) && !one.get('srv')?.n);
+  check('count: without an amount it still counts one per request', fedCount(one, 'r', 2, t0, MIN) && fedCount(one, 'r', 2, t0, MIN) && !fedCount(one, 'r', 2, t0, MIN));
+  check('limits: per-inbox chunks are below the per-server ones, the day\'s bytes hold two full files at least', FED_CHUNKS_PER_MINUTE_PER_INBOX < FED_CHUNKS_PER_MINUTE && FED_BLOB_BYTES_PER_DAY_PER_INBOX >= 50 * MB && FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER > 0);
+}
+
+// ---------- a friend server whose answer could not be checked ----------
+{
+  const s = new FedSuspects();
+  const t0 = 1_000_000;
+  check('suspects: a server nobody doubts is clear', s.state('a.example', t0) === 'clear' && s.size === 0);
+  s.probed('a.example', t0);
+  check('suspects: just asked who it is: nothing goes there for a minute', s.state('a.example', t0) === 'wait' && s.state('a.example', t0 + FED_PROBE_EVERY_MS - 1) === 'wait');
+  check('suspects: after the minute it may be asked again', s.state('a.example', t0 + FED_PROBE_EVERY_MS) === 'probe');
+  check('suspects: a clock that went back does not lock it for good', s.state('a.example', t0 - 5) === 'probe');
+  check('suspects: other servers are not affected', s.state('b.example', t0) === 'clear');
+  s.clear('a.example');
+  check('suspects: proved itself: clear again', s.state('a.example', t0 + 1) === 'clear' && s.size === 0);
+  const many = new FedSuspects(10);
+  for (let i = 0; i < 50; i++) many.probed(`s${i}.example`, t0);
+  many.probed('one-more.example', t0);
+  check('suspects: memory stays bounded (emptied past 50)', many.size === 1 && many.state('one-more.example', t0) === 'wait');
+  check('suspects: the window can be set', new FedSuspects(10).state('x', 0) === 'clear' && (() => { const q = new FedSuspects(10); q.probed('x', 0); return q.state('x', 9) === 'wait' && q.state('x', 10) === 'probe'; })());
+}
 
 // ---------- the request between servers ----------
 const mineKey = await serverKeyFrom(randomBytes(32));
@@ -247,6 +286,17 @@ check('request: fields cannot run into each other', toB64url(fedSigningBytes({ .
 check('request: a remote member\'s certificate verifies with their server\'s key', await verifyCert(mineKey.pub, pub, cert, Date.now()));
 check('request: ...and not with mine, nor for another member', !(await verifyCert(theirKey.pub, pub, cert, Date.now())) && !(await verifyCert(mineKey.pub, other, cert, Date.now())));
 check('request: a server whose key changed signs with a key nobody pinned', mineKey.pub !== (await serverKeyFrom(randomBytes(32))).pub);
+check('request: the query is part of the signed path (a chunk\'s ?n= cannot be changed on the way)', !(await verifyServer(mineKey.pub, await signServer(mineKey, fedSigningBytes({ ...base, path: `/inbox/${other}/blob/x/0?n=2` })), fedSigningBytes({ ...base, path: `/inbox/${other}/blob/x/0?n=3` }))));
+
+// ---------- the answering server signs its answer ----------
+{
+  const answer = await signServer(theirKey, fedAnswerBytes(theirKey.pub, sig, 202));
+  check('answer: signed by the answering server over this request and status', await verifyServer(theirKey.pub, answer, fedAnswerBytes(theirKey.pub, sig, 202)));
+  check('answer: worthless for another request', !(await verifyServer(theirKey.pub, answer, fedAnswerBytes(theirKey.pub, await signServer(mineKey, fedSigningBytes({ ...base, ts: base.ts + 1 })), 202))));
+  check('answer: worthless with another status', !(await verifyServer(theirKey.pub, answer, fedAnswerBytes(theirKey.pub, sig, 200))));
+  check('answer: a server holding another key cannot make one for the pinned key', !(await verifyServer(theirKey.pub, await signServer(mineKey, fedAnswerBytes(theirKey.pub, sig, 202)), fedAnswerBytes(theirKey.pub, sig, 202))));
+  check('answer: not the same bytes as a request (another context)', toB64url(fedAnswerBytes(theirKey.pub, sig, 202)) !== toB64url(fedSigningBytes(base)));
+}
 
 // ---------- which server a message came through ----------
 const env = { v: PROTOCOL_VERSION, id: 'i'.repeat(22), from: pub, to: other, ts: 1, k: 1, ek: 'e', kc: 'c', re: 1, rk: 'r', ct: 'x', sig: 's' };
