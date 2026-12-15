@@ -3192,7 +3192,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 
 ## <a id="federation"></a>Federation: text between two servers
 
-Step 1, **built 15.12.26, not deployed yet.** A member of my server and a
+Step 1, **live since 15.12.26.** A member of my server and a
 member of a friend's cha7 server write each other text. Both admins must
 have added the other server first.
 
@@ -6163,8 +6163,7 @@ deployed yet**): one `npm run deploy:live`, the server and the app together.
   Their `CERT_KEY` (made by the first deploy) gives each its own key.
 
 Federation step 1 (1:1 text between two servers, the Federation card;
-**built 15.12.26, not deployed yet**): one `npm run deploy:live`, after or
-together with step 0.
+**deployed 15.12.26**, after step 0 on the same day): one `npm run deploy:live`.
 - **What members see: one thing.** Their contact link now ends in
   `&h=<this server>`. An app still running the old code can't read such a
   link ("That doesn't look like a cha7 contact link") until it reloads;

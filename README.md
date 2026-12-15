@@ -232,7 +232,7 @@ Maybe:
   Covers most of what federation would be used for on a small server, on
   the server that exists. Effort: about 8–12 hours.
 - **Federation: talk to friends on their own cha7 servers.** **Step 1 is
-  built (15.12.26), not deployed:** 1:1 text between two servers whose
+  live (15.12.26):** 1:1 text between two servers whose
   admins added each other, and the Federation card in Settings › Admin
   ([how it works, costs, limits](DOCS.md#federation)). Still to do: files,
   push for calls, calls, groups, domain moves. The plan (December 2026):
@@ -248,8 +248,8 @@ Maybe:
     set up) and publish it at `/api/instance`. Membership certificates
     become signatures that expire after 7 days and renew on connect, so a
     friend server can check them, and a member removed there can write for
-    at most a week more. **This is step 0, built 15.12.26, not deployed
-    yet** ([how it works](DOCS.md#membership-cert), [the deploy and what
+    at most a week more. **This is step 0, live since 15.12.26**
+    ([how it works](DOCS.md#membership-cert), [the deploy and what
     members see](DOCS.md#deploy)).
   - **Trusted servers** (Settings › Admin, at most 10): add by address,
     compare the fingerprint, pause or remove. Contact links carry the

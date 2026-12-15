@@ -12,7 +12,7 @@
     lives on your device. It runs in the browser and installs like an app on phones and computers. Messages are
     encrypted on your device before they leave it: the server only passes sealed envelopes along and deletes
     them once they're delivered. P2P voice and video calls and chats connect two devices directly (or through a relay). Anyone
-    can run their own instance on Cloudflare's free plan.
+    can run their own instance on Cloudflare's free plan, and trusted instances can carry text between their members.
   </p>
 
   <ul class="features">
@@ -28,8 +28,8 @@
     </li>
     <li>
       <span class="fi"><Icon name="add-user" /></span>
-      <h3>Invite only</h3>
-      <p>One link from a member creates your account and connects you to them. Strangers can't get in.</p>
+      <h3>Invite only, your own server</h3>
+      <p>One link from a member creates your account and connects you to them. Strangers can't get in. Your server can also talk to the servers of friends your admin trusts.</p>
     </li>
     <li>
       <span class="fi"><Icon name="fingerprint" /></span>

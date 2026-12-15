@@ -140,7 +140,7 @@ browser's WebCrypto for SHA-256/512 where convenient.
 | Encryption | XChaCha20-Poly1305 (24-byte nonces) |
 | Passphrases, link codes, PINs | scrypt (N = 2^17 for backups and device links, 2^15 for the app lock PIN; r = 8, p = 1) |
 | Safety numbers | SHA-512 |
-| Membership certificate (server side) | HMAC-SHA256 |
+| Membership certificate, server-to-server requests | Ed25519, by a server key derived from a server secret with HKDF-SHA256 |
 
 Every signature has its own context string (envelopes, socket login,
 rotating keys, admin actions, joins, uploads, group states, device links,
@@ -161,10 +161,15 @@ another.
 - **The new member and the inviter connect** with a second value derived
   from the token (`invite-proof`) that the server can't compute, so the
   server can't fake that introduction.
-- **Every send** carries a membership certificate (HMAC by a server
-  secret), and inboxes ask the registry (cached for a day) whether the
-  sender is still a member. A removed member is refused at once and gets
-  the same answers as anyone else, so they can't probe who is still in.
+- **Every send** carries a membership certificate: the server's Ed25519
+  signature over the account key and an expiry 7 days ahead
+  ([details](DOCS.md#membership-cert)). The server key is derived from a
+  server secret (HKDF), so anyone with the server's public key can check a
+  certificate, a friend server too (5.9). The member's own inbox hands out
+  a fresh one on every connect; a removed member gets none. Inboxes also
+  ask the registry (cached for a day) whether the sender is still a member,
+  so a removed member is refused at once and gets the same answers as
+  anyone else, and can't probe who is still in.
 
 ### 5.3 Messages: key, envelope, signature
 
@@ -310,6 +315,34 @@ are no "safety number changed" events to train people to ignore. Whoever
 connects two people (an invite link, a shared contact card) is trusted to
 pass the right key; comparing the number removes that trust.
 
+### 5.9 Federation: text with a friend's server
+
+([Details](DOCS.md#federation).) Two cha7 servers whose admins added each
+other can carry 1:1 text between their members.
+
+- **Trust is mutual and pinned.** Each admin adds the other server by
+  address and compares its fingerprint (the server key from
+  `/api/instance`, which signs a random value the asker sends). The key is
+  kept; a server that later shows another key is refused until the admin
+  checks it again. At most 10 servers; each can be paused or removed.
+- **The app still talks only to its own server.** My server passes a send
+  or a key lookup on to the friend's server, signed with its server key
+  over the friend's address, the path, the time and a hash of the body.
+  The friend's server checks that signature, its trust list, the protocol
+  version, and my certificate against my server's pinned key: a server can
+  speak only for its own members. The friend's server never sees my IP
+  address or devices.
+- **Encryption does not change.** Messages are sealed end to end between
+  the two people's devices exactly as inside one server; neither server
+  can read them. A contact's server is fixed when the contact is added, so
+  a message in their name that comes through another server is dropped.
+- **Only text crosses so far:** text, edits, reactions, receipts, timers,
+  locations, pins and contact cards. No photos, files, voice, calls or
+  groups between servers.
+- **Limits per friend server** (per minute and per day, kept in memory) on
+  top of the usual ones; strangers from there get the same small allowance
+  as local strangers.
+
 ## 6. On the device
 
 ### 6.1 Storage
@@ -414,6 +447,10 @@ instance (with access to its Cloudflare account) and Cloudflare itself.
   accounts that turned it on, the passkey backup's ciphertext (6.3). Persisted
   Worker logs are off; live traffic can still be watched by the account
   owner.
+- **With federation** (5.9): my server also learns which of my members
+  writes to which person on which friend server, and when. The friend's
+  server learns my member's account key, my server's address, the time and
+  the size, never my member's IP address or devices. Neither reads text.
 - **Push services** (Apple, Google, Mozilla) learn that a device got a push
   and when, never what (no payload for messages).
 - **Hiding your IP:** a VPN or Tor helps against the server, not against
@@ -485,7 +522,7 @@ their current documentation for changes.
 | | **cha7** | **WhatsApp** | **Telegram** | **Signal** |
 |---|---|---|---|---|
 | Account needs | An invite | A phone number | A phone number | A phone number (usernames can hide it) |
-| Self-hosting | Yes, free on Cloudflare | No | No | No: server code is open, but there is no federation and the official apps only talk to Signal's servers |
+| Self-hosting | Yes, free on Cloudflare; trusted servers exchange text (federation) | No | No | No: server code is open, but there is no federation and the official apps only talk to Signal's servers |
 | Who can contact you | Members of your instance; strangers only as limited requests | Anyone with your number | Anyone (privacy settings limit it) | Anyone with your number or username |
 | Message storage on server | Until delivered (≤ 30 days) | Until delivered; optional cloud backups | Cloud chats kept until deleted | Until delivered |
 | Server knows group membership | No group object; can infer from traffic | Yes | Yes | No (private group credentials) |
