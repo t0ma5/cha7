@@ -48,6 +48,7 @@
     "test:origin": "node scripts/origin-test.ts",
     "test:deploy": "node scripts/deploy-test.ts",
     "test:config": "node scripts/config-test.ts",
+    "test:update": "node scripts/update-test.ts",
     "test:link": "node scripts/link-test.ts",
     "test:import": "node scripts/import-test.ts",
     "test:media": "node --experimental-transform-types --no-warnings scripts/media-test.ts",
@@ -71,11 +72,11 @@
   "devDependencies": {
     "@noble/curves": "^2.4.0",
     "typescript": "^5.9.3",
-    "wrangler": "4.163.0",
+    "wrangler": "4.173.1",
     "ws": "^8.23.0"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
-    "workerd@1.20261116.1": true
+    "workerd@1.20261208.1": true
   }
 }

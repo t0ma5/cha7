@@ -1,0 +1,50 @@
+# Update cha7: once a week (and when you press "Run workflow") this looks
+# for a newer cha7 and opens a pull request with it. Merging it deploys.
+# How it works and what to set: DOCS.md of cha7, "Updating a button instance".
+name: Update cha7
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency: update-cha7
+jobs:
+  update:
+    # Never in cha7's own repo, only in copies of it.
+    if: github.repository != 't0ma5/cha7'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get cha7
+        run: git clone --quiet https://github.com/t0ma5/cha7.git "$RUNNER_TEMP/cha7"
+      # The copy's OWN update script runs, the one its owner already merged,
+      # never the newest one from cha7: code fetched just now gets no write
+      # access here. A newer script arrives in the pull request like any file.
+      - name: Take what changed
+        id: take
+        run: node scripts/update-copy.mjs --upstream "$RUNNER_TEMP/cha7" --body "$RUNNER_TEMP/body.md"
+      - name: Open the pull request
+        if: steps.take.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Update cha7 to ${{ steps.take.outputs.short }}
+        run: |
+          BASE=$(git rev-parse --abbrev-ref HEAD)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --quiet -B cha7-update
+          git add -A
+          if git fetch --quiet origin cha7-update 2>/dev/null && git diff --quiet --cached FETCH_HEAD; then
+            echo "The update that is open already is this one."
+            exit 0
+          fi
+          git commit --quiet -m "$TITLE"
+          git push --quiet --force origin cha7-update
+          if [ "$(gh pr view cha7-update --json state --jq .state 2>/dev/null)" = "OPEN" ]; then
+            gh pr edit cha7-update --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          elif ! gh pr create --base "$BASE" --head cha7-update --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"; then
+            echo "::warning::The update is on the branch cha7-update, but the pull request could not be opened. Allow it once (Settings > Actions > General > Allow GitHub Actions to create and approve pull requests), or open it yourself: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...cha7-update?expand=1"
+          fi

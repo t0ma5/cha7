@@ -30,6 +30,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeVapidPair, randomSecret } from './instance-keys.mjs';
 import { ADMIN_SECRET, planSecrets, readSecretList, workerName } from './deploy-logic.mjs';
+import { UPSTREAM_REPO, WORKFLOW_PATH, WORKFLOW_SOURCE, addWorkflowLink, repoOf } from './update-logic.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const config = join(root, 'wrangler.jsonc');
@@ -54,7 +55,8 @@ if (named.stop) stop(named.stop);
 const name = named.name;
 say(`Worker: ${name} (from ${named.from})`);
 
-const wrangler = (args, opts = {}) => spawnSync(process.execPath, [wranglerBin, ...args], { cwd: root, encoding: 'utf8', ...opts });
+// No banner and no notices among the output that is read (the list of secrets is JSON).
+const wrangler = (args, opts = {}) => spawnSync(process.execPath, [wranglerBin, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, WRANGLER_HIDE_BANNER: 'true' }, ...opts });
 
 // 1. The Worker's secrets.
 const listed = dry
@@ -112,4 +114,24 @@ if (!dry) {
   say('deployed.');
   if (plan.admin === 'env' || plan.make.includes('CERT_KEY'))
     say('First time: open your new address with /#admin= and your admin secret at the end, once, to become the admin. Then save a backup (Settings > Backup).');
+}
+
+// 5. A copy made by the Deploy button does not follow cha7 by itself. Its
+// "Update cha7" workflow does that; if the copy came without it, say how to
+// add it. Only in Cloudflare's own builds, and only names and links.
+const inCi = process.env.WORKERS_CI === '1' || process.env.WORKERS_CI === 'true';
+const hasWorkflow = dry && process.env.CHA7_DRY_NO_WORKFLOW === '1' ? false : existsSync(join(root, ...WORKFLOW_PATH.split('/')));
+if (inCi && !hasWorkflow) {
+  const remote = dry ? (process.env.CHA7_DRY_REMOTE ?? '') : (spawnSync('git', ['-C', root, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8' }).stdout ?? '');
+  const repo = repoOf(remote);
+  if (repo !== UPSTREAM_REPO) {
+    const source = join(root, ...WORKFLOW_SOURCE.split('/'));
+    const link = addWorkflowLink(repo, process.env.WORKERS_CI_BRANCH ?? '', existsSync(source) ? readFileSync(source, 'utf8') : '');
+    say('This copy has no "Update cha7" workflow, so it will not hear of new versions.');
+    if (link) {
+      say('To add it, open this link, signed in to GitHub, and press "Commit changes":');
+      console.log(link);
+    } else say(`To add it: in your copy on GitHub, make the file ${WORKFLOW_PATH} with the text of ${WORKFLOW_SOURCE}.`);
+    say('Then, once: Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests".');
+  }
 }

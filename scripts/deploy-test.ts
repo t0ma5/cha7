@@ -57,6 +57,8 @@ check('name: a name Cloudflare would not take -> stop', !!workerName(cfg, {}, ['
 const ok = (names: string[]) => ({ status: 0, stdout: JSON.stringify(names.map((name) => ({ name, type: 'secret_text' }))), stderr: '' });
 check('list: names read', readSecretList(ok(['CERT_KEY', 'ADMIN_BOOTSTRAP'])).names.join() === 'CERT_KEY,ADMIN_BOOTSTRAP');
 check('list: an empty list is a Worker with no secrets', readSecretList(ok([])).names.length === 0);
+check('list: the list among other lines (a banner before, a notice after) is still read', readSecretList({ status: 0, stdout: ' wrangler 4.173.1\n--------\n[\n  { "name": "CERT_KEY", "type": "secret_text" }\n]\nA notice.\n', stderr: '' }).names?.join() === 'CERT_KEY');
+check('list: an empty list among other lines is no secrets, not a failure', readSecretList({ status: 0, stdout: 'banner\n[]\n', stderr: '' }).names?.length === 0);
 check('list: not JSON -> stop', !!readSecretList({ status: 0, stdout: 'Secrets:\n- CERT_KEY', stderr: '' }).stop);
 check('list: JSON of another shape -> stop', !!readSecretList({ status: 0, stdout: '{"a":1}', stderr: '' }).stop && !!readSecretList({ status: 0, stdout: '[1,2]', stderr: '' }).stop);
 for (const said of ['Worker "cha7" not found.', 'This Worker does not exist on your account. [code: 10007]', 'workers.api.error.script_not_found', 'A request to the Cloudflare API failed.\n  script not found [code: 10007]'])
@@ -133,6 +135,23 @@ if (!built) {
   const extra = run({ CHA7_DRY_SECRETS: 'ADMIN_BOOTSTRAP' }, ['--name', 'other', '--minify']);
   check('dry: extra arguments go to wrangler deploy, --name once', extra.code === 0 && extra.out.includes('--name other --var WORKER_NAME:other --keep-vars --minify') && (extra.out.split('would run')[1]?.match(/--name/g) ?? []).length === 1, extra.out);
   check('dry: no temp file with secrets is left behind', temps() === before, `${before} -> ${temps()}`);
+
+  // The "Update cha7" workflow: a copy that came without it is told how to add it.
+  const all4 = 'ADMIN_BOOTSTRAP,CERT_KEY,VAPID_PRIVATE_JWK,VAPID_PUBLIC';
+  const ci = { CHA7_DRY_SECRETS: all4, WORKERS_CI: '1', WORKERS_CI_BRANCH: 'main' };
+  const TOKEN = 'ghs_TokenThatMustNotShow123';
+  const hint = run({ ...ci, CHA7_DRY_NO_WORKFLOW: '1', CHA7_DRY_REMOTE: `https://x-access-token:${TOKEN}@github.com/miclusty/cha7.git` });
+  check('dry: a copy without the update workflow gets a link to add it, in its own repo', hint.code === 0 && hint.out.includes('has no "Update cha7" workflow') && hint.out.includes('https://github.com/miclusty/cha7/new/main?filename=.github%2Fworkflows%2Fupdate-cha7.yml&value='), hint.out.slice(0, 900));
+  check('dry: ...and the setting GitHub needs', hint.out.includes('Allow GitHub Actions to create and approve pull requests'));
+  check('dry: ...never a login from the repo\'s address', !hint.out.includes(TOKEN) && !hint.out.includes('x-access-token'));
+  const noRepo = run({ ...ci, CHA7_DRY_NO_WORKFLOW: '1', CHA7_DRY_REMOTE: '' });
+  check('dry: the repo is not known -> says which file to make, no link', noRepo.code === 0 && noRepo.out.includes('make the file .github/workflows/update-cha7.yml') && !noRepo.out.includes('/new/'));
+  const has = run({ ...ci, CHA7_DRY_REMOTE: 'https://github.com/miclusty/cha7.git' });
+  check('dry: a copy that has the workflow is told nothing', has.code === 0 && !has.out.includes('Update cha7'));
+  const local = run({ CHA7_DRY_SECRETS: all4, CHA7_DRY_NO_WORKFLOW: '1', CHA7_DRY_REMOTE: 'https://github.com/miclusty/cha7.git' });
+  check('dry: outside Cloudflare\'s builds nothing is said about it', local.code === 0 && !local.out.includes('Update cha7'));
+  const own = run({ ...ci, CHA7_DRY_NO_WORKFLOW: '1', CHA7_DRY_REMOTE: 'https://github.com/t0ma5/cha7.git' });
+  check('dry: cha7\'s own repo is never told to add it', own.code === 0 && !own.out.includes('Update cha7'));
 }
 
 console.log(failures ? `\n${failures} check(s) failed.` : '\nAll checks passed.');

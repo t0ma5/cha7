@@ -320,19 +320,28 @@ about 45 seconds.
 - `miniflare` pins `ws` to exactly 8.21.0, so no small update fixes it. The fix is wrangler
   4.171 or newer (4.173.1 today), which brings a new `workerd` (a new line in `allowScripts`)
   and about 140 changed packages.
-- Not done with this change: a wrangler update is its own step, with the smoke test in both
-  setups. Until then a button owner sees "3 high severity vulnerabilities" in the build log.
+- **Done after that, as its own step: wrangler 4.173.1** (root, `worker/`, `web/`; `workerd`
+  1.20261208.1 in `allowScripts`; `ws` 8.23.1). `npm audit`: 0 vulnerabilities.
+  - From the changelog 4.164 to 4.173.1, what touches us: Node.js 22.19 or newer is required
+    (4.173.0; Cloudflare's builds ran 24.22.1); secrets are labelled "Secret" in wrangler's
+    output (4.172.0); source maps are uploaded only with observability on (4.171.0; ours is
+    off, as before); a `.dev.vars` that is not UTF-8 stops `wrangler dev` (4.165.0).
+  - Nothing in it about `--secrets-file`, `--keep-vars`, `--var`, `run_worker_first`,
+    `secrets.required`, `wrangler secret list` or `pages deploy`.
+  - A new banner line recommends another tool on every run (4.173.1). It goes to stderr. The
+    deploy script now hides the banner for its own calls and reads the secret list even with
+    other lines around it.
+  - Not checkable here: the real answer of `wrangler secret list` for a Worker that does not
+    exist (needs an account).
 
 ### Button run 2: the owner's checklist (own fresh Cloudflare account, the real build)
-Run 2 uses `main` with the real deploy script. Commands are PowerShell; run them one at a time.
+Run 2 uses the real button: `main` is public since 3d2fc67. Commands are PowerShell; run them one
+at a time.
 
-1. **Put `main` in the throwaway repo** `t0ma5/cha7-button-test` (public; it may be the one from
-   run 1), after the work is committed locally:
-   ```powershell
-   git -C D:\WEBSITES\cha7 push --force https://github.com/t0ma5/cha7-button-test.git main:main
-   ```
-2. **Open the button**, signed in to the fresh Cloudflare account:
-   `https://deploy.workers.cloudflare.com/?url=https://github.com/t0ma5/cha7-button-test`
+1. **Push first** what is new on `main` (wrangler 4.173.1, the "Update cha7" workflow): the
+   button copies what is on GitHub.
+2. **Press the button in the README**, signed in to the fresh Cloudflare account:
+   `https://deploy.workers.cloudflare.com/?url=https://github.com/t0ma5/cha7`
    - If Cloudflare first asks to connect GitHub: connect, then open the address again.
 3. **Look at the form. Note:**
    - only one field to fill in, `ADMIN_BOOTSTRAP`? (`DEV_MODE` must be gone.)
@@ -350,11 +359,25 @@ Run 2 uses `main` with the real deploy script. Commands are PowerShell; run them
    key is made again here: stop, do not go on.
 7. **Settings > Variables and Secrets.** Expected: the four secrets, and one variable,
    `WORKER_NAME`. No `DEV_MODE`.
-8. **The seeded copy on GitHub** (the private repo Cloudflare made): is there a `.github`
-   folder in it? Note yes or no. (It decides how the "Update cha7" workflow gets there.) And its
-   history (the "commits" link): cha7's own commits, or one new commit? With one new commit,
-   `git pull upstream main` (the update steps in DOCS) needs `--allow-unrelated-histories`:
-   then DOCS must say so.
+8. **The seeded copy on GitHub and the "Update cha7" workflow** (the private repo Cloudflare
+   made):
+   - is there a `.github/workflows/update-cha7.yml` in it? Note yes or no;
+   - if no: the build log must say `This copy has no "Update cha7" workflow` and print a long
+     link. Open the link: does GitHub's editor open with the file name and the text filled in?
+     (That link form is not in GitHub's docs.) Press "Commit changes";
+   - if yes: the build log must say nothing about it;
+   - its history (the "commits" link): cha7's commits, or one new commit? Just note it (the
+     workflow works either way);
+   - Settings > Actions > General > Workflow permissions: tick "Allow GitHub Actions to create
+     and approve pull requests";
+   - Actions > Update cha7 > Run workflow. Expected right after the button: the run is green and
+     either says "Nothing to update" or opens a pull request "Update cha7 to ..." whose changes
+     are only `.cha7-upstream` plus whatever the button changed in the copy (note which files);
+   - to see a real update: wait for the next push to `t0ma5/cha7`, run the workflow again,
+     look at the pull request (what changed, the list of commits), merge it, and check that
+     Cloudflare builds and the log says `secrets made now: (none)`;
+   - also once without the tick of the setting: the run must end green with a yellow warning
+     and a link to open the pull request by hand.
 9. **Note the Worker's request count** (Worker > Metrics, requests, last 30 minutes).
 10. **In a browser, on the new address:**
     - open it with `/#admin=` and your secret at the end: are you the admin? Save a backup;
@@ -393,8 +416,8 @@ Run 2 uses `main` with the real deploy script. Commands are PowerShell; run them
     ```powershell
     git -C D:\WEBSITES\cha7 branch -D deploy-button-spike
     ```
-17. Only then push `main`: the button in the README points at `t0ma5/cha7` and is live from
-    that push on.
+17. The spike worktree, its branch and `t0ma5/cha7-button-test` are gone already (the two
+    commands in step 16 are not needed any more).
 
 ## Prior art: elm-chat (checked 15.12.26)
 [shawnbure/elm-chat](https://github.com/shawnbure/elm-chat) is an E2EE chat on Cloudflare with a
@@ -515,6 +538,28 @@ to this design.
     deploy makes, the address, the build token, the checklist after a deploy, updating, by hand
     with Pages);
   - `npm audit`: see Audit. Nothing changed for it.
+- The deploy and the button are committed (3d2fc67) and public.
+- **wrangler 4.173.1** (see Audit) and **the "Update cha7" workflow** (built after, not
+  committed yet):
+  - `.github/workflows/update-cha7.yml`: weekly and by hand, never in `t0ma5/cha7` itself. It
+    clones cha7, runs the copy's own `scripts/update-copy.mjs` (never the one just fetched: fetched
+    code gets no write access), puts the result on the branch
+    `cha7-update` and opens one pull request (the same one is reused). Merging deploys;
+  - no git merge (a copy shares no history with cha7): the copy notes the cha7 commit it is at
+    (`.cha7-upstream`), and an update takes over what cha7 changed since. A file both changed:
+    cha7's wins, the pull request shows it. The first update sets every cha7 file. The Worker's
+    name and workflow files are never touched;
+  - follows `main`, not tags (cha7 has none, and `main` is what the live instance runs). The
+    owner of cha7 has nothing to do when publishing;
+  - the deploy script tells a copy without the workflow how to add it (a link to GitHub's
+    editor with the file filled in), only in Cloudflare's builds, never with a login in it;
+  - the copy's owner must tick "Allow GitHub Actions to create and approve pull requests" once
+    (off by default on a personal repo). Without it the branch is still pushed and the run
+    shows a link;
+  - `test:update` (58 checks, the script run on two git repos made for the test) and nine more
+    in `test:deploy` (67);
+  - not tested: the workflow on GitHub itself (run 2, step 8). No YAML checker was at hand; the
+    file was read through by hand.
 
 ## Effort (agent hours)
 - Worker fetch handler with the shared path split and shared forward function, root config,
@@ -534,8 +579,7 @@ to this design.
 - Total: about 16.5-22.5 hours, plus 2-3 for the optional Update workflow (required before
   federation), plus 4-6 to move the live site (point 2).
 - Left after 15.12.26: about 1.5-3 hours of that total (button run 2 and the one-command smoke
-  start). Then, each on its own: the wrangler update for the audit (1-2), the Update workflow
-  (2-3), the live move (4-6).
+  start). The wrangler update and the Update workflow: done. Then the live move (4-6).
 - Was 11-16 before the review. More because of: the push `sub`, the Usage card's Worker branch,
   the smoke test in both modes, `404.html` and the button run as its own step.
 

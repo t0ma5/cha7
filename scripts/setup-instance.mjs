@@ -1,5 +1,5 @@
 // Prepares this checkout to be deployed as YOUR OWN cha7 instance, from the
-// command line. Run once, from the repository root (Node 22+).
+// command line. Run once, from the repository root (Node 22.19+).
 //
 // As ONE Worker (the same setup the "Deploy to Cloudflare" button makes):
 //

@@ -46,7 +46,11 @@ export function readSecretList(result, isNew = false) {
   if (result.status === 0) {
     let list;
     try {
-      list = JSON.parse(result.stdout);
+      // The list alone, or the list among other lines wrangler may print (a banner, a notice).
+      const text = String(result.stdout ?? '');
+      const from = text.indexOf('[');
+      const to = text.lastIndexOf(']');
+      list = JSON.parse(from >= 0 && to > from ? text.slice(from, to + 1) : text);
     } catch {
       return { stop: 'Could not read the list of secrets (not JSON).' };
     }

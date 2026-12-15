@@ -314,6 +314,12 @@ Maybe:
     and the inbox drops duplicates by message id. About 6–8 hours
     more, most of the groundwork shared with federation. A Deploy button
     server on a second account is that standby.
+  - **Seeing other servers** (a Federation card in Settings › Admin): my
+    trusted servers with online, version and connected, read from their
+    free static `/version.json` when I open the card. No pings between
+    servers, no directory on my account; a public list only opt-in, on
+    GitHub. Adoption from GitHub's clone numbers. Planned in detail:
+    [docs/plans/federation-directory.md](docs/plans/federation-directory.md).
 - **`cha7 tui`: chat from the terminal.** A full chat client for people, in
   the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
   inbox login, sending, groups, keyring). Unlike the bot it is a **linked
@@ -331,11 +337,9 @@ Maybe:
   [docs/plans/tui.md](docs/plans/tui.md).
 - **After the Deploy to Cloudflare button** (the button is
   [built](#self-hosting): one Worker that serves the app and the API, one
-  admin secret in the form, the first deploy makes the keys). Still to do:
-  - an "Update cha7" workflow for button copies (they are seeded copies,
-    not forks, so there is no "Sync fork"), 2–3 hours;
-  - the wrangler update that clears the `npm audit` note in the build log
-    (a development tool only), 1–2 hours;
+  admin secret in the form, the first deploy makes the keys; a weekly
+  ["Update cha7" workflow](DOCS.md#updating-button) offers each new version
+  to a copy as a pull request). Still to do:
   - the live site moves to the same setup, so there is one hosting mode:
     `cha7.boxtaiwan.com` moves to the `cha7-inbox` Worker (same address, so
     members keep their data), devices on `cha7.pages.dev` link themselves

@@ -5377,6 +5377,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `web/src/lib/blobcrypt.ts` | A file's key and its encrypted chunks: the pure half of `media.ts`, shared with the command line. |
 | `scripts/setup-instance.mjs` | A new instance from the command line. `--worker`: the name into the root `wrangler.jsonc`, an admin secret, the commands to run. Without it (Pages plus Worker): makes the secrets (`.instance-secrets.json`, git-ignored) and writes the app's address, push key and project name into the two `wrangler.jsonc` files. See [Run your own cha7](#run-your-own). |
 | `scripts/deploy-worker.mjs`, `deploy-logic.mjs`, `instance-keys.mjs` | `npm run deploy`: the deploy of cha7 as one Worker (the button's deploy command). Makes the missing keys once, keeps the rest, never prints a value ([what the deploy makes](#deploy-makes)). Its decisions, apart from the commands (testable). The keys themselves, shared with `setup-instance.mjs`. Tests: `scripts/deploy-test.ts` (`npm run test:deploy`). |
+| `.github/workflows/update-cha7.yml`, `scripts/update-cha7.yml`, `scripts/update-copy.mjs`, `update-logic.mjs` | The ["Update cha7" workflow](#updating-button) of a button copy (it never runs in cha7's own repo); the same text where a build can read it, for the link the deploy prints when a copy lacks the workflow; the script the workflow runs (files only: no commit, no push, no network); its decisions (testable). Tests: `scripts/update-test.ts` (`npm run test:update`, also on two small git repos it makes). |
 | `scripts/config-test.ts` | `npm run test:config`: the root `wrangler.jsonc` against `worker/wrangler.jsonc` (Durable Object classes, bindings, migrations, date, secrets), and what the button's form reads (`.dev.vars.example`, the form text, the build and deploy commands, no `vars`). |
 | `.dev.vars.example` (root) | One line, `ADMIN_BOOTSTRAP`: the one field the Deploy form asks for. Its text is in the root `package.json` (`cloudflare.bindings`). Not a template for local runs (that is `worker/.dev.vars.example`). |
 | `scripts/load.ts` | Quota measurement (rows and requests per message). |
@@ -5518,30 +5519,89 @@ A secret that is there is **never replaced**. Later deploys say
 
 **<a id="updating-button"></a>Updating a button instance**
 
-Your copy does not follow cha7 by itself. To take a newer version, in a
-clone of **your** copy:
+Your copy does not follow cha7 by itself. The **"Update cha7" workflow**
+does that for you: it runs on GitHub, in your copy, once a week.
+
+- When cha7 has something new, it opens a pull request in your copy,
+  "Update cha7 to ...", with what changed.
+- You look at it and press **Merge**. The merge is a push to your main
+  branch, so Cloudflare builds and deploys it. Keys, members and messages
+  stay; open apps offer the update by themselves.
+- Nothing is deployed until you merge. Not merging is fine too: a copy that
+  is behind only lacks the newer features (instances never talk to each
+  other).
+- Before merging, read the notes for versions that need care:
+  [Deploy](#deploy).
+
+*Set it up, once:*
+
+1. **The workflow file.** If your copy has `.github/workflows/update-cha7.yml`,
+   it is there already. If not, the build log of every deploy says so and
+   prints a link: open it signed in to GitHub and press "Commit changes".
+   (By hand: make that file in your copy with the text of
+   `scripts/update-cha7.yml`.)
+2. **Let it open pull requests:** in your copy, Settings › Actions ›
+   General › Workflow permissions › tick "Allow GitHub Actions to create
+   and approve pull requests". GitHub has this off for a new repo. Without
+   it the update still lands on the branch `cha7-update`, and the run's
+   summary shows a link to open the pull request yourself.
+3. To try it now: Actions › Update cha7 › Run workflow.
+
+*What an update does to your files* (`scripts/update-copy.mjs`; your copy
+was seeded from cha7, not forked, so the two share no git history and this
+is no git merge):
+
+- Your copy notes the cha7 version it is at, in the file `.cha7-upstream`.
+- An update takes over **what cha7 changed since then**: changed and new
+  files are set to cha7's version, files cha7 removed are removed.
+- Files cha7 did not change are left alone. Files only you have are never
+  touched.
+- A file that both you and cha7 changed: cha7's version wins. The pull
+  request shows the difference, so you can put your change back after
+  merging. That is the price of keeping it simple: no merge conflicts to
+  solve, but your own edits to cha7's files don't survive an update of
+  those files by themselves.
+- The first update of a copy has no noted version yet: every file of cha7
+  is set to cha7's version, once.
+- The Worker's name in `wrangler.jsonc` stays yours.
+- Workflow files (`.github/workflows/`) are never changed: GitHub does not
+  let a workflow do that. If the workflow itself ever needs a newer text,
+  the release notes say so.
+
+*Good to know:*
+
+- The workflow follows cha7's `main` branch, which is what `cha7.pages.dev`
+  itself runs. There are no version numbers.
+- It uses no secret of yours and nothing of Cloudflare: only the run's own
+  GitHub token, to write the branch and the pull request. It fetches cha7
+  from its public address, but runs **your copy's own** update script, the
+  one you merged last time. Code fetched just then never gets write access
+  to your repo: if cha7's repo were ever taken over, nothing reaches your
+  copy without a pull request you merge. A newer update script arrives in
+  the pull request like any other file and is used from the next update.
+- It costs about a minute of GitHub Actions a week (a private repo has
+  2,000 free minutes a month).
+- With "Enable Preview builds" on, Cloudflare would also build the branch
+  `cha7-update` each time, for nothing. Keep it off.
+
+*By hand instead* (no workflow), in a clone of your copy with a clone of
+cha7 next to it:
 
 ```bash
-git remote add upstream https://github.com/t0ma5/cha7.git
+git clone https://github.com/t0ma5/cha7.git ../cha7-upstream
 ```
 ```bash
-git pull upstream main
+node scripts/update-copy.mjs --upstream ../cha7-upstream
+```
+```bash
+git add -A
+```
+```bash
+git commit -m "Update cha7"
 ```
 ```bash
 git push
 ```
-
-- The push builds and deploys. Keys and data stay; open apps offer the
-  update by themselves.
-- Not tried yet on a real copy. If git answers "refusing to merge
-  unrelated histories" (the copy started as one new commit), pull once with
-  `git pull upstream main --allow-unrelated-histories` and settle what it
-  asks in favour of upstream.
-- Notes for versions that need care are in [Deploy](#deploy).
-- Instances never talk to each other, so a version behind only means you
-  don't have the newer features.
-- Planned: an "Update cha7" workflow that offers each new version as a
-  pull request.
 
 **Optional extras** (Settings › Variables and Secrets › Add, type Secret;
 they are kept across deploys):
@@ -5561,13 +5621,10 @@ Durable Object requests, 5 million rows read, 100,000 rows written, among
 others ([Staying within the Cloudflare Free plan](#staying-within-the-cloudflare-free-plan)).
 When one runs out, cha7 stops until 00:00 UTC. The app's files don't count.
 
-**"3 high severity vulnerabilities" in the build log**: one finding, in
-`ws` inside wrangler's local development server. It is a build tool; none
-of it is in the Worker or the app. It goes with the next wrangler update.
-
 ### <a id="one-worker-cli"></a>The same from the command line
 
-You need [Node.js](https://nodejs.org) 22 or newer and git.
+You need [Node.js](https://nodejs.org) 22.19 or newer (wrangler asks for
+it) and git.
 
 ```bash
 git clone https://github.com/t0ma5/cha7.git
@@ -5730,7 +5787,7 @@ npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the comman
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
   `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:frontdoor` (the shared check-then-forward step),
   `test:origin` (allowed addresses, the push contact), `test:deploy` (the one-Worker deploy: keys made once then kept, dry runs; needs `npm run build` first for the dry runs),
-  `test:config` (the two `wrangler.jsonc` files in step, what the Deploy form reads), `test:media`, `test:outbox`, `test:text`,
+  `test:config` (the two `wrangler.jsonc` files in step, what the Deploy form reads), `test:update` (the "Update cha7" workflow of a button copy; needs git), `test:media`, `test:outbox`, `test:text`,
   `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`,
   `test:webpush` (the encrypted call push against the RFC 8291 example, the per-sender read budget),
   `test:share`, `test:safety` (safety number and its QR code), `test:photoedit` (the photo editor's geometry and pixelation), `test:video` (the video plan, the `video` kind),
@@ -5743,6 +5800,18 @@ Setting up a new instance, step by step: [Run your own cha7](#run-your-own)
 the live instance (a Pages project plus the Worker), and the notes of
 changes that needed care. A one-Worker instance updates with one step:
 `npm run build`, `npm run deploy`, or a push to the button's copy.
+
+wrangler 4.173.1 (from 4.163.0) and the "Update cha7" workflow: **nothing
+to deploy for the live instance.**
+- wrangler is the build and deploy tool; the Worker's and the app's code
+  did not change. It clears the `npm audit` finding (`ws` in wrangler's
+  local dev server, GHSA-37g9-w4hg-h9qr).
+- It needs Node.js 22.19 or newer on the machine that builds or deploys.
+- The next `wrangler deploy` and `wrangler pages deploy` use it. Checked
+  without deploying: both configs bundle (`wrangler deploy --dry-run`), and
+  the smoke test passes in both setups.
+- The workflow file is in the repo but does nothing here (it only runs in
+  copies).
 
 The Deploy button and its deploy script: **nothing to deploy for the live
 instance.** The root `wrangler.jsonc` lost its `vars`, `setup-instance.mjs`
