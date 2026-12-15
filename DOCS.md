@@ -1559,6 +1559,33 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   drops.
 - **Pages Functions** only forward `/inbox/*` and `/api/*` to the Durable
   Objects; static files never touch a Function.
+- <a id="front-door"></a>**The front door** (`shared/src/frontdoor.ts`): the one
+  "check, then pass to the Durable Object" step.
+  - It checks the path (a random URL never creates a Durable Object), runs
+    the cheap checks of `shared/src/prefilter.ts`, and passes the request
+    on unchanged (a WebSocket upgrade too).
+  - The path is cut the way Pages hands it to a Function: the part after
+    `/api/` or `/inbox/`, split at `/`, each piece decoded. An empty piece
+    (`/api/join/`) fits no route: 404.
+  - Both Pages Functions call it, and so does the Worker's own fetch handler
+    (`worker/src/index.ts`). So cha7 can also run as one Worker that serves
+    the app's files as static assets (the root `wrangler.jsonc`), with the
+    same checks. The live instance is still Pages plus `cha7-inbox`; there
+    the Worker's handler is never reached (no public URL).
+  - Anything that is not a known `/api` or `/inbox` path: 404.
+- <a id="not-found"></a>**Unknown paths get a 404 page** (`web/public/404.html`:
+  no script, the white paper's stylesheet, fits the CSP).
+  - Before, Pages answered any unknown path with the app (`index.html`).
+    Nothing used that: the app lives at `/`, every invite, contact, device
+    and admin link is `/#...`, the installed app starts at `/`, a share
+    ends at `/?share=1`, a notification opens `/`, and `/demo` and
+    `/whitepaper` are files.
+  - As one Worker the page is required, not a nicety: without it every
+    unknown path (`/wp-login.php`, `/.env`) would run the Worker's code and
+    count toward the 100,000 requests a day. With it, such a path is
+    answered from the static files (measured locally: 0 Worker runs).
+  - `web/public/.assetsignore` keeps `_routes.json` (a Pages file) from being
+    served when the files are a Worker's static assets.
 
 ## Identity, membership and invites
 
@@ -2931,9 +2958,19 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   took the message and nothing had to be stored), or
   didn't ack a live delivery (at most once every 15 s). That push has no
   payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
-  secret `VAPID_PRIVATE_JWK`; the contact the push services see (`sub`) is
-  the instance's own address, the first of `ALLOWED_ORIGINS`. iPhone:
-  installed app only (iOS 16.4+).
+  secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
+  - <a id="push-contact"></a>*The contact the push services see (`sub`)* is
+    the app address the device subscribed from (`shared/src/origin.ts`
+    `pushContact`).
+    - The inbox knows it from the socket (its checked Origin) and keeps it
+      in the subscription's own row (`push.origin`), in the same write that
+      stores the subscription. No extra row is written, and none per
+      message.
+    - A subscription from before this (no address in its row): the first
+      `https` entry of `ALLOWED_ORIGINS` is used. Its row gets the address
+      the next time that device connects: one row written per device, once.
+    - Neither: the push names no contact. No instance ever names another
+      instance's address (the fixed `https://cha7.pages.dev` is gone).
   - *One push has a payload: a call ringing* (see
     [Ringing when the app is closed](#call-ring)). It is `{"t":"call"}` and
     nothing else, encrypted for the device as RFC 8291 says
@@ -4175,10 +4212,12 @@ What keeps usage low:
     nothing). The block list there is a copy of the `blocked` rows of
     `contacts`, updated when one changes.
   - Old `sr:` counts are deleted by the inbox's alarm.
-- **Malformed junk never wakes a Durable Object:** the Pages Functions first
-  check method, required auth fields and their shape, timestamps (within
+- **Malformed junk never wakes a Durable Object:** the [front door](#front-door)
+  (in the Pages Functions, and in the Worker's fetch handler when cha7 runs
+  as one Worker) first
+  checks method, required auth fields and their shape, timestamps (within
   2 min), origin and declared body size (`shared/src/prefilter.ts`), and
-  refuse with the same status the Durable Object would. Only well-formed
+  refuses with the same status the Durable Object would. Only well-formed
   requests are forwarded; the Durable Objects still do every real check.
   The prefilter checks shape, not signatures: a well-formed request with a
   forged signature or certificate still wakes a Durable Object, which then
@@ -5296,7 +5335,9 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, rotating-key rules (`rkey.ts`), invite and link helpers. |
 | `worker/` | Worker `cha7-inbox`: `InboxDO` and `RegistryDO`. No public URL. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts the one push with a payload (RFC 8291); `src/meter.ts` counts rows read and written (SQL and key-value), per sender too. |
 | `scripts/webpush-test.ts` | Unit test (`npm run test:webpush`): the RFC 8291 example byte for byte, round trips, the `push` frame with its keys, and the per-sender read budget's arithmetic. |
-| `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`), `public/_headers` (CSP), `_routes.json`, `sw.js`, icons. |
+| `web/` | Svelte 5 + Vite client, Pages Functions (`functions/`, two files that call the front door), `public/_headers` (CSP), `_routes.json`, `404.html`, `.assetsignore`, `sw.js`, icons. |
+| `shared/src/frontdoor.ts`, `origin.ts` | [The front door](#front-door): path split, cheap checks, forward to the Durable Object; used by the Pages Functions and the Worker. Which page addresses may connect and which one a push names ([origins](#origins)). Tests: `scripts/frontdoor-test.ts` (`npm run test:frontdoor`), `scripts/origin-test.ts` (`npm run test:origin`). |
+| `wrangler.jsonc` (root) | cha7 as one Worker: the app's files as static assets, code only on `/api/*` and `/inbox/*`, the 404 page for the rest. For local development and the smoke test of that setup today (port 8801); not deployed yet. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (app lock and unlock token, per-sender read budget and the call push included). |
 | `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (one file: `dist/cha7.mjs`), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
 | `scripts/cli-smoke.ts` | End-to-end test of the command line against local dev servers (`npm run smoke:cli`). |
@@ -5336,11 +5377,32 @@ npm run build:cli && BASE=http://127.0.0.1:8790 npm run smoke:cli   # the comman
 - Admin: open `http://127.0.0.1:8790/#admin=local-dev-bootstrap-secret-0001`.
   A second user: open an invite link on `http://localhost:8790` (another
   origin, so separate storage; it must be listed in `ALLOWED_ORIGINS`).
+- <a id="origins"></a>**Which page addresses may connect** (`ALLOWED_ORIGINS`,
+  `shared/src/origin.ts`):
+  - set (comma-separated; spaces and empty entries are dropped): only those
+    addresses. The live instance sets it;
+  - not set or empty: only the address the request itself came to. A new
+    instance needs no setting, and a custom domain added later just works;
+  - a request with no `Origin` is never let in, whatever the list says.
+- **As one Worker** (the root `wrangler.jsonc`), the other way to run it
+  locally:
+  ```bash
+  npm run build -w web
+  # .dev.vars next to the root wrangler.jsonc: the lines of worker/.dev.vars without ALLOWED_ORIGINS
+  npx wrangler dev                               # the app and the server on 8801
+  BASE=http://127.0.0.1:8801 npm run smoke
+  ```
+  The smoke test passes both ways. It also checks that junk paths get the
+  404 page and that a connect with no Origin, or another site's, is refused.
+  The root config names its secrets (`secrets.required`), and wrangler then
+  reads only those names from `.dev.vars`. So `VAPID_PUBLIC` is on that
+  list there (in `worker/wrangler.jsonc` it is a plain variable).
 - After changing `worker/.dev.vars`, restart both dev servers (hot reload
   keeps the old values); the first requests after a restart can fail while
   warming up.
 - `npm run check` type-checks everything. Unit tests: `npm run test:e2e`,
-  `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:media`, `test:outbox`, `test:text`,
+  `test:fs`, `test:backup`, `test:invite`, `test:inbox`, `test:batch`, `test:prefilter`, `test:frontdoor` (the shared check-then-forward step),
+  `test:origin` (allowed addresses, the push contact), `test:media`, `test:outbox`, `test:text`,
   `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`,
   `test:webpush` (the encrypted call push against the RFC 8291 example, the per-sender read budget),
   `test:share`, `test:safety` (safety number and its QR code), `test:photoedit` (the photo editor's geometry and pixelation), `test:video` (the video plan, the `video` kind),
@@ -5358,6 +5420,29 @@ Worker first, then Pages:
 cd worker && npx wrangler deploy
 cd ../web && npm run build && npx wrangler pages deploy dist --project-name cha7 --branch main
 ```
+
+The front door, the 404 page, origins and the push contact (inbox schema
+v17): **Worker and Pages, in any order.** Nothing over the wire changes and
+no app reload is needed.
+- Worker: each inbox migrates on its next wake. `push` gets the column
+  `origin`; nothing else is touched. That wake writes the schema change and
+  the inbox's one kept value, once. Open sockets are cut by the deploy as
+  always and connect again.
+- A device with push on: its subscription row is written once more on its
+  next connect (it gets its address). Until then its pushes name the first
+  `https` entry of `ALLOWED_ORIGINS`, as before.
+- `ALLOWED_ORIGINS` stays set on the live instance: who may connect does
+  not change. New: a connect with no `Origin` is refused even if the list
+  ever held an empty entry.
+- Pages: unknown paths now answer with the 404 page and status 404, no
+  longer with the app ([why nothing breaks](#not-found)). The two Functions
+  run the same checks as before, through the shared front door. Check the
+  deploy output still says "Uploading _routes.json". `/.assetsignore` is
+  served there as a small text file; it holds one file name.
+- The Worker's fetch handler now forwards `/api/*` and `/inbox/*`. On the
+  live `cha7-inbox` it has no public URL, so nothing reaches it.
+- No request is added, and no row per message. A back-roll to the v16
+  Worker is fine: it ignores the new column.
 
 Inbox schema v16 ([a stored message is one row](#one-row)): **the Worker
 only.** The app and what goes over the wire don't change, so nothing needs

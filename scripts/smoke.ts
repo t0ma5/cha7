@@ -427,6 +427,27 @@ async function main() {
   // Routing / validation in the Pages Function
   check('bad path -> 404', (await fetch(`${BASE}/inbox/not-a-key/ws`)).status === 404);
   check('static page bypasses Functions', (await fetch(`${BASE}/`)).status === 200);
+  // Unknown paths get the 404 page (web/public/404.html), not the app and not the Worker.
+  for (const p of ['/wp-login.php', '/.env', '/some/page']) {
+    const res = await fetch(`${BASE}${p}`);
+    check(`junk path ${p} -> the 404 page`, res.status === 404 && (await res.text()).includes('Nothing here'), String(res.status));
+  }
+  check('a path next to the API is not the API: /api -> 404', (await fetch(`${BASE}/api`)).status === 404);
+  {
+    // No Origin, or another site's: refused before the inbox.
+    const q = `ts=${Date.now()}&s=${'S'.repeat(86)}&d=${'a'.repeat(22)}`;
+    const up = (headers: Record<string, string>) =>
+      new Promise<number>((resolve) => {
+        const ws = new WebSocket(`${WS_BASE}/inbox/${admin.pub}/ws?${q}`, { headers });
+        ws.on('unexpected-response', (_req, res) => (res.resume(), resolve(res.statusCode ?? 0)));
+        ws.on('open', () => (ws.close(), resolve(101)));
+        ws.on('error', () => resolve(0));
+      });
+    const none = await up({});
+    check('WebSocket connect with no Origin -> 403', none === 403, String(none));
+    const evil = await up({ Origin: 'https://evil.example' });
+    check('WebSocket connect from another site -> 403', evil === 403, String(evil));
+  }
 
   // Auth
   const url = wsUrl(b);
@@ -870,16 +891,20 @@ async function main() {
     const jwt = /t=([^,]+)/.exec(auth)?.[1] ?? '';
     const k = /k=([A-Za-z0-9_-]+)/.exec(auth)?.[1] ?? '';
     let jwtOk = false;
+    let contact: unknown;
     try {
       const [h, b, sg] = jwt.split('.');
       const key = await crypto.subtle.importKey('raw', Buffer.from(k, 'base64url'), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
       jwtOk = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, Buffer.from(sg, 'base64url'), Buffer.from(`${h}.${b}`));
       const claims = JSON.parse(Buffer.from(b, 'base64url').toString());
       jwtOk &&= claims.aud === `http://127.0.0.1:${port}` && claims.exp > Date.now() / 1000;
+      contact = claims.sub;
     } catch {
       jwtOk = false;
     }
     check('push carries a valid VAPID signature', jwtOk && k === A.hello.vapid);
+    // The contact is the address the device subscribed from (kept with its subscription), not a fixed one.
+    check('push names the address the device subscribed from as contact', contact === ORIGIN, String(contact));
     await pushPost('again soon', '1');
     await new Promise((r) => setTimeout(r, 1000));
     check('pushes throttled per device', hits.length === 1);

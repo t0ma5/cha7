@@ -331,23 +331,38 @@ Maybe:
   - **Limits per friend server** on top of today's per-sender ones: sends a
     minute, requests a day per inbox, 3 messages and no files from its
     strangers. A friend server that turns hostile can still spend my free
-    plan's Function requests until blocked; only a firewall rule on an own
+    plan's Worker or Function requests until blocked; only a firewall rule on an own
     domain stops that for free.
   - **Versions:** other servers run other versions, which the
     "everyone updates together" rule can't cover; a mismatch shows a clear
     error, and every future envelope format change cuts federation until
-    both admins update.
+    both admins update. Servers made with the Deploy button update only when
+    their owner syncs, so the button's Update workflow comes first, and
+    `/api/instance` publishes the protocol version so the error says which
+    side is behind.
+  - **Servers are named by their key, the address only finds them,** so a
+    move from `workers.dev` to an own domain is not a new server. Never
+    replace `CERT_KEY`.
+  - **One hosting mode:** the live site moves to the same Worker setup as
+    button servers (see the Deploy button item), so forwarding is built and
+    tested once. If federation came before that move, it would need both
+    Pages Functions and the Worker (about 3–5 h more). To check: Cloudflare may refuse a Worker
+    fetching another `workers.dev` Worker on the same account (error 1042),
+    which matters for testing two servers on one account.
   - **Effort:** about 65–90 hours in five steps. Step 0 (signed, expiring
     certificates, 10–14 h) is useful on its own and is shared with the
     standby server below; step 1 (1:1 text between two servers) 22–30 h;
     files, push and calls 10–14 h; groups 14–20 h; domain moves and
-    hardening 8–12 h.
+    hardening 8–12 h (one hosting mode, after the live site moves).
+  - **Order:** Deploy button, its Update workflow, guest accounts, step 0
+    when convenient, step 1 only when a real second admin asks.
   - **A standby server** (later, on top of step 0–1): my account lives on two
     instances, for when one runs out of its free plan's daily requests or a
     country blocks it (as `pages.dev` in Turkey in December 2026). My
     devices sign in to both, senders try the second when the first fails,
     and the inbox drops duplicates by message id. About 6–8 hours
-    more, most of the groundwork shared with federation.
+    more, most of the groundwork shared with federation. A Deploy button
+    server on a second account is that standby.
 - **`cha7 tui`: chat from the terminal.** A full chat client for people, in
   the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
   inbox login, sending, groups, keyring). Unlike the bot it is a **linked
@@ -368,12 +383,17 @@ Maybe:
   subfolder must build on its own, but `web/` and `worker/` share
   `shared/`). So it first needs: the web app served as Workers static assets
   from the same Worker (replacing Pages and its Functions prefilter), one
-  self-contained build, secrets declared in `.dev.vars.example` (`CERT_KEY`,
-  `ADMIN_BOOTSTRAP`, VAPID keys; TURN optional) so the button prompts for
-  them, and Durable Object bindings with default names. The live instance
-  stays on Pages (moving it would change its address and members' data);
-  button instances are one Worker serving the app and the API, with two
-  secrets to type. About 12–17 hours. Planned in detail:
+  self-contained build, a deploy step that makes the keys once and keeps
+  them (`CERT_KEY`, VAPID), a form that asks only for `ADMIN_BOOTSTRAP`
+  (TURN optional, added later), and Durable Object bindings with default
+  names. Button instances are one Worker serving the app and the API,
+  with one admin secret to give in the form (the first deploy makes the
+  keys). Then the live site moves to the same setup, so there is one
+  hosting mode: `cha7.boxtaiwan.com` moves to the `cha7-inbox` Worker
+  (same address, so members keep their data), devices on `cha7.pages.dev`
+  link themselves there, and pages.dev becomes a plain static site (the
+  demo, the features, a link to GitHub). About 17–23 hours for the button,
+  4–6 for the move. Planned in detail:
   [docs/plans/deploy-button.md](docs/plans/deploy-button.md).
 - **Deniable messages (a new envelope version).** Today every envelope is
   signed by the sender, so a recipient whose modified app keeps the signed

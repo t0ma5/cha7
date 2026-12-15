@@ -34,6 +34,8 @@
     "test:batch": "node scripts/batch-test.ts",
     "test:inbox": "node --experimental-transform-types --no-warnings scripts/inbox-test.ts",
     "test:prefilter": "node scripts/prefilter-test.ts",
+    "test:frontdoor": "node scripts/frontdoor-test.ts",
+    "test:origin": "node scripts/origin-test.ts",
     "test:link": "node scripts/link-test.ts",
     "test:import": "node scripts/import-test.ts",
     "test:media": "node --experimental-transform-types --no-warnings scripts/media-test.ts",

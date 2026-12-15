@@ -8,7 +8,7 @@
 // push service can't read it, but it can tell this push from the empty kind
 // by its size and headers.
 
-import { CALL_RING_MS, PUSH_HOSTS, RING_PAYLOAD, fromB64url, toB64url, utf8 } from '@cha7/shared';
+import { CALL_RING_MS, PUSH_HOSTS, RING_PAYLOAD, fromB64url, pushContact, toB64url, utf8 } from '@cha7/shared';
 import { encryptPush } from './webpush.ts';
 
 let keyPromise: Promise<CryptoKey> | null = null;
@@ -24,17 +24,17 @@ function signingKey(env: Env): Promise<CryptoKey> {
   return keyPromise;
 }
 
-/** The contact a push service sees (RFC 8292 `sub`): this instance's own app address, the first of ALLOWED_ORIGINS. */
-function vapidSubject(env: Env): string {
-  const first = (env.ALLOWED_ORIGINS ?? '').split(',')[0]?.trim() ?? '';
-  return /^https:\/\/[a-z0-9.-]+$/i.test(first) ? first : 'https://cha7.pages.dev';
-}
-
-/** VAPID JWT (RFC 8292), ES256, valid 12 h, for one push service origin. */
-export async function vapidJwt(env: Env, audience: string): Promise<string> {
+/**
+ * VAPID JWT (RFC 8292), ES256, valid 12 h, for one push service origin.
+ * `origin`: the app address the device subscribed from (kept with its
+ * subscription). It is the contact the push service sees (`sub`); see
+ * shared/src/origin.ts `pushContact` for a subscription that has none.
+ */
+export async function vapidJwt(env: Env, audience: string, origin: string | null): Promise<string> {
   const enc = (o: unknown) => toB64url(utf8(JSON.stringify(o)));
   const head = enc({ typ: 'JWT', alg: 'ES256' });
-  const body = enc({ aud: audience, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: vapidSubject(env) });
+  const sub = pushContact(origin, env.ALLOWED_ORIGINS as string | undefined, String(env.DEV_MODE) === '1');
+  const body = enc({ aud: audience, exp: Math.floor(Date.now() / 1000) + 12 * 3600, ...(sub ? { sub } : {}) });
   const data = utf8(`${head}.${body}`);
   // WebCrypto ECDSA returns r||s (IEEE P1363), exactly what JWS ES256 wants.
   const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, await signingKey(env), data));
@@ -60,8 +60,8 @@ export function pushEndpointOk(env: Env, endpoint: string): boolean {
  * encrypted "a call is ringing", dropped by the push service if it can't be
  * delivered while the call still rings.
  */
-export async function sendPush(env: Env, endpoint: string, ring?: { p256dh: string; auth: string }): Promise<number> {
-  const jwt = await vapidJwt(env, new URL(endpoint).origin);
+export async function sendPush(env: Env, endpoint: string, origin: string | null, ring?: { p256dh: string; auth: string }): Promise<number> {
+  const jwt = await vapidJwt(env, new URL(endpoint).origin, origin);
   try {
     let body: Uint8Array<ArrayBuffer> | null = null;
     if (ring) {

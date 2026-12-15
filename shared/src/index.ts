@@ -12,6 +12,8 @@ export * from './devicename.ts';
 export * from './lock.ts';
 export * from './passkey.ts';
 export * from './prefilter.ts';
+export * from './frontdoor.ts';
+export * from './origin.ts';
 export * from './config.ts';
 export * from './usage.ts';
 export * from './stored.ts';

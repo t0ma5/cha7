@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // cha7 as ONE Worker: the app's files as static assets, and the Worker's
+  // code only on /api/* and /inbox/*. Used today for local development and
+  // the smoke test of this way of hosting (`npx wrangler dev` here, after
+  // `npm run build -w web`). NOT deployed yet: the live instance is the Pages
+  // project (web/) plus the Worker "cha7-inbox" (worker/wrangler.jsonc).
+  // See docs/plans/deploy-button.md.
+  "name": "cha7",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Off, as in worker/wrangler.jsonc: logs would keep member keys and send times.
+  "observability": { "enabled": false },
+  "assets": {
+    "directory": "web/dist",
+    // Only these paths run code and count as Worker requests. Everything
+    // else is a file, or the 404 page.
+    "run_worker_first": ["/api/*", "/inbox/*"],
+    // Needs web/dist/404.html. Without that file every unknown path
+    // (/wp-login.php, /.env) would run the Worker.
+    "not_found_handling": "404-page"
+  },
+  // Local development: its own port, next to `npm run dev:worker` (8787) and `npm run pages -w web` (8788).
+  "dev": { "port": 8801, "ip": "127.0.0.1" },
+  "vars": {
+    // No ALLOWED_ORIGINS: only the app's own address is let in (shared/src/origin.ts).
+    "DEV_MODE": "0"
+  },
+  // A deploy without these is refused. Local values: .dev.vars next to this file
+  // (the same lines as worker/.dev.vars, without ALLOWED_ORIGINS). Only the names
+  // listed here are read from .dev.vars, so VAPID_PUBLIC (the push public key,
+  // a plain var in worker/wrangler.jsonc) is listed too.
+  "secrets": { "required": ["CERT_KEY", "ADMIN_BOOTSTRAP", "VAPID_PRIVATE_JWK", "VAPID_PUBLIC"] },
+  "durable_objects": {
+    "bindings": [
+      { "name": "INBOX", "class_name": "InboxDO" },
+      { "name": "REGISTRY", "class_name": "RegistryDO" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InboxDO", "RegistryDO"] }]
+}

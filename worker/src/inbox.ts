@@ -31,6 +31,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import {
+  originAllowed,
   WAIT_AUTH_S,
   untilMidnight,
   untilNextMinute,
@@ -145,10 +146,14 @@ interface Attachment {
    * The socket has not answered its challenge yet (this is it; '': an answer
    * is being checked). Such a socket is nobody's: it is in no list of
    * sockets or devices, gets no frame but the challenge, and anything it
-   * sends that isn't the right answer closes it. `o`: the Origin it came
-   * with (part of what the answer signs). Both go once it is answered.
+   * sends that isn't the right answer closes it. It goes once it is answered.
    */
   ch?: string;
+  /**
+   * The Origin the socket came with: checked on connect, and part of what
+   * the challenge's answer signs. It stays: a push subscription sent over
+   * this socket is kept with it (the push `sub`, see push.ts).
+   */
   o?: string;
   /** The last delivery to this socket was a full batch: send more after its ack. */
   more?: boolean;
@@ -164,8 +169,11 @@ interface Attachment {
   lag?: number;
 }
 
+/** An app address (origin) kept with a push subscription: longer ones are not kept. */
+const MAX_ORIGIN_LEN = 255;
+
 /** Bump when ensureSchema changes; checked with one KV read on every wake (it is part of `Hot`). */
-const SCHEMA_VERSION = 16;
+const SCHEMA_VERSION = 17;
 
 /**
  * KV "hot": everything an inbox needs on every wake, in one value (one row
@@ -487,8 +495,10 @@ export class InboxDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS blob_share (id TEXT NOT NULL, reader TEXT NOT NULL, got INTEGER NOT NULL, PRIMARY KEY (id, reader)) WITHOUT ROWID;
       -- One Web Push subscription per device. v14: p256dh, auth: its public key and auth secret
       -- (base64url), for the one push with a payload, a call ringing (NULL: a row from before).
+      -- v17: origin: the app address the device subscribed from, the contact a push names
+      -- (NULL: a row from before, until that device connects again).
       CREATE TABLE IF NOT EXISTS push (
-        device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL, p256dh TEXT, auth TEXT
+        device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, last INTEGER NOT NULL, p256dh TEXT, auth TEXT, origin TEXT
       ) WITHOUT ROWID;
       -- v9: devices forgotten by another device of the owner. They are turned away
       -- on connect (close 4003). Kept GONE_KEEP_DAYS.
@@ -567,6 +577,9 @@ export class InboxDO extends DurableObject<Env> {
       }
       this.sql.exec('DROP INDEX IF EXISTS blobs_created');
     }
+    // v17: the address a push subscription came from (`push.origin`). Rows from before have none:
+    // the device's next connect fills it in, with the subscription it sends anyway.
+    if (from < 17 && !cols('push').includes('origin')) this.sql.exec('ALTER TABLE push ADD COLUMN origin TEXT');
     this.hot.v = SCHEMA_VERSION;
     this.saveHot();
   }
@@ -1068,8 +1081,9 @@ export class InboxDO extends DurableObject<Env> {
     if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return text(426);
 
     const origin = req.headers.get('Origin') ?? '';
-    const allowed = this.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim());
-    if (!allowed.includes(origin)) return text(403, '', WAIT_AUTH_S);
+    // ALLOWED_ORIGINS set: only those addresses. Not set: only the address this request came to.
+    // No Origin at all is never let in (shared/src/origin.ts).
+    if (!originAllowed(origin, this.env.ALLOWED_ORIGINS as string | undefined, url.origin)) return text(403, '', WAIT_AUTH_S);
     const tsRaw = url.searchParams.get('ts') ?? '';
     const sig = url.searchParams.get('s') ?? '';
     if (!/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig)) return text(401);
@@ -1154,7 +1168,7 @@ export class InboxDO extends DurableObject<Env> {
     if (up.rowsWritten) this.devIds = undefined;
 
     // From here on it is the device's socket (survives hibernation).
-    ws.serializeAttachment({ ...rest, since: now } satisfies Attachment);
+    ws.serializeAttachment({ ...rest, since: now, ...(o ? { o } : {}) } satisfies Attachment);
     ws.send(JSON.stringify(this.hello(device)));
     // My other open devices hold a list that calls it away, with a "last seen" up to a day old:
     // told over their sockets on every connect, from memory. Nothing is read or written for it.
@@ -1715,7 +1729,7 @@ export class InboxDO extends DurableObject<Env> {
     // The gap between two pushes is kept in memory (`pushed`): no row is written for a push.
     // (`push.last` is no longer used; the column stays, a row is only written when a subscription changes.)
     const rows = this.sql
-      .exec<{ device: string; endpoint: string; p256dh: string | null; auth: string | null }>('SELECT device, endpoint, p256dh, auth FROM push')
+      .exec<{ device: string; endpoint: string; p256dh: string | null; auth: string | null; origin: string | null }>('SELECT device, endpoint, p256dh, auth, origin FROM push')
       .toArray()
       .filter((r) => !here.has(r.device) || missed?.has(r.device));
     for (const r of rows) {
@@ -1724,7 +1738,7 @@ export class InboxDO extends DurableObject<Env> {
         if ((this.pushed.get(r.device) ?? 0) > now - PUSH_MIN_GAP_MS) continue;
         this.pushed.set(r.device, now);
       }
-      const status = await sendPush(this.env, r.endpoint, keys).catch((e: unknown) => {
+      const status = await sendPush(this.env, r.endpoint, r.origin, keys).catch((e: unknown) => {
         console.error('push failed', e instanceof Error ? e.message : e);
         return 0;
       });
@@ -1764,10 +1778,10 @@ export class InboxDO extends DurableObject<Env> {
       return;
     }
     await new Promise((r) => setTimeout(r, PUSH_TEST_DELAY_MS));
-    const rows = this.sql.exec<{ device: string; endpoint: string }>('SELECT device, endpoint FROM push').toArray();
+    const rows = this.sql.exec<{ device: string; endpoint: string; origin: string | null }>('SELECT device, endpoint, origin FROM push').toArray();
     const results: { device: string; host: string; status: number }[] = [];
     for (const r of rows) {
-      const status = await sendPush(this.env, r.endpoint).catch(() => 0);
+      const status = await sendPush(this.env, r.endpoint, r.origin).catch(() => 0);
       this.pushResult(r.device, r.endpoint, status);
       let host = '?';
       try {
@@ -1937,16 +1951,23 @@ export class InboxDO extends DurableObject<Env> {
     }
     if (frame.t === 'push') {
       if (frame.endpoint === null) this.sql.exec('DELETE FROM push WHERE device = ?', device);
-      else if (pushEndpointOk(this.env, frame.endpoint))
+      else if (pushEndpointOk(this.env, frame.endpoint)) {
+        // The address this socket came from (checked on connect): the contact its pushes name.
+        const o = (ws.deserializeAttachment() as Attachment | null)?.o;
+        const origin = typeof o === 'string' && o.length > 0 && o.length <= MAX_ORIGIN_LEN ? o : null;
         // The app re-sends it on every connect: write only when it changed
-        // (`IS NOT`: a row from before the keys were stored has none).
+        // (`IS NOT`: a row from before the keys or the address were stored has none,
+        // so such a row is written once more, on that device's next connect).
         this.sql.exec(
-          `INSERT INTO push (device, endpoint, last, p256dh, auth) VALUES (?, ?, 0, ?, ?)
+          `INSERT INTO push (device, endpoint, last, p256dh, auth, origin) VALUES (?, ?, 0, ?, ?, ?)
            ON CONFLICT(device) DO UPDATE SET endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth = excluded.auth,
+             origin = COALESCE(excluded.origin, push.origin),
              last = CASE WHEN push.endpoint <> excluded.endpoint THEN 0 ELSE push.last END
-           WHERE push.endpoint <> excluded.endpoint OR push.p256dh IS NOT excluded.p256dh OR push.auth IS NOT excluded.auth`,
-          device, frame.endpoint, frame.p256dh, frame.auth,
+           WHERE push.endpoint <> excluded.endpoint OR push.p256dh IS NOT excluded.p256dh OR push.auth IS NOT excluded.auth
+             OR (excluded.origin IS NOT NULL AND push.origin IS NOT excluded.origin)`,
+          device, frame.endpoint, frame.p256dh, frame.auth, origin,
         );
+      }
       else ws.send(JSON.stringify({ t: 'error', code: 'push-endpoint' } satisfies ServerFrame));
       return;
     }
