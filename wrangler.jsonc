@@ -26,7 +26,10 @@
   "dev": { "port": 8801, "ip": "127.0.0.1" },
   "vars": {
     // No ALLOWED_ORIGINS: only the app's own address is let in (shared/src/origin.ts).
-    "DEV_MODE": "0"
+    "DEV_MODE": "0",
+    // This Worker's own name, for "Usage today" (Settings > Admin): the card counts
+    // the requests of the Worker with this name. Keep it the same as "name" above.
+    "WORKER_NAME": "cha7"
   },
   // A deploy without these is refused. Local values: .dev.vars next to this file
   // (the same lines as worker/.dev.vars, without ALLOWED_ORIGINS). Only the names

@@ -44,7 +44,8 @@ import {
   sameUtcMonth,
   turnMonthQuery,
   usageQueries,
-  PAGES_SCRIPT_RE,
+  usageMode,
+  emptyUsageParts,
   TURN_FREE_BYTES,
   type UsageAnswers,
   type UsageQuery,
@@ -107,6 +108,12 @@ type OptionalEnv = Env & {
    * account have Functions too. The card then shows cha7's own requests.
    */
   CF_PAGES_SCRIPT?: string;
+  /**
+   * Optional, a plain variable: this Worker's own name, when cha7 runs as
+   * one Worker (no Pages project). The card then counts that Worker's
+   * requests. CF_PAGES_SCRIPT, if set, wins (shared/src/usage.ts usageMode).
+   */
+  WORKER_NAME?: string;
 };
 
 /**
@@ -658,15 +665,18 @@ export class RegistryDO extends DurableObject<Env> {
     const account = (env.CF_ACCOUNT_ID ?? '').trim().toLowerCase();
     const token = (env.CF_ANALYTICS_TOKEN ?? '').trim();
     const setup = ACCOUNT_ID_RE.test(account) && token.length > 0;
-    const pagesScript = (env.CF_PAGES_SCRIPT ?? '').trim();
+    // Pages project plus Worker, or one Worker: which script's requests are cha7's own.
+    const mode = usageMode(env.CF_PAGES_SCRIPT, env.WORKER_NAME);
     const now = Date.now();
     const cached = (this.usageCache ??= this.kv.get<UsageResponse>('usage'));
     // Never yesterday's numbers after 00:00 UTC, nor an answer from before the secrets were set
-    // (or kept by a version that did not count by project yet).
+    // (or kept by a version that did not count by project yet, or made for another way of hosting).
     if (
       cached &&
       cached.setup === setup &&
       Array.isArray(cached.parts?.scripts) &&
+      cached.parts.mode === mode.mode &&
+      cached.parts.workerName === emptyUsageParts(mode).workerName &&
       !!cached.turn &&
       cached.store !== undefined &&
       (cached.store === null || Array.isArray(cached.store.members)) &&
@@ -682,8 +692,8 @@ export class RegistryDO extends DurableObject<Env> {
       setup,
       at: now,
       ...(answers
-        ? parseUsage(answers, PAGES_SCRIPT_RE.test(pagesScript) ? pagesScript : '')
-        : { lines: [], parts: { worker: null, pages: null, own: null, scripts: [], ownScript: '' }, turn: { used: null, limit: TURN_FREE_BYTES } }),
+        ? parseUsage(answers, mode)
+        : { lines: [], parts: emptyUsageParts(mode), turn: { used: null, limit: TURN_FREE_BYTES } }),
       rows: answers ? parseRowsBy(answers.rowsBy, this.ctx.id.toString(), this.inboxIds()) : null,
       own: {
         members: this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM members').one().n,

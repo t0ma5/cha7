@@ -75,13 +75,21 @@
   const noNumbers = $derived(!!usage?.setup && usage.lines.every((l) => l.used === null));
   /** Requests cha7's Functions turned away before any inbox, when they are far too many (null: all normal, or not known). */
   const turnedAway = $derived(usage ? usageTurnedAway(usage.parts.own, usage.lines.find((l) => l.key === 'doRequests')?.used ?? null) : null);
+  /**
+   * cha7 runs as one Worker (no Pages project): its own count is that Worker's
+   * requests. Otherwise a Pages project plus the Worker "cha7-inbox" (also for
+   * an answer from a server that does not say yet).
+   */
+  const oneWorker = $derived(usage?.parts.mode === 'worker');
+  const workerName = $derived(usage?.parts.workerName || 'cha7-inbox');
+  const label = (key: UsageKey) => (key === 'requests' && oneWorker ? 'Worker requests' : LABELS[key]);
 </script>
 
 <section class="panel">
   <h2>Usage today</h2>
   {#snippet line(l: UsageLine)}
     <div class="head">
-      <span>{LABELS[l.key]}</span>
+      <span>{label(l.key)}</span>
       <span class="nums">
         {#if l.used === null}
           no number / {show(l.key, l.limit)}
@@ -91,7 +99,7 @@
       </span>
     </div>
     {#if l.used !== null}
-      <progress max={l.limit} value={Math.min(l.used, l.limit)} aria-label={LABELS[l.key]}></progress>
+      <progress max={l.limit} value={Math.min(l.used, l.limit)} aria-label={label(l.key)}></progress>
     {/if}
   {/snippet}
   {#if usage}
@@ -117,13 +125,18 @@
             {@render line(l)}
             {#if l.key === 'requests' && (usage.parts.worker !== null || usage.parts.pages !== null)}
               <p class="muted small note">
-                {#if usage.parts.pages !== null}Pages Functions, all projects: {usageCount(usage.parts.pages)}.{/if}
-                {#if usage.parts.own !== null}cha7's own Pages Functions: {usageCount(usage.parts.own)}.{/if}
-                {#if usage.parts.worker !== null}The Worker cha7-inbox: {usageCount(usage.parts.worker)}.{/if}
+                {#if oneWorker}
+                  {#if usage.parts.own !== null}cha7's own Worker requests ({workerName}): {usageCount(usage.parts.own)}.{/if}
+                  {#if usage.parts.pages}Pages Functions of other projects: {usageCount(usage.parts.pages)}.{/if}
+                {:else}
+                  {#if usage.parts.pages !== null}Pages Functions, all projects: {usageCount(usage.parts.pages)}.{/if}
+                  {#if usage.parts.own !== null}cha7's own Pages Functions: {usageCount(usage.parts.own)}.{/if}
+                  {#if usage.parts.worker !== null}The Worker {workerName}: {usageCount(usage.parts.worker)}.{/if}
+                {/if}
               </p>
               {#if usage.parts.scripts.length}
                 <div class="busiest">
-                  <p class="muted small">Busiest Pages projects today</p>
+                  <p class="muted small">{oneWorker ? 'Busiest Workers today' : 'Busiest Pages projects today'}</p>
                   <ul>
                     {#each usage.parts.scripts as s (s.name)}
                       <li>
@@ -135,8 +148,13 @@
                   </ul>
                   {#if usage.parts.own === null}
                     <p class="muted small">
-                      To see cha7's own count, and a warning when something retries in a loop, set the Worker variable
-                      <code>CF_PAGES_SCRIPT</code> to cha7's name from this list.
+                      {#if oneWorker}
+                        No number today for the Worker <code>{workerName}</code>. If cha7 runs under another name, set the
+                        Worker variable <code>WORKER_NAME</code> to its name from this list.
+                      {:else}
+                        To see cha7's own count, and a warning when something retries in a loop, set the Worker variable
+                        <code>CF_PAGES_SCRIPT</code> to cha7's name from this list.
+                      {/if}
                     </p>
                   {/if}
                 </div>

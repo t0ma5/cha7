@@ -443,6 +443,20 @@ to this design.
   with new checks (junk paths get the 404 page, no Origin and a foreign Origin are refused, the
   push names the address the device subscribed from).
 - The live deploy path is unchanged: Worker, then Pages, as today. DOCS has the deploy note.
+- All of the above is committed (4aeea28) and live.
+- **Usage card in Worker mode** (point 5; built after, not committed yet):
+  - one rule (`usageMode`): `CF_PAGES_SCRIPT` set = Pages mode, as today; else `WORKER_NAME` set =
+    Worker mode; neither = Pages mode with no name;
+  - Worker mode counts the Worker named by `WORKER_NAME` from the Workers numbers already asked
+    for (no new query), lists the busiest Workers, and says "Worker requests";
+  - the root `wrangler.jsonc` sets `WORKER_NAME` to `cha7`; the deploy script will pass the real
+    name;
+  - after the live move: remove `CF_PAGES_SCRIPT`, set `WORKER_NAME` to `cha7-inbox`;
+  - `test:usage`: 154 checks (22 new: the rule, Worker mode, the neither case, the moved live
+    instance);
+  - not checked against real numbers (no token used): whether Cloudflare's Workers numbers count
+    only the requests that ran code, or the free static files too. One line to look at in the
+    button run (the card's own count against the dashboard's).
 
 ## Effort (agent hours)
 - Worker fetch handler with the shared path split and shared forward function, root config,
@@ -450,7 +464,7 @@ to this design.
 - Deploy script (secrets made once then kept, both ways for the admin secret, the Worker's name),
   shared key-making module: 2.5-3.5. Origin default: done.
 - Push `sub` from the subscription's own origin (new column): done.
-- Usage card in Worker mode (usage.ts and Usage.svelte): 2-3.
+- Usage card in Worker mode (usage.ts and Usage.svelte): done.
 - `.dev.vars.example`, package.json descriptions, button, README, DOCS, setup-instance `--worker`:
   2-3.
 - Tests:
@@ -463,8 +477,8 @@ to this design.
 - The button run with the owner (the branch for it, the run, what it changes): 1-2.
 - Total: about 16.5-22.5 hours, plus 2-3 for the optional Update workflow (required before
   federation), plus 4-6 to move the live site (point 2).
-- Left after 15.12.26: about 10.5-15.5 hours of that total (deploy script, Usage card, docs and
-  button, the remaining tests, the button run).
+- Left after 15.12.26: about 8.5-12.5 hours of that total (deploy script, docs and button, the
+  remaining tests, the button run).
 - Was 11-16 before the review. More because of: the push `sub`, the Usage card's Worker branch,
   the smoke test in both modes, `404.html` and the button run as its own step.
 
@@ -475,7 +489,7 @@ to this design.
 3. Worker mode works locally (`wrangler dev` at the root) with the smoke test. Done 15.12.26.
 4. Origin default and push `sub`, with tests. Done 15.12.26. Deploy script (secrets made once,
    then kept): waits for step 2.
-5. Usage card in Worker mode.
+5. Usage card in Worker mode. Done 15.12.26.
 6. A second button run with the real build.
 7. Button, docs, push.
 8. Move the live site (point 2): `cha7.boxtaiwan.com` to `cha7-inbox`, the move period, then

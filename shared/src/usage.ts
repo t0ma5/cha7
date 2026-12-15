@@ -37,9 +37,40 @@ export const TURN_FREE_BYTES = 1_000_000_000_000;
 export type UsageKey = keyof typeof FREE_LIMITS;
 export const USAGE_KEYS = Object.keys(FREE_LIMITS) as UsageKey[];
 
-/** The Worker's name; a Pages project's Functions run as "pages-worker--<id>-production". */
+/**
+ * The Worker's name when cha7 runs as a Pages project plus this Worker (it
+ * holds the Durable Objects; worker/wrangler.jsonc). As one Worker its name
+ * is whatever the owner chose: the variable WORKER_NAME says it.
+ * A Pages project's Functions run as "pages-worker--<id>-production".
+ */
 export const WORKER_SCRIPT = 'cha7-inbox';
 const PAGES_SCRIPT_PREFIX = 'pages-worker--';
+
+/**
+ * How this instance is hosted, for the card's own count:
+ * - 'pages': a Pages project (its Functions take the requests) plus the
+ *   Worker "cha7-inbox". `name`: the Functions' script name if the admin set
+ *   it (CF_PAGES_SCRIPT), else ''.
+ * - 'worker': one Worker takes the requests. `name`: its name (WORKER_NAME).
+ */
+export interface UsageMode {
+  mode: 'pages' | 'worker';
+  name: string;
+}
+
+/**
+ * The mode from the two Worker variables. CF_PAGES_SCRIPT set: Pages.
+ * Else WORKER_NAME set: one Worker. Neither: Pages, with no name (cha7's own
+ * count is then known only if it is the one project with Functions).
+ * A value that is no script name counts as not set.
+ */
+export function usageMode(pagesScript: string | null | undefined, workerName: string | null | undefined): UsageMode {
+  const p = (pagesScript ?? '').trim();
+  if (PAGES_SCRIPT_RE.test(p)) return { mode: 'pages', name: p };
+  const w = (workerName ?? '').trim();
+  if (PAGES_SCRIPT_RE.test(w)) return { mode: 'worker', name: w };
+  return { mode: 'pages', name: '' };
+}
 
 /** One limit. `used` null: Cloudflare gave no number for it. */
 export interface UsageLine {
@@ -76,8 +107,15 @@ export interface UsageResponse {
    * projects, busiest first (empty when Cloudflare gave nothing by project):
    * who used the requests, and the names to choose from for CF_PAGES_SCRIPT.
    * `ownScript`: which of them is cha7's ('' if not known).
+   *
+   * `mode` 'worker' (cha7 runs as one Worker, see UsageMode): `own` and
+   * `worker` are both that Worker's requests (null: Cloudflare's numbers
+   * don't hold its name), `scripts` the three busiest Workers on the
+   * account, `ownScript` its name when it is among Cloudflare's numbers.
+   * `pages` stays the account's Pages Functions (other projects').
+   * `workerName`: the Worker `worker` counts ("cha7-inbox" in Pages mode).
    */
-  parts: { worker: number | null; pages: number | null; own: number | null; scripts: UsageScript[]; ownScript: string };
+  parts: { worker: number | null; pages: number | null; own: number | null; scripts: UsageScript[]; ownScript: string; mode: UsageMode['mode']; workerName: string };
   /**
    * TURN data sent out this calendar month (UTC), whole account, against
    * TURN_FREE_BYTES. Cloudflare samples these numbers: approximate.
@@ -208,13 +246,16 @@ export function sumStore(asked: number, parts: (InboxStore | null)[], pubs: stri
   };
 }
 
-/** One Pages project's Functions today, by the name Cloudflare runs them under ("pages-worker--<id>-production"). */
+/**
+ * One Pages project's Functions today, by the name Cloudflare runs them under
+ * ("pages-worker--<id>-production"). In Worker mode: one Worker, by its name.
+ */
 export interface UsageScript {
   name: string;
   requests: number;
 }
 
-/** A script name as it may be set in CF_PAGES_SCRIPT. */
+/** A script name as it may be set in CF_PAGES_SCRIPT or WORKER_NAME. */
 export const PAGES_SCRIPT_RE = /^[A-Za-z0-9_-]{1,100}$/;
 /** The busiest projects listed on the card. */
 export const MAX_USAGE_SCRIPTS = 3;
@@ -332,11 +373,28 @@ function largest(groups: Obj[], field: string): number | null {
 /** The GraphQL answers by query; a query that failed is null or missing. */
 export type UsageAnswers = Partial<Record<UsageQuery, unknown>>;
 
+/** The parts of the card when nothing was asked of Cloudflare (not set up). */
+export function emptyUsageParts(m: UsageMode): UsageResponse['parts'] {
+  return { worker: null, pages: null, own: null, scripts: [], ownScript: '', mode: m.mode, workerName: m.mode === 'worker' ? m.name : WORKER_SCRIPT };
+}
+
+/** Requests by script name, busiest first. Null: a group without a name or a number. */
+function byScriptName(groups: Obj[], script: (g: Obj) => string): UsageScript[] | null {
+  const per = new Map<string, number>();
+  for (const g of groups) {
+    const n = isObj(g.sum) ? count(g.sum.requests) : null;
+    if (n === null || !script(g)) return null;
+    per.set(script(g), (per.get(script(g)) ?? 0) + n);
+  }
+  return [...per].map(([name, requests]) => ({ name, requests })).sort((x, y) => y.requests - x.requests);
+}
+
 /**
- * Turns Cloudflare's answers into one line per limit. `ownScript`: the name
- * cha7's Pages Functions run under, if the admin set it (CF_PAGES_SCRIPT).
+ * Turns Cloudflare's answers into one line per limit. `m`: how the instance
+ * is hosted and the name its own requests are counted under (usageMode).
  */
-export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[]; parts: UsageResponse['parts']; turn: UsageResponse['turn'] } {
+export function parseUsage(a: UsageAnswers, m: UsageMode = { mode: 'pages', name: '' }): { lines: UsageLine[]; parts: UsageResponse['parts']; turn: UsageResponse['turn'] } {
+  const ownScript = m.mode === 'pages' ? m.name : '';
   const workers = usageGroups(a.workers, 'workersInvocationsAdaptive');
   const pagesGroups = usageGroups(a.pages, 'pagesFunctionsInvocationsAdaptiveGroups');
   const pages = pagesGroups && total(pagesGroups, 'requests');
@@ -345,21 +403,27 @@ export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[
   // "pages-worker--…"), they are left out there once the Pages dataset has
   // answered, so nothing is counted twice.
   const plain = workers && total(pages === null ? workers : workers.filter((g) => !script(g).startsWith(PAGES_SCRIPT_PREFIX)), 'requests');
-  const worker = workers && total(workers.filter((g) => script(g) === WORKER_SCRIPT), 'requests');
 
-  // Pages Functions by project. cha7's own: the one named, or the only one there is.
-  const byScript = usageGroups(a.pagesScripts, 'pagesFunctionsInvocationsAdaptiveGroups');
-  const perScript = new Map<string, number>();
-  let scriptsOk = byScript !== null;
-  for (const g of byScript ?? []) {
-    const n = isObj(g.sum) ? count(g.sum.requests) : null;
-    if (n === null || !script(g)) scriptsOk = false;
-    else perScript.set(script(g), (perScript.get(script(g)) ?? 0) + n);
+  let parts: UsageResponse['parts'];
+  if (m.mode === 'worker') {
+    // One Worker takes the requests: its own count is its line among the Workers
+    // (Pages Functions that show up there are other projects', and left out).
+    const list = workers && byScriptName(workers.filter((g) => !script(g).startsWith(PAGES_SCRIPT_PREFIX)), script);
+    const named = list?.find((x) => x.name === m.name);
+    // (No Worker ran today at all: 0. A name that is not among them is not "0": it may be misspelt.)
+    const own = !list ? null : named ? named.requests : list.length === 0 ? 0 : null;
+    parts = { worker: own, pages, own, scripts: (list ?? []).slice(0, MAX_USAGE_SCRIPTS), ownScript: named?.name ?? '', mode: 'worker', workerName: m.name };
+  } else {
+    const worker = workers && total(workers.filter((g) => script(g) === WORKER_SCRIPT), 'requests');
+    // Pages Functions by project. cha7's own: the one named, or the only one there is.
+    const byScript = usageGroups(a.pagesScripts, 'pagesFunctionsInvocationsAdaptiveGroups');
+    const list = byScript && byScriptName(byScript, script);
+    const scripts = list ?? [];
+    const named = ownScript ? scripts.find((x) => x.name === ownScript) : undefined;
+    // (Nothing ran today at all: cha7's own count is 0 too. A name that matches nothing is not "0": it may be misspelt.)
+    const own = !list ? null : named ? named.requests : scripts.length === 0 ? 0 : scripts.length === 1 && !ownScript ? scripts[0].requests : null;
+    parts = { worker, pages, own, scripts: scripts.slice(0, MAX_USAGE_SCRIPTS), ownScript: own === null ? '' : (named?.name ?? scripts[0]?.name ?? ''), mode: 'pages', workerName: WORKER_SCRIPT };
   }
-  const scripts: UsageScript[] = scriptsOk ? [...perScript].map(([name, requests]) => ({ name, requests })).sort((x, y) => y.requests - x.requests) : [];
-  const named = ownScript ? scripts.find((x) => x.name === ownScript) : undefined;
-  // (Nothing ran today at all: cha7's own count is 0 too. A name that matches nothing is not "0": it may be misspelt.)
-  const own = !scriptsOk ? null : named ? named.requests : scripts.length === 0 ? 0 : scripts.length === 1 && !ownScript ? scripts[0].requests : null;
 
   const doGroups = usageGroups(a.doRequests, 'durableObjectsInvocationsAdaptiveGroups');
   const rows = usageGroups(a.rows, 'durableObjectsPeriodicGroups');
@@ -381,7 +445,7 @@ export function parseUsage(a: UsageAnswers, ownScript = ''): { lines: UsageLine[
   };
   return {
     lines: USAGE_KEYS.map((key) => ({ key, used: used[key], limit: FREE_LIMITS[key] })),
-    parts: { worker, pages, own, scripts: scripts.slice(0, MAX_USAGE_SCRIPTS), ownScript: own === null ? '' : (named?.name ?? scripts[0]?.name ?? '') },
+    parts,
     turn: { used: parseTurnMonth(a.turn), limit: TURN_FREE_BYTES },
   };
 }

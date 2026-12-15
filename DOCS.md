@@ -1447,6 +1447,38 @@ signed envelopes along and deletes them once they're delivered.
     Worker variable `CF_PAGES_SCRIPT` to its script name
     (`pages-worker--<id>-production`, as the list shows it). A project of
     only static files makes no Functions requests at all.
+  - <a id="usage-mode"></a>*Two ways of hosting, one rule*
+    (`shared/src/usage.ts` `usageMode`, two plain Worker variables):
+    - `CF_PAGES_SCRIPT` set: **Pages mode**, as above. The live instance
+      today. It wins if both are set.
+    - else `WORKER_NAME` set: **Worker mode**. cha7 runs as one Worker (the
+      root `wrangler.jsonc`), and the variable holds that Worker's own name
+      (a Worker can't read it by itself; the root config sets `cha7`, and
+      the deploy script will pass `--var WORKER_NAME:<name>`).
+    - neither: Pages mode with no name (cha7's own count is known only when
+      it is the one project with Functions).
+    - A value that is no script name (letters, digits, `-`, `_`, up to 100)
+      counts as not set.
+  - *Worker mode shows:*
+    - the first line reads "Worker requests" (still the whole account's
+      total, Pages Functions of other projects included);
+    - under it "cha7's own Worker requests (`<name>`)": the requests of the
+      Worker with that name, from the same `workers` query (grouped by
+      `scriptName`). No Pages query is needed for it, and no query was added;
+    - "Pages Functions of other projects", only when there are any;
+    - "Busiest Workers today": the three Workers with the most requests,
+      cha7's marked. Pages projects are not on this list;
+    - a name that is not among Cloudflare's numbers gives no count, not 0
+      (it may be misspelt): the card says "No number today for the Worker
+      `<name>`" and points at `WORKER_NAME`. No Worker ran at all today: 0;
+    - the "retrying in a loop" warning works on the Worker's own count the
+      same way.
+  - *Without the token* (`CF_ANALYTICS_TOKEN`, `CF_ACCOUNT_ID`): "Not set
+    up", in both modes; what the server knows by itself is still shown.
+  - *After the live site has moved onto `cha7-inbox` as one Worker:* remove
+    `CF_PAGES_SCRIPT` and set `WORKER_NAME` to `cha7-inbox` in
+    `worker/wrangler.jsonc`. The card then counts that Worker and looks for
+    no Pages script.
   - *Who wrote the rows:* under rows written, the split registry · inboxes ·
     other, the three inboxes that wrote most (by the admin's names for the
     members), and a bar per hour since 00:00 UTC (shown in local time, with
@@ -5420,6 +5452,14 @@ Worker first, then Pages:
 cd worker && npx wrangler deploy
 cd ../web && npm run build && npx wrangler pages deploy dist --project-name cha7 --branch main
 ```
+
+[Usage today in Worker mode](#usage-mode): **Worker and app, in any
+order.** The live instance has `CF_PAGES_SCRIPT` set, so its card shows the
+same lines as before. The answer now says the mode; an app from before
+ignores that, and the new app takes an answer without it as Pages mode. The
+kept answer (5 minutes) is dropped once after the Worker deploy. The app
+changed, so open apps show the update banner. No request and no row is
+added.
 
 The front door, the 404 page, origins and the push contact (inbox schema
 v17): **Worker and Pages, in any order.** Nothing over the wire changes and

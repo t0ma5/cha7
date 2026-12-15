@@ -20,6 +20,8 @@ import {
   usagePercentText,
   usageQueries,
   usageTurnedAway,
+  usageMode,
+  emptyUsageParts,
   sumStore,
   storeMembers,
   MAX_USAGE_WAITING,
@@ -145,7 +147,7 @@ check('parse: negative or non-number sums -> no number', doReq(-1) === null && d
 const CHA7 = 'pages-worker--1234567-production';
 const OTHER = 'pages-worker--7654321-production';
 const byScript = (rows: [string, number][]) => answer('pagesFunctionsInvocationsAdaptiveGroups', rows.map(([scriptName, requests]) => ({ sum: { requests }, dimensions: { scriptName } })));
-const parts = (a: UsageAnswers, own = '') => parseUsage(a, own).parts;
+const parts = (a: UsageAnswers, own = '') => parseUsage(a, usageMode(own, undefined)).parts;
 check('own: no answer by project -> not known, nothing listed', parts(full).own === null && parts(full).scripts.length === 0);
 check('own: the query refused -> not known, the total is still there', parts({ ...full, pagesScripts: failed }).own === null && used({ ...full, pagesScripts: failed }).requests === 65_150);
 const one = { ...full, pagesScripts: byScript([[CHA7, 20_000], [CHA7, 938]]) };
@@ -159,6 +161,45 @@ check('own: nothing ran today -> 0', parts({ ...full, pagesScripts: byScript([])
 check('own: a group without a name or a number -> not known', parts({ ...full, pagesScripts: answer('pagesFunctionsInvocationsAdaptiveGroups', [{ sum: { requests: 5 } }]) }).own === null);
 check('own: the list is the three busiest', parts({ ...full, pagesScripts: byScript(Array.from({ length: 30 }, (_, i): [string, number] => [`pages-worker--${i}-production`, i])) }).scripts.map((x) => x.requests).join() === '29,28,27');
 check('own: the totals do not change with it', used(two).requests === u.requests && parts(two).pages === 61_000);
+check('own: Pages mode says so, and names the Worker it counts', parts(two, CHA7).mode === 'pages' && parts(two, CHA7).workerName === 'cha7-inbox' && parts(two).mode === 'pages' && parts(two).workerName === 'cha7-inbox');
+
+// ---------- which way of hosting (the two Worker variables) ----------
+const sameMode = (m: { mode: string; name: string }, mode: string, name: string) => m.mode === mode && m.name === name;
+check('mode: CF_PAGES_SCRIPT set -> Pages, that name', sameMode(usageMode(CHA7, undefined), 'pages', CHA7));
+check('mode: CF_PAGES_SCRIPT wins over WORKER_NAME (the live instance during the move)', sameMode(usageMode(CHA7, 'cha7-inbox'), 'pages', CHA7));
+check('mode: only WORKER_NAME -> one Worker, that name', sameMode(usageMode(undefined, 'my-cha7'), 'worker', 'my-cha7') && sameMode(usageMode('', ' cha7-inbox '), 'worker', 'cha7-inbox'));
+check('mode: neither -> Pages with no name', sameMode(usageMode(undefined, undefined), 'pages', '') && sameMode(usageMode('', ''), 'pages', '') && sameMode(usageMode(null, null), 'pages', ''));
+check('mode: a value that is no script name counts as not set', sameMode(usageMode('no spaces"}', 'my-cha7'), 'worker', 'my-cha7') && sameMode(usageMode(undefined, 'a b'), 'pages', '') && sameMode(usageMode(undefined, 'x'.repeat(101)), 'pages', ''));
+check('mode: nothing asked of Cloudflare (not set up) -> empty parts that still say the mode',
+  JSON.stringify(emptyUsageParts(usageMode(undefined, 'my-cha7'))) === JSON.stringify({ worker: null, pages: null, own: null, scripts: [], ownScript: '', mode: 'worker', workerName: 'my-cha7' }) &&
+    JSON.stringify(emptyUsageParts(usageMode(CHA7, undefined))) === JSON.stringify({ worker: null, pages: null, own: null, scripts: [], ownScript: '', mode: 'pages', workerName: 'cha7-inbox' }) &&
+    emptyUsageParts(usageMode(undefined, undefined)).mode === 'pages');
+
+// ---------- cha7 as one Worker (WORKER_NAME) ----------
+const W = 'my-cha7';
+const byWorker = (rows: [string, number][]) => answer('workersInvocationsAdaptive', rows.map(([scriptName, requests]) => ({ sum: { requests }, dimensions: { scriptName } })));
+const wparts = (a: UsageAnswers, name = W) => parseUsage(a, usageMode(undefined, name)).parts;
+const wused = (a: UsageAnswers, name = W) => Object.fromEntries(parseUsage(a, usageMode(undefined, name)).lines.map((l) => [l.key, l.used])) as Record<UsageKey, number | null>;
+const alone: UsageAnswers = { ...full, workers: byWorker([[W, 900], [W, 334]]), pages: answer('pagesFunctionsInvocationsAdaptiveGroups', []), pagesScripts: byScript([]) };
+check('worker: the only Worker on the account: its requests are cha7\'s own', wparts(alone).own === 1_234 && wparts(alone).worker === 1_234 && wparts(alone).ownScript === W && wparts(alone).mode === 'worker' && wparts(alone).workerName === W, JSON.stringify(wparts(alone)));
+check('worker: ...and the day\'s total is those requests', wused(alone).requests === 1_234 && wparts(alone).pages === 0);
+const shared: UsageAnswers = { ...full, workers: byWorker([['another-project', 4_000], [W, 1_234], ['third', 7], ['fourth', 3]]), pagesScripts: byScript([[OTHER, 61_000]]) };
+check('worker: other projects on the account: own is this Worker only, the total is all of them', wparts(shared).own === 1_234 && wused(shared).requests === 4_000 + 1_234 + 7 + 3 + 61_000, String(wused(shared).requests));
+check('worker: the list is the busiest Workers, not Pages projects, this one marked', wparts(shared).scripts.map((x) => `${x.name} ${x.requests}`).join() === `another-project 4000,${W} 1234,third 7` && wparts(shared).ownScript === W);
+check('worker: Pages Functions of other projects are still told', wparts(shared).pages === 61_000);
+check('worker: cha7-inbox is no special name here', wparts(full).own === null && wparts(full, 'cha7-inbox').own === 150 && wparts(full, 'cha7-inbox').workerName === 'cha7-inbox');
+check('worker: a name that is not among the Workers is not "0": the list shows what there is', wparts(shared, 'misspelt').own === null && wparts(shared, 'misspelt').worker === null && wparts(shared, 'misspelt').ownScript === '' && wparts(shared, 'misspelt').scripts.length === 3);
+check('worker: no Worker ran today -> 0', wparts({ ...full, workers: byWorker([]) }).own === 0 && wparts({ ...full, workers: byWorker([]) }).scripts.length === 0);
+check('worker: the Workers query refused -> not known, nothing listed, no total', wparts({ ...full, workers: failed }).own === null && wparts({ ...full, workers: failed }).scripts.length === 0 && wused({ ...full, workers: failed }).requests === null);
+check('worker: a group without a name or a number -> not known', wparts({ ...full, workers: answer('workersInvocationsAdaptive', [{ sum: { requests: 5 } }]) }).own === null && wparts({ ...full, workers: answer('workersInvocationsAdaptive', [{ sum: {}, dimensions: { scriptName: W } }]) }).own === null);
+const mixed: UsageAnswers = { ...full, workers: byWorker([[W, 150], [CHA7, 61_000]]), pagesScripts: byScript([[CHA7, 61_000]]) };
+check('worker: Pages Functions that show up among the Workers are not listed as Workers, and counted once', wparts(mixed).scripts.map((x) => x.name).join() === W && wparts(mixed).own === 150 && wused(mixed).requests === 61_150, JSON.stringify(wparts(mixed)));
+check('worker: the Pages query by project is not needed', wparts({ ...shared, pagesScripts: failed }).own === 1_234 && wparts({ ...shared, pagesScripts: undefined }).scripts.length === 3);
+check('worker: the other lines are the same in both modes', JSON.stringify(parseUsage(full, usageMode(undefined, W)).lines) === JSON.stringify(parseUsage(full).lines) && JSON.stringify(parseUsage(full, usageMode(undefined, W)).turn) === JSON.stringify(parseUsage(full).turn));
+check('worker: the loop warning works on the Worker\'s own count', usageTurnedAway(wparts({ ...shared, workers: byWorker([[W, 20_938]]) }).own, 1_332) === 19_606 && usageTurnedAway(wparts(shared, 'misspelt').own, 1_332) === null);
+// After the live site has moved onto cha7-inbox: CF_PAGES_SCRIPT removed, WORKER_NAME = cha7-inbox.
+const moved = parseUsage(full, usageMode('', 'cha7-inbox')).parts;
+check('worker: the live instance after its move counts cha7-inbox and looks for no Pages script', moved.mode === 'worker' && moved.own === 150 && moved.ownScript === 'cha7-inbox' && moved.scripts.every((x) => !x.name.startsWith('pages-worker--')));
 
 // ---------- "something is retrying in a loop" ----------
 check('loop: the day of the wrong clock (20,938 Function requests, 1,332 inbox requests) warns', usageTurnedAway(20_938, 1_332) === 19_606);
