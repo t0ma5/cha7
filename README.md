@@ -253,15 +253,29 @@ In order:
   of `sw.js`, a Windows build vs a Linux build). Self-hosted instances at
   the same commit serve the same files, so it works for them too. About 3–4
   hours.
-
-Maybe:
-
-- **The API on its own domain, the site purely static.** Done another way
-  (15.12.26): the app and its server moved together to one Worker at
-  `cha7.boxtaiwan.com`, and `cha7.pages.dev` is now a static landing page
-  (no app, no Functions), so a flood against it costs nothing. Same origin,
-  so none of the cross-origin work this plan needed. See
-  [docs/plans/live-move.md](docs/plans/live-move.md).
+- **The first real servers.** Federation (steps 0 to 4) and the Deploy
+  button are live but tested only with local servers and one friend's
+  button run. A second server on a fresh Cloudflare account, made with the
+  button, checks it all at once: the retry keeps the keys, the app on
+  `workers.dev`, the daily "Update cha7" workflow (and that its push
+  deploys), the fork way, two real servers trusting each other (also on
+  one account: error 1042 and `global_fetch_strictly_public`), text, files,
+  a call and a group call between them, a server that moves. About an
+  hour of clicking, then fixes. Plans:
+  [docs/plans/deploy-button.md](docs/plans/deploy-button.md),
+  [DOCS.md › Federation](DOCS.md#federation).
+- **`cha7 send` to someone on another server.** The command line writes only
+  inside its own server today. With federation it could send to a contact
+  on a trusted server too: the CLI adds the contact's server (`Cha7-Home`),
+  its own server passes the message on, as the app's does. About 2–4 hours.
+- **A standby server.** My account lives on two of my own servers, for when
+  one runs out of its free plan's daily requests or a country blocks it (as
+  `pages.dev` in Turkey in December 2026). My devices sign in to both,
+  senders try the second when the first fails, and the inbox drops
+  duplicates by message id. Most of the groundwork is federation's (the
+  server key, signed requests between servers). A server made with the
+  Deploy button, or a fork, on a second Cloudflare account is that standby.
+  About 6–8 hours.
 - **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
   Notes. The text stays on my devices (synced between them,
   encrypted); the inbox only learns "wake device X at time T" (a Durable
@@ -275,67 +289,6 @@ Maybe:
   now, the inbox holds the sealed envelope and delivers it at that time (it
   learns when, never what). At most about a week ahead: it is sealed to the
   recipient's current rotating key.
-- **Guest accounts.** For a friend who should be able to reach me but not
-  be a full member. An invite with a "guest" mark makes an account that can
-  write only to the member who invited it (and to groups that member
-  runs), with small limits (messages a day, no files over a few MB), can't
-  invite anyone and isn't found by other members' contact links. The admin
-  can make a guest a full member, or remove them, in Settings › Admin.
-  Covers most of what federation would be used for on a small server, on
-  the server that exists. Effort: about 8–12 hours.
-- **Federation, what is left** ([what it does today](#federation),
-  [how it works, costs, limits](DOCS.md#federation)). Steps 0 to 2 are live:
-  signed 7-day certificates and the server key, 1:1 text, then files,
-  calls, push and signed answers between servers. Steps 3 (groups across
-  servers) and 4 (a server that moves keeps its friends, hardening) are
-  live (16.12.26). Left:
-  - **one request for several members** on the same friend server: each
-    copy is one request between servers today. Busy groups fit the limits
-    (people the owner knows get 300 a minute per inbox), so a batch would
-    only save Worker requests, about a quarter, for a format change on both
-    sides. Later, if the free plan's daily requests get tight;
-  - **an opt-in public list** of servers that want to be found (on GitHub,
-    with a daily online check), only when about five admins ask:
-    [docs/plans/federation-directory.md](docs/plans/federation-directory.md).
-  - Not tested on two real Cloudflare servers yet. Two servers on one
-    account need the flag `global_fetch_strictly_public` (error 1042); both
-    configs set it.
-- **A standby server.** My account lives on two of my own servers, for when
-  one runs out of its free plan's daily requests or a country blocks it (as
-  `pages.dev` in Turkey in December 2026). My devices sign in to both,
-  senders try the second when the first fails, and the inbox drops
-  duplicates by message id. Most of the groundwork is federation's (the
-  server key, signed requests between servers). A server made with the
-  Deploy button, or a fork, on a second Cloudflare account is that standby.
-  About 6–8 hours.
-- **`cha7 send` to someone on another server.** The command line writes only
-  inside its own server today. With federation it could send to a contact
-  on a trusted server too: the CLI adds the contact's server (`Cha7-Home`),
-  its own server passes the message on, as the app's does. About 2–4 hours.
-- **`cha7 tui`: chat from the terminal.** A full chat client for people, in
-  the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
-  inbox login, sending, groups, keyring). Unlike the bot it is a **linked
-  device of your own account**: linked with the QR / link and short code,
-  in step with your other devices (sent messages, read state, edits,
-  deletes), all contacts and message requests, history on disk with
-  search, received files saved to a folder. The app's `batch.ts` on a file
-  store instead of IndexedDB, so the logic is shared, not copied. The
-  linked-device part is also the base for any later desktop client.
-  **Live only, so it costs the server nothing while closed:** the inbox
-  never stores envelopes for it. On start it catches up from rows still
-  stored for my other devices and from an online device of mine; until
-  then a chat shows a "messages may be missing" line. About 165–240 hours
-  (100–135 for a text-only first version). Planned in detail:
-  [docs/plans/tui.md](docs/plans/tui.md).
-- **After the Deploy to Cloudflare button** (the button is
-  [built](#self-hosting): one Worker that serves the app and the API, one
-  admin secret in the form, the first deploy makes the keys; a daily
-  ["Update cha7" workflow](DOCS.md#updating-button) puts each new version,
-  2 days old, on a copy's main branch, and Cloudflare deploys it). The live site moved to the same setup on
-  15.12.26 ([docs/plans/live-move.md](docs/plans/live-move.md)). Still to
-  do: a second button run on a fresh account (the retry keeps the keys, the
-  app on `workers.dev`, the Update workflow). Planned in detail:
-  [docs/plans/deploy-button.md](docs/plans/deploy-button.md).
 - **Deniable messages (a new envelope version).** Today every envelope is
   signed by the sender, so a recipient whose modified app keeps the signed
   envelopes (or a server that logs them, if the recipient's keys leak
@@ -351,5 +304,27 @@ Maybe:
   leaked chat could be held against them, ideally after an outside review
   of the crypto. All clients update at once (no old format kept). See
   [the white paper](WHITEPAPER.md), section 8.2.
+- **Federation, later and only when needed.** One request carrying a
+  message for several members on the same friend server (saves about a
+  quarter of the Worker requests of a group across servers; a format
+  change on both sides), if the free plan's daily requests get tight. An
+  opt-in public list of servers that want to be found (on GitHub, with a
+  daily online check), when about five admins ask:
+  [docs/plans/federation-directory.md](docs/plans/federation-directory.md).
+- **`cha7 tui`: chat from the terminal.** A full chat client for people, in
+  the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
+  inbox login, sending, groups, keyring). Unlike the bot it is a **linked
+  device of your own account**: linked with the QR / link and short code,
+  in step with your other devices (sent messages, read state, edits,
+  deletes), all contacts and message requests, history on disk with
+  search, received files saved to a folder. The app's `batch.ts` on a file
+  store instead of IndexedDB, so the logic is shared, not copied. The
+  linked-device part is also the base for any later desktop client.
+  **Live only, so it costs the server nothing while closed:** the inbox
+  never stores envelopes for it. On start it catches up from rows still
+  stored for my other devices and from an online device of mine; until
+  then a chat shows a "messages may be missing" line. About 165–240 hours
+  (100–135 for a text-only first version). Planned in detail:
+  [docs/plans/tui.md](docs/plans/tui.md).
 
 What is built is described in [DOCS.md](DOCS.md#features).
