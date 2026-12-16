@@ -7,7 +7,8 @@
 // the lock off nothing is sealed and the rows are exactly as before.
 
 import type { BlobRef, CardInfo, GroupState, LocInfo, MediaKind, OnceKind, Quote } from '@cha7/shared';
-import { linksOf, plainText } from './markdown.ts';
+import { MAX_FORMAT_TEXT, linksOf, plainText } from './markdown.ts';
+import { hasTag, tagQuery } from './tags.ts';
 import { diag, diagClear } from './diag.ts';
 import { AUTO_BACKUP_DIR_KEY } from './autobackup.ts';
 import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
@@ -27,8 +28,11 @@ import {
 } from './lockcrypto.ts';
 
 const DB_NAME = 'cha7';
-/** 6: the `byMedia` index on messages (rows whose file is stored here: the old-media clean-up, the storage page). */
-const VERSION = 6;
+/**
+ * 6: the `byMedia` index on messages (rows whose file is stored here: the old-media clean-up, the storage page).
+ * 7: the `byTs` index on messages (every row by time: the search across all chats).
+ */
+const VERSION = 7;
 
 export type ContactStatus = 'accepted' | 'blocked' | 'request';
 
@@ -229,6 +233,11 @@ export interface MediaMeta extends BlobRef {
   removed?: boolean;
 }
 
+/** The file a long note's text travels in (Message.note). `error`: the download failed with this reason. */
+export interface NoteRef extends BlobRef {
+  error?: string;
+}
+
 export interface Message {
   /** The chat: a contact's key, or a group id. */
   peer: string;
@@ -279,6 +288,17 @@ export interface Message {
   mts?: number;
   /** Imported from a WhatsApp or Telegram export: only on my devices, never sent. */
   imported?: 'whatsapp' | 'telegram';
+  /** A note (my notes chat) I archived: out of the list view and the chat view, behind "Archived" (synced to my devices). */
+  arch?: true;
+  /** When the note was last archived or unarchived (the changer's clock): an older change that arrives late is ignored. */
+  archAt?: number;
+  /**
+   * A long note (over 10 KB) another device of mine wrote or edited, whose
+   * text has not arrived here yet: the encrypted file it travels in (in my
+   * own inbox). Until then `text` is the note's caption (title and tags), or
+   * the text from before the edit. Gone from the row once the text is in.
+   */
+  note?: NoteRef;
   /** My reaction (one of REACTIONS), synced to my devices and sent to the other side. */
   reactMe?: string;
   /** Their reaction. */
@@ -379,6 +399,8 @@ function db(): Promise<IDBDatabase> {
       // Rows whose file is stored on this device, by the message's time (`mts`).
       // Rows written before this index get the key from `indexMedia`, once.
       if (!msgs.indexNames.contains('byMedia')) msgs.createIndex('byMedia', 'mts');
+      // Every row by its time, whatever the chat (`ts` is readable on a sealed row): the search across all chats walks it.
+      if (!msgs.indexNames.contains('byTs')) msgs.createIndex('byTs', 'ts');
       // Every message id ever received, kept even when a chat is deleted, so a
       // replayed old envelope never shows up again.
       if (!d.objectStoreNames.contains('seen')) d.createObjectStore('seen', { keyPath: ['peer', 'id'] });
@@ -693,14 +715,22 @@ export async function listMediaRefs(peer: string): Promise<{ id: string; unloade
 
 export const listAllMessages = () => run<unknown[]>('messages', 'readonly', (s) => s.getAll()).then((all) => all.map(mOut));
 
-/** Does this message match a (lower-case) search? Its text or caption, a shared file's name, or a shared contact's name. */
+/**
+ * Does this message match a (lower-case) search? Its text or caption, a shared file's name, or a shared contact's name.
+ * A search that is exactly one tag (`#plans`) finds the messages that carry that tag, not the word in passing.
+ */
 export function searchHit(m: Message, q: string): boolean {
   // A view-once message is never found: not its text, not its file's name.
   if (m.deleted || m.sys || m.once) return false;
+  if (q[0] === '#') {
+    const tag = tagQuery(q);
+    if (tag !== null) return !!m.text && hasTag(m.text, tag);
+  }
   if (m.text && m.text.toLowerCase().includes(q)) return true;
   // Words with formatting between them ("**big** deal"): found in the text as it is read.
   // (What a spoiler hides is found only by the text as typed, above.)
-  if (m.text && /[*_~`[\\|#>]/.test(m.text) && plainText(m.text).toLowerCase().includes(q)) return true;
+  // (Not for a long note: it is far too long to be read through the formatter for every search.)
+  if (m.text && m.text.length <= MAX_FORMAT_TEXT && /[*_~`[\\|#>]/.test(m.text) && plainText(m.text).toLowerCase().includes(q)) return true;
   if (m.card?.name && m.card.name.toLowerCase().includes(q)) return true;
   return m.media?.kind === 'file' && !!m.media.fname && m.media.fname.toLowerCase().includes(q);
 }
@@ -722,6 +752,81 @@ export async function searchMessages(peer: string, query: string, limit = 5000):
     return hits.length < limit;
   });
   return hits.reverse();
+}
+
+/** The search across all chats stops at this many hits. */
+export const SEARCH_ALL_MAX = 500;
+/** Rows read per transaction of that search: short ones, so a message that arrives meanwhile is stored between two of them. */
+const SEARCH_PAGE = 1000;
+
+/**
+ * The search across all chats: every stored message, newest first (the
+ * `byTs` index), that matches `query` by the rules of `searchHit`: a query
+ * that is exactly one `#tag` finds the messages carrying that tag, anything
+ * else is words (text, caption, a file's name, a shared contact's name).
+ * View-once and deleted rows are never found.
+ *
+ * Hits are handed over as they are found (`onHit`); it returns false to stop
+ * (a new keystroke cancels the running walk). Stops by itself at `limit`
+ * hits. Resolves with how many were found. `inChat`: only rows of the chats
+ * it says yes to are looked at (asked before a row is opened).
+ */
+export async function searchAll(
+  query: string,
+  onHit: (m: Message) => boolean | void,
+  limit = SEARCH_ALL_MAX,
+  inChat?: (peer: string) => boolean,
+): Promise<number> {
+  const q = query.trim().toLowerCase();
+  if (!q) return 0;
+  let found = 0;
+  let stop = false;
+  // Where the next page goes on: the last row read (its time, and its key among rows of the same millisecond).
+  const at: { last?: { ts: number; pk: IDBValidKey } } = {};
+  for (;;) {
+    const from = at.last;
+    const page = { read: 0, more: false };
+    await walk('messages', 'byTs', from ? IDBKeyRange.upperBound(from.ts) : IDBKeyRange.lowerBound(-Infinity), 'prev', (v, cur) => {
+      const r = v as MessageRow;
+      // Rows of the millisecond the last page ended in: only the ones it hadn't reached (newest first: smaller keys come later).
+      if (from && r.ts === from.ts && indexedDB.cmp(cur.primaryKey, from.pk) >= 0) return true;
+      at.last = { ts: r.ts, pk: cur.primaryKey };
+      const m = !inChat || inChat(r.peer) ? mOut(r) : null;
+      if (m && searchHit(m, q)) {
+        found++;
+        if (onHit(m) === false || found >= limit) {
+          stop = true;
+          return false;
+        }
+      }
+      if (++page.read >= SEARCH_PAGE) {
+        page.more = true;
+        return false;
+      }
+      return true;
+    });
+    if (stop || !page.more) return found;
+    // Between two pages: the screen draws, and what waited for the database gets its turn.
+    await new Promise((r) => setTimeout(r, 0));
+  }
+}
+
+/** Every message that carries this tag (its key, see lib/tags.ts), in every chat, newest first, at most `limit`. */
+export async function searchTag(tag: string, limit = SEARCH_ALL_MAX): Promise<Message[]> {
+  const out: Message[] = [];
+  await searchAll(`#${tag}`, (m) => void out.push(m), limit);
+  return out;
+}
+
+/**
+ * Every row with one peer, oldest first, handed to `visit` one at a time
+ * (nothing is kept here: a long chat is not loaded into memory at once).
+ */
+export async function scanMessages(peer: string, visit: (m: Message) => void): Promise<void> {
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'next', (v) => {
+    visit(mOut(v));
+    return true;
+  });
 }
 
 /**

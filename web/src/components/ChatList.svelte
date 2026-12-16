@@ -1,13 +1,24 @@
 <script lang="ts">
   import { displayName, type Chats } from '../lib/chats.svelte.ts';
-  import { kvGet, kvSet, type Contact } from '../lib/db.ts';
+  import { SEARCH_ALL_MAX, kvGet, kvSet, searchAll, type Contact, type Message } from '../lib/db.ts';
   import { TAB_MIN_CHATS, inTab, isChatTab, isUnreadChat, type ChatTab } from '../lib/chatfilter.ts';
   import { shortLinks } from '../lib/text.ts';
-  import { tick } from 'svelte';
+  import { plainText } from '../lib/markdown.ts';
+  import { tagQuery } from '../lib/tags.ts';
+  import { onDestroy, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import Avatar from './Avatar.svelte';
 
-  let { chats, onOpen }: { chats: Chats; onOpen: (pub: string) => void } = $props();
+  let {
+    chats,
+    onOpen,
+    onOpenAt,
+  }: {
+    chats: Chats;
+    onOpen: (pub: string) => void;
+    /** Open a chat at one of its messages (a hit of the search across all chats). */
+    onOpenAt: (pub: string, id: string) => void;
+  } = $props();
 
   let filter = $state('');
   const q = $derived(filter.trim().toLowerCase());
@@ -75,6 +86,101 @@
       ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
       : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
   };
+  /** A found message's date: with the year when it is not this one. */
+  const whenHit = (ts: number) => {
+    const d = new Date(ts);
+    return d.getFullYear() === new Date().getFullYear() ? when(ts) : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
+  // ---------- Messages: the search across all chats (db.ts `searchAll`) ----------
+  // From two characters on, under the chats found by name: every message
+  // whose text, caption or file name has the words, in every chat, newest
+  // first. A search that is one tag (`#plans`) lists the messages that carry
+  // that tag. One walk over the stored messages: hits show as they are found,
+  // it stops at 500, and a new keystroke cancels the walk that is running.
+  const MSG_MIN = 2;
+  const MSG_WAIT_MS = 250;
+  interface MsgHit {
+    peer: string;
+    id: string;
+    ts: number;
+    out: boolean;
+    line: string;
+  }
+  let hits = $state.raw<MsgHit[]>([]);
+  /** The walk is running (or about to): the section says so. */
+  let msgBusy = $state(false);
+  /** The search the hits on screen answer. */
+  let msgFor = $state('');
+  let msgRun = 0;
+  let msgTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** The line of a hit: the text around the words found (a file or a contact: its name). */
+  function hitLine(m: Message, query: string): string {
+    // "Hide message previews": a hit says where it is, not what it says.
+    if (chats.hidePreviews) return 'Message';
+    const tag = tagQuery(query);
+    const needle = tag === null ? query : `#${tag}`;
+    const raw = m.text ?? '';
+    const i = raw.toLowerCase().indexOf(needle);
+    if (i < 0 && !raw) return m.card ? `Contact: ${m.card.name}` : m.media?.fname ? `File: ${m.media.fname}` : 'Message';
+    // Only the part around the hit is read (a note can be a megabyte long).
+    const from = Math.max(0, i - 80);
+    const piece = plainText(raw.slice(from, from + 500)).replace(/\s+/g, ' ').trim();
+    const j = piece.toLowerCase().indexOf(needle);
+    const start = j > 40 ? j - 30 : 0;
+    const cut = piece.slice(start, start + 140);
+    const head = m.kind === 'file' && m.media?.fname && i < 0 ? `${m.media.fname}: ` : '';
+    return `${head}${from > 0 || start > 0 ? '…' : ''}${cut}`;
+  }
+
+  $effect(() => {
+    const query = q;
+    clearTimeout(msgTimer);
+    const run = ++msgRun; // whatever was running stops at its next row
+    if (query.length < MSG_MIN) {
+      hits = [];
+      msgBusy = false;
+      msgFor = '';
+      return;
+    }
+    msgBusy = true;
+    msgTimer = setTimeout(() => {
+      // The chats on this device (not a group that still waits for my Join: nothing of it is shown).
+      const open = new Set(chats.contacts.filter((c) => !c.group?.invite).map((c) => c.pub));
+      const found: MsgHit[] = [];
+      let drawn = 0;
+      const draw = () => {
+        drawn = Date.now();
+        hits = [...found];
+        msgFor = query;
+      };
+      searchAll(
+        query,
+        (m) => {
+          if (run !== msgRun) return false;
+          found.push({ peer: m.peer, id: m.id, ts: m.ts, out: m.out, line: hitLine(m, query) });
+          if (Date.now() - drawn > 150) draw();
+          return true;
+        },
+        SEARCH_ALL_MAX,
+        (peer) => open.has(peer),
+      )
+        .catch(() => 0)
+        .then(() => {
+          if (run !== msgRun) return;
+          draw();
+          msgBusy = false;
+        });
+    }, MSG_WAIT_MS);
+  });
+  onDestroy(() => {
+    clearTimeout(msgTimer);
+    msgRun++;
+  });
+  const byPub = $derived(new Map(chats.contacts.map((c) => [c.pub, c])));
+  /** Hits of chats still on this device (a chat removed while the list is up takes its hits along). */
+  const hitsShown = $derived(q.length >= MSG_MIN && msgFor === q ? hits.filter((h) => byPub.has(h.peer)) : []);
 </script>
 
 {#snippet chatRow(c: Contact)}
@@ -217,6 +323,33 @@
           <li>{@render chatRow(c)}</li>
         {/each}
       </ul>
+    {/if}
+  {/if}
+
+  {#if q.length >= MSG_MIN}
+    <!-- Messages found in every chat, newest first: a tap opens the chat at that message. -->
+    <h3 class="section" aria-live="polite">Messages{#if hitsShown.length} · {hitsShown.length}{hitsShown.length >= SEARCH_ALL_MAX ? '+' : ''}{/if}{#if msgBusy} …{/if}</h3>
+    {#if hitsShown.length}
+      <ul class="list">
+        {#each hitsShown as h (`${h.peer} ${h.id}`)}
+          {@const c = byPub.get(h.peer)!}
+          <li>
+            <button type="button" class="row" onclick={() => onOpenAt(h.peer, h.id)}>
+              <Avatar {chats} pub={c.pub} name={displayName(c)} size={32} icon={c.group ? 'group' : undefined} photo={!chats.isNotes(c.pub)} blocked={c.status === 'blocked'} />
+              <span class="mid">
+                <span class="name"><span class="nm">{displayName(c)}</span></span>
+                <span class="last">{#if h.out && !chats.isNotes(h.peer)}<span class="you">You:</span>{' '}{/if}{h.line}</span>
+              </span>
+              <span class="meta"><span class="time">{whenHit(h.ts)}</span></span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+      {#if hitsShown.length >= SEARCH_ALL_MAX && !msgBusy}
+        <p class="more">The newest {SEARCH_ALL_MAX} are shown. Add a word to narrow it down.</p>
+      {/if}
+    {:else if !msgBusy}
+      <p class="more">No messages match “{filter.trim()}”.</p>
     {/if}
   {/if}
 </div>
@@ -462,5 +595,11 @@
     color: var(--muted);
     text-align: center;
     padding: 40px 16px;
+  }
+  /* Under the found messages: that there are none, or more than are shown. */
+  .more {
+    margin: 4px 8px 12px;
+    color: var(--muted);
+    font-size: 0.85rem;
   }
 </style>

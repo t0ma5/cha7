@@ -491,6 +491,14 @@ cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly
   sl('https://www.threads.com/@zuck/post/Dfcs9VNFjtC', 'Threads · @zuck');
   sl('https://www.threads.net/@zuck', 'Threads · @zuck');
   sl('https://www.threads.net/search?q=x', null);
+  sl('https://www.threads.com/share/_hJMasPrM', 'Threads · post');
+  sl('https://www.threads.com/share/', null);
+  check('a Threads share link loses its query', cleanLinks('https://www.threads.com/share/_hJMasPrM?xmt=abc') === 'https://www.threads.com/share/_hJMasPrM');
+  sl('https://www.imdb.com/title/tt38973703/', 'IMDb · title');
+  sl('https://m.imdb.com/name/nm0000123/', 'IMDb · person');
+  sl('https://www.imdb.com/chart/top/', null);
+  sl('https://imdb.com.evil.example/title/tt38973703/', null);
+  check('IMDb: the ref_ tracker goes', cleanLinks('https://www.imdb.com/title/tt38973703/?ref_=ext_shr_lnk') === 'https://www.imdb.com/title/tt38973703/');
   sl('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT', 'Spotify · track');
   sl('https://open.spotify.com/intl-es/album/1DFixLWuPkv3KT3TnV35m3', 'Spotify · album');
   for (const kind of ['playlist', 'episode', 'artist', 'show']) sl(`https://open.spotify.com/${kind}/abc123`, `Spotify · ${kind}`);

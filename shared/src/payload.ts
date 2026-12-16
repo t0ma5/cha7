@@ -346,9 +346,20 @@ export type SyncPayload =
         card?: CardInfo;
         /** A shared place (kind 'text', no text). */
         loc?: LocInfo;
+        /**
+         * A long note (my notes chat only, kind 'text'): the whole text is over
+         * MAX_TEXT_BYTES and travels as an encrypted file in my own inbox, this
+         * is where. `text` is then only its caption: the title and the tags.
+         */
+        note?: BlobRef;
       };
     }
-  | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string }
+  /**
+   * `at`: when it was edited (the editing device's clock): the newest edit of a
+   * message wins on every device, whatever order they arrive in.
+   * `note`: the new text is a long note's (see `msg.note`), `text` its caption.
+   */
+  | { t: 'sync'; op: 'edit'; peer: string; id: string; text: string; at: number; note?: BlobRef }
   | { t: 'sync'; op: 'delete'; peer: string; id: string }
   | { t: 'sync'; op: 'react'; peer: string; id: string; e: Reaction | '' }
   | { t: 'sync'; op: 'read'; peer: string }
@@ -373,6 +384,8 @@ export type SyncPayload =
   | { t: 'sync'; op: 'unread'; peer: string }
   /** I pinned a message in this chat (`id`), or unpinned (no `id`); see PinPayload. */
   | { t: 'sync'; op: 'pinmsg'; peer: string; id?: string; at: number }
+  /** I archived / unarchived a note (`peer`: my own key). `at`: when; the newest change wins, like `pinmsg`. */
+  | { t: 'sync'; op: 'note'; peer: string; id: string; arch: boolean; at: number }
   /**
    * The name of one of my devices (`dev`: its id): the one it gave itself
    * (`auto`: true, e.g. "Chrome on Windows") or one I typed (`auto`: false; ''
@@ -497,6 +510,8 @@ const SDP_VIDEO_RE = /\nm=video /;
 export const MAX_RECEIPT_IDS = 100;
 export const MAX_SNIPPET_CHARS = 200;
 export const MAX_CAPTION_BYTES = 2 * 1024;
+/** A long note (Notes only): the most its text may be, as UTF-8. It travels as a file (SyncPayload `note`). */
+export const MAX_NOTE_BYTES = 1024 * 1024;
 export const MAX_THUMB_CHARS = 8 * 1024;
 /** Edit and delete-for-everyone windows (WhatsApp-like). Checked by both sides. */
 export const EDIT_WINDOW_MS = 60 * 60 * 1000;
@@ -552,6 +567,18 @@ function parseBlob(x: unknown): BlobRef | null {
     id: b.id, key: b.key, nb: b.nb, n: b.n as number, size: b.size as number,
     ...(b.at !== undefined ? { at: b.at as string } : {}), ...(b.src !== undefined ? { src: b.src as string } : {}),
   };
+}
+
+/**
+ * The file a long note's text travels in: {} without one; null if malformed,
+ * in any chat but one with a person's key (the app takes it only in my own
+ * notes), not in my own inbox, or outside what a long note may be.
+ */
+function parseNote(x: unknown, inGroup: boolean): { note?: BlobRef } | null {
+  if (x === undefined) return {};
+  const b = inGroup ? null : parseBlob(x);
+  if (!b || b.at !== undefined || b.src !== undefined || b.size <= MAX_TEXT_BYTES || b.size > MAX_NOTE_BYTES) return null;
+  return { note: b };
 }
 
 /** The optional group id of a payload: {} without one, null if malformed. */
@@ -863,7 +890,7 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (!mentions || !ttl) return null;
       if (m.card !== undefined || m.loc !== undefined) {
         // A contact or a place I shared: a row without text or file, never view once, never both.
-        if (m.kind !== 'text' || m.text !== '' || m.media !== undefined || m.once !== undefined || m.blob !== undefined || m.al !== undefined) return null;
+        if (m.kind !== 'text' || m.text !== '' || m.media !== undefined || m.once !== undefined || m.blob !== undefined || m.al !== undefined || m.note !== undefined) return null;
         if (m.card !== undefined && m.loc !== undefined) return null;
         const c = m.card as Record<string, unknown> | null;
         const l = m.loc as Record<string, unknown> | null;
@@ -881,7 +908,7 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       }
       if (m.once !== undefined) {
         // A view-once message I sent: what kind it was, and nothing of its content.
-        if (m.al !== undefined) return null;
+        if (m.al !== undefined || m.note !== undefined) return null;
         if (!onceFits(m.once, m.kind) || m.text !== '' || m.media !== undefined || m.fwd !== undefined) return null;
         if (m.blob !== undefined && (typeof m.blob !== 'string' || !BLOB_ID_RE.test(m.blob) || m.kind === 'text')) return null;
         return {
@@ -901,15 +928,22 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       }
       const al = parseAl(m.al, m.kind, false);
       if (!al) return null;
+      // A long note: a text with its file, and a caption that fits one (nothing else rides along).
+      const note = parseNote(m.note, inGroup);
+      if (!note || (note.note && (m.kind !== 'text' || utf8(m.text).length > MAX_CAPTION_BYTES || ttl.ttl !== undefined))) return null;
       return {
         t: 'sync', op: 'msg', peer,
-        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...mentions, ...(media ? { media } : {}), ...ttl, ...al },
+        msg: { id: m.id, ts: m.ts, kind: m.kind, text: m.text, ...(reply ? { reply } : {}), ...(m.fwd === true ? { fwd: true as const } : {}), ...mentions, ...(media ? { media } : {}), ...ttl, ...al, ...note },
       };
     }
-    case 'edit':
+    case 'edit': {
       if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
       if (typeof o.text !== 'string' || utf8(o.text).length > MAX_TEXT_BYTES) return null;
-      return { t: 'sync', op: 'edit', peer, id: o.id, text: o.text };
+      if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
+      const note = parseNote(o.note, inGroup);
+      if (!note || (note.note && utf8(o.text).length > MAX_CAPTION_BYTES)) return null;
+      return { t: 'sync', op: 'edit', peer, id: o.id, text: o.text, at: o.at, ...note };
+    }
     case 'delete':
       if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
       return { t: 'sync', op: 'delete', peer, id: o.id };
@@ -945,6 +979,10 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (o.id !== undefined && (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id))) return null;
       if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
       return { t: 'sync', op: 'pinmsg', peer, ...(o.id !== undefined ? { id: o.id as string } : {}), at: o.at };
+    case 'note':
+      if (inGroup || typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || typeof o.arch !== 'boolean') return null;
+      if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
+      return { t: 'sync', op: 'note', peer, id: o.id, arch: o.arch, at: o.at };
     case 'verify':
       if (inGroup || typeof o.on !== 'boolean') return null; // only a person's key can be verified
       return { t: 'sync', op: 'verify', peer, on: o.on };

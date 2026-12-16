@@ -729,6 +729,13 @@
     view = 'chat';
   }
 
+  /** A message found by the search across all chats: its chat opens at that message (the chat view takes `chats.jump`). */
+  async function openChatAt(pub: string, id: string) {
+    chats.jump = { peer: pub, id };
+    if (chats.active === pub && view === 'chat') return;
+    await openChat(pub);
+  }
+
   // An automatic update reload (lib/update.svelte.ts) brings back the chat that
   // was open, so the new version doesn't look like a reset; the chat keeps its
   // own scroll position. Opened once the chat list knows it.
@@ -974,7 +981,7 @@
       </div>
     {/if}
     <div class="listcol">
-      <ChatList {chats} onOpen={openChat} />
+      <ChatList {chats} onOpen={openChat} onOpenAt={openChatAt} />
     </div>
   </aside>
 
@@ -988,7 +995,7 @@
       <p class="muted small"><Icon name="lock" /> End-to-end encrypted. The server only sees ciphertext.</p>
     </div>
   {:else if view === 'chat'}
-    {#key chats.active}<ChatView {chats} myPub={me.pub} onBack={back} onOpenChat={openChat} />{/key}
+    {#key chats.active}<ChatView {chats} myPub={me.pub} onBack={back} onOpenChat={openChat} backedUpAt={me.backedUpAt} onBackup={() => (show('me'), (mePanel = 'backup'))} />{/key}
   {:else if view === 'add'}
     <!-- Add page: a contact, and below it a new group (the cards have no title of their own: the one above says it). -->
     <div class="scroll col">

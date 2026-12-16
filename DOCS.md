@@ -304,6 +304,82 @@ signed envelopes along and deletes them once they're delivered.
     While on, every line of the next message is sent as `- [ ] line`, so one
     message is one [checklist](#checklists); it turns off after the send.
     A tap on a box ticks it. Pin a list to keep it on top.
+  - *Tag row:* at the top of Notes (both views), the [#tags](#tags) used in
+    my notes, most used first, with a count. In the list view a tap filters
+    the cards (tap again to clear); in the chat view it opens the chat's
+    search with `#tag`. An **Archived** chip at the end shows the archived
+    notes instead of the others.
+  - *Two views:* the header button **Show as list / Show as chat**,
+    remembered per device (not synced). The list has one card per note: the
+    title (first line, `#` heading marks taken off), two lines of preview,
+    the tags, a photo thumbnail, "✓ 3/5" for a checklist and the date of the
+    last edit. Pinned notes come first, then by last edit; an album is one
+    card. **New note** (bottom right) opens an empty note page; the first
+    save sends it.
+  - *Note page:* a card, or **Open note** under a long note in the chat,
+    opens it full screen, drawn as Markdown. Edit (or double-tap) turns it
+    into a text box with the formatting bar; it saves on Done and on
+    leaving, as an edit (so it goes to my other devices). Checklists stay
+    tappable.
+  - *Newest edit wins:* every Notes edit sent to my other devices carries
+    the time it was made (`at`, never later than the receiver's clock). A
+    device keeps the newest; an older edit arriving late is dropped. Two
+    edits with the same time give the same result on every device (the
+    text that sorts last). The one case it bites: a note edited on an
+    offline phone, then on the laptop, then the phone comes online: the
+    older edit is lost. No conflict copy (one owner).
+  - *Archive:* in the message menu, **Archive** / **Unarchive**. An archived
+    note leaves both views and shows only under the Archived chip; search
+    still finds it. Goes to my other devices as a `sync` op `note`
+    `{peer, id, arch, at}` (newest `at` wins, like pins). Only in Notes.
+  - *Long notes (over 10 KB, up to 1 MB):* a message is capped at 10 KB of
+    text (the padding buckets end at 14 KB), so in Notes a longer text
+    travels as an encrypted file (the same path as photos) and the row
+    keeps the whole text on each device. Search, tags, title and preview
+    work on every word. The `sync` message also carries the title and the
+    tags as its caption, so the other device shows and finds the note by
+    them before the file has come in. The chat view and the list draw the
+    first 4 KB with **Open note**; the note page draws all of it. In other
+    chats "Too long for one message: Send as file" stays.
+  - *Export* (chat info › Notes › **Export notes (.zip)**): one Markdown file
+    per note, named after its title (cleaned, made unique), with front matter
+    (`id`, `date`, `edited`, `tags`, `pinned`, `archived`); photos and files
+    in `media/`, linked from the note; checklists stay `- [ ]` / `- [x]`.
+    A small store-only zip writer (`lib/zip.ts`, no new dependency). Made
+    on the device; nothing goes to the server.
+  - *Import* (same place: **Import files or .zip**, **Import a folder**
+    where the browser can pick folders): Markdown or text files (Obsidian,
+    Joplin, Bear, a cha7 export) with the pictures they link to, or a Google
+    Keep Takeout .zip (title, text, checklist items, labels as `#tags`,
+    archived, attached images). Each file becomes a note with its date;
+    front-matter `tags` become `#tags`. A note already here, or an empty
+    one, is skipped. Imported notes go to my other devices like any note.
+    `lib/notesimport.ts`.
+  - *Keeping notes safe:* notes live on my devices and in my backup only.
+    When there is no backup, or the last one is over 7 days old (and
+    automatic backups are off), Notes shows a quiet line "Last backup: 9
+    days ago · Back up". On an iPhone or iPad in Safari, not added to the
+    Home Screen, a one-time card says Safari may delete the site's data
+    after 7 days without a visit, and how to add cha7 to the Home Screen.
+- <a id="tags"></a>**#tags** (every chat: 1:1, groups, Notes): `#` then a
+  letter of any script, then letters, digits, `_` or `-`; at most 32
+  characters; `#Plans` = `#plans`. Not a tag: `# Title` (a heading), `#1`,
+  `C#`, a `#` inside a link or code. Drawn green; a tap opens the chat's
+  search with `#tag`, whose hits are messages carrying that tag (not the
+  word in passing). Drawn but not tappable in the P2P chat. A tag is plain
+  text: nothing new is sent, nothing on the server changes.
+  `web/src/lib/tags.ts`.
+- <a id="search-all"></a>**Search across all chats:** the chat list's
+  search box, from 2 characters, shows matching chats by name as before,
+  and under them a **Messages** section: every message whose text, caption
+  or file name has the words, in every chat, newest first (chat name, a
+  line of the message, the time). A query that is one `#tag` finds that tag
+  only. A tap opens the chat at that message. Results come in as found and
+  stop at 500; a new keystroke cancels the running search. View-once and
+  deleted messages are never found. It walks every stored message by time
+  (the `byTs` index, database version 7) and opens each one, since rows
+  are sealed and can't be indexed by text: about 20,000 rows a second on a
+  phone.
 - **Floating date:** one day label floats at the top of the chat and shows
   the day of the messages under it (never more than one: the day separators
   themselves stay in the flow and scroll away). It shows only for older
@@ -707,11 +783,11 @@ signed envelopes along and deletes them once they're delivered.
   and again when sent. Gone: `utm_*`, `fbclid`, `gclid` / `gbraid` /
   `wbraid` / `dclid`, `msclkid`, `twclid`, `ttclid`, `igshid` / `igsh`,
   Mailchimp and HubSpot ids, `amp` and similar; per site `si` / `feature`
-  (YouTube), `si` (Spotify), `s` / `t` (X), Amazon's `tag` / `ref` / `pd_rd_*`.
+  (YouTube), `si` (Spotify), `s` / `t` (X), `ref_` (IMDb), Amazon's `tag` / `ref` / `pd_rd_*`.
   Instagram and TikTok links lose their whole query (the post is in the
   path; every parameter there is share tracking, e.g. `cnvx`, `igsh`), and so
   do X / Twitter post links (`…/status/<id>`: `?s=`, `?t=`, `?a=`) and
-  Threads post links (`…/@name/post/…`: `?xmt=`, `?slof=`). Other X pages
+  Threads post and share links (`…/@name/post/…`, `/share/…`: `?xmt=`, `?slof=`). Other X pages
   keep their query (a search needs `?q=`).
   Google's `/amp/s/…` and `*.cdn.ampproject.org` links
   become the page itself, and a trailing `/amp` is dropped. The rest of a
@@ -742,7 +818,7 @@ signed envelopes along and deletes them once they're delivered.
     from the address alone (nothing is fetched): `YouTube · video` (also
     short, live, playlist, `@channel`), `X · @user` (a post or profile),
     `TikTok · @user`, `Instagram · reel` / `post` / `@user`,
-    `Threads · @user`, `Spotify · track` (album, playlist, episode,
+    `Threads · @user` (`Threads · post` for a `/share/` link), `IMDb · title` / `person`, `Spotify · track` (album, playlist, episode,
     artist, show), `GitHub · owner/repo` (`#12` for an issue, pull request
     or discussion), `Reddit · r/name` / `u/name`, and `Maps` (Google and
     Apple). Hovering shows the whole address (`title`); on a phone, copy or
@@ -5085,6 +5161,15 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
   message agreed with the other side and no recovery after a theft, because
   all devices of an account share one chain of keys. After a theft, make a
   new account.
+- <a id="limits-notes"></a>**Notes, what they don't do yet:** a long note
+  whose file is lost before another device fetched it is not asked for
+  again (that device keeps the title and tags only, until the next edit).
+  An app version from before long notes shows such a note as its caption
+  only: update every device. The list view draws 60 cards at a time (more
+  as you scroll), not only what is on screen. Imported notes are not marked
+  as imported, and a note marked pinned (Keep, or `pinned` in front
+  matter) comes in unpinned. Two devices editing
+  one note offline: the older edit is lost ([newest wins](#notes)).
 - **No deniability:** every envelope carries the sender's signature. The
   app checks it and drops it, so a device (or a backup) holds only the plain
   text, which anyone could have typed. The signature exists only on the

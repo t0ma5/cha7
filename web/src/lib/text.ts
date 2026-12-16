@@ -228,8 +228,17 @@ export function siteLabel(href: string): string | null {
     }
     case 'threads.com':
     case 'threads.net': {
+      // A shared post (`/share/<code>`): the code says nothing to a reader.
+      if (a === 'share') return n === 2 && name(b) ? 'Threads · post' : null;
       const who = atName(a);
       return who && (n === 1 || (n === 3 && b === 'post' && name(c))) ? `Threads · @${who}` : null;
+    }
+    case 'imdb.com':
+    case 'm.imdb.com': {
+      // imdb.com/title/tt38973703/ (a film or a show), imdb.com/name/nm0000123/ (a person).
+      if (a === 'title' && n <= 3 && b && /^tt[0-9]{5,10}$/.test(b)) return 'IMDb · title';
+      if (a === 'name' && n <= 3 && b && /^nm[0-9]{5,10}$/.test(b)) return 'IMDb · person';
+      return null;
     }
     case 'open.spotify.com': {
       // open.spotify.com/intl-es/track/…: the language is not part of the page.
@@ -372,6 +381,7 @@ const SITE_TRACKERS: [RegExp, string[]][] = [
   [/(^|\.)(youtube\.com|youtu\.be)$/, ['si', 'feature', 'pp']],
   [/(^|\.)spotify\.com$/, ['si', 'context']],
   [/(^|\.)(twitter\.com|x\.com)$/, ['s', 't']],
+  [/(^|\.)imdb\.com$/, ['ref_']],
   [AMAZON, ['tag', 'ref', 'ref_', 'pf_rd_p', 'pf_rd_r', 'pd_rd_r', 'pd_rd_w', 'pd_rd_wg', 'psc', 'linkcode', 'th']],
 ];
 /**
@@ -387,7 +397,7 @@ const QUERY_FREE = /(^|\.)(instagram\.com|tiktok\.com)$/;
  */
 const QUERY_FREE_POSTS: [RegExp, RegExp][] = [
   [/(^|\.)(twitter\.com|x\.com)$/, /^\/[^/]+\/status\/\d+/],
-  [/(^|\.)(threads\.com|threads\.net)$/, /^\/@[^/]+\/post\//],
+  [/(^|\.)(threads\.com|threads\.net)$/, /^\/(?:@[^/]+\/post|share)\//],
 ];
 
 /** The page behind an AMP wrapper (Google's /amp/s/… and the ampproject cache), or null. */

@@ -18,6 +18,7 @@ import {
   type MediaKind,
   MAX_RECEIPT_IDS,
   MAX_TEXT_BYTES,
+  MAX_NOTE_BYTES,
   utf8,
   MAX_SNIPPET_CHARS,
   RETENTION_MS,
@@ -107,6 +108,7 @@ import {
   putContact,
   putMedia,
   putMessage,
+  scanMessages,
   updateMessage,
   type CleanKind,
   type Contact,
@@ -141,6 +143,9 @@ import {
 } from './outbox.ts';
 import { plainText } from './markdown.ts';
 import { cleanLinks } from './text.ts';
+import { isLongNote, noteCaption, noteCard, type NoteCard } from './notes.ts';
+import { NOTE_FILE_TYPE } from './longtext.ts';
+import type { NoteDraft } from './notesimport.ts';
 import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
 import { nearKey, openNear } from './nearwire.ts';
@@ -266,6 +271,9 @@ const EXPIRE_SWEEP_MS = 30_000;
 
 /** Colours a round picture without a photo can have (see Avatar.svelte `.tN`): the logo's four, then orange, purple, lime, teal. */
 const AVATAR_TINTS = 8;
+
+/** An import of notes pauses after this many, until my other devices' copies have left (a burst counts against the server's daily limit). */
+export const NOTE_IMPORT_BATCH = 200;
 
 /** Forward (single message or a selection): at most this many chats, and this many messages, at once. */
 export const MAX_FORWARD_CHATS = 3;
@@ -454,6 +462,7 @@ export class Chats {
         if (s === 'online') {
           void this.flushOutbox();
           void this.retryDownloads();
+          void this.retryNotes();
         }
       },
       onRefused: () => this.clockChanged(),
@@ -755,6 +764,8 @@ export class Chats {
   cleanUpFor: string | null = null;
   /** Shared into cha7 from another app (lib/sharein.ts) and a chat was picked for it: the chat view takes it when it opens. */
   shareIn: { peer: string; files: File[]; text: string } | null = null;
+  /** A message to show in its chat (a hit of the search across all chats): the chat view goes to it and clears this. */
+  jump = $state.raw<{ peer: string; id: string } | null>(null);
 
   private pushTestDone: ((f: PushTestAnswer) => void) | null = null;
 
@@ -936,6 +947,177 @@ export class Chats {
   private async store(m: Message): Promise<void> {
     await putMessage(m);
     this.mirror(m);
+    this.noteUp(m);
+  }
+
+  // ---------- Notes as a collection (lib/notes.ts) ----------
+  // The list view, the tag row and the search of the list work on one card
+  // per note, built in one walk over the notes chat the first time it is
+  // opened and kept in step from then on (a send, an edit, a delete, a copy
+  // from another device of mine). Only the cards are kept, not the texts.
+
+  /** One card per message of my notes chat; empty until `loadNotes` ran. */
+  noteCards = $state.raw<NoteCard[]>([]);
+  /** The cards are in (the list view shows "Loading…" until then). */
+  notesReady = $state(false);
+  private noteMap = new Map<string, NoteCard>();
+  private notesRun: Promise<void> | null = null;
+  /** While the walk runs: the notes that changed meanwhile (the walk must not put an older state over them). */
+  private noteTouched: Set<string> | null = null;
+  private notePub = false;
+
+  /** Builds the cards (once; called when the notes chat opens). */
+  loadNotes(): Promise<void> {
+    this.notesRun ??= (async () => {
+      const touched = (this.noteTouched = new Set<string>());
+      try {
+        await scanMessages(this.me.pub, (m) => {
+          if (touched.has(m.id)) return;
+          const card = noteCard(m);
+          if (card) this.noteMap.set(m.id, card);
+        });
+      } finally {
+        this.noteTouched = null;
+      }
+      this.notesReady = true;
+      this.notesChanged();
+    })().catch((e) => {
+      // Tried again the next time the notes chat opens.
+      this.notesRun = null;
+      this.noteMap.clear();
+      throw e;
+    });
+    return this.notesRun;
+  }
+
+  /** The cards as a new list, once for a burst of changes (an import adds hundreds in a row). */
+  private notesChanged(): void {
+    if (this.notePub) return;
+    this.notePub = true;
+    queueMicrotask(() => {
+      this.notePub = false;
+      this.noteCards = [...this.noteMap.values()];
+    });
+  }
+
+  /** A row of the notes chat was written: its card follows. */
+  private noteUp(m: Message): void {
+    if (!this.notesRun || m.peer !== this.me.pub) return;
+    this.noteTouched?.add(m.id);
+    const card = noteCard(m);
+    if (card) this.noteMap.set(m.id, card);
+    else this.noteMap.delete(m.id);
+    this.notesChanged();
+  }
+
+  /** Rows of the notes chat are gone. */
+  private notesGone(ids: Iterable<string>): void {
+    if (!this.notesRun) return;
+    for (const id of ids) {
+      this.noteTouched?.add(id);
+      this.noteMap.delete(id);
+    }
+    this.notesChanged();
+  }
+
+  /** The notes chat changed in bulk (cleared, a chat history imported into it): the cards are built again. */
+  private async notesReset(): Promise<void> {
+    if (!this.notesRun) return;
+    await this.notesRun.catch(() => {});
+    this.noteMap.clear();
+    this.notesRun = null;
+    this.notesReady = false;
+    this.notesChanged();
+    await this.loadNotes().catch(() => {});
+  }
+
+  /**
+   * Archives a note (or takes it back): out of the list view and the chat
+   * view, behind "Archived". On my other devices too. `ids`: the note's
+   * message, or every photo of an album.
+   */
+  async setNoteArchived(ids: string[], on: boolean): Promise<void> {
+    const peer = this.me.pub;
+    for (const id of ids) {
+      const now = clockNow();
+      let at = now;
+      const row = await updateMessage(peer, id, (cur) => {
+        if (!cur || cur.sys || cur.deleted || !!cur.arch === on) return undefined;
+        // Newer than the change this device knows of, or the others would ignore it.
+        at = Math.max(now, (cur.archAt ?? 0) + 1);
+        const { arch: _a, ...rest } = cur;
+        return { ...rest, ...(on ? { arch: true as const } : {}), archAt: at };
+      });
+      if (!row || !!row.arch !== on || row.archAt !== at) continue;
+      this.mirror(row);
+      this.noteUp(row);
+      await this.syncOut({ t: 'sync', op: 'note', peer, id, arch: on, at }, false);
+    }
+    this.kickOwn();
+  }
+
+  /**
+   * What my other devices get of a note's text: the text itself, or, for a
+   * long note (over 10 KB), its caption (title and tags) and the encrypted
+   * file the whole text travels in. The file's bytes are kept on this device
+   * until they are uploaded (`uploadSelfCopy`).
+   */
+  private async noteCopy(text: string): Promise<{ text: string; note?: BlobRef }> {
+    if (!isLongNote(text)) return { text };
+    const bytes = utf8(text);
+    const ref = newBlobRef(bytes.length);
+    await putMedia(ref.id, new Blob([bytes as Uint8Array<ArrayBuffer>], { type: NOTE_FILE_TYPE }));
+    return { text: noteCaption(text), note: ref };
+  }
+
+  private noteLoads = new Set<string>();
+
+  /**
+   * A long note from another device of mine: downloads its text (an
+   * encrypted file in my own inbox), puts it on the row and lets the server
+   * copy go. The row then is like any note: every word of it is found.
+   */
+  async fetchNote(peer: string, id: string): Promise<void> {
+    const row = await getMessage(peer, id);
+    const ref = row?.note;
+    if (!row || !ref || row.deleted || peer !== this.me.pub || this.noteLoads.has(ref.id) || this.inbox.ended) return;
+    this.noteLoads.add(ref.id);
+    try {
+      const bytes = await downloadFile(this.me, ref);
+      let text: string | null = null;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch {
+        text = null; // not a text: nothing this app made
+      }
+      // Onto the row as it is now: only if it still waits for this very file (a newer edit may have come).
+      const now = await updateMessage(peer, id, (cur) => {
+        if (!cur?.note || cur.note.id !== ref.id || cur.deleted) return undefined;
+        const { note: _n, ...rest } = cur;
+        return text === null ? { ...rest, note: { ...ref, error: 'This note could not be read.' } } : { ...rest, text };
+      });
+      this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+      if (now) {
+        this.mirror(now);
+        this.noteUp(now);
+        await this.refreshLast(peer);
+      }
+    } catch (err) {
+      const now = await updateMessage(peer, id, (cur) =>
+        cur?.note && cur.note.id === ref.id ? { ...cur, note: { ...cur.note, error: err instanceof GoneError ? 'No longer on the server.' : err instanceof Error ? err.message : 'Download failed.' } } : undefined,
+      );
+      if (now?.note?.error) this.mirror(now);
+    } finally {
+      this.noteLoads.delete(ref.id);
+    }
+  }
+
+  /** Long notes whose text never got here (the app was closed, no connection): tried again. */
+  private async retryNotes(): Promise<void> {
+    if (!this.isNotes(this.active)) return;
+    for (const m of this.messages) {
+      if (m.note && !m.deleted && !(m.note.error && m.note.error.startsWith('No longer'))) void this.fetchNote(m.peer, m.id);
+    }
   }
 
   /** Shows a stored message in the open chat (if it belongs to the loaded window). */
@@ -1040,9 +1222,11 @@ export class Chats {
   private applyPlan(plan: BatchPlan): void {
     if (plan.closed && this.active === plan.closed) this.close();
     this.mirrorAll(plan.rows);
+    for (const m of plan.rows) this.noteUp(m);
     if (plan.dropped.length) {
       const gone = new Set(plan.dropped.filter(([peer]) => peer === this.active).map(([, id]) => id));
       if (gone.size) this.messages = this.messages.filter((m) => !gone.has(m.id));
+      this.notesGone(plan.dropped.filter(([peer]) => peer === this.me.pub).map(([, id]) => id));
     }
     this.rememberAll(plan.contacts, plan.gone);
     let receipts = false;
@@ -1057,6 +1241,7 @@ export class Chats {
         else if (e.t === 'gdrop') this.later(() => this.dropLeft(e.g, e.who));
         else if (e.t === 'notify') this.onNotify?.(e.title, e.body, e.pub);
         else if (e.t === 'fetch') void this.fetchMedia(e.msg);
+        else if (e.t === 'fetchNote') void this.fetchNote(e.peer, e.id);
         else if (e.t === 'frame') this.inbox.sendFrame(e.frame);
         else if (e.t === 'dropUrl') this.dropUrl(e.id);
         else if (e.t === 'relast') this.later(() => this.refreshLast(e.peer));
@@ -2407,6 +2592,8 @@ export class Chats {
       if (pl?.t === 'sync' && pl.op === 'msg' && pl.peer === pub) {
         drop.add(k);
         await kvDel(`ctrl:${parts[2]}`);
+        // (A long note's text, waiting here to be uploaded.)
+        if (pl.msg.note) await deleteMedia(pl.msg.note.id);
       }
     }
     if (drop.size) await this.mutateOutbox((k) => k.filter((x) => !drop.has(x)));
@@ -2423,6 +2610,7 @@ export class Chats {
       this.hasNewer = false;
       this.unreadFrom = null;
     }
+    if (this.isNotes(pub)) await this.notesReset();
   }
 
   /** Deletes the chat history and the contact. A blocked contact stays blocked. */
@@ -2757,6 +2945,11 @@ export class Chats {
       .catch((e) => diag('mark read failed: ' + (e instanceof Error ? e.message : String(e))))
       .then(() => diag(`open chat: sweep ${swept} ms, messages on screen ${shown} ms, marked read ${ms()} ms`));
     void this.retryDownloads();
+    if (this.isNotes(pub)) {
+      // The cards of the list view and the tag row (one walk, the first time), and long notes still to come.
+      void this.loadNotes().catch(() => {});
+      void this.retryNotes();
+    }
     // View-once messages past their 14 days that the daily sweep hasn't reached yet.
     const now = clockNow();
     for (const m of this.messages.filter((x) => onceExpired(x, now))) void this.expireOnce(m).catch(() => {});
@@ -2995,6 +3188,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     }
     onProgress?.(chat.msgs.length, chat.msgs.length);
     await this.refreshLast(peer);
+    if (this.isNotes(peer)) await this.notesReset();
     if (this.active === peer) await this.open(peer);
     return { added, skipped };
   }
@@ -3002,7 +3196,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   canEdit(m: Message): boolean {
     // A view-once message is never edited (the other app would refuse it). A shared contact or place has no text.
     // In my notes: for ever (nobody else has a copy; my devices take the edit whenever it comes).
-    return m.out && !m.deleted && !m.imported && !m.once && !m.card && !m.loc && (this.isNotes(m.peer) || clockNow() - m.ts <= EDIT_WINDOW_MS);
+    // (A long note whose text hasn't arrived from my other device yet: not until it has, or the edit would replace it by its caption.)
+    return m.out && !m.deleted && !m.imported && !m.once && !m.card && !m.loc && !m.note && (this.isNotes(m.peer) || clockNow() - m.ts <= EDIT_WINDOW_MS);
   }
 
   canDeleteForAll(m: Message): boolean {
@@ -3013,12 +3208,19 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   async edit(m: Message, text: string): Promise<void> {
     if (!this.canEdit(m)) throw new Error('Messages can only be edited for an hour.');
     const t = cleanLinks(text.trim());
-    const limit = m.media ? MAX_CAPTION_BYTES : MAX_TEXT_BYTES;
-    if (utf8(t).length > limit) throw new Error(m.media ? 'Caption is over 2 KB.' : 'Message is over 10 KB.');
+    const notes = this.isNotes(m.peer);
+    // A note without a file can be long (up to 1 MB): its text then travels to my other devices as a file.
+    const limit = m.media ? MAX_CAPTION_BYTES : notes ? MAX_NOTE_BYTES : MAX_TEXT_BYTES;
+    if (utf8(t).length > limit) throw new Error(m.media ? 'Caption is over 2 KB.' : notes ? 'Note is over 1 MB.' : 'Message is over 10 KB.');
     if (!t && !m.media) throw new Error('Message is empty.');
     // The stored row, not the one on screen: it may know more (a group message's per-member state).
     const cur = (await getMessage(m.peer, m.id)) ?? m;
-    const updated = { ...cur, text: t, edited: clockNow() };
+    // Newer than the edit this device knows of: on my other devices the newest edit wins.
+    const at = Math.max(clockNow(), (cur.edited ?? 0) + 1);
+    // (A long note this device was still waiting for: what was typed here is the note now.)
+    const { note: waited, ...row } = cur;
+    if (waited) this.inbox.sendFrame({ t: 'blobdone', id: waited.id });
+    const updated = { ...row, text: t, edited: at };
     await this.store(updated);
     await this.refreshLast(m.peer);
     // The other side's copy is queued first, then the one for my other devices, then one flush.
@@ -3029,8 +3231,118 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       // (Not sent yet: the queued message simply goes out with the new text.)
       await this.queueControl(m.peer, { t: 'edit', id: m.id, text: t }, false);
     }
-    await this.syncOut({ t: 'sync', op: 'edit', peer: m.peer, id: m.id, text: t }, false);
+    if (this.multi) {
+      const copy = notes && !m.media ? await this.noteCopy(t) : { text: t };
+      await this.syncOut({ t: 'sync', op: 'edit', peer: m.peer, id: m.id, text: copy.text, at, ...(copy.note ? { note: copy.note } : {}) }, false);
+    }
     await this.flushOutbox();
+  }
+
+  /**
+   * A new note (the list view's "New note", an import): like a message sent
+   * in the notes chat, and its row is handed back, so the note's page can go
+   * on editing it. `ts`: when it was written, for an imported note.
+   */
+  async addNote(text: string, ts?: number): Promise<Message> {
+    const t = cleanLinks(text.trim());
+    if (!t) throw new Error('Note is empty.');
+    if (utf8(t).length > MAX_NOTE_BYTES) throw new Error('Note is over 1 MB.');
+    const c = await this.ready(this.me.pub);
+    const msg: Message = { peer: this.me.pub, id: toB64url(randomBytes(16)), out: true, kind: 'text', text: t, ts: ts ?? clockNow(), status: 'sending' };
+    await this.enqueue(c, msg);
+    return (await getMessage(msg.peer, msg.id)) ?? { ...msg, status: 'sent' };
+  }
+
+  /**
+   * Imports notes read from Markdown files or a Google Keep export
+   * (lib/notesimport.ts) into my notes. Each becomes a note with the date it
+   * was written; its pictures are attached (as its photo when the text fits a
+   * caption, else as photos right after it). They go to my other devices
+   * like any note, so after every NOTE_IMPORT_BATCH the import waits until
+   * those copies have left. Ids come from the content: importing the same
+   * files again adds nothing twice. `photo`: turns a picture's bytes into
+   * what is sent (shrunk and re-encoded, like a picked photo); null: left out.
+   */
+  async importNotes(
+    drafts: NoteDraft[],
+    photo: (bytes: Uint8Array, name: string) => Promise<Attachment | null>,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<{ added: number; skipped: number }> {
+    const peer = this.me.pub;
+    const c = await this.ready(peer);
+    const lastTs = c.lastTs;
+    const hash = async (s: string) => toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(s))).subarray(0, 16));
+    let added = 0;
+    let skipped = 0;
+    for (let i = 0; i < drafts.length; i++) {
+      const d = drafts[i];
+      onProgress?.(i, drafts.length);
+      let text = cleanLinks(d.text.trim());
+      while (utf8(text).length > MAX_NOTE_BYTES) text = text.slice(0, Math.floor(text.length * 0.9));
+      const id = d.id ?? (await hash(`cha7-noteimport-v1|${d.key}|${d.ts}|${text}`));
+      if (await getMessage(peer, id)) {
+        skipped++;
+        continue;
+      }
+      const pics: Attachment[] = [];
+      for (const img of d.images.slice(0, MAX_ALBUM)) {
+        const a = await img.read().then((b) => photo(b, img.name), () => null).catch(() => null);
+        if (a && a.kind === 'image') pics.push(a);
+      }
+      if (!text && !pics.length) {
+        skipped++;
+        continue;
+      }
+      // Never in this device's future, and never before any date at all.
+      const ts = Math.min(Number.isFinite(d.ts) && d.ts > 0 ? Math.floor(d.ts) : clockNow(), clockNow());
+      const now = clockNow();
+      const flags = { ...(d.archived ? { arch: true as const, archAt: now } : {}) };
+      const edited = d.edited && d.edited > ts ? { edited: Math.min(Math.floor(d.edited), now) } : {};
+      const rows: Message[] = [];
+      // The text rides on the photo when it fits a caption; a longer one is its own note, the photos follow it.
+      const asCaption = pics.length > 0 && utf8(text).length <= MAX_CAPTION_BYTES;
+      if (text && !asCaption) rows.push({ peer, id, out: true, kind: 'text', text, ts, status: 'sending', ...edited, ...flags });
+      const al = pics.length > 1 ? await hash(`cha7-noteimport-v1|album|${id}`) : undefined;
+      for (let k = 0; k < pics.length; k++) {
+        const a = pics[k];
+        const ref = newBlobRef(a.data.size);
+        await putMedia(ref.id, a.data);
+        const first = asCaption && k === 0;
+        rows.push({
+          peer, id: first ? id : await hash(`cha7-noteimport-v1|photo|${id}|${k}`), out: true, kind: 'image', text: first ? text : '',
+          media: { ...ref, kind: 'image', mime: a.mime, have: true, uploaded: false, ...(a.w ? { w: a.w } : {}), ...(a.h ? { h: a.h } : {}), ...(a.thumb ? { thumb: a.thumb } : {}) },
+          // Messages are ordered by time: the photos stand right behind the note, in their order.
+          ts: ts + (asCaption ? k : k + 1), status: 'sending', ...(first ? edited : {}), ...flags, ...(al ? { al } : {}),
+        });
+      }
+      for (const row of rows) {
+        await this.enqueue(c, row, false);
+        if (row.arch) await this.syncOut({ t: 'sync', op: 'note', peer, id: row.id, arch: true, at: now }, false);
+      }
+      added++;
+      if (added % NOTE_IMPORT_BATCH === 0) {
+        await this.flushOutbox();
+        await this.ownDrained();
+      }
+    }
+    onProgress?.(drafts.length, drafts.length);
+    // The chat list's line and time are the newest note's, not the last one imported.
+    const newest = (await listMessages(peer, 1))[0];
+    const cur = await getContact(peer);
+    if (cur) await this.save({ ...cur, lastTs: Math.max(lastTs, newest?.ts ?? 0) });
+    await this.refreshLast(peer);
+    await this.flushOutbox();
+    return { added, skipped };
+  }
+
+  /** Waits until the copies for my other devices have left the outbox (or a minute has passed, or there is no connection). */
+  private async ownDrained(maxMs = 60_000): Promise<void> {
+    const until = Date.now() + maxMs;
+    const mine = `ctrl ${this.me.pub} `;
+    while (this.multi && this.status === 'online' && Date.now() < until) {
+      if (!(await this.outbox()).some((k) => k.startsWith(mine))) return;
+      await new Promise((r) => setTimeout(r, 500));
+    }
   }
 
   /** The members a group message of mine was sent to (not the ones it still waits for, or couldn't reach). */
@@ -3092,17 +3404,26 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     for (const p of peers) await this.refreshLast(p);
     // A note: its delete went to my other devices, so the note goes to them again (undo is for text only).
     for (const m of ms) {
-      if (!this.isNotes(m.peer) || m.media || m.once) continue;
+      if (!this.isNotes(m.peer) || m.media || m.once || !this.multi) continue;
+      if (m.note) {
+        // A long note this device only had the caption of: its text is fetched; there is nothing to give the others.
+        void this.fetchNote(m.peer, m.id);
+        continue;
+      }
+      const copy = m.card || m.loc ? { text: m.text } : await this.noteCopy(m.text);
       await this.syncOut({
         t: 'sync', op: 'msg', peer: m.peer,
         msg: {
-          id: m.id, ts: m.ts, kind: 'text', text: m.text,
+          id: m.id, ts: m.ts, kind: 'text', text: copy.text,
+          ...(copy.note ? { note: copy.note } : {}),
           ...(m.fwd ? { fwd: true as const } : {}),
           ...(m.reply ? { reply: m.reply } : {}),
           ...(m.card ? { card: m.card } : {}),
           ...(m.loc ? { loc: m.loc } : {}),
         },
       });
+      // (An archived note comes back archived.)
+      if (m.arch) await this.syncOut({ t: 'sync', op: 'note', peer: m.peer, id: m.id, arch: true, at: m.archAt ?? clockNow() });
     }
   }
 
@@ -3156,6 +3477,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     await deleteMessage(m.peer, m.id);
     if (isGroupId(m.peer)) await this.dropGroupJobs(m.peer, m.id);
     else await this.dropFromOutbox(messageKey(m.peer, m.id));
+    // (A long note whose text never got here keeps its file on the server: an undo fetches it after all.)
+    if (this.isNotes(m.peer)) this.notesGone([m.id]);
   }
 
   /** Drops every member's waiting copy of one group message. */
@@ -3249,6 +3572,18 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   /** My other devices need the file too: upload a copy to my own inbox. */
   private async uploadSelfCopy(p: Payload): Promise<void> {
+    // A long note (new, or edited): its text goes up as an encrypted file. The bytes waited
+    // in the file store for this; once they are up they go (the row holds the text).
+    const note = p.t === 'sync' ? (p.op === 'msg' ? p.msg.note : p.op === 'edit' ? p.note : undefined) : undefined;
+    if (note) {
+      const data = await getMedia(note.id);
+      // (Not there: uploaded by an earlier try of this send.)
+      if (!data || this.inbox.ended) return;
+      await upload(this.me, this.me.pub, note, encryptChunks(note, new Uint8Array(await data.arrayBuffer())));
+      this.inbox.sendFrame({ t: 'blobdone', id: note.id });
+      await deleteMedia(note.id);
+      return;
+    }
     if (p.t !== 'sync' || p.op !== 'msg' || !p.msg.media) return;
     const ref = p.msg.media.blob;
     // Group media is in my own inbox already (uploaded once for everyone, this device counted as done).
@@ -3334,12 +3669,15 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       );
     } else if (this.multi) {
       const md = msg.media;
+      // A long note travels as a file; the copy itself carries its title and tags.
+      const copy = notes && !md && !msg.card && !msg.loc ? await this.noteCopy(msg.text) : { text: msg.text };
       await this.queueControl(
         this.me.pub,
         {
           t: 'sync', op: 'msg', peer: msg.peer,
           msg: {
-            id: msg.id, ts: msg.ts, kind: msg.kind ?? 'text', text: msg.text,
+            id: msg.id, ts: msg.ts, kind: msg.kind ?? 'text', text: copy.text,
+            ...(copy.note ? { note: copy.note } : {}),
             ...(msg.ttl ? { ttl: msg.ttl } : {}),
             ...(msg.fwd ? { fwd: true as const } : {}),
             ...(msg.reply ? { reply: msg.reply } : {}),
@@ -3400,7 +3738,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    */
   async send(pub: string, text: string, reply?: Quote, fwd = false, mentions?: string[], once = false): Promise<void> {
     text = cleanLinks(text); // no trackers or AMP wrappers in links (see text.ts)
-    if (utf8(text).length > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
+    // In my notes a text may be long (up to 1 MB): nothing is sent, and my other devices get it as a file (see `noteCopy`).
+    const size = utf8(text).length;
+    if (this.isNotes(pub) && !once ? size > MAX_NOTE_BYTES : size > MAX_TEXT_BYTES) throw new Error(this.isNotes(pub) ? 'Note is over 1 MB.' : 'Message is over 10 KB.');
     if (once) this.onceOk(pub, fwd);
     const c = await this.ready(pub);
     const named = c.group ? validMentions(mentions, c.group.members) : [];

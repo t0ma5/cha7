@@ -14,9 +14,10 @@
   // lines are left out (tidyBlocks), a link that is its own address is shown
   // as a site label or short (shownLink), and a message of one emoji is
   // large (`big`). The text itself stays as typed everywhere else.
-  import { shownBlocks, tidyBlocks, toggleTask, type Block, type Item, type Span } from '../lib/markdown.ts';
+  import { MAX_FORMAT_TEXT, shownBlocks, tidyBlocks, toggleTask, type Block, type Item, type Span } from '../lib/markdown.ts';
   import { shownLink, stripBidi } from '../lib/text.ts';
   import { mentionParts } from '../lib/groups.ts';
+  import { tagParts } from '../lib/tags.ts';
   import Icon from './Icon.svelte';
 
   let {
@@ -25,7 +26,16 @@
     mentionsMe = false,
     big = 0,
     onTask,
+    onTag,
+    max = MAX_FORMAT_TEXT,
   }: {
+    /**
+     * Set where a tag (`#plans`, lib/tags.ts) can be tapped: called with the
+     * tag's key. Without it a tag is only drawn (the P2P chat, view once).
+     */
+    onTag?: (tag: string) => void;
+    /** A longer text is shown as typed (links only). A note's own page raises it (MAX_FORMAT_NOTE). */
+    max?: number;
     /**
      * Set where the task boxes can be ticked (my notes): called with the
      * number of the tapped box, from 0 in reading order. Without it the boxes
@@ -45,7 +55,13 @@
   } = $props();
 
   // Only emoji: nothing to format (and `*️⃣*️⃣` must not read as italics).
-  const blocks = $derived(big ? tidyBlocks([{ kind: 'p', spans: [{ text: stripBidi(text) }] }]) : shownBlocks(text));
+  const blocks = $derived(big ? tidyBlocks([{ kind: 'p', spans: [{ text: stripBidi(text) }] }]) : shownBlocks(text, max));
+  /** A tap on a tag: its messages are shown (the bubble's own taps, a double tap or a selection, don't get it). */
+  function tapTag(e: Event, tag: string) {
+    e.preventDefault();
+    e.stopPropagation();
+    onTag?.(tag);
+  }
   /** The spoilers tapped open, for the text they were tapped in (an edit hides them again). */
   let opened = $state<{ text: string; ids: number[] }>({ text: '', ids: [] });
   const isOpen = (n: number) => opened.text === text && opened.ids.includes(n);
@@ -74,7 +90,7 @@
    */
   const boxNo = $derived.by(() => {
     const map = new Map<Item, number>();
-    if (!onTask || toggleTask(text, 0) === null) return map;
+    if (!onTask || toggleTask(text, 0, max) === null) return map;
     const walk = (list: Block[]) => {
       for (const b of list) {
         if (b.kind === 'quote') walk(b.blocks);
@@ -93,14 +109,14 @@
   const digits = (b: Extract<Block, { kind: 'list' }>) => Math.min(4, Math.max(...b.items.map((it) => String(it.num ?? 0).length)));
 </script>
 
-{#if blocks.length === 1 && blocks[0].kind === 'p'}{#if big}<span class="emo">{@render inl(blocks[0].spans)}</span>{:else}{@render inl(blocks[0].spans)}{/if}{:else if blocks.length}<div class="md">{@render blk(blocks)}</div>{/if}{#snippet inl(spans: Span[])}{#each spans as p}{#if p.sp !== undefined && !isOpen(p.sp)}<span
+{#if blocks.length === 1 && blocks[0].kind === 'p'}{#if big}<span class="emo">{@render inl(blocks[0].spans)}</span>{:else}{@render inl(blocks[0].spans)}{/if}{:else if blocks.length}<div class="md">{@render blk(blocks)}</div>{/if}{#snippet words(text: string, before: string)}{#if !text.includes('#')}{text}{:else}{#each tagParts(text, before) as t}{#if !t.tag}{t.text}{:else if onTag}<button type="button" class="tagw" title="Show messages with this tag" onclick={(e) => tapTag(e, t.tag!)}>{t.text}</button>{:else}<span class="tagw">{t.text}</span>{/if}{/each}{/if}{/snippet}{#snippet inl(spans: Span[])}{#each spans as p, si}{@const bf = si ? spans[si - 1].text.slice(-1) : ''}{#if p.sp !== undefined && !isOpen(p.sp)}<span
         class="spoiler"
         role="button"
         tabindex="0"
         aria-label="Spoiler. Tap to show"
         title="Spoiler: tap to show"
         onclick={(e) => reveal(e, p.sp!)}
-        onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && reveal(e, p.sp!)}>{mask(p)}</span>{:else if p.href}<a class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined} href={p.href} title={own(p) ? p.href : undefined} target="_blank" rel="noopener noreferrer">{linkText(p)}{#if p.host}<span class="host">{' '}({p.host})</span>{/if}</a>{:else if p.code}<code class="fc" class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</code>{:else if p.b || p.i || p.s || p.sp !== undefined}<span class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</span>{:else if mentions.length}{#each mentionParts(p.text, mentions) as q}{#if q.mention}<span class="mention" class:me={mentionsMe}>{q.text}</span>{:else}{q.text}{/if}{/each}{:else}{p.text}{/if}{/each}{/snippet}{#snippet blk(list: Block[])}
+        onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && reveal(e, p.sp!)}>{mask(p)}</span>{:else if p.href}<a class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined} href={p.href} title={own(p) ? p.href : undefined} target="_blank" rel="noopener noreferrer">{linkText(p)}{#if p.host}<span class="host">{' '}({p.host})</span>{/if}</a>{:else if p.code}<code class="fc" class:fb={p.b} class:fi={p.i} class:fs={p.s} class:shown={p.sp !== undefined}>{p.text}</code>{:else if p.sp !== undefined}<span class:fb={p.b} class:fi={p.i} class:fs={p.s} class="shown">{p.text}</span>{:else if p.b || p.i || p.s}<span class:fb={p.b} class:fi={p.i} class:fs={p.s}>{@render words(p.text, bf)}</span>{:else if mentions.length}{@const parts = mentionParts(p.text, mentions)}{#each parts as q, k}{#if q.mention}<span class="mention" class:me={mentionsMe}>{q.text}</span>{:else}{@render words(q.text, k ? parts[k - 1].text.slice(-1) : bf)}{/if}{/each}{:else}{@render words(p.text, bf)}{/if}{/each}{/snippet}{#snippet blk(list: Block[])}
   {#each list as b}
     {#if b.kind === 'p'}
       <div class="fp">{@render inl(b.spans)}</div>
@@ -393,6 +409,29 @@
   a.shown,
   span.shown {
     padding: 0 1px;
+  }
+  /* A #tag: a word on a soft green chip. Where it can be tapped it is a button that looks the same. */
+  .tagw {
+    color: var(--green);
+    background: color-mix(in srgb, var(--green) 14%, transparent);
+    border-radius: 4px;
+    padding: 0 3px;
+    font-weight: 500;
+    font-style: inherit;
+  }
+  button.tagw {
+    display: inline;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    vertical-align: baseline;
+    cursor: pointer;
+    transform: none;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  button.tagw:hover {
+    background: color-mix(in srgb, var(--green) 26%, transparent);
   }
   /* An @mention in a message; one of me stands out more. */
   .mention {

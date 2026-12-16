@@ -299,7 +299,7 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   const d = fresh(contact(ANN, 'accepted', { lastTs: 5 }));
   const p = d.run([
     env(ME, syncMsg(ANN, 'o1', 'sent elsewhere')),
-    env(ME, { t: 'sync', op: 'edit', peer: ANN, id: 'o1', text: 'sent elsewhere, edited' }),
+    env(ME, { t: 'sync', op: 'edit', at: Date.now(), peer: ANN, id: 'o1', text: 'sent elsewhere, edited' }),
     env(ME, { t: 'sync', op: 'react', peer: ANN, id: 'o1', e: '👀' }),
     env(ME, syncMsg(ANN, 'o2', 'ahead', NOW + 60_000)),
   ]);
@@ -355,9 +355,43 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   check('all six are seen', p.writes.seen.length === 6);
   // A note deleted on another device of mine: the row goes, no placeholder. An edit has no time limit.
   d.messages.set(rowKey(ME, 'old'), { peer: ME, id: 'old', out: true, kind: 'text', text: 'old note', ts: NOW - 90 * 24 * 3600_000, status: 'sent' });
-  const q = d.run([env(ME, { t: 'sync', op: 'edit', peer: ME, id: 'old', text: 'old note, edited' }), env(ME, { t: 'sync', op: 'delete', peer: ME, id: 'n1' })]);
+  const q = d.run([env(ME, { t: 'sync', op: 'edit', at: Date.now(), peer: ME, id: 'old', text: 'old note, edited' }), env(ME, { t: 'sync', op: 'delete', peer: ME, id: 'n1' })]);
   check('Notes: an old note is still edited from another device', d.messages.get(rowKey(ME, 'old'))?.text === 'old note, edited');
   check('Notes: a note deleted on another device is dropped here, and the chat line is asked again', !d.messages.has(rowKey(ME, 'n1')) && q.dropped.length === 1 && eff(q, 'relast').length === 1);
+}
+{
+  // Notes (docs/plans/notes.md): the newest edit wins, archive, long notes.
+  const d = fresh(contact(ME, 'accepted', { name: 'Notes', pinned: true }), contact(ANN, 'accepted'));
+  d.run([env(ME, syncMsg(ME, 'e1', 'v0'))]);
+  d.run([env(ME, { t: 'sync', op: 'edit', at: NOW - 100, peer: ME, id: 'e1', text: 'newer' }), env(ME, { t: 'sync', op: 'edit', at: NOW - 200, peer: ME, id: 'e1', text: 'older, late' })]);
+  check('Notes: the newest edit wins, whatever order the edits arrive in', d.messages.get(rowKey(ME, 'e1'))?.text === 'newer' && d.messages.get(rowKey(ME, 'e1'))?.edited === NOW - 100);
+  d.run([env(ME, { t: 'sync', op: 'edit', at: NOW + 3_600_000, peer: ME, id: 'e1', text: 'from the future' })]);
+  check("Notes: an edit from a clock ahead of mine counts as now", d.messages.get(rowKey(ME, 'e1'))?.edited === NOW);
+  const tie = (order: string[]) => {
+    const t = fresh(contact(ME, 'accepted', { name: 'Notes', pinned: true }));
+    t.run([env(ME, syncMsg(ME, 'e1', 'v0'))]);
+    for (const x of order) t.run([env(ME, { t: 'sync', op: 'edit', at: NOW - 7, peer: ME, id: 'e1', text: x })]);
+    return t.messages.get(rowKey(ME, 'e1'))?.text;
+  };
+  check('Notes: two edits in the same millisecond: every device keeps the same one', tie(['a', 'b']) === tie(['b', 'a']));
+
+  d.run([env(ME, { t: 'sync', op: 'note', peer: ME, id: 'e1', arch: true, at: NOW - 50 })]);
+  check('Notes: archived on another device', d.messages.get(rowKey(ME, 'e1'))?.arch === true && d.messages.get(rowKey(ME, 'e1'))?.archAt === NOW - 50);
+  d.run([env(ME, { t: 'sync', op: 'note', peer: ME, id: 'e1', arch: false, at: NOW - 60 })]);
+  check('Notes: an older unarchive arriving late changes nothing', d.messages.get(rowKey(ME, 'e1'))?.arch === true);
+  d.run([env(ME, { t: 'sync', op: 'note', peer: ME, id: 'e1', arch: false, at: NOW - 10 })]);
+  check('Notes: a newer unarchive wins', d.messages.get(rowKey(ME, 'e1'))?.arch === undefined);
+  d.run([env(ME, syncMsg(ANN, 'x1', 'to Ann')), env(ME, { t: 'sync', op: 'note', peer: ANN, id: 'x1', arch: true, at: NOW })]);
+  check('Archive is for my notes only: not in a chat with someone', d.messages.get(rowKey(ANN, 'x1'))?.arch === undefined);
+
+  const big = { ...blob('n9'), size: 50_000 };
+  const p = d.run([env(ME, { t: 'sync', op: 'msg', peer: ME, msg: { id: 'L1', ts: NOW - 5, kind: 'text', text: 'Long title #work', note: big } })]);
+  const L = d.messages.get(rowKey(ME, 'L1'));
+  check('A long note from another device: stored with its caption, its text fetched after', L?.text === 'Long title #work' && L.note?.id === big.id && eff(p, 'fetchNote').length === 1);
+  const q = d.run([env(ME, { t: 'sync', op: 'edit', at: NOW - 1, peer: ME, id: 'L1', text: 'short now' })]);
+  check('A long note edited short: the file it waited for is let go', d.messages.get(rowKey(ME, 'L1'))?.note === undefined && d.messages.get(rowKey(ME, 'L1'))?.text === 'short now' && eff(q, 'frame').some((e) => e.frame.t === 'blobdone'));
+  d.run([env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: 'L2', ts: NOW - 5, kind: 'text', text: 'cap', note: big } })]);
+  check('A long note is for my notes only', !d.messages.has(rowKey(ANN, 'L2')));
 }
 {
   // Federation (shared/src/fed.ts): a contact on another server, added on another device of mine.

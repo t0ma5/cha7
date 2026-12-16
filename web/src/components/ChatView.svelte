@@ -3,6 +3,7 @@
   import {
     EDIT_WINDOW_MS,
     MAX_ALBUM,
+    MAX_NOTE_BYTES,
     type CardInfo,
     type LocInfo,
     type Reaction,
@@ -10,7 +11,7 @@
   import { pinnable } from '../lib/batch.ts';
   import { accText, coordsText, currentPosition, locationSupported, mapsLink, mapsTarget } from '../lib/location.ts';
   import FormattedText from './FormattedText.svelte';
-  import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, type Attachment, type Chats, type OnceContent } from '../lib/chats.svelte.ts';
+  import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, NOTE_IMPORT_BATCH, type Attachment, type Chats, type OnceContent } from '../lib/chats.svelte.ts';
   import { clockNow } from '../lib/clock.ts';
   import { ONCE_HINT, canOpenOnce, onceIcon, onceLabel, onceState, quoteText } from '../lib/once.ts';
   import { TTL_CHOICES, isExpired, ttlLabel } from '../lib/expire.ts';
@@ -21,10 +22,19 @@
   import Qr from './Qr.svelte';
   import SafetyScan from './SafetyScan.svelte';
   import type { Message } from '../lib/db.ts';
-  import { firstMessageFrom, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
+  import { firstMessageFrom, getMedia, getMessage, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { bigEmoji, cleanLinks } from '../lib/text.ts';
   import { longText, noteFile } from '../lib/longtext.ts';
-  import { todoText, toggleTask } from '../lib/markdown.ts';
+  import { MAX_FORMAT_NOTE, todoText, toggleTask } from '../lib/markdown.ts';
+  import { NOTE_CUT, mergeAlbums, sortCards, tagCounts } from '../lib/notes.ts';
+  import { tagQuery } from '../lib/tags.ts';
+  import { exportNotes, notesZipName } from '../lib/notesexport.ts';
+  import { readNotePick, type NoteDraft, type NoteSource } from '../lib/notesimport.ts';
+  import { loadAutoBackup } from '../lib/autobackup-run.ts';
+  import { agoText } from '../lib/autobackup.ts';
+  import { isIOS, isInstalled } from '../lib/pwa.ts';
+  import NotesList from './NotesList.svelte';
+  import NotePage from './NotePage.svelte';
   import { groupTickText, tickText } from '../lib/receipts.ts';
   import { htmlToMarkdown } from '../lib/paste.ts';
   import { logRows, runEnd, runStart } from '../lib/group.ts';
@@ -58,7 +68,7 @@
   import P2PNear from './P2PNear.svelte';
   import { menuKeys, trapFocus } from '../lib/focus.ts';
   import { watchMenu } from '../lib/msgmenu.ts';
-  import { readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
+  import { imageMime, readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
   import type { Quote } from '@cha7/shared';
 
   let {
@@ -66,12 +76,18 @@
     myPub,
     onBack,
     onOpenChat,
+    backedUpAt = null,
+    onBackup,
   }: {
     chats: Chats;
     myPub: string;
     onBack: () => void;
     /** Go to another chat ("Reply privately" in a group). */
     onOpenChat: (pub: string) => void;
+    /** When the last backup file was saved (null: never). In Notes, an old one is pointed out. */
+    backedUpAt?: number | null;
+    /** Go to Settings › Backup (from that line in Notes). */
+    onBackup?: () => void;
   } = $props();
 
   const c = $derived(chats.activeContact);
@@ -560,7 +576,8 @@
         off: !!gcallBlock,
         run: () => ((menu = false), gcallBlock ? (gcallWhy = true) : chats.startGroupCall(c.pub)),
       });
-    list.push({ id: 'date', label: 'Calendar', icon: 'calendar', pressed: picker !== null, run: () => pickDate() });
+    // (The notes list is ordered by the last edit, not by day: no calendar there.)
+    if (!listMode) list.push({ id: 'date', label: 'Calendar', icon: 'calendar', pressed: picker !== null, run: () => pickDate() });
     return list;
   });
   // The tool list closes on a tap anywhere else, and on Esc.
@@ -629,7 +646,8 @@
   const taskTap = (m: Message) => (notes && m.out && !frozen && chats.canEdit(m) ? (n: number) => void tickTask(m, n) : undefined);
   async function tickTask(m: Message, n: number) {
     if (selecting) return;
-    const next = toggleTask(m.text, n);
+    // (A long note's boxes are counted over the whole note, not only the start the chat draws.)
+    const next = toggleTask(m.text, n, notes ? MAX_FORMAT_NOTE : undefined);
     if (next === null) return;
     try {
       await chats.edit($state.snapshot(m) as Message, next);
@@ -720,8 +738,274 @@
   let voicePlaying = $state(false);
   let voicePos = $state(0);
 
+  // ---------- Notes as a collection (my notes chat only; lib/notes.ts) ----------
+  // Two views of the same notes: the chat (a timeline) and a list of cards
+  // (NotesList), switched in the header and remembered on this device. Above
+  // both, a row of the tags used in Notes, most used first: a tap filters
+  // (the list), or searches the chat for that tag; "Archived" shows the
+  // archived notes instead of the others. A note opens on its own page
+  // (NotePage): from a card, from "Open note" in the chat, or as a new note.
+  const NOTES_VIEW_KEY = 'notesView';
+  let notesView = $state<'chat' | 'list'>('chat');
+  /** The list of cards is showing instead of the chat. */
+  const listMode = $derived(notes && notesView === 'list');
+  /** The tag picked in the tag row while the list shows (a key), or null. */
+  let noteTag = $state<string | null>(null);
+  /** "Archived" is picked: the archived notes show instead of the others (both views). */
+  let showArch = $state(false);
+  /** The note on its own page: its id, or null for a new one. Undefined: no page. */
+  let notePage = $state<{ id: string | null } | null>(null);
+  let notePageEl: { requestClose: () => void } | undefined = $state();
+  $effect(() => {
+    if (!notes) return;
+    void kvGet<string>(NOTES_VIEW_KEY)
+      .then((v) => {
+        if (v === 'list') notesView = 'list';
+      })
+      .catch(() => {});
+  });
+  function setNotesView(v: 'chat' | 'list') {
+    if (selecting) endSelect();
+    notesView = v;
+    void kvSet(NOTES_VIEW_KEY, v).catch(() => {});
+    // The search bar means something else in each view: it starts empty.
+    if (searching) closeSearch(false);
+    noteTag = null;
+  }
+  /** The notes of the view in use: archived ones only under "Archived", the others only without it. */
+  const noteCardsShown = $derived(notes ? mergeAlbums(chats.noteCards).filter((x) => !!x.arch === showArch) : []);
+  const tagRow = $derived(tagCounts(noteCardsShown));
+  const archCount = $derived(notes ? mergeAlbums(chats.noteCards).filter((x) => x.arch).length : 0);
+  /** The tag the chat's search is on (`#plans` in the search bar), or null. */
+  const searchTag = $derived.by(() => (searching ? tagQuery(query) : null));
+  const activeTag = $derived(listMode ? noteTag : searchTag);
+
+  /**
+   * A tap on a tag (in a message, or in the tag row): the chat's own search
+   * opens with `#tag`, and its hits are the messages that carry the tag. In
+   * the notes list it filters the cards instead. The same tag again clears it.
+   */
+  function tagTap(tag: string, at?: string) {
+    if (listMode) {
+      noteTag = noteTag === tag ? null : tag;
+      notePage = null;
+      return;
+    }
+    if (searchTag === tag && !at) return closeSearch(false);
+    if (selecting) endSelect();
+    notePage = null;
+    searching = true;
+    query = `#${tag}`;
+    hitIndex = 0;
+    deep = null;
+    // Tapped in a message: that message is the hit the arrows start from, and the chat stays where it is.
+    const here = at ? localMatches.indexOf(at) : -1;
+    if (here >= 0) hitIndex = here;
+    else void tick().then(() => scrollToHit().catch(() => {}));
+    searchHistory();
+  }
+
+  async function toggleArch() {
+    showArch = !showArch;
+    noteTag = null;
+    if (!showArch || listMode || chats.messages.some((x) => x.arch && !x.sys)) return;
+    // None in the loaded part of the chat: the newest archived note is brought in.
+    const newest = sortCards(chats.noteCards.filter((x) => x.arch))[0];
+    if (newest) await reveal(newest.id);
+  }
+  // With nothing archived left, "Archived" is not on screen to be switched off. The same for a tag nothing carries any more.
+  $effect(() => {
+    if (showArch && chats.notesReady && !archCount) showArch = false;
+  });
+  $effect(() => {
+    if (noteTag && chats.notesReady && !tagRow.some((t) => t.tag === noteTag)) noteTag = null;
+  });
+
+  /** In the notes chat: is this row out of the view in use (archived, or not, as "Archived" says)? A search shows every hit. */
+  const outOfView = (m: Message) => notes && !searching && (m.sys ? showArch : !!m.arch !== showArch);
+
+  /** A note's text as the chat draws it: of a long one, the start (cut at a line's end); the rest is on its page. */
+  function cutText(text: string): string {
+    if (text.length <= NOTE_CUT) return text;
+    let cut = text.slice(0, NOTE_CUT);
+    const nl = cut.lastIndexOf('\n');
+    if (nl > NOTE_CUT - 600) cut = cut.slice(0, nl);
+    // (Never half of a character that takes two units.)
+    else if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+    return `${cut.replace(/\s+$/, '')} …`;
+  }
+  const shownText = (m: Message) => (notes ? cutText(m.text) : m.text);
+
+  function openNote(id: string | null) {
+    menuFor = null;
+    if (selecting) endSelect();
+    notePage = { id };
+  }
+  async function archiveNote(m: Message, items?: Message[]) {
+    menuFor = null;
+    error = '';
+    try {
+      // An album is archived as one.
+      const al = m.al ? (items ?? chats.messages.filter((x) => x.al === m.al && !x.deleted)).map((x) => x.id) : [];
+      await chats.setNoteArchived(al.length ? al : [m.id], !m.arch);
+      say(m.arch ? 'Back in your notes.' : 'Archived. It is under “Archived” in the tag row.');
+    } catch (err) {
+      fail(err, 'Could not archive it.');
+    }
+  }
+  /** Delete on a note's page: like Delete in the chat, with its undo. */
+  async function deleteNote(rowsOf: Message[]) {
+    notePage = null;
+    const undo = rowsOf.filter(undoable);
+    try {
+      await chats.deleteManyForMe(rowsOf);
+      if (undo.length) showUndo(undo);
+    } catch (err) {
+      fail(err, 'Delete failed.');
+    }
+  }
+
+  // ---------- Notes: export and import ----------
+  let noteExportBusy = $state(false);
+  /** "Export notes (.zip)": one Markdown file per note and its photos and files, made on this device (lib/notesexport.ts). */
+  async function exportNotesZip() {
+    if (!c || noteExportBusy) return;
+    error = '';
+    noteExportBusy = true;
+    try {
+      const all = await listMessages(c.pub, 1_000_000);
+      const r = await holding('export', () =>
+        exportNotes(all, {
+          pinned: c.pinMsg?.id,
+          file: async (m) => {
+            const data = m.media ? await getMedia(m.media.id) : undefined;
+            return data ? new Uint8Array(await data.arrayBuffer()) : null;
+          },
+        }),
+      );
+      if (!r.notes) throw new Error('No notes to export.');
+      saveFile(new Blob(r.parts as Uint8Array<ArrayBuffer>[], { type: 'application/zip' }), notesZipName());
+      say(`Exported ${r.notes} ${r.notes === 1 ? 'note' : 'notes'}${r.files ? ` and ${r.files} ${r.files === 1 ? 'file' : 'files'}` : ''}${r.missing ? ` (${r.missing} not on this device)` : ''}.`, 6000);
+    } catch (err) {
+      fail(err, 'Export failed.');
+    } finally {
+      noteExportBusy = false;
+    }
+  }
+
+  let noteFilesInput: HTMLInputElement | undefined = $state();
+  let noteDirInput: HTMLInputElement | undefined = $state();
+  /** Can this browser pick a whole folder? (Phones mostly can't: a .zip or the files themselves work everywhere.) */
+  const canPickFolder = typeof HTMLInputElement !== 'undefined' && 'webkitdirectory' in HTMLInputElement.prototype;
+  /** Picked files, read and waiting for Import. */
+  let noteImport = $state.raw<{ source: NoteSource; drafts: NoteDraft[] } | null>(null);
+  let noteImportBusy = $state(false);
+  let noteImportDone = $state(0);
+
+  async function pickNotes(input: HTMLInputElement) {
+    const files = [...(input.files ?? [])];
+    input.value = '';
+    if (!files.length) return;
+    error = '';
+    noteImportBusy = true;
+    try {
+      if (files.reduce((n, f) => n + f.size, 0) > 1024 * 1024 * 1024) throw new Error('That is too much to import at once (over 1 GB).');
+      const picked = files.map((f) => ({
+        path: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
+        read: async () => new Uint8Array(await f.arrayBuffer()),
+        mtime: f.lastModified,
+      }));
+      const r = await readNotePick(picked);
+      if (!r.drafts.length) throw new Error('No notes found there (Markdown or text files, or a Google Keep export).');
+      noteImport = r;
+    } catch (err) {
+      fail(err, 'Could not read that.');
+    } finally {
+      noteImportBusy = false;
+    }
+  }
+
+  async function runNoteImport() {
+    const job = noteImport;
+    if (!job || noteImportBusy) return;
+    noteImportBusy = true;
+    noteImportDone = 0;
+    error = '';
+    try {
+      // A picture of a note: shrunk and re-encoded like a picked photo (one this browser can't read is left out).
+      const photo = async (bytes: Uint8Array, name: string): Promise<Attachment | null> => {
+        const mime = imageMime(name);
+        if (!mime) return null;
+        try {
+          const p = await prepareImage(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime }));
+          const a: Attachment = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
+          return a.data.size <= chats.maxFile ? a : null;
+        } catch {
+          return null;
+        }
+      };
+      const r = await holding('import', () => chats.importNotes(job.drafts, photo, (d) => (noteImportDone = d)));
+      noteImport = null;
+      menu = false;
+      say(r.skipped ? `Imported ${r.added} notes (${r.skipped} were already here or empty).` : `Imported ${r.added} notes.`, 6000);
+    } catch (err) {
+      fail(err, 'Import failed.');
+    } finally {
+      noteImportBusy = false;
+    }
+  }
+
+  // ---------- Notes: keeping them safe ----------
+  // Notes live on my devices and in my backup only. A quiet line when there
+  // is no backup, or the last one is over 7 days old (never with automatic
+  // backups on). And once, on an iPhone or iPad in Safari: the site's storage
+  // can be deleted after 7 days unused unless cha7 is on the Home Screen.
+  const BACKUP_NUDGE_MS = 7 * 24 * 3600_000;
+  const IOS_NOTE_KEY = 'notesIosWarned';
+  /** Automatic backups are on (null: not read yet, so nothing shows). */
+  let autoBackupOn = $state<boolean | null>(null);
+  let iosWarn = $state(false);
+  $effect(() => {
+    if (!notes) return;
+    void loadAutoBackup().then((cfg) => (autoBackupOn = cfg !== null), () => (autoBackupOn = false));
+    if (isIOS() && !isInstalled()) {
+      void kvGet<boolean>(IOS_NOTE_KEY)
+        .then((seen) => (iosWarn = seen !== true))
+        .catch(() => {});
+    }
+  });
+  const backupNudge = $derived(
+    notes && autoBackupOn === false && chats.status !== 'removed' && chats.messages.length > 0 && (!backedUpAt || Date.now() - backedUpAt > BACKUP_NUDGE_MS),
+  );
+  function hideIosWarn() {
+    iosWarn = false;
+    void kvSet(IOS_NOTE_KEY, true).catch(() => {});
+  }
+
+  // A message found by the search across all chats (the chat list): this chat goes to it.
+  $effect(() => {
+    const j = chats.jump;
+    if (!j || j.peer !== chats.active || memoFor !== j.peer) return; // (once the chat has landed where it opens)
+    chats.jump = null;
+    notePage = null;
+    if (listMode) notesView = 'chat';
+    void tick().then(() => reveal(j.id));
+  });
+
   // The log as rows: a message by itself, or the photos of one album as one grid (lib/group.ts).
-  const rows = $derived(logRows(chats.messages, chats.unreadFrom));
+  // `day`: the row starts a new day among the rows shown (the date line stands above it).
+  const rows = $derived.by(() => {
+    const out: { i: number; n: number; day: boolean }[] = [];
+    let last = '';
+    for (const r of logRows(chats.messages, chats.unreadFrom)) {
+      const m = chats.messages[r.i];
+      if (outOfView(m)) continue;
+      const d = new Date(m.ts).toDateString();
+      out.push({ ...r, day: d !== last });
+      last = d;
+    }
+    return out;
+  });
 
   // Full-screen photo. `album`: the photo is one of an album; the ids of its
   // photos that are on this device, and which one is showing.
@@ -1020,8 +1304,7 @@
     if (d.toDateString() === y.toDateString()) return 'Yesterday';
     return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
   };
-  const newDay = (i: number) =>
-    i === 0 || new Date(chats.messages[i - 1].ts).toDateString() !== new Date(chats.messages[i].ts).toDateString();
+  // (Where a new day starts is worked out with the rows: `rows[n].day`.)
 
   // Visual runs: same sender, close in time, same day, nothing deleted. The
   // unread divider also splits a run so it never spans the "new" boundary.
@@ -1521,7 +1804,7 @@
   function onKeyWindow(e: KeyboardEvent) {
     const p2pShown = p2pHere && p2pOpen && !nearSetup;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-      if (viewer || onceShown || p2pShown || menu || p2pInfo || p2pNear || gallery) return; // a full page is open: no search underneath
+      if (viewer || onceShown || p2pShown || menu || p2pInfo || p2pNear || gallery || notePage) return; // a full page is open: no search underneath
       e.preventDefault();
       openSearch();
       return;
@@ -1530,6 +1813,7 @@
     if (onceShown) onceShown = null; // the view-once message is gone with it
     else if (p2pShown) p2pOpen = false; // back to the normal chat; the P2P chat stays connected
     else if (viewer) viewer = null;
+    else if (notePage) notePageEl?.requestClose(); // (saves what is being typed first)
     else if (sharing) sharing = shareBusy;
     else if (locDraft) cancelLocation();
     else if (picker !== null) picker = null;
@@ -1625,9 +1909,14 @@
     // A todo list (my notes): each line typed becomes a task.
     const text = todoOn && notes ? todoText(draft) : draft;
     // Too long for one message: nothing is sent or cleared, the composer asks whether it should go as a text file.
-    const long = longText(text);
+    // (Not in my notes: there a long text is simply a long note, up to 1 MB.)
+    const long = notes ? null : longText(text);
     if (long) {
       longAsk = { pub: c.pub, draft, ask: long.ask };
+      return;
+    }
+    if (notes && text.length * 3 > MAX_NOTE_BYTES && new TextEncoder().encode(cleanLinks(text)).length > MAX_NOTE_BYTES) {
+      error = 'A note can be at most 1 MB of text.';
       return;
     }
     todoOn = false;
@@ -1823,6 +2112,8 @@
 
   function startEdit(m: Message) {
     menuFor = null;
+    // A long note is edited on its own page (the message box is for a few lines).
+    if (notes && !m.media && m.text.length > NOTE_CUT) return openNote(m.id);
     replyTo = null;
     if (!editing) draftBeforeEdit = draft;
     editing = m;
@@ -2184,6 +2475,15 @@
     const sel = `[data-id="${CSS.escape(id)}"]`;
     if (!log) return null;
     if (log.querySelector(sel)) return 'here';
+    // My notes: an archived note is only drawn under "Archived" (and the others only without it).
+    if (notes && !searching && chats.active) {
+      const row = chats.messages.find((x) => x.id === id) ?? (await getMessage(chats.active, id).catch(() => undefined));
+      if (row && !row.sys && !!row.arch !== showArch) {
+        showArch = !!row.arch;
+        await tick();
+        if (log.querySelector(sel)) return 'here';
+      }
+    }
     stick = false;
     paging++;
     try {
@@ -2201,6 +2501,8 @@
   /** Shows message `id` wherever it is in the history, and scrolls to it. */
   async function reveal(id: string) {
     const peer = chats.active;
+    // (From the notes list, e.g. "In chat" in the media page: the chat view shows it.)
+    if (listMode) notesView = 'chat';
     await tick();
     if (!log || !peer) return;
     const how = await bring(id);
@@ -2288,6 +2590,8 @@
   function onQuery() {
     hitIndex = 0;
     deep = null;
+    // The notes list filters its cards by the search itself (NotesList): nothing to walk or scroll to here.
+    if (listMode) return;
     tick().then(() => void scrollToHit().catch(() => {}));
     searchHistory();
   }
@@ -2359,6 +2663,7 @@
   function onSearchKey(e: KeyboardEvent) {
     if (e.key !== 'Enter') return;
     e.preventDefault();
+    if (listMode) return;
     searchStep(e.shiftKey ? -1 : 1);
   }
 
@@ -2845,6 +3150,16 @@
             </span>
           {/if}
         </button>
+        {#if notes}
+          <!-- My notes: the chat, or the list of cards (remembered on this device). -->
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label={listMode ? 'Show as chat' : 'Show as list'}
+            title={listMode ? 'Chat view' : 'List view'}
+            aria-pressed={listMode}
+            onclick={() => setNotesView(listMode ? 'chat' : 'list')}><Icon name={listMode ? 'chats' : 'cards'} /></button>
+        {/if}
         <!-- Wide screens: the tools side by side. Phones: one ⋯ button with a list (too many icons for the width). -->
         <div class="tools">
           {#each tools as t (t.id)}
@@ -2882,18 +3197,50 @@
           oninput={onQuery}
           onkeydown={onSearchKey}
           type="search"
-          placeholder="Search this chat"
-          aria-label="Search this chat"
+          placeholder={listMode ? 'Search notes' : 'Search this chat'}
+          aria-label={listMode ? 'Search notes' : 'Search this chat'}
           autocomplete="off" />
         <!-- Our own clear button, next to the field: the text can never run under it (the browser's own is hidden). -->
         {#if query}
           <button type="button" class="icon-btn sclear" aria-label="Clear search" onmousedown={(e) => e.preventDefault()} onclick={clearQuery}><Icon name="close" /></button>
         {/if}
-        <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo}/${matches.length}` : scanning ? '…' : '0/0') : ''}</span>
-        <button type="button" class="icon-btn" aria-label="Previous match" onclick={() => searchStep(-1)} disabled={!matches.length}><Icon name="up" /></button>
-        <button type="button" class="icon-btn" aria-label="Next match" onclick={() => searchStep(1)} disabled={!matches.length}><Icon name="down" /></button>
+        {#if !listMode}
+          <!-- (The notes list is filtered by the search: nothing to step through.) -->
+          <span class="muted small count" aria-live="polite">{term ? (matches.length ? `${hitNo}/${matches.length}` : scanning ? '…' : '0/0') : ''}</span>
+          <button type="button" class="icon-btn" aria-label="Previous match" onclick={() => searchStep(-1)} disabled={!matches.length}><Icon name="up" /></button>
+          <button type="button" class="icon-btn" aria-label="Next match" onclick={() => searchStep(1)} disabled={!matches.length}><Icon name="down" /></button>
+        {/if}
         <button type="button" class="icon-btn" aria-label="Close search" onclick={() => closeSearch()}><Icon name="close" /></button>
       </div>
+    {/if}
+
+    {#if notes && (tagRow.length || archCount)}
+      <!-- My notes: the tags in use, most used first. A tap filters (the list) or searches the chat for the tag; again clears it.
+           "Archived" shows the archived notes instead of the others. -->
+      <div class="tagrow" role="group" aria-label="Tags">
+        {#each tagRow as t (t.tag)}
+          <button type="button" class="tagchip" aria-pressed={activeTag === t.tag} onclick={() => tagTap(t.tag)}>#{t.tag}<span class="n">{t.n}</span></button>
+        {/each}
+        {#if archCount}
+          <button type="button" class="tagchip arch" aria-pressed={showArch} onclick={toggleArch}><Icon name="archive" /> Archived<span class="n">{archCount}</span></button>
+        {/if}
+      </div>
+    {/if}
+    {#if notes && iosWarn}
+      <!-- iPhone / iPad, in Safari: once. -->
+      <div class="note warn two" role="status">
+        <span>
+          Add cha7 to your Home Screen, or Safari may delete your notes: it clears a site's data after 7 days without a visit.
+          Tap Share, then “Add to Home Screen”. The Home Screen app starts empty: link it as a device (Settings › Devices) to bring your notes along.
+        </span>
+        {#if onBackup}<button type="button" onclick={onBackup}>Back up</button>{/if}
+        <button type="button" class="ghost" onclick={hideIosWarn}>Got it</button>
+      </div>
+    {:else if backupNudge}
+      <!-- Notes are on my devices and in my backup only: a quiet line while the backup is old or missing. -->
+      <p class="backupline">
+        {backedUpAt ? `Last backup: ${agoText(backedUpAt, Date.now())}` : 'No backup yet'}{#if onBackup}{' · '}<button type="button" class="link" onclick={onBackup}>Back up</button>{/if}
+      </p>
     {/if}
 
     {#if menu}
@@ -3103,6 +3450,54 @@
           </p>
         </div>
         {/if}
+        {#if notes}
+        <!-- My notes: out as Markdown files, in from Markdown files or Google Keep. All on this device. -->
+        <div class="sect">
+          <span class="label"><Icon name="note" /> Notes</span>
+          <div class="row">
+            <button type="button" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes (.zip)'}</button>
+          </div>
+          <p class="muted small">
+            One Markdown file per note, named after its title, with its date and tags; photos and files in a “media” folder.
+            Made on this device: nothing goes to the server.
+          </p>
+          <div class="row">
+            <button type="button" disabled={noteImportBusy} onclick={() => noteFilesInput?.click()}><Icon name="import" /> Import files or .zip</button>
+            {#if canPickFolder}
+              <button type="button" disabled={noteImportBusy} onclick={() => noteDirInput?.click()}><Icon name="folder" /> Import a folder</button>
+            {/if}
+          </div>
+          <input bind:this={noteFilesInput} type="file" multiple accept=".md,.markdown,.txt,.zip,.json,.jpg,.jpeg,.png,.webp,.gif,application/zip,text/markdown,text/plain" hidden onchange={(e) => pickNotes(e.currentTarget)} />
+          <input bind:this={noteDirInput} type="file" multiple webkitdirectory hidden onchange={(e) => pickNotes(e.currentTarget)} />
+          <p class="muted small">
+            Markdown or text files (Obsidian, Joplin, Bear, a cha7 export), with the pictures they link to; or a Google Keep
+            export (the Takeout .zip). Each file becomes a note with its date, labels become #tags. Imported notes go to
+            your other devices like any note.
+          </p>
+          {#if noteImport}
+            {@const withPics = noteImport.drafts.filter((d) => d.images.length).length}
+            <div class="importbox" role="group" aria-label="Import notes">
+              <p class="small">
+                <strong>{noteImport.drafts.length.toLocaleString()}</strong> {noteImport.drafts.length === 1 ? 'note' : 'notes'} from
+                {noteImport.source === 'keep' ? 'Google Keep' : 'Markdown and text files'},
+                {day(noteImport.drafts[0].ts)} – {day(noteImport.drafts.at(-1)!.ts)}{withPics ? `, ${withPics} with pictures` : ''}.
+              </p>
+              <p class="muted small">
+                Importing the same files again adds nothing twice.
+                {#if chats.multi}They are copied to your other devices {NOTE_IMPORT_BATCH} at a time, so a large import takes a while.{/if}
+                {#if noteImport.drafts.some((d) => d.pinned)}cha7 pins one note: pinned notes come in unpinned.{/if}
+              </p>
+              <div class="seg">
+                <button type="button" disabled={noteImportBusy} onclick={runNoteImport}>
+                  {noteImportBusy ? `Importing… ${noteImportDone}/${noteImport.drafts.length}` : 'Import'}
+                </button>
+                <button type="button" disabled={noteImportBusy} onclick={() => (noteImport = null)}>Cancel</button>
+              </div>
+              {#if noteImportBusy}<progress max={noteImport.drafts.length} value={noteImportDone}></progress>{/if}
+            </div>
+          {/if}
+        </div>
+        {/if}
         <div class="sect">
           <div class="row">
             <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
@@ -3269,7 +3664,7 @@
     {#if pin}
       <!-- The chat's pinned message: a tap goes to it, the x unpins it for everyone in the chat. -->
       <div class="pinbar">
-        <button type="button" class="pinmain" title="Go to the pinned message" onclick={() => reveal(pin.id)}>
+        <button type="button" class="pinmain" title="Go to the pinned message" onclick={() => (listMode ? openNote(pin.id) : reveal(pin.id))}>
           <Icon name="pin" />
           <span class="pinbody">
             <span class="pinlabel">Pinned message</span>
@@ -3309,6 +3704,11 @@
                   </button>
                 {/if}
                 <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
+                {#if notes && !m.deleted && !m.sys}
+                  <!-- My notes: the note on its own page, and out of the way (under "Archived" in the tag row). -->
+                  <button type="button" role="menuitem" onclick={() => openNote(m.id)}><Icon name="note" /> Open note</button>
+                  <button type="button" role="menuitem" onclick={() => archiveNote(m)}><Icon name="archive" /> {m.arch ? 'Unarchive' : 'Archive'}</button>
+                {/if}
                 <!-- One pinned message per chat: pinning another one replaces it. -->
                 {#if pin?.id === m.id}
                   <button type="button" role="menuitem" onclick={unpin}><Icon name="pin" /> Unpin</button>
@@ -3380,7 +3780,26 @@
                 <QuoteBox name={authorName(q)} kind={q.kind} text={quoteText(q, onceIds.has(q.id))} onclick={() => reveal(q.id)} />
     {/snippet}
 
-    <ol class="log" bind:this={log} onscroll={onScroll}>
+    {#if listMode}
+      <!-- My notes as a list of cards. (The chat stays where it was, out of sight.) -->
+      <NotesList {chats} peer={c.pub} pinned={pin?.id} tag={noteTag} archived={showArch} query={term} onOpen={(id) => openNote(id)} onNew={() => openNote(null)} />
+    {/if}
+    {#if notePage}
+      {#key notePage}
+        <NotePage
+          bind:this={notePageEl}
+          {chats}
+          peer={c.pub}
+          id={notePage.id}
+          pinned={pin?.id}
+          onClose={() => (notePage = null)}
+          onDelete={deleteNote}
+          onOpenImage={(url, mime, m) => openViewer(url, mime, m)}
+          onTag={tagTap} />
+      {/key}
+    {/if}
+
+    <ol class="log" class:away={listMode} bind:this={log} onscroll={onScroll}>
       <!-- The one floating day label (the separators below repeat it for screen readers and the keyboard). -->
       <li class="floatday" aria-hidden="true">
         {#if floatDay !== null}
@@ -3400,7 +3819,7 @@
         {@const first = startsRun(i)}
         {@const last = endsRun(i + r.n - 1)}
 
-        {#if newDay(i)}<li class="day" data-ts={m.ts}><button type="button" title="Jump to date" onclick={() => pickDate(m.ts)}>{day(m.ts)}</button></li>{/if}
+        {#if r.day}<li class="day" data-ts={m.ts}><button type="button" title="Jump to date" onclick={() => pickDate(m.ts)}>{day(m.ts)}</button></li>{/if}
         {#if m.id === chats.unreadFrom}<li class="unread"><span>Unread messages</span></li>{/if}
         {#if m.sys}
         <!-- A line about the group itself (someone joined, left, a new name): not a message. -->
@@ -3491,7 +3910,7 @@
               {/each}
             </div>
             <!-- A caption keeps the bubble, with the time and ticks at its end. Photos alone: only a clock or "!" on them. -->
-            {#if m.text}<div class="text"><FormattedText text={m.text} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} />{#if albumMeta}{@render meta(m, tail, albumShown)}{/if}</div>
+            {#if m.text}<div class="text"><FormattedText text={shownText(m)} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} onTag={(t) => tagTap(t, m.id)} />{#if albumMeta}{@render meta(m, tail, albumShown)}{/if}</div>
             {:else if !bareAlbum}{#if albumMeta}<span class="metarow">{@render meta(m, tail, albumShown)}</span>{/if}
             {:else}{@render picStat(tail, albumShown)}{/if}
           </div>
@@ -3644,7 +4063,14 @@
                 </div>
               {/if}
               <!-- The time and ticks: at the end of the last line of the text (a new line only if that one is full). -->
-              {#if m.text}<div class="text"><FormattedText text={m.text} {big} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} onTask={taskTap(m)} />{#if !big && showMeta}{@render meta(m, m, shown, noTime)}{/if}</div>{/if}
+              {#if m.text}<div class="text"><FormattedText text={shownText(m)} {big} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} onTask={taskTap(m)} onTag={(t) => tagTap(t, m.id)} />{#if !big && showMeta}{@render meta(m, m, shown, noTime)}{/if}</div>{/if}
+              {#if notes && (m.note || m.text.length > NOTE_CUT)}
+                <!-- A long note: the chat draws its start; the whole note is on its page. (One from another device: until its text is here, its title and tags.) -->
+                <div class="notemore">
+                  {#if m.note}<span class="muted small">{m.note.error ? 'Long note · its text is not here yet' : 'Long note · its text is on its way'}</span>{/if}
+                  <button type="button" class="link" onclick={() => openNote(m.id)}><Icon name="note" /> Open note</button>
+                </div>
+              {/if}
               {/if}
               <!-- No text to end with (a file, a voice message, a contact, a place, view once, one big emoji): a line of their own. -->
               {#if picOnly}{@render picStat(m, shown)}
@@ -3691,7 +4117,7 @@
         </li>
         {/if}
       {:else}
-        <li class="empty">{grp ? 'No messages yet.' : `Say hi to ${displayName(c)}.`}</li>
+        <li class="empty">{grp ? 'No messages yet.' : notes && showArch ? 'No archived notes in this part of the chat.' : notes && chats.messages.length ? 'Every note here is archived.' : `Say hi to ${displayName(c)}.`}</li>
       {/each}
       {#if chats.hasNewer}
         <li class="older">
@@ -3702,7 +4128,7 @@
       {/if}
     </ol>
 
-    {#if !stick && chats.messages.length}
+    {#if !stick && chats.messages.length && !listMode}
       <button type="button" class="jump" class:new={unseen > 0} onclick={jumpLatest}>
         <Icon name="down" /> {unseen ? `${unseen} new` : 'Latest'}
       </button>
@@ -3983,6 +4409,8 @@
         {@render onceToggle()}
         <button type="button" class="icon-btn solid" aria-label="Send voice message" title="Send" onclick={sendKept}><Icon name="send" /></button>
       </div>
+    {:else if listMode}
+      <!-- The notes list has "New note" where the message box is. -->
     {:else if !pending && !album && !locDraft}
       <!-- Hidden while a photo, audio or file waits in the preview: its caption is the one field. -->
       {#if mq && mentionList.length}
@@ -4792,6 +5220,80 @@
     padding: 10px;
     border: 1px solid var(--border);
     border-radius: var(--radius-card);
+  }
+  .importbox progress {
+    width: 100%;
+  }
+  /* My notes: the tags in use, one row of small pills under the header; it scrolls sideways when there are many. */
+  .tagrow {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    padding: 1px 0;
+  }
+  .tagrow::-webkit-scrollbar {
+    display: none;
+  }
+  .tagchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    color: var(--muted);
+    font-size: 0.85rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .tagchip:hover {
+    color: var(--text);
+  }
+  .tagchip[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--green) 22%, var(--panel-2));
+    color: var(--text);
+  }
+  .tagchip .n {
+    font-size: 0.72rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.75;
+  }
+  /* "Last backup: 9 days ago · Back up": one quiet line in my notes. */
+  .backupline {
+    margin: 0;
+    font-size: 0.78rem;
+    color: var(--muted);
+    text-align: center;
+  }
+  .backupline button.link {
+    display: inline;
+    padding: 0;
+    font-size: inherit;
+    align-self: auto;
+  }
+  /* Under a long note's start in the chat: "Open note". */
+  .notemore {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    margin-top: 4px;
+  }
+  .notemore button.link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0;
+    font-size: 0.85rem;
+  }
+  /* The notes list is showing: the chat keeps its place, out of sight. */
+  .log.away {
+    display: none;
   }
   /* "Forwarded" label at the top of a forwarded message. */
   .fwd {

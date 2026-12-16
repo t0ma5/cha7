@@ -121,7 +121,8 @@ export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' |
   // A checklist: how far it is, and what it is ("✓ 3/5 · Packing list").
   const todo = taskSummary(m.text);
   if (todo) return `${BOX_DONE} ${todo.done}/${todo.total}${todo.first ? ` · ${todo.first}` : ''}`;
-  return plainText(m.text);
+  // (One line is wanted: of a long note, its start is enough.)
+  return plainText(m.text.length > 4096 ? m.text.slice(0, 4096) : m.text);
 }
 
 /**
@@ -253,6 +254,8 @@ export type Effect =
   | { t: 'notify'; title: string; body: string; pub: string }
   /** Download this row's file (the row as it is at the end of the batch). */
   | { t: 'fetch'; msg: Message }
+  /** A long note from another device of mine: download its text (the row's `note`, as it is then). */
+  | { t: 'fetchNote'; peer: string; id: string }
   | { t: 'frame'; frame: ClientFrame }
   /** The file of a deleted message: let go of its object URL. */
   | { t: 'dropUrl'; id: string }
@@ -1188,7 +1191,18 @@ class Planner {
         if (c && c.alias !== p.alias) this.save({ ...c, alias: p.alias });
         return;
       }
-      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready' && p.op !== 'chat' && p.op !== 'pinmsg') return;
+      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready' && p.op !== 'chat' && p.op !== 'pinmsg' && p.op !== 'note') return;
+    }
+    // Only my notes have long notes and archived ones.
+    if (peer !== me && (p.op === 'note' || (p.op === 'msg' && p.msg.note) || (p.op === 'edit' && p.note))) return;
+    if (p.op === 'note') {
+      // A note archived or unarchived on another device of mine: the newest change wins (never one from this device's future).
+      const row = this.row(peer, p.id);
+      const when = Math.min(p.at, now);
+      if (!row || !row.out || row.sys || row.deleted || when <= (row.archAt ?? 0)) return;
+      const { arch: _a, ...rest } = row;
+      this.store({ ...rest, ...(p.arch ? { arch: true as const } : {}), archAt: when });
+      return;
     }
     // A group chat: only one this device holds (its state comes as `gstate`, never through sync).
     const grp = isGroupId(peer) ? this.s.contacts.get(peer) : undefined;
@@ -1304,19 +1318,40 @@ class Planner {
         ...(p.msg.al && p.msg.media ? { al: p.msg.al } : {}),
         ...(p.msg.card ? { card: p.msg.card } : {}),
         ...(p.msg.loc ? { loc: p.msg.loc } : {}),
+        // A long note: `text` is its caption until the text itself has come (its file is fetched after the commit).
+        ...(p.msg.note ? { note: p.msg.note } : {}),
       };
       // Its file lies in my own inbox for the group's readers: this device will never fetch it.
       if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob } });
       this.store(msg);
       this.save({ ...c, lastTs: Math.max(c.lastTs, msg.ts), ...lastLine(c, msg), lastOut: true });
       if (msg.media && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
+      if (msg.note) this.effects.push({ t: 'fetchNote', peer, id: msg.id });
       return;
     }
     const orig = this.row(peer, p.id);
     if (!orig || !orig.out || orig.sys) return;
     if (p.op === 'edit') {
       if (orig.once || orig.card || orig.loc) return; // never edited
-      this.store({ ...orig, text: p.text, edited: now });
+      // The newest edit wins, whatever order they arrive in (never one from this device's future).
+      // Two in the same millisecond: every device keeps the same one.
+      const when = Math.min(p.at, now);
+      const had = orig.edited ?? 0;
+      const newer = when > had || (when === had && !p.note && p.text > orig.text);
+      if (!newer) {
+        // The file of a long note's edit that lost: this device will never fetch it.
+        if (p.note) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.note.id } });
+        return;
+      }
+      // A file this row still waited for is not needed any more.
+      if (orig.note && orig.note.id !== p.note?.id) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: orig.note.id } });
+      const { note: _n, ...rest } = orig;
+      if (p.note) {
+        // A long note: the text from before stays (or the caption, if this device never had more)
+        // until the new text is here; its file is fetched after the commit.
+        this.store({ ...rest, text: orig.text || p.text, edited: when, note: p.note });
+        this.effects.push({ t: 'fetchNote', peer, id: orig.id });
+      } else this.store({ ...rest, text: p.text, edited: when });
     } else if (peer === me) return this.drop(orig);
     else this.wipe(orig);
     this.refreshLast(peer);
@@ -1332,6 +1367,8 @@ class Planner {
       this.files.add(m.media.id);
       this.effects.push({ t: 'dropUrl', id: m.media.id });
     }
+    // A long note whose text never got here: its file is let go.
+    if (m.note) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: m.note.id } });
     const k = rowKey(m.peer, m.id);
     this.s.messages.delete(k);
     this.rows.delete(k);

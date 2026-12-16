@@ -68,6 +68,8 @@ ICONS = {
     'speaker': ('solid', 'volume-high'),
     'file': ('solid', 'file'),
     'group': ('solid', 'user-group'),
+    'circle-nodes': ('solid', 'circle-nodes'),
+    'server': ('solid', 'server'),
     'at': ('solid', 'at'),
     'crown': ('solid', 'crown'),
     'leave': ('solid', 'right-from-bracket'),
@@ -95,6 +97,17 @@ ICONS = {
     'video': ('solid', 'video'),
     'light': ('solid', 'lightbulb'),
     'screen': ('solid', 'display'),
+    'tag': ('solid', 'hashtag'),
+    'cards': ('solid', 'table-list'),
+    'note': ('regular', 'note-sticky'),
+    'bold': ('solid', 'bold'),
+    'italic': ('solid', 'italic'),
+    'strike': ('solid', 'strikethrough'),
+    'heading': ('solid', 'heading'),
+    'bullets': ('solid', 'list-ul'),
+    'tasks': ('solid', 'list-check'),
+    'import': ('solid', 'file-import'),
+    'export': ('solid', 'file-export'),
 }
 
 SAFE_D = re.compile(r'^[0-9a-zA-Z.,\- ]+$')

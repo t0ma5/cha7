@@ -66,9 +66,9 @@
       <p>Up to 10 people (the admin sets the limit), with @mentions. The server can't even see that a group exists.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="device" /></span>
-      <h3>All your devices</h3>
-      <p>Link a phone and a laptop with a QR code and a short code. Same account, same chats.</p>
+      <span class="fi"><Icon name="note" /></span>
+      <h3>The best notes in any messenger</h3>
+      <p>Notes on all your devices, end-to-end encrypted: #tags, a list of cards, long notes, export to Markdown. Bring your Keep and Obsidian notes, and your WhatsApp and Telegram chats, on your device only.</p>
     </li>
     <li>
       <span class="fi"><Icon name="shield" /></span>
@@ -83,12 +83,12 @@
     <li>
       <span class="fi"><Icon name="link" /></span>
       <h3>Clean links</h3>
-      <p>Tracking codes are cut from links before they're sent: utm, fbclid, X, Threads, Instagram, TikTok.</p>
+      <p>Tracking codes are cut from links before they're sent: utm, fbclid, YouTube, Spotify, Amazon, IMDb, X, Threads, Instagram, TikTok, Google AMP, Mailchimp and more.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="chats" /></span>
-      <h3>Bring your history</h3>
-      <p>Import your WhatsApp and Telegram chats, or export any chat as text, on your device only.</p>
+      <span class="fi"><Icon name="device" /></span>
+      <h3>All your devices</h3>
+      <p>Link a phone and a laptop with a QR code and a short code. Same account, same chats.</p>
     </li>
     <li>
       <span class="fi"><Icon name="fingerprint" /></span>

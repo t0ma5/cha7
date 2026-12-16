@@ -71,6 +71,8 @@ export const BOX_DONE = '✓';
 export const MAX_FORMAT_LINE = 2048;
 /** A longer text is shown as typed (links only). Messages are far shorter (10 KB). */
 export const MAX_FORMAT_TEXT = 32_768;
+/** The same limit on a note's own page (Notes only): a long note is up to 1 MB of text. */
+export const MAX_FORMAT_NOTE = 1_048_576;
 /** Quotes and lists nested deeper than this are shown as typed. */
 const MAX_DEPTH = 6;
 /** A table with more columns is shown as typed. */
@@ -735,12 +737,13 @@ const BLOCK_RE = /^[ \t]*(?:#|>|[-*+][ \t]|[-*_][ \t]*[-*_]|\d{1,9}[.)][ \t]|\[[
  * Message text as blocks: paragraphs, headings, lists, quotes, code blocks,
  * rules and tables, each holding spans (links, bold / italic / strike, inline
  * code, spoilers). Text-direction controls are taken out first (stripBidi).
+ * `max`: a longer text is shown as typed (a note's page raises it).
  */
-export function formatText(raw: string): Block[] {
+export function formatText(raw: string, max = MAX_FORMAT_TEXT): Block[] {
   let text = stripBidi(raw);
   if (!text) return [];
   if (text.includes('\r')) text = text.replace(/\r\n?/g, '\n');
-  if (text.length > MAX_FORMAT_TEXT) return [{ kind: 'p', spans: linksOnly(text) }];
+  if (text.length > max) return [{ kind: 'p', spans: linksOnly(text) }];
   const ctx: Ctx = { sp: 0 };
   if (!BLOCK_RE.test(text)) return [{ kind: 'p', spans: inline(text, ctx) }];
   return blocksOf(text.split('\n'), 0, ctx);
@@ -813,9 +816,9 @@ export function tidyBlocks(blocks: Block[], top = true): Block[] {
  * long to format is shown as typed, so it is not tidied either (a code block
  * in it is not known as one).
  */
-export function shownBlocks(raw: string): Block[] {
-  const blocks = formatText(raw);
-  return raw.length > MAX_FORMAT_TEXT ? blocks : tidyBlocks(blocks);
+export function shownBlocks(raw: string, max = MAX_FORMAT_TEXT): Block[] {
+  const blocks = formatText(raw, max);
+  return raw.length > max ? blocks : tidyBlocks(blocks);
 }
 
 /** Every span of some blocks, in reading order. */
@@ -922,12 +925,12 @@ export function boxesOf(blocks: Block[], out: boolean[] = []): boolean[] {
  * and the lines that hold one don't match one to one (a box typed inside a
  * code block, say): then nothing is switched.
  */
-export function toggleTask(raw: string, n: number): string | null {
+export function toggleTask(raw: string, n: number, max = MAX_FORMAT_TEXT): string | null {
   if (!HAS_BOX_RE.test(raw)) return null;
   const lines = raw.split('\n');
   const at: number[] = [];
   lines.forEach((l, i) => TASK_LINE_RE.test(l) && at.push(i));
-  if (n < 0 || n >= at.length || at.length !== boxesOf(formatText(raw)).length) return null;
+  if (n < 0 || n >= at.length || at.length !== boxesOf(formatText(raw, max)).length) return null;
   lines[at[n]] = lines[at[n]].replace(TASK_LINE_RE, (_all, a: string, x: string, b: string) => `${a}${x === ' ' ? 'x' : ' '}${b}`);
   return lines.join('\n');
 }

@@ -253,7 +253,7 @@ const device = () => {
   check('my view-once message from another device: a closed row with no content', x.out && x.once?.st === 'out' && x.once.k === 'image' && x.text === '' && x.media === undefined && Object.keys(x.mem ?? {}).length === 2);
   check('...its group file is counted as done here without fetching it', eff(p, 'fetch').length === 0 && eff(p, 'frame').some((f) => f.frame.t === 'blobdone' && f.frame.id === blob.id));
   check('...and the chat list says only that', d.contacts.get(GID)!.lastText === ONCE_PREVIEW);
-  d.run([env(ME, { t: 'sync', op: 'edit', peer: ANN, id: sent.id, text: 'edited' })]);
+  d.run([env(ME, { t: 'sync', op: 'edit', at: Date.now(), peer: ANN, id: sent.id, text: 'edited' })]);
   check('a view-once message of mine can\'t be edited from another device', d.messages.get(rowKey(ANN, sent.id))?.text === '');
 }
 

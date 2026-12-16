@@ -164,7 +164,7 @@ const kinds: [string, Payload, number][] = [
   ['sync: sent text', { t: 'sync', op: 'msg', peer: b.pub, msg: { id: id('m'), ts: NOW, kind: 'text', text: 'ok' } }, 512],
   ['sync: read', { t: 'sync', op: 'read', peer: b.pub }, 512],
   ['sync: reaction', { t: 'sync', op: 'react', peer: b.pub, id: id('m'), e: '🙏' }, 512],
-  ['sync: edit', { t: 'sync', op: 'edit', peer: b.pub, id: id('m'), text: 'fixed' }, 512],
+  ['sync: edit', { t: 'sync', op: 'edit', at: NOW, peer: b.pub, id: id('m'), text: 'fixed' }, 512],
   ['sync: delete', { t: 'sync', op: 'delete', peer: b.pub, id: id('m') }, 512],
   ['sync: contact', { t: 'sync', op: 'contact', peer: b.pub, status: 'accepted', name: 'Bea', alias: '' }, 512],
   ['sync: chat pinned', { t: 'sync', op: 'chat', peer: b.pub, pin: true, arch: false }, 512],

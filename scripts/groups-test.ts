@@ -512,7 +512,7 @@ const mine = () => {
     env(C.pub, { t: 'gleave', g: GID }),
     env(C.pub, { t: 'gjoin', g: GID, ver: 3 }),
     env(B.pub, { t: 'sync', op: 'msg', peer: GID, msg: { id: 's'.repeat(22), ts: NOW - 100, kind: 'text', text: 'from my other device' } }),
-    env(B.pub, { t: 'sync', op: 'edit', peer: GID, id: out.id, text: 'edited elsewhere' }),
+    env(B.pub, { t: 'sync', op: 'edit', at: Date.now(), peer: GID, id: out.id, text: 'edited elsewhere' }),
     env(B.pub, { t: 'sync', op: 'react', peer: GID, id: got.id, e: '❤️' }),
   ]);
   check('after I left: messages, photos, reactions, edits, deletes and receipts are dropped', snap(d) === left && !d.messages.has(rowKey(GID, after.id)));
