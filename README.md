@@ -141,28 +141,43 @@ and a GitHub account. Two ways; the first keeps itself up to date.
    - *Project name:* it becomes your address,
      `https://NAME.YOUR-SUBDOMAIN.workers.dev`.
    - *ADMIN_BOOTSTRAP:* your one-time admin secret. Make it up: 22 or more
-     letters and digits (also `-` and `_`), no spaces. Keep it for step 4.
+     letters and digits (also `-` and `_`), no spaces. Keep it for step 5.
    - Turn **Enable Preview builds** off.
 3. **Deploy.** About a minute. Cloudflare makes a private **copy** of the
    code on your GitHub (not a fork), builds it, and makes the keys.
-4. **Become the admin.** Open your address with `/#admin=` and your secret
+4. **Your own domain** (optional, **now or never**): Workers & Pages › your
+   Worker › Settings › Domains & Routes › Add › Custom domain, for example
+   `chat.example.com` (the domain must be on your Cloudflare account). From
+   here on use that address, not `workers.dev`: accounts, passkeys and push
+   belong to the address, so adding it after people joined means everyone
+   starts over from a backup. An own domain also works where `workers.dev`
+   is blocked.
+5. **Become the admin.** Open your address with `/#admin=` and your secret
    at the end, for example `https://cha7.example.workers.dev/#admin=YOUR-SECRET`.
    Once, on the phone or computer that should hold the admin account. Then
    **save a backup right away** (Settings › Backup): the admin account can't
    be replaced later.
-5. **Invite people:** Settings › Invite makes single-use links.
-6. **Turn on updates, once:** the build log (Workers & Pages › your Worker ›
+6. **Invite people:** Settings › Invite makes single-use links.
+7. **Turn on updates, once:** the build log (Workers & Pages › your Worker ›
    Deployments) prints a link to add the "Update cha7" workflow. Open it,
    signed in to GitHub, and press **Commit changes**. From then on your copy
    updates itself every day, with nothing to click: it takes what has been
    on cha7 for 2 days and Cloudflare deploys it
    ([how](DOCS.md#updating-button)). If the log prints no link, your copy
    has the workflow already.
-7. **Add the call relay** (optional, about 5 minutes, no card): neither way
-   can set it up, and without it calls and P2P chats often fail on mobile
-   data. Make a TURN key in the Cloudflare dashboard and add it to the Worker:
+8. **Add the call relay** (optional, about 5 minutes, no card): neither way
+   can set it up. Calls and P2P chats connect device to device; when a
+   network blocks that (often on mobile data), the relay carries them
+   instead, and without it they fail. Make a TURN key in the Cloudflare
+   dashboard and add it to the Worker:
    [how, step by step](DOCS.md#turn-relay). Settings › Admin reminds you
    until it's there.
+9. **Trust a friend's server** (optional, both admins): Settings › Admin ›
+   Federation, type the other server's address. Compare the fingerprint it
+   shows with the other admin outside cha7 (optional, extra safety), then
+   each presses **It is the same: add**; both cards say *connected*. Then
+   paste a member's contact link from there (it ends in `&h=`) into **Add
+   contact**, not the browser. [More](DOCS.md#federation).
 
 **B. Fork, then import (you update by hand)**
 
@@ -181,8 +196,8 @@ itself: you press Sync fork when you want the new version.
 3. **Deploy.** About a minute. The first deploy makes the keys your
    instance needs. After it, you may delete the `ADMIN_BOOTSTRAP` build
    variable: the Worker keeps its own copy.
-4. **Become the admin**, **invite people**, **add the call relay**: steps 4,
-   5 and 7 of way A.
+4. **Your own domain**, **become the admin**, **invite people**, **add the
+   call relay**, **trust a friend's server**: steps 4, 5, 6, 8 and 9 of way A.
 5. **To update:** on your fork's GitHub page, **Sync fork › Update branch**.
    Cloudflare deploys it by itself. Keys, members and messages stay; open
    apps offer the update. GitHub shows "N commits behind" when there is
@@ -190,8 +205,8 @@ itself: you press Sync fork when you want the new version.
 
 Good to know:
 - **Pick your address before you invite anyone.** Accounts, passkeys and
-  push belong to the address. Want your own domain? Add it to the Worker
-  first (Settings › Domains & Routes), then invite.
+  push belong to the address. Want your own domain? Step 4 of way A, before
+  you become the admin.
 - **The free plan's limits** are per day and for your whole Cloudflare
   account: 100,000 requests, among others. A small group stays far below.
   See [Staying within the Cloudflare Free plan](DOCS.md#staying-within-the-cloudflare-free-plan).
