@@ -143,7 +143,7 @@ import {
 } from './outbox.ts';
 import { plainText } from './markdown.ts';
 import { cleanLinks } from './text.ts';
-import { isLongNote, noteCaption, noteCard, type NoteCard } from './notes.ts';
+import { isLongNote, noteCaption, noteCard, trashDue, type NoteCard } from './notes.ts';
 import { NOTE_FILE_TYPE } from './longtext.ts';
 import type { NoteDraft } from './notesimport.ts';
 import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
@@ -251,6 +251,11 @@ export const SMALL_MEDIA_BYTES = 1024 * 1024;
 /** When the last sweep for expired view-once messages ran (at most once a day: it walks every stored message). */
 const ONCE_SWEEP_KEY = 'onceSweep';
 const ONCE_SWEEP_EVERY_MS = 24 * 3600_000;
+/** When the notes' trash was last looked through for notes whose 30 days are over (once a day). */
+const TRASH_SWEEP_KEY = 'trashSweep';
+const TRASH_SWEEP_EVERY_MS = 24 * 3600_000;
+/** The first look after the start waits this long: what my other devices did meanwhile (a note taken back) is in by then. */
+const TRASH_SWEEP_WAIT_MS = 60_000;
 
 /** What a view-once message held, handed to the screen for its one showing. Only in memory: the device no longer has it. */
 export interface OnceContent {
@@ -636,10 +641,16 @@ export class Chats {
     this.later(() => this.shareAvatar());
     // View-once messages nobody opened in 14 days go, also in chats that are never opened.
     void this.sweepOnce().catch(() => {});
-    this.onceTimer = setInterval(() => void this.sweepOnce().catch(() => {}), 6 * 3600_000);
+    this.onceTimer = setInterval(() => {
+      void this.sweepOnce().catch(() => {});
+      void this.sweepTrash().catch(() => {});
+    }, 6 * 3600_000);
+    // Notes that were in the trash for 30 days go for good.
+    this.trashTimer = setTimeout(() => void this.sweepTrash().catch(() => {}), TRASH_SWEEP_WAIT_MS);
   }
 
   private onceTimer: ReturnType<typeof setInterval> | null = null;
+  private trashTimer: ReturnType<typeof setTimeout> | null = null;
   private expireTimer: ReturnType<typeof setInterval> | null = null;
 
   /**
@@ -706,6 +717,8 @@ export class Chats {
     }
     if (this.onceTimer) clearInterval(this.onceTimer);
     this.onceTimer = null;
+    if (this.trashTimer) clearTimeout(this.trashTimer);
+    this.trashTimer = null;
     if (this.expireTimer) clearInterval(this.expireTimer);
     this.expireTimer = null;
     // Waiting receipts are saved (savePending): the tab that runs the app next sends them.
@@ -762,6 +775,8 @@ export class Chats {
   replyDraft: { peer: string; quote: Quote } | null = null;
   /** The chat whose "Shared in this chat" opens with Clean up, as soon as the chat does (from the storage page). */
   cleanUpFor: string | null = null;
+  /** "New note" was picked from the app icon's menu (the manifest's shortcut): the notes chat opens an empty note and clears this. */
+  newNote = $state(false);
   /** Shared into cha7 from another app (lib/sharein.ts) and a chat was picked for it: the chat view takes it when it opens. */
   shareIn: { peer: string; files: File[]; text: string } | null = null;
   /** A message to show in its chat (a hit of the search across all chats): the chat view goes to it and clears this. */
@@ -1054,6 +1069,79 @@ export class Chats {
       await this.syncOut({ t: 'sync', op: 'note', peer, id, arch: on, at }, false);
     }
     this.kickOwn();
+  }
+
+  /**
+   * Moves a note to the trash (or takes it back): out of the list view, the
+   * chat view and every search, under "Trash", and deleted for good after 30
+   * days there (`sweepTrash`). On my other devices too. `ids`: the note's
+   * message, or every photo of an album. Its files stay until it is deleted.
+   */
+  async setNoteTrashed(ids: string[], on: boolean): Promise<void> {
+    const peer = this.me.pub;
+    for (const id of ids) {
+      const now = clockNow();
+      let at = now;
+      const row = await updateMessage(peer, id, (cur) => {
+        if (!cur || cur.sys || cur.deleted || !!cur.trash === on) return undefined;
+        // Newer than the change this device knows of, or the others would ignore it.
+        at = Math.max(now, (cur.trashAt ?? 0) + 1);
+        const { trash: _t, ...rest } = cur;
+        return { ...rest, ...(on ? { trash: true as const } : {}), trashAt: at };
+      });
+      if (!row || !!row.trash !== on || row.trashAt !== at) continue;
+      this.mirror(row);
+      this.noteUp(row);
+      await this.syncOut({ t: 'sync', op: 'note', peer, id, trash: on, at }, false);
+    }
+    // In the trash it is no longer the pinned note, and the chat list's line is another note's.
+    if (on) await this.unpinGone(peer, ids);
+    await this.refreshLast(peer);
+    this.kickOwn();
+  }
+
+  /** "Delete for ever" in the trash: these notes go for good, with their files, on my other devices too. */
+  async purgeNotes(ids: string[]): Promise<void> {
+    const peer = this.me.pub;
+    const rows: Message[] = [];
+    for (const id of ids) {
+      const m = await getMessage(peer, id);
+      if (m?.trash) rows.push(m);
+    }
+    await this.deleteManyForMe(rows);
+  }
+
+  /** "Empty trash": every note in the trash goes for good. */
+  async emptyTrash(): Promise<void> {
+    const rows: Message[] = [];
+    await scanMessages(this.me.pub, (m) => {
+      if (m.trash) rows.push(m);
+    });
+    await this.deleteManyForMe(rows);
+  }
+
+  /**
+   * Notes whose 30 days in the trash are over are deleted for good on this
+   * device, with their files. Nothing is sent: each device of mine does the
+   * same by the time the note went to the trash. Looked at once a day.
+   */
+  private async sweepTrash(): Promise<void> {
+    const peer = this.me.pub;
+    const now = clockNow();
+    const last = await kvGet<number>(TRASH_SWEEP_KEY);
+    if (typeof last === 'number' && last <= now && now - last < TRASH_SWEEP_EVERY_MS) return;
+    const due: Message[] = [];
+    await scanMessages(peer, (m) => {
+      if (trashDue(m, now)) due.push(m);
+    });
+    for (const m of due) await this.removeLocal(m);
+    if (due.length) {
+      const ids = new Set(due.map((m) => m.id));
+      if (this.active === peer) this.messages = this.messages.filter((x) => !ids.has(x.id));
+      await this.unpinGone(peer, ids);
+      await this.refreshLast(peer);
+    }
+    await kvSet(TRASH_SWEEP_KEY, now);
   }
 
   /**
@@ -1455,7 +1543,8 @@ export class Chats {
   private async refreshLast(peer: string): Promise<void> {
     const c = await getContact(peer);
     if (!c) return;
-    const all = await listMessages(peer, 1);
+    // (My notes: a note in the trash is not the chat's last line; the newest rows are looked at for one that is not.)
+    const all = this.isNotes(peer) ? (await listMessages(peer, 50)).filter((m) => !m.trash) : await listMessages(peer, 1);
     const last = all[all.length - 1];
     await this.save({ ...c, lastText: last ? this.lineFor(last, c) : '', lastOut: last?.out ?? false });
   }
@@ -3197,7 +3286,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // A view-once message is never edited (the other app would refuse it). A shared contact or place has no text.
     // In my notes: for ever (nobody else has a copy; my devices take the edit whenever it comes).
     // (A long note whose text hasn't arrived from my other device yet: not until it has, or the edit would replace it by its caption.)
-    return m.out && !m.deleted && !m.imported && !m.once && !m.card && !m.loc && !m.note && (this.isNotes(m.peer) || clockNow() - m.ts <= EDIT_WINDOW_MS);
+    // (A note in the trash is only read, taken back or deleted.)
+    return m.out && !m.deleted && !m.imported && !m.once && !m.card && !m.loc && !m.note && !m.trash && (this.isNotes(m.peer) || clockNow() - m.ts <= EDIT_WINDOW_MS);
   }
 
   canDeleteForAll(m: Message): boolean {
@@ -3402,29 +3492,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     for (const m of ms) await this.store(m);
     const peers = new Set(ms.map((m) => m.peer));
     for (const p of peers) await this.refreshLast(p);
-    // A note: its delete went to my other devices, so the note goes to them again (undo is for text only).
-    for (const m of ms) {
-      if (!this.isNotes(m.peer) || m.media || m.once || !this.multi) continue;
-      if (m.note) {
-        // A long note this device only had the caption of: its text is fetched; there is nothing to give the others.
-        void this.fetchNote(m.peer, m.id);
-        continue;
-      }
-      const copy = m.card || m.loc ? { text: m.text } : await this.noteCopy(m.text);
-      await this.syncOut({
-        t: 'sync', op: 'msg', peer: m.peer,
-        msg: {
-          id: m.id, ts: m.ts, kind: 'text', text: copy.text,
-          ...(copy.note ? { note: copy.note } : {}),
-          ...(m.fwd ? { fwd: true as const } : {}),
-          ...(m.reply ? { reply: m.reply } : {}),
-          ...(m.card ? { card: m.card } : {}),
-          ...(m.loc ? { loc: m.loc } : {}),
-        },
-      });
-      // (An archived note comes back archived.)
-      if (m.arch) await this.syncOut({ t: 'sync', op: 'note', peer: m.peer, id: m.id, arch: true, at: m.archAt ?? clockNow() });
-    }
+    // (Not for my notes: a deleted note is in the trash, and comes back from there.)
   }
 
   /**

@@ -40,7 +40,7 @@ export function runEnd(list: readonly Groupable[], i: number): boolean {
 // of its own (its own menu, reactions, ticks).
 
 /** What the album grouping looks at. */
-export type AlbumRow = Groupable & { id: string; al?: string; once?: unknown; media?: { kind: string } };
+export type AlbumRow = Groupable & { id: string; al?: string; once?: unknown; media?: { kind: string }; trash?: true };
 
 /** At most this many photos in one grid (the most that are sent as one album). */
 export const ALBUM_MAX = 10;
@@ -51,6 +51,8 @@ const albumPhoto = (m: AlbumRow | undefined): m is AlbumRow => !!m && !!m.al && 
 export function sameAlbum(a: AlbumRow | undefined, b: AlbumRow | undefined): boolean {
   if (!albumPhoto(a) || !albumPhoto(b)) return false;
   if (a.al !== b.al || a.out !== b.out || (a.from ?? '') !== (b.from ?? '')) return false;
+  // (My notes: a photo in the trash is not in the grid of the ones that are not.)
+  if (!!a.trash !== !!b.trash) return false;
   return new Date(a.ts).toDateString() === new Date(b.ts).toDateString();
 }
 

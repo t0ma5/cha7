@@ -295,11 +295,33 @@ signed envelopes along and deletes them once they're delivered.
   (a `sync` op `contact` for my own key, of which only the name I chose is
   taken). My own key is never a contact for the server: it isn't in the
   accept/block list the app sends, and it doesn't count as "has contacts".
+  - *Its info page* has no Mute, Archive or Mark as unread (nothing comes
+    in from anyone, and Notes should stay first): **Pin to top / Unpin**
+    sits beside **Export notes**. A Notes chat muted or archived before
+    still shows **Unmute** / **Unarchive**, once, to undo it.
   - *Edit for ever:* my notes have no 1-hour edit limit (nobody else has a
     copy); the edit goes to my other devices as usual.
-  - *Delete:* one plain **Delete** (no "for everyone"). It goes to my other
-    devices too, which drop the row with no "deleted" line. Undo puts a text
-    note back on all of them; a note with a photo or file has no undo.
+  - <a id="notes-trash"></a>*Delete goes to Trash, for 30 days:* **Delete**
+    (message menu, note page, list card) moves a note to the trash at once
+    ("Moved to Trash. It stays there for 30 days."), on all my devices. A
+    **Trash** chip at the end of the tag row (only while the trash has
+    notes) shows the trashed notes instead of the others, newest trashed
+    first, with "N days left", **Restore** and **Delete for ever** (asked
+    first) on each, and **Empty trash** (asked first) where New note is. In
+    the chat view the trash replaces the message box with Empty trash and
+    Back to notes; a trashed note opens read-only. Trashed notes are out of
+    the list, the tag counts, search (in the chat and across all chats),
+    the gallery, links, starred, the chat list's preview line and Export.
+    A trashed note loses its pin; a trashed archived note comes back
+    archived. An album deleted from its card or note page goes as one; one
+    photo deleted from its own menu goes alone. Synced as the `note` op
+    with `trash` instead of `arch`: `{peer, id, trash, at}`, newest `at`
+    wins. Delete for ever and Empty trash use the normal delete op. After
+    30 days each device deletes the note by itself (`sweepTrash`: a minute
+    after start, then at most once a day), so the purge sends nothing.
+    Photos and files of a trashed note stay until it is deleted for good.
+    Other chats keep the plain Delete; the old Undo in Notes is gone (the
+    trash replaces it).
   - *Todo list:* a switch in the + menu (where other chats have View once).
     While on, every line of the next message is sent as `- [ ] line`, so one
     message is one [checklist](#checklists); it turns off after the send.
@@ -308,7 +330,20 @@ signed envelopes along and deletes them once they're delivered.
     my notes, most used first, with a count. In the list view a tap filters
     the cards (tap again to clear); in the chat view it opens the chat's
     search with `#tag`. An **Archived** chip at the end shows the archived
-    notes instead of the others.
+    notes instead of the others. The tags shown are those of the notes in
+    view (the trash shows the trash's tags).
+  - <a id="notes-filters"></a>*Filters (list view):* three chips before the
+    tags, **Checklists**, **Photos & files** and **Links**. One at a time
+    (tap again to clear), together with a tag (both must match), in the
+    normal notes, Archived and Trash alike. Tag counts don't follow the
+    filter.
+  - <a id="notes-shortcut"></a>*New note from the app icon:* the installed
+    app has a **New note** shortcut (long-press the icon on Android, right
+    click it on Windows). It opens `/?new=note`: the app reads it once,
+    takes it out of the address, and opens Notes with an empty note page
+    (after the app lock if it is on; with no account it is ignored). The
+    icons are `web/public/shortcut-note-96.png` and `-192.png`, drawn by
+    `scripts/icons-shortcut.py` from the Font Awesome zip.
   - *Two views:* the header button **Show as list / Show as chat**,
     remembered per device (not synced). The list has one card per note: the
     title (first line, `#` heading marks taken off), two lines of preview,
@@ -5170,6 +5205,12 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
   as imported, and a note marked pinned (Keep, or `pinned` in front
   matter) comes in unpinned. Two devices editing
   one note offline: the older edit is lost ([newest wins](#notes)).
+  [Trash](#notes-trash): a device offline past day 30 may delete a note
+  before a Restore from another device reaches it. One trashed photo in the
+  middle of an album splits the album's grid in the chat view in two. A
+  long note purged before this device fetched its file leaves the server
+  copy to run out by retention. A backup keeps the trash as it was, so
+  restoring an old backup can purge its old trashed notes at once.
 - **No deniability:** every envelope carries the sender's signature. The
   app checks it and drops it, so a device (or a backup) holds only the plain
   text, which anyone could have typed. The signature exists only on the

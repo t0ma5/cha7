@@ -7,6 +7,7 @@
   import { claimTab, tab, takeTab } from './lib/tab.svelte.ts';
   import { holdReload } from './lib/update.svelte.ts';
   import { dropStaleShare, openedByShare } from './lib/sharein.ts';
+  import { openedForNewNote } from './lib/pwa.ts';
   import LockScreen from './components/LockScreen.svelte';
   import Home from './components/Home.svelte';
 
@@ -26,6 +27,11 @@
   // Opened by a share from another app (the service worker's redirect, lib/sharein.ts): the mark goes
   // from the address. What was shared waits on this device; Home asks where to send it.
   if (openedByShare()) history.replaceState(null, '', location.pathname);
+  // Opened by "New note" in the app icon's menu (the manifest's shortcut, /?new=note): read once, and the
+  // mark goes from the address. Home then opens Notes with an empty note: after the lock, if there is one.
+  const byNewNote = openedForNewNote();
+  if (byNewNote) history.replaceState(null, '', location.pathname);
+  let newNote = $state(byNewNote);
 
   let me = $state<Identity | null>(null);
   /** True only if an account already existed when this link was opened. */
@@ -65,6 +71,8 @@
       inviteIgnored = me !== null && (invite !== null || deviceLink !== null);
       // A device-link download kept for a retry: gone once there is an account, or after an hour.
       void (me ? forgetLink() : forgetStaleLink()).catch(() => {});
+      // (No account: "New note" means nothing, also not for the account made next.)
+      if (!me) newNote = false;
       if (me) {
         watchAutoLock();
         // Lock records this device stopped using (a changed PIN, a removed lock) leave the server.
@@ -139,7 +147,7 @@
   {#if inviteIgnored}
     <p class="notice">You already have an account on this device, so the link was ignored.</p>
   {/if}
-  <Home {me} {contactLink} inviter={joinedVia} />
+  <Home {me} {contactLink} inviter={joinedVia} {newNote} />
 {:else}
   {#await loadWelcome() then Welcome}
     {#key action}

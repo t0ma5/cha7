@@ -6,13 +6,18 @@
   // in the header filter it. A tap opens the note's page; "New note" opens
   // an empty one. Photos sent together (an album) are one card.
   //
+  // Under "Trash" the cards are the notes in the trash, each with the days it
+  // has left, Restore and "Delete for ever"; "Empty trash" stands where "New
+  // note" is.
+  //
   // The cards come from lib/notes.ts, kept by Chats (`noteCards`); only the
   // cards near the visible part are drawn (more are added on scrolling).
   import type { Chats } from '../lib/chats.svelte.ts';
   import { searchMessages } from '../lib/db.ts';
   import { BOX_DONE } from '../lib/markdown.ts';
   import { thumbUrl } from '../lib/media.ts';
-  import { mergeAlbums, sortCards, type NoteCard } from '../lib/notes.ts';
+  import { passesFilter, shelfCards, sortCards, trashDaysLeft, type NoteCard, type NoteFilter, type NotesShelf } from '../lib/notes.ts';
+  import { clockNow } from '../lib/clock.ts';
   import { tagQuery } from '../lib/tags.ts';
   import Icon from './Icon.svelte';
 
@@ -21,10 +26,14 @@
     peer,
     pinned,
     tag,
-    archived,
+    filter,
+    shelf,
     query,
     onOpen,
     onNew,
+    onRestore,
+    onPurge,
+    onEmpty,
   }: {
     chats: Chats;
     /** The notes chat (my own key). */
@@ -33,15 +42,33 @@
     pinned?: string;
     /** The tag picked in the tag row (a key), or null. */
     tag: string | null;
-    /** "Archived" is picked: the archived notes are shown instead of the others. */
-    archived: boolean;
+    /** Only notes with a checklist, with a photo or file, or with a link; or null. */
+    filter: NoteFilter | null;
+    /** The notes, or the archived ones ("Archived"), or the ones in the trash ("Trash"). */
+    shelf: NotesShelf;
     /** The search in the header, lower case ('' while it is too short). */
     query: string;
     onOpen: (id: string) => void;
     onNew: () => void;
+    /** Trash: take these notes back (a note's message, or every photo of an album). */
+    onRestore: (ids: string[]) => void;
+    /** Trash: delete these for good (asked first, here). */
+    onPurge: (ids: string[]) => void;
+    /** Trash: delete all of it for good (asked first, here). */
+    onEmpty: () => void;
   } = $props();
 
-  const all = $derived(mergeAlbums(chats.noteCards));
+  const archived = $derived(shelf === 'arch');
+  const trash = $derived(shelf === 'trash');
+  const all = $derived(shelfCards(chats.noteCards, shelf));
+  /** The messages a card stands for: its own, or every photo of its album on this shelf. */
+  const idsOf = (c: NoteCard) => (c.al ? chats.noteCards.filter((x) => x.al === c.al && (x.trash !== undefined) === trash).map((x) => x.id) : [c.id]);
+  /** Trash: the card whose "Delete for ever" asks first, or 'all' for "Empty trash". */
+  let ask = $state<string | null>(null);
+  $effect(() => {
+    void shelf;
+    ask = null;
+  });
   /** Which album each photo belongs to: a hit on any photo of an album shows the album's card. */
   const albumOf = $derived(new Map(chats.noteCards.filter((c) => c.al).map((c) => [c.id, c.al!])));
 
@@ -51,13 +78,14 @@
   let deepTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
     const q = query;
+    const inTrash = trash;
     clearTimeout(deepTimer);
     if (!q) {
       deep = null;
       return;
     }
     deepTimer = setTimeout(() => {
-      searchMessages(peer, q)
+      searchMessages(peer, q, undefined, inTrash)
         .then((ids) => {
           if (query !== q) return;
           const als = new Set<string>();
@@ -83,11 +111,12 @@
     const found = deep && deep.q === q ? deep : null;
     const list = all.filter(
       (c) =>
-        !!c.arch === archived &&
         (!tag || c.tags.includes(tag)) &&
+        passesFilter(c, filter) &&
         (!q || matches(c, q) || !!found?.ids.has(c.id) || (!!c.al && !!found?.als.has(c.al))),
     );
-    return sortCards(list, pinned);
+    // The trash: what went there last stands first.
+    return trash ? list.sort((a, b) => (b.trash ?? 0) - (a.trash ?? 0)) : sortCards(list, pinned);
   });
 
   // Only a first screenful is drawn; a marker under the last card adds more when it comes near.
@@ -96,7 +125,8 @@
   $effect(() => {
     // Another filter: from the top again.
     void tag;
-    void archived;
+    void filter;
+    void shelf;
     void query;
     limit = PAGE;
   });
@@ -122,6 +152,11 @@
     return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
   };
   const kindIcon = (c: NoteCard) => (c.kind === 'audio' ? 'music' : c.kind === 'video' ? 'video' : c.kind === 'file' ? 'file' : c.kind === 'image' ? 'image' : null);
+  const left = (c: NoteCard) => {
+    const d = trashDaysLeft(c.trash ?? 0, clockNow());
+    return d > 1 ? `${d} days left` : d === 1 ? '1 day left' : 'goes today';
+  };
+  const FILTER_NAME = { tasks: 'a checklist', media: 'a photo or file', links: 'a link' } as const;
   /** At most this many tags on a card; the rest as "+2". */
   const TAGS_SHOWN = 4;
 </script>
@@ -146,10 +181,22 @@
               {#if c.wait}<span class="count">text on its way</span>{/if}
               {#each c.tags.slice(0, TAGS_SHOWN) as t (t)}<span class="chip">#{t}</span>{/each}
               {#if c.tags.length > TAGS_SHOWN}<span class="count">+{c.tags.length - TAGS_SHOWN}</span>{/if}
-              <span class="date">{when(c.at)}</span>
+              <span class="date">{trash ? left(c) : when(c.at)}</span>
             </span>
           </span>
         </button>
+        {#if trash}
+          <div class="acts">
+            {#if ask === c.id}
+              <span class="sure">Delete for ever?</span>
+              <button type="button" class="danger small" onclick={() => ((ask = null), onPurge(idsOf(c)))}>Delete</button>
+              <button type="button" class="ghost small" onclick={() => (ask = null)}>Keep</button>
+            {:else}
+              <button type="button" class="ghost small" onclick={() => onRestore(idsOf(c))}><Icon name="undo" /> Restore</button>
+              <button type="button" class="ghost small" onclick={() => (ask = c.id)}><Icon name="trash" /> Delete for ever</button>
+            {/if}
+          </div>
+        {/if}
       </li>
     {:else}
       <li class="none">
@@ -157,8 +204,12 @@
           Loading notes…
         {:else if query}
           No notes match.
+        {:else if filter}
+          No {archived ? 'archived ' : ''}notes{trash ? ' in the trash' : ''} with {FILTER_NAME[filter]}{tag ? ` and #${tag}` : ''}.
         {:else if tag}
-          No {archived ? 'archived ' : ''}notes with #{tag}.
+          No {archived ? 'archived ' : ''}notes{trash ? ' in the trash' : ''} with #{tag}.
+        {:else if trash}
+          The trash is empty.
         {:else if archived}
           No archived notes.
         {:else}
@@ -169,7 +220,16 @@
     {#if shown.length > limit}<li class="moremark" use:more aria-hidden="true"></li>{/if}
   </ul>
   <div class="newbar">
-    <button type="button" onclick={onNew}><Icon name="plus" /> New note</button>
+    {#if !trash}
+      <button type="button" onclick={onNew}><Icon name="plus" /> New note</button>
+    {:else if ask === 'all'}
+      <span class="sure">Delete every note in the trash for ever?</span>
+      <button type="button" class="danger" onclick={() => ((ask = null), onEmpty())}>Empty trash</button>
+      <button type="button" class="ghost" onclick={() => (ask = null)}>Keep</button>
+    {:else}
+      <span class="sure">Notes stay here for 30 days.</span>
+      <button type="button" class="danger" onclick={() => (ask = 'all')}><Icon name="trash" /> Empty trash</button>
+    {/if}
   </div>
 </div>
 
@@ -295,6 +355,25 @@
     margin-left: auto;
     white-space: nowrap;
   }
+  /* Trash: Restore and "Delete for ever" under the card. */
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    padding: 4px 2px 2px;
+  }
+  .acts button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .sure {
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin-right: auto;
+  }
   .none {
     color: var(--muted);
     text-align: center;
@@ -306,7 +385,10 @@
   }
   .newbar {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: flex-end;
+    gap: 8px;
   }
   .newbar button {
     display: inline-flex;

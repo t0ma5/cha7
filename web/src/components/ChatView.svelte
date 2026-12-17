@@ -26,7 +26,7 @@
   import { bigEmoji, cleanLinks } from '../lib/text.ts';
   import { longText, noteFile } from '../lib/longtext.ts';
   import { MAX_FORMAT_NOTE, todoText, toggleTask } from '../lib/markdown.ts';
-  import { NOTE_CUT, mergeAlbums, sortCards, tagCounts } from '../lib/notes.ts';
+  import { NOTE_CUT, isNote, rowOnShelf, shelfCards, sortCards, tagCounts, type NoteFilter, type NotesShelf } from '../lib/notes.ts';
   import { tagQuery } from '../lib/tags.ts';
   import { exportNotes, notesZipName } from '../lib/notesexport.ts';
   import { readNotePick, type NoteDraft, type NoteSource } from '../lib/notesimport.ts';
@@ -743,7 +743,9 @@
   // (NotesList), switched in the header and remembered on this device. Above
   // both, a row of the tags used in Notes, most used first: a tap filters
   // (the list), or searches the chat for that tag; "Archived" shows the
-  // archived notes instead of the others. A note opens on its own page
+  // archived notes instead of the others, "Trash" the deleted ones (they stay
+  // there for 30 days). In the list, three more chips filter by what a note
+  // holds: a checklist, a photo or file, a link. A note opens on its own page
   // (NotePage): from a card, from "Open note" in the chat, or as a new note.
   const NOTES_VIEW_KEY = 'notesView';
   let notesView = $state<'chat' | 'list'>('chat');
@@ -753,6 +755,16 @@
   let noteTag = $state<string | null>(null);
   /** "Archived" is picked: the archived notes show instead of the others (both views). */
   let showArch = $state(false);
+  /** "Trash" is picked: the notes in the trash show instead of all others (both views). */
+  let showTrash = $state(false);
+  const shelf = $derived<NotesShelf>(showTrash ? 'trash' : showArch ? 'arch' : 'notes');
+  /** The list view's filter by what a note holds, or null. */
+  let noteFilter = $state<NoteFilter | null>(null);
+  const NOTE_FILTERS: { id: NoteFilter; label: string; icon: 'tasks' | 'photos' | 'link' }[] = [
+    { id: 'tasks', label: 'Checklists', icon: 'tasks' },
+    { id: 'media', label: 'Photos & files', icon: 'photos' },
+    { id: 'links', label: 'Links', icon: 'link' },
+  ];
   /** The note on its own page: its id, or null for a new one. Undefined: no page. */
   let notePage = $state<{ id: string | null } | null>(null);
   let notePageEl: { requestClose: () => void } | undefined = $state();
@@ -771,11 +783,13 @@
     // The search bar means something else in each view: it starts empty.
     if (searching) closeSearch(false);
     noteTag = null;
+    noteFilter = null;
   }
-  /** The notes of the view in use: archived ones only under "Archived", the others only without it. */
-  const noteCardsShown = $derived(notes ? mergeAlbums(chats.noteCards).filter((x) => !!x.arch === showArch) : []);
+  /** The notes of the view in use: archived ones only under "Archived", trashed ones only under "Trash". */
+  const noteCardsShown = $derived(notes ? shelfCards(chats.noteCards, shelf) : []);
   const tagRow = $derived(tagCounts(noteCardsShown));
-  const archCount = $derived(notes ? mergeAlbums(chats.noteCards).filter((x) => x.arch).length : 0);
+  const archCount = $derived(notes ? shelfCards(chats.noteCards, 'arch').length : 0);
+  const trashCount = $derived(notes ? shelfCards(chats.noteCards, 'trash').length : 0);
   /** The tag the chat's search is on (`#plans` in the search bar), or null. */
   const searchTag = $derived.by(() => (searching ? tagQuery(query) : null));
   const activeTag = $derived(listMode ? noteTag : searchTag);
@@ -794,6 +808,8 @@
     if (searchTag === tag && !at) return closeSearch(false);
     if (selecting) endSelect();
     notePage = null;
+    // (The chat's search never finds what is in the trash.)
+    showTrash = false;
     searching = true;
     query = `#${tag}`;
     hitIndex = 0;
@@ -806,23 +822,49 @@
   }
 
   async function toggleArch() {
-    showArch = !showArch;
+    showArch = !showArch || showTrash;
+    showTrash = false;
     noteTag = null;
-    if (!showArch || listMode || chats.messages.some((x) => x.arch && !x.sys)) return;
+    if (!showArch || listMode || chats.messages.some((x) => x.arch && !x.trash && !x.sys)) return;
     // None in the loaded part of the chat: the newest archived note is brought in.
-    const newest = sortCards(chats.noteCards.filter((x) => x.arch))[0];
+    const newest = sortCards(chats.noteCards.filter((x) => x.arch && x.trash === undefined))[0];
     if (newest) await reveal(newest.id);
   }
-  // With nothing archived left, "Archived" is not on screen to be switched off. The same for a tag nothing carries any more.
+  async function toggleTrash() {
+    showTrash = !showTrash;
+    showArch = false;
+    noteTag = null;
+    emptyAsk = false;
+    if (selecting) endSelect();
+    if (!showTrash || listMode) return;
+    if (searching) closeSearch(false);
+    if (chats.messages.some((x) => x.trash)) return;
+    // None in the loaded part of the chat: the note trashed last is brought in.
+    const newest = chats.noteCards.filter((x) => x.trash !== undefined).sort((a, b) => (b.trash ?? 0) - (a.trash ?? 0))[0];
+    if (newest) await reveal(newest.id);
+  }
+  // With nothing archived left, "Archived" is not on screen to be switched off. The same for the trash, and for a tag nothing carries any more.
   $effect(() => {
     if (showArch && chats.notesReady && !archCount) showArch = false;
+  });
+  $effect(() => {
+    if (showTrash && chats.notesReady && !trashCount) showTrash = false;
   });
   $effect(() => {
     if (noteTag && chats.notesReady && !tagRow.some((t) => t.tag === noteTag)) noteTag = null;
   });
 
-  /** In the notes chat: is this row out of the view in use (archived, or not, as "Archived" says)? A search shows every hit. */
-  const outOfView = (m: Message) => notes && !searching && (m.sys ? showArch : !!m.arch !== showArch);
+  /**
+   * In the notes chat: is this row out of the view in use? A note in the trash
+   * is drawn only under "Trash" (and nothing else is drawn there). The others:
+   * archived or not, as "Archived" says; a search shows every hit of them.
+   */
+  const outOfView = (m: Message) => {
+    if (!notes) return false;
+    if (showTrash) return !!m.sys || !m.trash;
+    if (m.trash) return true;
+    return !searching && (m.sys ? showArch : !!m.arch !== showArch);
+  };
 
   /** A note's text as the chat draws it: of a long one, the start (cut at a line's end); the rest is on its page. */
   function cutText(text: string): string {
@@ -853,17 +895,73 @@
       fail(err, 'Could not archive it.');
     }
   }
-  /** Delete on a note's page: like Delete in the chat, with its undo. */
-  async function deleteNote(rowsOf: Message[]) {
-    notePage = null;
-    const undo = rowsOf.filter(undoable);
+  /**
+   * Delete in my notes: the notes among these rows go to the trash (30 days,
+   * then for good); a line like "You pinned a message" is deleted as before.
+   */
+  async function trashNotes(rowsOf: Message[]) {
+    menuFor = null;
+    error = '';
+    const toTrash = rowsOf.filter((m) => isNote(m) && !m.trash);
+    const rest = rowsOf.filter((m) => !isNote(m));
     try {
-      await chats.deleteManyForMe(rowsOf);
-      if (undo.length) showUndo(undo);
+      if (rest.length) await chats.deleteManyForMe(rest);
+      if (toTrash.length) {
+        await chats.setNoteTrashed(toTrash.map((m) => m.id), true);
+        say(toTrash.length === 1 ? 'Moved to Trash. It stays there for 30 days.' : `${toTrash.length} notes moved to Trash. They stay there for 30 days.`);
+      }
     } catch (err) {
       fail(err, 'Delete failed.');
     }
   }
+  /** Delete on a note's page. */
+  function deleteNote(rowsOf: Message[]) {
+    notePage = null;
+    void trashNotes(rowsOf);
+  }
+  /** Trash: these notes come back. */
+  async function restoreNotes(ids: string[]) {
+    menuFor = null;
+    error = '';
+    try {
+      await chats.setNoteTrashed(ids, false);
+      say('Back in your notes.');
+    } catch (err) {
+      fail(err, 'Could not restore it.');
+    }
+  }
+  /** Trash, "Delete for ever" (asked before): these notes go for good, on all my devices. */
+  async function purgeNotes(ids: string[]) {
+    menuFor = null;
+    notePage = null;
+    delAsk = null;
+    error = '';
+    try {
+      await chats.purgeNotes(ids);
+    } catch (err) {
+      fail(err, 'Delete failed.');
+    }
+  }
+  /** "Empty trash" was confirmed. */
+  let emptyAsk = $state(false);
+  async function emptyTrash() {
+    emptyAsk = false;
+    error = '';
+    try {
+      await chats.emptyTrash();
+    } catch (err) {
+      fail(err, 'Delete failed.');
+    }
+  }
+  /** A photo's own id, or every photo of its album that is in the trash with it. */
+  const trashedWith = (m: Message) => (m.al ? chats.messages.filter((x) => x.al === m.al && x.trash).map((x) => x.id) : [m.id]);
+
+  // "New note" from the app icon's menu (the manifest's shortcut; App.svelte, Home): an empty note opens.
+  $effect(() => {
+    if (!chats.newNote || !notes) return;
+    chats.newNote = false;
+    openNote(null);
+  });
 
   // ---------- Notes: export and import ----------
   let noteExportBusy = $state(false);
@@ -2077,6 +2175,7 @@
 
   function startReply(m: Message) {
     menuFor = null;
+    if (m.trash) return; // (the trash: nothing is written there)
     cancelEdit();
     replyTo = chats.quoteOf(m);
     box?.focus();
@@ -2141,6 +2240,8 @@
 
   async function delForMe(m: Message) {
     menuFor = null;
+    // My notes: to the trash (it comes back from there, so no undo bar).
+    if (notes) return trashNotes([$state.snapshot(m) as Message]);
     const copy = $state.snapshot(m) as Message;
     const canUndo = undoable(copy);
     try {
@@ -2186,6 +2287,8 @@
 
   function startSelect(id: string) {
     menuFor = null;
+    // (The trash: one note at a time, each asked for.)
+    if (notes && showTrash) return;
     confirmAll = null;
     delAsk = null;
     if (searching) {
@@ -2232,6 +2335,7 @@
     // Snapshot before the rows disappear; undo only covers what can come back.
     const undo = ms.filter(undoable).map((m) => $state.snapshot(m) as Message);
     endSelect();
+    if (notes) return trashNotes(ms.map((m) => $state.snapshot(m) as Message));
     try {
       await chats.deleteManyForMe(ms);
       if (undo.length) showUndo(undo);
@@ -2475,11 +2579,12 @@
     const sel = `[data-id="${CSS.escape(id)}"]`;
     if (!log) return null;
     if (log.querySelector(sel)) return 'here';
-    // My notes: an archived note is only drawn under "Archived" (and the others only without it).
-    if (notes && !searching && chats.active) {
+    // My notes: an archived note is only drawn under "Archived", one in the trash only under "Trash" (and the others only without them).
+    if (notes && chats.active) {
       const row = chats.messages.find((x) => x.id === id) ?? (await getMessage(chats.active, id).catch(() => undefined));
-      if (row && !row.sys && !!row.arch !== showArch) {
-        showArch = !!row.arch;
+      if (row && !row.sys && (searching ? !!row.trash !== showTrash : !rowOnShelf(row, shelf))) {
+        showTrash = !!row.trash;
+        if (!row.trash && !searching) showArch = !!row.arch;
         await tick();
         if (log.querySelector(sel)) return 'here';
       }
@@ -2551,6 +2656,8 @@
 
   function openSearch() {
     if (selecting) endSelect();
+    // (The chat's search never finds what is in the trash; the list's search looks through the trash while it shows.)
+    if (showTrash && !listMode) showTrash = false;
     if (searching) {
       searchBox?.select();
       return;
@@ -3214,15 +3321,24 @@
       </div>
     {/if}
 
-    {#if notes && (tagRow.length || archCount)}
+    {#if notes && (tagRow.length || archCount || trashCount || (listMode && chats.noteCards.length))}
       <!-- My notes: the tags in use, most used first. A tap filters (the list) or searches the chat for the tag; again clears it.
-           "Archived" shows the archived notes instead of the others. -->
-      <div class="tagrow" role="group" aria-label="Tags">
+           In the list, first: only the notes with a checklist, with a photo or file, or with a link (one at a time, together with a tag).
+           "Archived" shows the archived notes instead of the others, "Trash" the ones in the trash. -->
+      <div class="tagrow" role="group" aria-label="Filters and tags">
+        {#if listMode}
+          {#each NOTE_FILTERS as f (f.id)}
+            <button type="button" class="tagchip" aria-pressed={noteFilter === f.id} onclick={() => (noteFilter = noteFilter === f.id ? null : f.id)}><Icon name={f.icon} /> {f.label}</button>
+          {/each}
+        {/if}
         {#each tagRow as t (t.tag)}
           <button type="button" class="tagchip" aria-pressed={activeTag === t.tag} onclick={() => tagTap(t.tag)}>#{t.tag}<span class="n">{t.n}</span></button>
         {/each}
         {#if archCount}
           <button type="button" class="tagchip arch" aria-pressed={showArch} onclick={toggleArch}><Icon name="archive" /> Archived<span class="n">{archCount}</span></button>
+        {/if}
+        {#if trashCount}
+          <button type="button" class="tagchip arch" aria-pressed={showTrash} onclick={toggleTrash}><Icon name="trash" /> Trash<span class="n">{trashCount}</span></button>
         {/if}
       </div>
     {/if}
@@ -3408,6 +3524,17 @@
         {#if !notes && chats.avatarUrl(c.pub)}
           <div class="bigav"><Avatar {chats} pub={c.pub} name={displayName(c)} size={72} /></div>
         {/if}
+        <!-- Notes: no mute, archive or "Mark as unread" (nothing comes in from anyone, and it should stay first);
+             Pin sits beside Export notes below. Only a Notes chat muted or archived before still gets the way back. -->
+        {#if notes && (c.muted || c.archived)}
+        <div class="sect">
+          <div class="seg">
+            {#if c.muted}<button type="button" aria-pressed="true" onclick={() => chats.setMuted(c.pub, false)}><Icon name="mute" /> Unmute</button>{/if}
+            {#if c.archived}<button type="button" aria-pressed="true" onclick={() => gDo(() => chats.setArchived(c.pub, false))}><Icon name="archive" /> Unarchive</button>{/if}
+          </div>
+        </div>
+        {/if}
+        {#if !notes}
         <div class="sect">
           <div class="seg">
             <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
@@ -3419,7 +3546,7 @@
             <button type="button" aria-pressed={!!c.archived} onclick={() => gDo(() => chats.setArchived(c.pub, !c.archived))}>
               <Icon name="archive" /> {c.archived ? 'Unarchive' : 'Archive'}
             </button>
-            {#if !notes && c.status === 'accepted'}
+            {#if c.status === 'accepted'}
               <button type="button" onclick={markUnread}><Icon name="unread" /> Mark as unread</button>
             {/if}
           </div>
@@ -3430,7 +3557,8 @@
             “Mark as unread” follow to your other devices.
           </p>
         </div>
-        <div class="sect topline">
+        {/if}
+        <div class="sect" class:topline={!notes || c.muted || c.archived}>
           <label for="alias">Rename “{notes ? displayName(c) : c.name || displayName(c)}” on this device</label>
           <div class="row namerow">
             <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
@@ -3456,6 +3584,9 @@
           <span class="label"><Icon name="note" /> Notes</span>
           <div class="row">
             <button type="button" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes (.zip)'}</button>
+            <button type="button" aria-pressed={!!c.pinned} onclick={() => gDo(() => chats.setPinned(c.pub, !c.pinned))}>
+              <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
+            </button>
           </div>
           <p class="muted small">
             One Markdown file per note, named after its title, with its date and tags; photos and files in a “media” folder.
@@ -3677,7 +3808,19 @@
 
     <!-- A message's menu (under its bubble; for a photo of an album, under the album). -->
     {#snippet msgMenu(m: Message)}
-              <MsgMenu reactions={!m.deleted && !m.imported && !frozen} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
+              <MsgMenu reactions={!m.deleted && !m.imported && !frozen && !m.trash} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
+                {#if notes && m.trash}
+                  <!-- A note in the trash: read it, take it back, or delete it for good (asked first). -->
+                  <button type="button" role="menuitem" onclick={() => openNote(m.id)}><Icon name="note" /> Open note</button>
+                  <button type="button" role="menuitem" onclick={() => restoreNotes(trashedWith(m))}><Icon name="undo" /> Restore</button>
+                  <hr class="menusep" />
+                  {#if delAsk === m.id}
+                    <button type="button" role="menuitem" class="danger wide" onclick={() => purgeNotes(trashedWith(m))}><Icon name="trash" /> Yes, delete for ever</button>
+                    <button type="button" role="menuitem" class="wide" onclick={() => (delAsk = null)}>Cancel</button>
+                  {:else}
+                    <button type="button" role="menuitem" class="danger wide" onclick={() => (delAsk = m.id)}><Icon name="trash" /> Delete for ever…</button>
+                  {/if}
+                {:else}
                 <!-- Two columns, most used first: Reply | Copy, Forward | Edit, Select | Pin (an entry that is
                      missing leaves no hole: the rest move up). Then a line, and Delete over the full width. -->
                 {#if !m.deleted && !frozen}
@@ -3729,7 +3872,7 @@
                 <hr class="menusep" />
                 <!-- Delete: one entry. Where "for everyone" is possible it asks which first, so the two can't be mixed up. -->
                 {#if notes}
-                  <!-- My notes: nobody else has it. One Delete, on all my devices. -->
+                  <!-- My notes: nobody else has it. One Delete, on all my devices: to the trash, for 30 days. -->
                   <button type="button" role="menuitem" class="danger wide" onclick={() => delForMe(m)}><Icon name="trash" /> Delete</button>
                 {:else if !chats.canDeleteForAll(m)}
                   <button type="button" role="menuitem" class="danger wide" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
@@ -3742,6 +3885,7 @@
                   <button type="button" role="menuitem" class="wide" onclick={() => (delAsk = null)}>Cancel</button>
                 {:else}
                   <button type="button" role="menuitem" class="danger wide" onclick={() => (delAsk = m.id)}><Icon name="trash" /> Delete…</button>
+                {/if}
                 {/if}
               </MsgMenu>
     {/snippet}
@@ -3782,7 +3926,19 @@
 
     {#if listMode}
       <!-- My notes as a list of cards. (The chat stays where it was, out of sight.) -->
-      <NotesList {chats} peer={c.pub} pinned={pin?.id} tag={noteTag} archived={showArch} query={term} onOpen={(id) => openNote(id)} onNew={() => openNote(null)} />
+      <NotesList
+        {chats}
+        peer={c.pub}
+        pinned={pin?.id}
+        tag={noteTag}
+        filter={noteFilter}
+        {shelf}
+        query={term}
+        onOpen={(id) => openNote(id)}
+        onNew={() => openNote(null)}
+        onRestore={restoreNotes}
+        onPurge={purgeNotes}
+        onEmpty={emptyTrash} />
     {/if}
     {#if notePage}
       {#key notePage}
@@ -3794,6 +3950,7 @@
           pinned={pin?.id}
           onClose={() => (notePage = null)}
           onDelete={deleteNote}
+          onPurge={(rowsOf) => purgeNotes(rowsOf.map((x) => x.id))}
           onOpenImage={(url, mime, m) => openViewer(url, mime, m)}
           onTag={tagTap} />
       {/key}
@@ -4117,7 +4274,7 @@
         </li>
         {/if}
       {:else}
-        <li class="empty">{grp ? 'No messages yet.' : notes && showArch ? 'No archived notes in this part of the chat.' : notes && chats.messages.length ? 'Every note here is archived.' : `Say hi to ${displayName(c)}.`}</li>
+        <li class="empty">{grp ? 'No messages yet.' : notes && showTrash ? 'No notes of the trash in this part of the chat.' : notes && showArch ? 'No archived notes in this part of the chat.' : notes && chats.messages.length ? 'Every note here is archived or in the trash.' : `Say hi to ${displayName(c)}.`}</li>
       {/each}
       {#if chats.hasNewer}
         <li class="older">
@@ -4137,7 +4294,7 @@
     {#if undoMsgs.length}
       <div class="undo" role="status">
         <Icon name="trash" />
-        <span class="grow">{undoMsgs.length === 1 ? (notes ? 'Deleted' : 'Deleted for you') : `${undoMsgs.length} messages deleted`}</span>
+        <span class="grow">{undoMsgs.length === 1 ? 'Deleted for you' : `${undoMsgs.length} messages deleted`}</span>
         <button type="button" class="ghost small" onclick={undoDelete}>Undo</button>
         <button type="button" class="icon-btn" aria-label="Dismiss" onclick={dismissUndo}><Icon name="close" /></button>
       </div>
@@ -4411,6 +4568,19 @@
       </div>
     {:else if listMode}
       <!-- The notes list has "New note" where the message box is. -->
+    {:else if notes && showTrash}
+      <!-- The trash, as a chat: nothing is written here. -->
+      <div class="note two" role="group" aria-label="Trash">
+        {#if emptyAsk}
+          <span>Delete every note in the trash for ever?</span>
+          <button type="button" class="danger" onclick={emptyTrash}>Empty trash</button>
+          <button type="button" class="ghost" onclick={() => (emptyAsk = false)}>Keep</button>
+        {:else}
+          <span>Notes stay in the trash for 30 days. Tap one to restore it.</span>
+          <button type="button" class="danger" onclick={() => (emptyAsk = true)}><Icon name="trash" /> Empty trash</button>
+          <button type="button" class="ghost" onclick={toggleTrash}>Back to notes</button>
+        {/if}
+      </div>
     {:else if !pending && !album && !locDraft}
       <!-- Hidden while a photo, audio or file waits in the preview: its caption is the one field. -->
       {#if mq && mentionList.length}

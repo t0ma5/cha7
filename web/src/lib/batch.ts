@@ -1196,10 +1196,21 @@ class Planner {
     // Only my notes have long notes and archived ones.
     if (peer !== me && (p.op === 'note' || (p.op === 'msg' && p.msg.note) || (p.op === 'edit' && p.note))) return;
     if (p.op === 'note') {
-      // A note archived or unarchived on another device of mine: the newest change wins (never one from this device's future).
+      // A note archived or unarchived, trashed or taken back, on another device of mine:
+      // the newest change of its kind wins (never one from this device's future).
       const row = this.row(peer, p.id);
       const when = Math.min(p.at, now);
-      if (!row || !row.out || row.sys || row.deleted || when <= (row.archAt ?? 0)) return;
+      if (!row || !row.out || row.sys || row.deleted) return;
+      if (p.trash !== undefined) {
+        if (when <= (row.trashAt ?? 0)) return;
+        const { trash: _t, ...rest } = row;
+        this.store({ ...rest, ...(p.trash ? { trash: true as const } : {}), trashAt: when });
+        // In the trash it is no longer the pinned note, and the chat list's line is another note's.
+        if (p.trash) this.unpinIf(peer, p.id);
+        this.effects.push({ t: 'relast', peer });
+        return;
+      }
+      if (when <= (row.archAt ?? 0)) return;
       const { arch: _a, ...rest } = row;
       this.store({ ...rest, ...(p.arch ? { arch: true as const } : {}), archAt: when });
       return;

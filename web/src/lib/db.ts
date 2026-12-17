@@ -292,6 +292,10 @@ export interface Message {
   arch?: true;
   /** When the note was last archived or unarchived (the changer's clock): an older change that arrives late is ignored. */
   archAt?: number;
+  /** A note (my notes chat) in the trash: shown only under "Trash", deleted for good 30 days after `trashAt` (synced to my devices). */
+  trash?: true;
+  /** When the note was last moved to the trash or taken back (the changer's clock): the newest change wins, and the 30 days count from it. */
+  trashAt?: number;
   /**
    * A long note (over 10 KB) another device of mine wrote or edited, whose
    * text has not arrived here yet: the encrypted file it travels in (in my
@@ -720,8 +724,8 @@ export const listAllMessages = () => run<unknown[]>('messages', 'readonly', (s) 
  * A search that is exactly one tag (`#plans`) finds the messages that carry that tag, not the word in passing.
  */
 export function searchHit(m: Message, q: string): boolean {
-  // A view-once message is never found: not its text, not its file's name.
-  if (m.deleted || m.sys || m.once) return false;
+  // A view-once message is never found: not its text, not its file's name. Nor a note in the trash.
+  if (m.deleted || m.sys || m.once || m.trash) return false;
   if (q[0] === '#') {
     const tag = tagQuery(q);
     if (tag !== null) return !!m.text && hasTag(m.text, tag);
@@ -740,15 +744,17 @@ export function searchHit(m: Message, q: string): boolean {
  * oldest first, over the whole stored history (not just the loaded window).
  * The chat view pages history in until the hit it needs is rendered. Extremely
  * broad queries keep the newest `limit` hits, which are the useful ones.
+ * `trashed`: the notes in the trash are searched instead of everything else
+ * (the notes list under "Trash").
  */
-export async function searchMessages(peer: string, query: string, limit = 5000): Promise<string[]> {
+export async function searchMessages(peer: string, query: string, limit = 5000, trashed = false): Promise<string[]> {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   // Cursor, newest first: no full-history array in memory, stops at `limit` hits.
   const hits: string[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
     const m = mOut(v);
-    if (searchHit(m, q)) hits.push(m.id);
+    if (trashed ? !!m.trash && searchHit({ ...m, trash: undefined }, q) : searchHit(m, q)) hits.push(m.id);
     return hits.length < limit;
   });
   return hits.reverse();
@@ -838,7 +844,7 @@ export async function listStarred(peer: string, limit = 200): Promise<Message[]>
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
     const m = mOut(v);
-    if (m.starred && !m.deleted) out.push(m);
+    if (m.starred && !m.deleted && !m.trash) out.push(m);
     return out.length < limit;
   });
   return out;
@@ -853,7 +859,7 @@ export async function listMedia(peer: string, limit = 1000): Promise<Message[]> 
   const out: Message[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
     const m = mOut(v);
-    if (m.media && !m.deleted && !m.once) out.push(m); // view once: never in the gallery
+    if (m.media && !m.deleted && !m.once && !m.trash) out.push(m); // view once: never in the gallery; nor a note in the trash
     return out.length < limit;
   });
   return out;
@@ -1127,7 +1133,7 @@ export async function listWithLinks(peer: string, limit = 1000): Promise<Message
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
     const m = mOut(v);
     // The same rule as the chat: full https:// links and bare addresses (cha7.pages.dev).
-    if (!m.deleted && !m.once && m.text && linksOf(m.text).length) out.push(m);
+    if (!m.deleted && !m.once && !m.trash && m.text && linksOf(m.text).length) out.push(m);
     return out.length < limit;
   });
   return out;

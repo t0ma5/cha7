@@ -23,6 +23,13 @@ export function initPwa(): void {
   });
 }
 
+/**
+ * The app was opened by "New note" in the app icon's menu (the manifest's
+ * `shortcuts`: a long press on the icon on Android, a right click on Windows).
+ * The address says so: /?new=note.
+ */
+export const openedForNewNote = (): boolean => typeof location !== 'undefined' && new URLSearchParams(location.search).get('new') === 'note';
+
 export function onInstallChange(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);

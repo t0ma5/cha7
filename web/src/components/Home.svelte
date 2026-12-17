@@ -56,11 +56,14 @@
     me: initial,
     contactLink = null,
     inviter = null,
+    newNote = false,
   }: {
     me: Identity;
     contactLink?: { pub: string; name: string; h?: string } | null;
     /** Just joined with an invite that named its sender: connect to them. */
     inviter?: { pub: string; name: string; token: string } | null;
+    /** Opened by "New note" in the app icon's menu: Notes opens with an empty note. */
+    newNote?: boolean;
   } = $props();
 
   // Props are read once on purpose: Home is remounted when the identity changes.
@@ -741,6 +744,17 @@
   // own scroll position. Opened once the chat list knows it.
   keepOpenChat(() => (view === 'chat' ? chats.active : null));
   let reopen = takeReopen();
+  // Opened by "New note" in the app icon's menu (App.svelte): Notes opens with an empty note
+  // (the chat view takes `chats.newNote`), once the chat list is in.
+  // svelte-ignore state_referenced_locally
+  let wantNote = newNote;
+  $effect(() => {
+    if (!wantNote || view !== 'list' || !chats.contacts.some((c) => c.pub === me.pub)) return;
+    wantNote = false;
+    reopen = null;
+    chats.newNote = true;
+    void openChat(me.pub);
+  });
   $effect(() => {
     const pub = reopen;
     if (pub && view === 'list' && chats.contacts.some((c) => c.pub === pub)) {

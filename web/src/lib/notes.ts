@@ -7,7 +7,7 @@
 
 import { MAX_CAPTION_BYTES, MAX_TEXT_BYTES, utf8 } from '@cha7/shared';
 import type { Message } from './db.ts';
-import { plainText, taskSummary } from './markdown.ts';
+import { linksOf, plainText, taskSummary } from './markdown.ts';
 import { tagsOf } from './tags.ts';
 
 /** A title is at most this long (the caption of a long note carries it). */
@@ -16,6 +16,9 @@ export const NOTE_TITLE_MAX = 200;
 export const NOTE_PREVIEW_MAX = 220;
 /** The chat view and the list draw at most this much of a note; the rest is on its page ("Open note"). */
 export const NOTE_CUT = 4096;
+/** A note stays in the trash this long, then it is deleted for good (on every device, by its own clock). */
+export const TRASH_DAYS = 30;
+export const TRASH_MS = TRASH_DAYS * 24 * 3600_000;
 
 /** What the list view shows of one message of the notes chat. */
 export interface NoteCard {
@@ -30,6 +33,10 @@ export interface NoteCard {
   /** Tag keys, in the order they stand in the note. */
   tags: string[];
   arch?: true;
+  /** In the trash since this time (shown only under "Trash"). */
+  trash?: number;
+  /** Its text has a web link. */
+  link?: true;
   /** A photo's (or video's) small preview, base64url. */
   thumb?: string;
   kind?: Message['kind'];
@@ -100,6 +107,8 @@ export function noteCard(m: Message): NoteCard | null {
     preview: notePreview(text),
     tags: tagsOf(text),
     ...(m.arch ? { arch: true as const } : {}),
+    ...(m.trash ? { trash: m.trashAt ?? m.ts } : {}),
+    ...(text && linksOf(text).length ? { link: true as const } : {}),
     ...(m.media?.thumb ? { thumb: m.media.thumb } : {}),
     ...(m.kind && m.kind !== 'text' ? { kind: m.kind } : {}),
     ...(todo ? { tasks: { done: todo.done, total: todo.total } } : {}),
@@ -124,7 +133,7 @@ export function mergeAlbums(cards: readonly NoteCard[]): NoteCard[] {
       out.push(c.al ? { ...c, n: 1 } : c);
       continue;
     }
-    const { arch, ...first } = out[i];
+    const { arch, trash, ...first } = out[i];
     // The caption is on one of the photos (the first, as a rule): it names the card.
     const named = first.title === 'Photo' && !first.preview && c.title !== 'Photo';
     out[i] = {
@@ -136,6 +145,9 @@ export function mergeAlbums(cards: readonly NoteCard[]): NoteCard[] {
       ...(first.thumb || !c.thumb ? {} : { thumb: c.thumb }),
       // An album is archived as one: every photo carries the flag.
       ...(arch && c.arch ? { arch: true as const } : {}),
+      // And trashed as one; the 30 days count from the last photo that went.
+      ...(trash && c.trash ? { trash: Math.max(trash, c.trash) } : {}),
+      ...(first.link || c.link ? { link: true as const } : {}),
     };
   }
   return out;
@@ -152,6 +164,41 @@ export function tagCounts(cards: readonly Pick<NoteCard, 'tags'>[]): { tag: stri
   for (const c of cards) for (const t of c.tags) n.set(t, (n.get(t) ?? 0) + 1);
   return [...n].map(([tag, k]) => ({ tag, n: k })).sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag));
 }
+
+/** Which notes are on screen: the notes, the archived ones, or the trash. */
+export type NotesShelf = 'notes' | 'arch' | 'trash';
+
+/** Is the note on this shelf? A note in the trash is only there, archived or not. */
+export const onShelf = (c: Pick<NoteCard, 'arch' | 'trash'>, shelf: NotesShelf): boolean =>
+  shelf === 'trash' ? c.trash !== undefined : c.trash === undefined && !!c.arch === (shelf === 'arch');
+
+/**
+ * The cards of one shelf, the photos of an album as one card. (A photo of an
+ * album trashed by itself is a card of its own in the trash, and the album
+ * goes on without it.)
+ */
+export function shelfCards(cards: readonly NoteCard[], shelf: NotesShelf): NoteCard[] {
+  const trash = shelf === 'trash';
+  return mergeAlbums(cards.filter((c) => (c.trash !== undefined) === trash)).filter((c) => onShelf(c, shelf));
+}
+
+/** The same for a row of the notes chat. */
+export const rowOnShelf = (m: Pick<Message, 'arch' | 'trash'>, shelf: NotesShelf): boolean =>
+  shelf === 'trash' ? !!m.trash : !m.trash && !!m.arch === (shelf === 'arch');
+
+/** The list view's filters by what a note holds (one at a time, together with a tag). */
+export type NoteFilter = 'tasks' | 'media' | 'links';
+
+/** Does the note pass the filter? `tasks`: it has a checklist; `media`: a photo, video, audio or file; `links`: a web link in its text. */
+export const passesFilter = (c: Pick<NoteCard, 'tasks' | 'kind' | 'link'>, filter: NoteFilter | null): boolean =>
+  !filter || (filter === 'tasks' ? !!c.tasks : filter === 'media' ? !!c.kind : !!c.link);
+
+/** Is a trashed note's time up? (`trashAt`: when it went to the trash.) */
+export const trashDue = (m: Pick<Message, 'trash' | 'trashAt'>, now: number): boolean =>
+  !!m.trash && now - (m.trashAt ?? 0) >= TRASH_MS;
+
+/** Whole days a trashed note has left (at least 0). */
+export const trashDaysLeft = (trashedAt: number, now: number): number => Math.max(0, Math.ceil((trashedAt + TRASH_MS - now) / (24 * 3600_000)));
 
 /** Is this text over what one message carries (10 KB as UTF-8)? Then it is a long note. */
 export const isLongNote = (text: string): boolean => text.length * 3 > MAX_TEXT_BYTES && utf8(text).length > MAX_TEXT_BYTES;

@@ -384,8 +384,12 @@ export type SyncPayload =
   | { t: 'sync'; op: 'unread'; peer: string }
   /** I pinned a message in this chat (`id`), or unpinned (no `id`); see PinPayload. */
   | { t: 'sync'; op: 'pinmsg'; peer: string; id?: string; at: number }
-  /** I archived / unarchived a note (`peer`: my own key). `at`: when; the newest change wins, like `pinmsg`. */
-  | { t: 'sync'; op: 'note'; peer: string; id: string; arch: boolean; at: number }
+  /**
+   * I archived / unarchived a note (`arch`), or moved it to the trash / took it
+   * back (`trash`): one of the two, never both. `peer`: my own key. `at`: when;
+   * the newest change of its kind wins, like `pinmsg`.
+   */
+  | { t: 'sync'; op: 'note'; peer: string; id: string; arch?: boolean; trash?: boolean; at: number }
   /**
    * The name of one of my devices (`dev`: its id): the one it gave itself
    * (`auto`: true, e.g. "Chrome on Windows") or one I typed (`auto`: false; ''
@@ -980,9 +984,12 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
       return { t: 'sync', op: 'pinmsg', peer, ...(o.id !== undefined ? { id: o.id as string } : {}), at: o.at };
     case 'note':
-      if (inGroup || typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || typeof o.arch !== 'boolean') return null;
+      if (inGroup || typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
       if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
-      return { t: 'sync', op: 'note', peer, id: o.id, arch: o.arch, at: o.at };
+      // Archive or trash: exactly one of them.
+      if (typeof o.arch === 'boolean' && o.trash === undefined) return { t: 'sync', op: 'note', peer, id: o.id, arch: o.arch, at: o.at };
+      if (typeof o.trash === 'boolean' && o.arch === undefined) return { t: 'sync', op: 'note', peer, id: o.id, trash: o.trash, at: o.at };
+      return null;
     case 'verify':
       if (inGroup || typeof o.on !== 'boolean') return null; // only a person's key can be verified
       return { t: 'sync', op: 'verify', peer, on: o.on };

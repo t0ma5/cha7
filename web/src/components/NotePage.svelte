@@ -27,6 +27,7 @@
     pinned,
     onClose,
     onDelete,
+    onPurge,
     onOpenImage,
     onTag,
   }: {
@@ -38,8 +39,10 @@
     /** The id of the chat's pinned message, if any. */
     pinned?: string;
     onClose: () => void;
-    /** Delete was confirmed: the rows of the note (the chat view deletes them and offers its undo). */
+    /** Delete: the rows of the note (the chat view moves them to the trash). */
     onDelete: (rows: Message[]) => void;
+    /** A note in the trash, "Delete for ever" was confirmed: its rows. */
+    onPurge: (rows: Message[]) => void;
     onOpenImage: (url: string, mime: string, m: Message) => void;
     /** A tag in the note was tapped. */
     onTag: (tag: string) => void;
@@ -75,7 +78,7 @@
     if (row.al) {
       const win = await listMessagesAround(peer, row.id, MAX_ALBUM, MAX_ALBUM);
       if (closed || noteId !== want) return;
-      const album = (win?.rows ?? []).filter((x) => x.al === row.al && x.media && !x.deleted);
+      const album = (win?.rows ?? []).filter((x) => x.al === row.al && x.media && !x.deleted && !!x.trash === !!row.trash);
       if (album.length) rows = album;
     }
     m = row;
@@ -100,7 +103,9 @@
   const title = $derived(editing && !m ? 'New note' : m ? noteTitle(m.text) || 'Note' : '');
   /** A long note from another device whose text hasn't arrived: only its title and tags are here. */
   const waiting = $derived(m?.note);
-  const canEdit = $derived(!!m && chats.canEdit(m) && !waiting);
+  /** In the trash: it is only read here, taken back or deleted for good. */
+  const trashed = $derived(!!m?.trash);
+  const canEdit = $derived(!!m && chats.canEdit(m) && !waiting && !trashed);
   const isPinned = $derived(!!m && pinned === m.id);
   const when = (ts: number) => new Date(ts).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
@@ -201,12 +206,15 @@
       error = 'Copy failed.';
     }
   }
+  /** Delete: to the trash at once (it can come back from there). In the trash: for good, asked first. */
   function remove() {
     if (!m) return;
     const rows = media.length > 1 ? media : [m];
     closed = true;
-    onDelete(rows);
+    if (m.trash) onPurge(rows);
+    else onDelete(rows);
   }
+  const restore = () => m && act(() => chats.setNoteTrashed(noteIds(), false), 'Could not restore it.');
 
   // ---------- The formatting bar (edit mode) ----------
   // Each button types the Markdown marks: around the selected words, or at
@@ -276,16 +284,24 @@
         <button type="button" class="icon-btn" aria-label={m.media ? 'Edit caption' : 'Edit'} title={m.media ? 'Edit caption' : 'Edit'} onclick={startEdit}><Icon name="edit" /></button>
       {/if}
       {#if m.text}<button type="button" class="icon-btn" aria-label="Copy" title="Copy" onclick={copy}><Icon name="copy" /></button>{/if}
+      {#if trashed}
+      <button type="button" class="icon-btn" aria-label="Restore" title="Restore" onclick={restore}><Icon name="undo" /></button>
+      <button type="button" class="icon-btn danger" aria-label="Delete for ever" title="Delete for ever" aria-expanded={confirmDelete} onclick={() => (confirmDelete = !confirmDelete)}><Icon name="trash" /></button>
+      {:else}
       <button type="button" class="icon-btn" aria-label={isPinned ? 'Unpin' : 'Pin'} title={isPinned ? 'Unpin' : 'Pin'} aria-pressed={isPinned} onclick={togglePin}><Icon name="pin" /></button>
       <button type="button" class="icon-btn" aria-label={m.arch ? 'Unarchive' : 'Archive'} title={m.arch ? 'Unarchive' : 'Archive'} aria-pressed={!!m.arch} onclick={toggleArchive}><Icon name="archive" /></button>
-      <button type="button" class="icon-btn danger" aria-label="Delete" title="Delete" aria-expanded={confirmDelete} onclick={() => (confirmDelete = !confirmDelete)}><Icon name="trash" /></button>
+      <button type="button" class="icon-btn danger" aria-label="Move to Trash" title="Move to Trash" onclick={remove}><Icon name="trash" /></button>
+      {/if}
     {/if}
   </header>
 
+  {#if trashed && !confirmDelete}
+    <p class="note" role="status">In the trash. It is deleted for good after 30 days there.</p>
+  {/if}
   {#if confirmDelete && m}
-    <div class="note two" role="alertdialog" aria-label="Delete this note?">
-      <span>Delete this note? It goes from all your devices.</span>
-      <button type="button" class="danger" onclick={remove}>Delete</button>
+    <div class="note two" role="alertdialog" aria-label="Delete this note for ever?">
+      <span>Delete this note for ever? It goes from all your devices and can't come back.</span>
+      <button type="button" class="danger" onclick={remove}>Delete for ever</button>
       <button type="button" class="ghost" onclick={() => (confirmDelete = false)}>Keep</button>
     </div>
   {/if}

@@ -3,7 +3,7 @@
 // Run: node scripts/notes-test.ts
 
 import { tagsOf, tagParts, tagQuery, tagFromLabel, hasTag, TAG_MAX } from '../web/src/lib/tags.ts';
-import { noteTitle, notePreview, noteCard, mergeAlbums, sortCards, tagCounts, isLongNote, noteCaption, type NoteCard } from '../web/src/lib/notes.ts';
+import { noteTitle, notePreview, noteCard, mergeAlbums, sortCards, tagCounts, isLongNote, noteCaption, passesFilter, shelfCards, onShelf, rowOnShelf, trashDue, trashDaysLeft, TRASH_DAYS, TRASH_MS, type NoteCard, type NoteFilter, type NotesShelf } from '../web/src/lib/notes.ts';
 import { zipStore, crc32 } from '../web/src/lib/zip.ts';
 import { readZip } from '../web/src/lib/importer.ts';
 import { frontMatter, noteMarkdown, fileBase, freeName } from '../web/src/lib/notesexport.ts';
@@ -61,6 +61,58 @@ check('album photos are one card: named by the caption, tags joined, newest chan
 check('sort: pinned first, then last changed', same(sortCards([c('a', 1), c('b', 5), c('p', 0)], 'p').map((x) => x.id), ['p', 'b', 'a']));
 check('tag counts: most used first, then by name', same(tagCounts([{ tags: ['b', 'a'] }, { tags: ['b'] }]), [{ tag: 'b', n: 2 }, { tag: 'a', n: 1 }]));
 
+// ---------- list filters ----------
+{
+  const todo = noteCard(row('Shop\n- [ ] milk'))!;
+  const photo = noteCard(row('Beach', { kind: 'image', media: { kind: 'image' } as never }))!;
+  const file = noteCard(row('', { kind: 'file', media: { kind: 'file', fname: 'a.pdf' } as never }))!;
+  const link = noteCard(row('Read later\nhttps://example.com/page'))!;
+  const plain = noteCard(row('Just words, no list: [ ] and example dot com'))!;
+  const coded = noteCard(row('`https://example.com` in code'))!;
+  const all = [todo, photo, file, link, plain, coded];
+  const pass = (f: NoteFilter | null) => all.filter((x) => passesFilter(x, f)).map((x) => x.title).join();
+  check('filter: no filter passes every note', pass(null) === all.map((x) => x.title).join());
+  check('filter: Checklists', pass('tasks') === 'Shop');
+  check('filter: Photos & files', pass('media') === 'Beach,a.pdf');
+  check('filter: Links (not a link shown as code)', pass('links') === 'Read later' && link.link === true && coded.link === undefined);
+  const both = noteCard(row('Trip #travel\n- [x] book https://example.com'))!;
+  check('filter: a note can pass several; the tag filter is apart (AND)', passesFilter(both, 'tasks') && passesFilter(both, 'links') && !passesFilter(both, 'media') && both.tags.includes('travel'));
+  const album = mergeAlbums([c('a', 1, { al: 'X', kind: 'image' }), c('b', 2, { al: 'X', kind: 'image', title: 'See https://example.com', link: true })]);
+  check('filter: an album passes Links by any of its captions', album.length === 1 && passesFilter(album[0], 'links') && passesFilter(album[0], 'media'));
+}
+
+// ---------- trash ----------
+{
+  const DAY = 24 * 3600_000;
+  const now = 100 * DAY;
+  const live = noteCard(row('live', { id: 'n1' }))!;
+  const arch = noteCard(row('archived', { id: 'n2', arch: true }))!;
+  const gone = noteCard(row('trashed #old', { id: 'n3', trash: true, trashAt: now - DAY }))!;
+  const goneArch = noteCard(row('trashed, was archived', { id: 'n4', arch: true, trash: true, trashAt: now - 2 * DAY }))!;
+  const cards = [live, arch, gone, goneArch];
+  const ids = (s: NotesShelf) => shelfCards(cards, s).map((x) => x.id).join();
+  check('trash: the card knows since when', gone.trash === now - DAY && live.trash === undefined);
+  check('trash: a trashed note is not among the notes', ids('notes') === 'n1');
+  check('trash: nor among the archived, even if it was archived', ids('arch') === 'n2');
+  check('trash: the trash shows the trashed ones, archived or not', ids('trash') === 'n3,n4');
+  check('trash: its tags are not counted with the notes', same(tagCounts(shelfCards(cards, 'notes')), []) && same(tagCounts(shelfCards(cards, 'trash')), [{ tag: 'old', n: 1 }]));
+  check('trash: onShelf and rowOnShelf agree', onShelf(gone, 'trash') && !onShelf(gone, 'notes') && rowOnShelf(row('x', { trash: true }), 'trash') && !rowOnShelf(row('x', { trash: true, arch: true }), 'arch') && rowOnShelf(row('x', { arch: true }), 'arch') && rowOnShelf(row('x'), 'notes'));
+  check('trash: never found by a search', !searchHit(row('secret plans', { trash: true }), 'plans') && !searchHit(row('x #plans', { trash: true }), '#plans') && searchHit(row('secret plans'), 'plans'));
+  // An album: one photo trashed by itself leaves the album; all of them trashed are one card in the trash.
+  const al = (id: string, ts: number, trash?: number) => c(id, ts, { al: 'X', kind: 'image', ...(trash ? { trash } : {}) });
+  const part = [al('a', 1), al('b', 2, now - DAY), al('d', 3)];
+  check('trash: a photo trashed out of an album', shelfCards(part, 'notes').length === 1 && shelfCards(part, 'notes')[0].n === 2 && shelfCards(part, 'trash').length === 1 && shelfCards(part, 'trash')[0].id === 'b');
+  const whole = shelfCards([al('a', 1, now - 3 * DAY), al('b', 2, now - DAY)], 'trash');
+  check('trash: a trashed album is one card, counted from its last photo', whole.length === 1 && whole[0].n === 2 && whole[0].trash === now - DAY && shelfCards([al('a', 1, 5), al('b', 2, 6)], 'notes').length === 0);
+  // The 30 days.
+  check('trash: 30 days', TRASH_DAYS === 30 && TRASH_MS === 30 * DAY);
+  check('purge: not before 30 days', !trashDue({ trash: true, trashAt: now - TRASH_MS + 1 }, now));
+  check('purge: at 30 days and after', trashDue({ trash: true, trashAt: now - TRASH_MS }, now) && trashDue({ trash: true, trashAt: now - 45 * DAY }, now));
+  check('purge: never a note that is not in the trash (restored: the time stays, the flag is gone)', !trashDue({ trashAt: now - 90 * DAY }, now) && !trashDue({}, now));
+  check('purge: a trash time in the future is not due', !trashDue({ trash: true, trashAt: now + DAY }, now));
+  check('days left: 30 at once, 1 on the last day, 0 when due', trashDaysLeft(now, now) === 30 && trashDaysLeft(now - TRASH_MS + 1000, now) === 1 && trashDaysLeft(now - 29 * DAY, now) === 1 && trashDaysLeft(now - TRASH_MS, now) === 0 && trashDaysLeft(now - 40 * DAY, now) === 0);
+}
+
 // ---------- long notes ----------
 const longText = '# Novel #draft #book\n' + 'word '.repeat(4000);
 check('a long note is over 10 KB; a short one is not', isLongNote(longText) && !isLongNote('short'));
@@ -77,6 +129,9 @@ const round = (p: Payload) => decodePayload(encodePayload(p));
 check('sync edit carries its time', (round({ t: 'sync', op: 'edit', peer: ME, id: 'i'.repeat(22), text: 'x', at: 5 }) as { at?: number } | null)?.at === 5);
 check('sync edit without a time is dropped', decodePayload(utf8(JSON.stringify({ t: 'sync', op: 'edit', peer: ME, id: 'i'.repeat(22), text: 'x' }))) === null);
 check('sync note (archive) round trip', same(round({ t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), arch: true, at: 7 }), { t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), arch: true, at: 7 }));
+check('sync note (trash) round trip', same(round({ t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), trash: true, at: 7 }), { t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), trash: true, at: 7 }) && same(round({ t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), trash: false, at: 8 }), { t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), trash: false, at: 8 }));
+check('sync note: archive and trash in one, or neither, is dropped', round({ t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), arch: true, trash: true, at: 7 }) === null && round({ t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), at: 7 }) === null);
+check('sync note (trash) without a time, or not a yes/no, is dropped', decodePayload(utf8(JSON.stringify({ t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), trash: true }))) === null && decodePayload(utf8(JSON.stringify({ t: 'sync', op: 'note', peer: ME, id: 'i'.repeat(22), trash: 1, at: 7 }))) === null);
 check('a long note msg round trip', !!round({ t: 'sync', op: 'msg', peer: ME, msg: { id: 'i'.repeat(22), ts: 1, kind: 'text', text: 'cap', note: blob } }));
 check('a "long" note of 10 KB or less is refused', round({ t: 'sync', op: 'msg', peer: ME, msg: { id: 'i'.repeat(22), ts: 1, kind: 'text', text: 'cap', note: { ...blob, size: MAX_TEXT_BYTES } } }) === null);
 check('a long note over 1 MB is refused', round({ t: 'sync', op: 'msg', peer: ME, msg: { id: 'i'.repeat(22), ts: 1, kind: 'text', text: 'cap', note: { ...blob, size: MAX_NOTE_BYTES + 1 } } }) === null);

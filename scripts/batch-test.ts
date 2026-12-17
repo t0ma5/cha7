@@ -384,6 +384,48 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   d.run([env(ME, syncMsg(ANN, 'x1', 'to Ann')), env(ME, { t: 'sync', op: 'note', peer: ANN, id: 'x1', arch: true, at: NOW })]);
   check('Archive is for my notes only: not in a chat with someone', d.messages.get(rowKey(ANN, 'x1'))?.arch === undefined);
 
+  // The trash: synced like the archive, with a time of its own.
+  const trashOp = (id: string, trash: boolean, at: number, peer = ME) => env(ME, { t: 'sync', op: 'note', peer, id, trash, at });
+  const t1 = () => d.messages.get(rowKey(ME, 'e1'));
+  const tq = d.run([trashOp('e1', true, NOW - 50)]);
+  check('Notes: trashed on another device, and the chat line is asked again', t1()?.trash === true && t1()?.trashAt === NOW - 50 && eff(tq, 'relast').length === 1);
+  d.run([trashOp('e1', false, NOW - 60)]);
+  check('Notes: an older restore arriving late changes nothing', t1()?.trash === true && t1()?.trashAt === NOW - 50);
+  d.run([env(ME, { t: 'sync', op: 'note', peer: ME, id: 'e1', arch: true, at: NOW - 5 })]);
+  check('Notes: archive and trash each keep their own state and time', t1()?.trash === true && t1()?.arch === true && t1()?.trashAt === NOW - 50 && t1()?.archAt === NOW - 5);
+  d.run([trashOp('e1', false, NOW - 10)]);
+  check('Notes: a newer restore wins (the note is archived as before)', t1()?.trash === undefined && t1()?.trashAt === NOW - 10 && t1()?.arch === true);
+  d.run([trashOp('e1', true, NOW - 20)]);
+  check('Notes: a trash older than the restore, arriving late, changes nothing', t1()?.trash === undefined);
+  d.run([trashOp('e1', true, NOW + 3_600_000)]);
+  check('Notes: a trash from a clock ahead of mine counts as now', t1()?.trash === true && t1()?.trashAt === NOW);
+  const trashOrder = (ops: [boolean, number][]) => {
+    const t = fresh(contact(ME, 'accepted', { name: 'Notes', pinned: true }));
+    t.run([env(ME, syncMsg(ME, 'e1', 'v0'))]);
+    for (const [on, at] of ops) t.run([trashOp('e1', on, at)]);
+    const m = t.messages.get(rowKey(ME, 'e1'));
+    return `${!!m?.trash} ${m?.trashAt}`;
+  };
+  const steps: [boolean, number][] = [[true, NOW - 30], [false, NOW - 20], [true, NOW - 10]];
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]].map((o) => trashOrder(o.map((i) => steps[i])));
+  check('Notes: trash, restore, trash: the newest wins in every order of arrival', orders.every((x) => x === `true ${NOW - 10}`), orders.join(' | '));
+  {
+    const t = fresh(contact(ME, 'accepted', { name: 'Notes', pinned: true }));
+    t.run([env(ME, syncMsg(ME, 'e1', 'v0')), trashOp('e1', false, NOW - 10), trashOp('e1', true, NOW - 30)]);
+    check('Notes: the same in one batch', t.messages.get(rowKey(ME, 'e1'))?.trash === undefined && t.messages.get(rowKey(ME, 'e1'))?.trashAt === NOW - 10);
+    t.run([trashOp('gone', true, NOW - 1)]);
+    check('Notes: a trash for a note this device does not have adds nothing', !t.messages.has(rowKey(ME, 'gone')));
+  }
+  d.run([trashOp('x1', true, NOW, ANN)]);
+  check('The trash is for my notes only: not in a chat with someone', d.messages.get(rowKey(ANN, 'x1'))?.trash === undefined && d.messages.get(rowKey(ANN, 'x1'))?.trashAt === undefined);
+  {
+    const t = fresh(contact(ME, 'accepted', { name: 'Notes', pinMsg: { id: 'p1', by: ME } }));
+    t.run([env(ME, syncMsg(ME, 'p1', 'pinned note')), trashOp('p1', true, NOW - 1)]);
+    check('Notes: the pinned note, trashed on another device, is no longer pinned', t.contacts.get(ME)?.pinMsg === undefined && t.messages.get(rowKey(ME, 'p1'))?.trash === true);
+    t.run([env(ME, { t: 'sync', op: 'delete', peer: ME, id: 'p1' })]);
+    check('Notes: "Delete for ever" on another device drops the trashed note here', !t.messages.has(rowKey(ME, 'p1')));
+  }
+
   const big = { ...blob('n9'), size: 50_000 };
   const p = d.run([env(ME, { t: 'sync', op: 'msg', peer: ME, msg: { id: 'L1', ts: NOW - 5, kind: 'text', text: 'Long title #work', note: big } })]);
   const L = d.messages.get(rowKey(ME, 'L1'));

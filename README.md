@@ -93,7 +93,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Reactions](DOCS.md#reactions), [Markdown formatting](DOCS.md#formatting) (headings, lists, tables, code blocks, links; a pasted AI reply keeps its look), `||spoilers||` and `- [ ]` / `- [x]` [checklists](DOCS.md#checklists); clickable links.
 - [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
 - Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).
-- [Notes](DOCS.md#notes), the best notes in any messenger: on all your devices, #tags, a list of cards and a note page, archive, long notes up to 1 MB, export to Markdown, import from Obsidian, Keep and Markdown files; edit for ever, tappable todo lists.
+- [Notes](DOCS.md#notes), the best notes in any messenger: on all your devices, #tags, a list of cards with filters and a note page, archive, a trash that keeps deleted notes 30 days, a "New note" shortcut on the app icon, long notes up to 1 MB, export to Markdown, import from Obsidian, Keep and Markdown files; edit for ever, tappable todo lists.
 - [#tags](DOCS.md#tags) in every chat, [search across all chats](DOCS.md#search-all) (words or a #tag), and [Forward](DOCS.md#forward).
 - [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
 - [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices; [All / Unread / Groups tabs](DOCS.md#chat-filters) above the chat list.
@@ -292,19 +292,6 @@ In order:
   server key, signed requests between servers). A server made with the
   Deploy button, or a fork, on a second Cloudflare account is that standby.
   About 6–8 hours.
-- **Remind me.** "Remind me" on any message, or `remind me … in 8 days` in
-  Notes. The text stays on my devices (synced between them,
-  encrypted); the inbox only learns "wake device X at time T" (a Durable
-  Object alarm, then the usual empty push), and the service worker shows the
-  reminder from local storage ("Reminder" only, while the app lock is on).
-  Brave on Android: shown only when cha7 is opened.
-- **Follow-up.** On a message I sent: "remind me if no reply in 2 days".
-  Built on Remind me; my device checks for a reply first and stays quiet if
-  there is one.
-- **Send later.** Write now, pick a time: the app seals and signs the message
-  now, the inbox holds the sealed envelope and delivers it at that time (it
-  learns when, never what). At most about a week ahead: it is sealed to the
-  recipient's current rotating key.
 - **Deniable messages (a new envelope version).** Today every envelope is
   signed by the sender, so a recipient whose modified app keeps the signed
   envelopes (or a server that logs them, if the recipient's keys leak

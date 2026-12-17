@@ -78,7 +78,7 @@ export function groupNotes(rows: readonly Message[]): Message[][] {
   const out: Message[][] = [];
   const albums = new Map<string, Message[]>();
   for (const m of rows) {
-    if (!isNote(m)) continue;
+    if (!isNote(m) || m.trash) continue; // (a note in the trash is not exported)
     const group = m.al && m.kind === 'image' ? albums.get(m.al) : undefined;
     if (group) {
       group.push(m);
