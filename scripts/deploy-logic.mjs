@@ -82,8 +82,8 @@ export function planSecrets(onWorker, envBootstrap = '') {
   if (!fromEnv)
     return {
       stop:
-        'ADMIN_BOOTSTRAP is not set: not on the Worker and not in this deploy\'s environment. It is your one-time admin secret: 22 or more letters and digits (also - and _), no spaces. Set it (the Deploy form asks for it; from the command line, set the environment variable ADMIN_BOOTSTRAP) and deploy again.',
+        'ADMIN_BOOTSTRAP is not set: not on the Worker and not in this deploy\'s environment. It is your one-time admin secret: 22 to 128 characters, letters, digits and symbols, no spaces. Set it (the Deploy form asks for it; from the command line, set the environment variable ADMIN_BOOTSTRAP) and deploy again.',
     };
-  if (!BOOTSTRAP_RE.test(fromEnv)) return { stop: 'ADMIN_BOOTSTRAP must be 22 to 128 characters: letters, digits, - and _ only. Change it and deploy again.' };
+  if (!BOOTSTRAP_RE.test(fromEnv)) return { stop: 'ADMIN_BOOTSTRAP must be 22 to 128 characters: letters, digits and symbols, no spaces. Change it and deploy again.' };
   return { make: [...make, ADMIN_SECRET], kept, admin: 'env' };
 }

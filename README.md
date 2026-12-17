@@ -142,8 +142,9 @@ and a GitHub account. Two ways; the first keeps itself up to date.
 2. **Fill in the form.**
    - *Project name:* it becomes your address,
      `https://NAME.YOUR-SUBDOMAIN.workers.dev`.
-   - *ADMIN_BOOTSTRAP:* your one-time admin secret. Make it up: 22 or more
-     letters and digits (also `-` and `_`), no spaces. Keep it for step 5.
+   - *ADMIN_BOOTSTRAP:* your one-time admin secret: **22 to 128
+     characters**, letters, digits and symbols, no spaces. The browser's or
+     a password manager's generator makes a good one. Keep it for step 5.
    - Turn **Enable Preview builds** off.
 3. **Deploy.** About a minute. Cloudflare makes a private **copy** of the
    code on your GitHub (not a fork), builds it, and makes the keys.
@@ -154,11 +155,17 @@ and a GitHub account. Two ways; the first keeps itself up to date.
    belong to the address, so adding it after people joined means everyone
    starts over from a backup. An own domain also works where `workers.dev`
    is blocked.
-5. **Become the admin.** Open your address with `/#admin=` and your secret
-   at the end, for example `https://cha7.example.workers.dev/#admin=YOUR-SECRET`.
-   Once, on the phone or computer that should hold the admin account. Then
-   **save a backup right away** (Settings › Backup): the admin account can't
-   be replaced later.
+5. **Become the admin.** Open your address with `/#admin` at the end, for
+   example `https://cha7.example.workers.dev/#admin`, paste your secret and
+   pick your name. Once, on the phone or computer that should hold the admin
+   account. (Pasting keeps the secret out of the browser's history.
+   `/#admin=YOUR-SECRET` works too, unless the secret has a `#` or `%`.) If
+   the page says the server's secret
+   can't work, change `ADMIN_BOOTSTRAP` in Workers & Pages › your Worker ›
+   Settings › Variables and Secrets and try again. Then **save a backup
+   right away** (Settings › Backup): the admin account can't be replaced
+   later. The secret works once; you may delete `ADMIN_BOOTSTRAP` there
+   afterwards.
 6. **Invite people:** Settings › Invite makes single-use links.
 7. **Turn on updates, once:** the build log (Workers & Pages › your Worker ›
    Deployments) prints a link to add the "Update cha7" workflow. Open it,
@@ -193,8 +200,9 @@ itself: you press Sync fork when you want the new version.
    - *Project name:* it becomes your address,
      `https://NAME.YOUR-SUBDOMAIN.workers.dev`.
    - *Build variables* (under advanced settings): add `ADMIN_BOOTSTRAP`, your
-     one-time admin secret. Make it up: 22 or more letters and digits (also
-     `-` and `_`), no spaces. Keep it for step 4.
+     one-time admin secret: 22 to 128 characters, letters, digits and
+     symbols, no spaces. Keep it for step 4; the deploy stops with a clear
+     message if it breaks the rule.
 3. **Deploy.** About a minute. The first deploy makes the keys your
    instance needs. After it, you may delete the `ADMIN_BOOTSTRAP` build
    variable: the Worker keeps its own copy.

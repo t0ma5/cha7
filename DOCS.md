@@ -455,8 +455,11 @@ signed envelopes along and deletes them once they're delivered.
 - <a id="send-later"></a>**Send later** (up to 7 days ahead; text in 1:1
   chats): **Send later** in the + menu, or right-click / long-press on Send
   (iOS Safari: the + menu only), opens the same time sheet (In 1 hour,
-  Tomorrow 9:00, or a day and time). A bar above the message box shows what is
-  scheduled in this chat, with Send now, Edit, Change time and Delete.
+  Tomorrow 9:00, or a day and time). With text in the box it is scheduled
+  at once. With an empty box the time comes first: a chip above the box
+  ("Sends Fri 9:00", tap to change, × to drop it) keeps it, and the next
+  Send schedules the message instead of sending it (not with view once on).
+  A bar above the message box shows what is scheduled in this chat, with Send now, Edit, Change time and Delete.
   - *How:* the same held envelopes as Remind me. My app seals the message
     now to the contact's key of today, my own inbox holds it and hands it
     to theirs at the time (a contact on another server too, signed server to
@@ -1805,8 +1808,27 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   The public key (base64url) is the inbox id. Next to it the device keeps
   the account's chain of rotating keys (see "Rotating keys"), which is not
   derived from the seed.
-- **Admin bootstrap:** one-shot Worker secret `ADMIN_BOOTSTRAP`; opening
-  `/#admin=<secret>` creates the admin account.
+- <a id="admin-bootstrap"></a>**Admin bootstrap:** one-shot Worker secret
+  `ADMIN_BOOTSTRAP`: 22 to 128 printable characters, letters, digits and
+  symbols, no spaces (`BOOTSTRAP_RE`, ASCII `!` to `~`), so what a password
+  generator makes works. Opening `/#admin` shows "Set up the admin account"
+  with a field for the secret: it goes in the request body, never in an
+  address or the browser's history. `/#admin=<secret>` still works and fills
+  it in (the app decodes what the browser escaped in the address, like `>`
+  to `%3E`); a secret with `#` or `%` can't travel in a link, so paste it.
+  A link whose secret breaks the rule opens the same form and says why, and
+  where to change the secret on Cloudflare (it is most likely the one set
+  there). The app
+  refuses a secret that breaks the rule before sending anything. Before an
+  admin exists, `/api/bootstrap` answers 409 with a plain sentence when the
+  server's own `ADMIN_BOOTSTRAP` is missing or breaks the rule (such a
+  secret opens nothing, so saying so gives nothing away); a well-formed
+  secret that doesn't match gets the usual 403, which the app shows as
+  "That isn't this server's admin secret, or the admin account exists
+  already." The deploy script stops on a build variable that breaks the
+  rule; the Deploy button's form saves the secret on the Worker before the
+  build, where the script can't read it, so there the server's answer is
+  the check.
 - <a id="server-key"></a>**The server's key** (`shared/src/cert.ts`): every
   server has an Ed25519 signing key.
   - It is derived from the secret `CERT_KEY`: HKDF-SHA256 with the label
@@ -4193,7 +4215,20 @@ reload: everything starts over).
   message, a location, a contact card, an unread divider and a view-once
   photo. *Ilke* has disappearing messages on (1 day), *Tom* is new with
   two unread messages, *Maya* is archived, *Saturday hike* is a group with
-  @mentions, per-member ticks and a reaction; Notes has a note.
+  @mentions, per-member ticks and a reaction. Notes has #tags (#trip,
+  #ideas, #shopping), a checklist with a reminder waiting for tomorrow 9:00,
+  a link, one archived note and one in the trash; about 20 seconds after
+  the demo opens, a reminder arrives there as an unread message. Taika's
+  chat has a message scheduled for tomorrow 9:00 (Send now sends it, and
+  she answers).
+- **Reminders and scheduled messages in the demo:** the demo's inbox
+  (`demo/stubs/inbox.ts`) holds them in the page and lets them go at their
+  time while the page is open, through the app's own receive path: a
+  reminder comes in Notes, a scheduled message goes to the made-up person.
+  The demo's data hands its own ones over with `demoHold`. (The demo build
+  resolves the stubs with forward slashes, `normalizePath` in
+  `vite.demo.config.ts`: with Windows backslashes a stub imported by the
+  demo's own files loaded twice, and the two copies didn't share state.)
 - **Sending works:** text, photos, files, places, contact cards, view once,
   forwarding, editing, deleting. The made-up people answer: delivered, then
   read ticks after a moment, a heart on a photo, then a scripted reply (a
@@ -6325,8 +6360,9 @@ A secret that is there is **never replaced**. Later deploys say
 2. Settings › Variables and Secrets: four secrets (`ADMIN_BOOTSTRAP`,
    `CERT_KEY`, `VAPID_PRIVATE_JWK`, `VAPID_PUBLIC`), one variable
    (`WORKER_NAME`).
-3. Open your address with `/#admin=` and your secret at the end. Pick your
-   name. Save a backup (Settings › Backup).
+3. Open your address with `/#admin` at the end, paste your secret and pick
+   your name ([how it checks the secret](#admin-bootstrap)). Save a backup
+   (Settings › Backup).
 4. Make an invite, open it in a second browser, send a message both ways.
 5. `https://YOUR-ADDRESS/wp-login.php` answers "Nothing here" (404). That
    page is what keeps junk away from the Worker's code.

@@ -16,8 +16,17 @@ export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
 /** What a joining app sends for an invite: inviteRedeem(token), never the token. */
 export const REDEEM_RE = /^[A-Za-z0-9_-]{43}$/;
-/** Bootstrap secret: at least 16 bytes, base64url. */
-export const BOOTSTRAP_RE = /^[A-Za-z0-9_-]{22,128}$/;
+/**
+ * Bootstrap secret (ADMIN_BOOTSTRAP): 22 to 128 printable ASCII characters,
+ * no spaces, so what a password generator makes works. It is pasted on the
+ * start page and sent in a request body; a `#admin=` link carries it only if
+ * it has no `#` or `%` (the app decodes what the browser escaped).
+ */
+export const BOOTSTRAP_RE = /^[!-~]{22,128}$/;
+/** The rule for ADMIN_BOOTSTRAP, in words (the start page and the server say it). */
+export const BOOTSTRAP_RULE = '22 to 128 characters (letters, digits and symbols), no spaces';
+/** Where an admin changes ADMIN_BOOTSTRAP on Cloudflare. */
+export const BOOTSTRAP_WHERE = 'Cloudflare: Workers & Pages › this Worker › Settings › Variables and Secrets › ADMIN_BOOTSTRAP';
 /** SHA-256, base64url. */
 export const HASH_RE = /^[A-Za-z0-9_-]{43}$/;
 
@@ -146,11 +155,17 @@ export type FragmentAction =
   /** `h`: the server the person lives on, if the link says so ('' if not). */
   | { kind: 'contact'; pub: string; name: string; h: string }
   | { kind: 'invite'; token: string; inviter: { pub: string; name: string } }
-  | { kind: 'bootstrap'; secret: string };
+  /**
+   * `#admin=SECRET`. `secret` is '' for `#admin` alone (the start page asks
+   * for it, so it never sits in an address or the browser's history), and
+   * `bad` is set when the link had a secret that breaks BOOTSTRAP_RE.
+   */
+  | { kind: 'bootstrap'; secret: string; bad?: true };
 
 /** Parses location.hash (with or without '#'). Returns null for anything unexpected. */
 export function parseFragment(hash: string): FragmentAction | null {
   const h = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (h === 'admin') return { kind: 'bootstrap', secret: '' };
   const eq = h.indexOf('=');
   if (eq < 0) return null;
   const key = h.slice(0, eq);
@@ -163,7 +178,17 @@ export function parseFragment(hash: string): FragmentAction | null {
     const c = amp < 0 ? null : parseFragment(val.slice(amp + 1));
     return c?.kind === 'contact' ? { kind: 'invite', token, inviter: { pub: c.pub, name: c.name } } : null;
   }
-  if (key === 'admin' && BOOTSTRAP_RE.test(val)) return { kind: 'bootstrap', secret: val };
+  if (key === 'admin') {
+    if (!val) return { kind: 'bootstrap', secret: '' };
+    // The browser escapes some symbols in the address (`>` becomes `%3E`): undo that.
+    let secret = val;
+    try {
+      secret = decodeURIComponent(val);
+    } catch {
+      // a lone % that isn't an escape: taken as it is
+    }
+    return BOOTSTRAP_RE.test(secret) ? { kind: 'bootstrap', secret } : { kind: 'bootstrap', secret: '', bad: true };
+  }
   if (key === 'link') {
     const m = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/.exec(val);
     return m ? { kind: 'link', id: m[1], key: m[2] } : null;

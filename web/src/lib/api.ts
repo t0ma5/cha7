@@ -45,7 +45,7 @@ export const MY_INVITES_KEY = 'myInvites';
  * timestamp; it is the app's clock, and a refusal for a wrong clock is signed
  * again with the server's time (lib/clock.ts).
  */
-async function post<T>(path: string, body: (ts: number) => unknown, expectJson = true): Promise<T> {
+async function post<T>(path: string, body: (ts: number) => unknown, expectJson = true, refused = 'This invite is invalid, expired or already used. Ask for a new one.'): Promise<T> {
   let res: Response;
   try {
     res = await signedFetch((ts) => ({
@@ -59,7 +59,7 @@ async function post<T>(path: string, body: (ts: number) => unknown, expectJson =
   }
   if (res.ok) return (expectJson ? await res.json() : undefined) as T;
   if (res.status === 409) throw new Error((await res.text()) || 'Not allowed.');
-  if (res.status === 403) throw new Error('This invite is invalid, expired or already used. Ask for a new one.');
+  if (res.status === 403) throw new Error(refused);
   if (res.status === 401) throw new Error("The server refused this device's signature. Check its date and time and try again.");
   if (res.status === 429) throw new Error((await res.text()) || 'Too many open invites. Wait until some are used or expire.');
   throw new Error(`Server error (${res.status}). Try again.`);
@@ -70,7 +70,9 @@ export async function join(kind: 'invite' | 'bootstrap', secretIn: string, seed:
   const secret = kind === 'invite' ? await inviteRedeem(secretIn) : secretIn;
   const pub = pubFromSeed(seed);
   const req = (ts: number): JoinRequest => ({ kind, secret, pub, ts, sig: signWith(seed, joinSigningBytes(kind, secret, pub, ts)) });
-  return post<JoinResponse>(kind === 'bootstrap' ? '/api/bootstrap' : '/api/join', req);
+  if (kind === 'bootstrap')
+    return post<JoinResponse>('/api/bootstrap', req, true, "That isn't this server's admin secret (ADMIN_BOOTSTRAP), or the admin account exists already.");
+  return post<JoinResponse>('/api/join', req);
 }
 
 /**

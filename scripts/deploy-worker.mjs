@@ -113,7 +113,7 @@ if (code !== 0) {
 if (!dry) {
   say('deployed.');
   if (plan.admin === 'env' || plan.make.includes('CERT_KEY'))
-    say('First time: open your new address with /#admin= and your admin secret at the end, once, to become the admin. Then save a backup (Settings > Backup).');
+    say('First time: open your new address with /#admin at the end and paste your admin secret, once, to become the admin. Then save a backup (Settings > Backup).');
 }
 
 // 5. A copy made by the Deploy button does not follow cha7 by itself. Its

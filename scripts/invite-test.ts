@@ -33,6 +33,28 @@ check(
 check('broken contact part rejected', parseFragment(`#invite=${token}&c=nonsense`) === null);
 check('bad token rejected', parseFragment(`#invite=short&${contactFragment(pub, 'X')}`) === null);
 
+// The admin link: with a good secret, alone (the start page asks), or with a secret that breaks the rule.
+{
+  const good = 'A'.repeat(10) + 'b_c-' + '9'.repeat(8);
+  const a = parseFragment(`#admin=${good}`);
+  check('admin link with a good secret', a?.kind === 'bootstrap' && a.secret === good && !a.bad);
+  const ask = parseFragment('#admin');
+  const ask2 = parseFragment('#admin=');
+  check('#admin and #admin= ask for the secret', ask?.kind === 'bootstrap' && ask.secret === '' && !ask.bad && ask2?.kind === 'bootstrap' && ask2.secret === '' && !ask2.bad);
+  const short = parseFragment('#admin=ihcY:>5-Y}mJ!ihc*Y!!');
+  check('a 20-character secret is too short: asked again, marked bad, never passed on', short?.kind === 'bootstrap' && short.secret === '' && short.bad === true);
+  check('21 characters is too short', parseFragment('#admin=' + 'a'.repeat(21))?.kind === 'bootstrap' && (parseFragment('#admin=' + 'a'.repeat(21)) as { bad?: true }).bad === true);
+  // Symbols are fine (a password generator's secret); what the browser escaped in the address is undone.
+  const sym = 'Q7!x:Kp>2}mJ*ihc@Y$r^w&L(9)';
+  const fromLink = parseFragment('#admin=' + sym.replace('>', '%3E').replace('^', '%5E'));
+  check('symbols: a generator\'s secret works, escapes in the address undone', fromLink?.kind === 'bootstrap' && fromLink.secret === sym && !fromLink.bad);
+  const spaced = parseFragment('#admin=' + 'abc def ghi jkl mno pqr stu');
+  check('a space breaks the rule', spaced?.kind === 'bootstrap' && spaced.bad === true);
+  const unicode = parseFragment('#admin=' + 'ä'.repeat(25));
+  check('letters outside ASCII break the rule (typed differently on another keyboard)', unicode?.kind === 'bootstrap' && unicode.bad === true);
+  check('another word before = is still nothing', parseFragment('#admins=' + good) === null && parseFragment('#administrator') === null);
+}
+
 const p1 = await inviteProof(token);
 const p2 = await inviteProof(token);
 const serverHash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));

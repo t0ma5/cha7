@@ -12,7 +12,7 @@
   "cloudflare": {
     "bindings": {
       "ADMIN_BOOTSTRAP": {
-        "description": "Your one-time admin secret. Make it up: **22 or more** letters and digits (also `-` and `_`), no spaces, and keep it. After the deploy you open your new address with `/#admin=` and this secret at the end, once, to become the admin."
+        "description": "Your one-time admin secret: **22 to 128 characters**, letters, digits and symbols, **no spaces**. The browser's or a password manager's generator makes a good one. Keep it. After the deploy you open your new address with `/#admin` at the end and paste it, once, to become the admin."
       }
     }
   },

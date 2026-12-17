@@ -93,7 +93,7 @@ check('wrangler is a root dependency, pinned to one version', /^\d+\.\d+\.\d+$/.
 const example = read('.dev.vars.example').split('\n').map((l) => l.trim()).filter(Boolean);
 check('the form asks for ADMIN_BOOTSTRAP and nothing else (.dev.vars.example has that one line, no comments)', example.length === 1 && /^ADMIN_BOOTSTRAP=/.test(example[0]), example.join(' | '));
 const text = pkg.cloudflare?.bindings?.ADMIN_BOOTSTRAP?.description ?? '';
-check('the form explains ADMIN_BOOTSTRAP', text.includes('22') && text.includes('#admin='));
+check('the form explains ADMIN_BOOTSTRAP: the rule and where to paste it', text.includes('22') && text.includes('128') && text.includes('/#admin'));
 // The form drops anything in angle brackets as HTML ("https://<your address>" became "https://").
 check('...with no angle brackets in the text', !/[<>]/.test(text), text);
 check('every description is for a secret the form asks for', Object.keys(pkg.cloudflare.bindings).every((k) => example.some((l) => l.startsWith(`${k}=`))));

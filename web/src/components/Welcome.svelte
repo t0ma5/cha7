@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { DEVICE_NAMES_KEY, cleanName, parseFragment, type FragmentAction } from '@cha7/shared';
+  import { BOOTSTRAP_RE, BOOTSTRAP_RULE, BOOTSTRAP_WHERE, DEVICE_NAMES_KEY, cleanName, parseFragment, type FragmentAction } from '@cha7/shared';
   import { isInstalled, isIOS } from '../lib/pwa.ts';
   import { join } from '../lib/api.ts';
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
@@ -26,8 +26,11 @@
     onPasted,
     onReady,
   }: {
-    /** Invite token or bootstrap secret from the link, if any (+ who sent the invite). */
-    invite: { kind: 'invite' | 'bootstrap'; secret: string; inviterName?: string } | null;
+    /**
+     * Invite token or bootstrap secret from the link, if any (+ who sent the invite).
+     * A bootstrap with secret '' (`#admin` alone, or `bad`: the link's secret broke the rule) asks for it here.
+     */
+    invite: { kind: 'invite' | 'bootstrap'; secret: string; inviterName?: string; bad?: boolean } | null;
     /** One-time link from my other device. */
     deviceLink?: { id: string; key: string } | null;
     /** The invite as a full link (for copying into the Home Screen app). */
@@ -96,6 +99,7 @@
     }
     const a = parseFragment(text.slice(hash));
     if (!a) pasteError = 'That link is damaged or incomplete. Copy it again.';
+    // An admin link with a secret that breaks the rule, or none: the admin form says what to do.
     else if (a.kind === 'contact') pasteError = 'That is a contact link. Join first with an invite link, then add contacts.';
     else {
       // A device link is half of the key to the account: don't leave it on the
@@ -204,14 +208,34 @@
     if (busy || sheet || name || passphrase || file || linkCode || pasted) return holdReload('start');
   });
 
+  // ---------- The admin secret, asked for here ----------
+  // `#admin` alone opens this form with a field for the secret, so it never
+  // sits in an address or the browser's history. A link whose secret breaks
+  // the rule opens it too, saying why (the secret set on Cloudflare is
+  // likely the same one, so it says where to change it).
+  /** The bootstrap form asks for the secret (the link had none, or a bad one). */
+  // svelte-ignore state_referenced_locally
+  const askSecret = invite?.kind === 'bootstrap' && !invite.secret;
+  let adminSecret = $state('');
+  const secretTyped = $derived(adminSecret.trim());
+  const secretOk = $derived(BOOTSTRAP_RE.test(secretTyped));
+  const ruleText = `The admin secret must be ${BOOTSTRAP_RULE}.`;
+  // svelte-ignore state_referenced_locally
+  const badLink = invite?.kind === 'bootstrap' && !!invite.bad;
+
   async function doJoin(e: SubmitEvent) {
     e.preventDefault();
     if (!invite || !cleaned) return;
+    const secret = askSecret ? secretTyped : invite.secret;
+    if (invite.kind === 'bootstrap' && !BOOTSTRAP_RE.test(secret)) {
+      error = ruleText;
+      return;
+    }
     busy = true;
     error = '';
     try {
       const seed = await pendingSeed();
-      const res = await join(invite.kind, invite.secret, seed);
+      const res = await join(invite.kind, secret, seed);
       const id = await saveIdentity({
         v: 1,
         seed,
@@ -347,13 +371,35 @@
             ? `${invite.inviterName} invited you`
             : "You're invited"}
       </h2>
+      {#if askSecret}
+        <label for="asecret">Your admin secret (ADMIN_BOOTSTRAP)</label>
+        <input
+          id="asecret"
+          type="password"
+          bind:value={adminSecret}
+          maxlength="200"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          required />
+        {#if badLink && !secretTyped}
+          <p class="error small" role="alert">
+            The secret in that link can't work: it must be {BOOTSTRAP_RULE}. If it is the one you set on Cloudflare, change
+            it in {BOOTSTRAP_WHERE}, then paste the new one here. (A secret with # or % can't travel in a link: paste it.)
+          </p>
+        {:else if secretTyped && !secretOk}
+          <p class="error small" role="alert">{ruleText}</p>
+        {:else}
+          <p class="muted small">The one you set when you deployed this server. It works once.</p>
+        {/if}
+      {/if}
       <label for="name">Your name, as contacts will see it</label>
       <input id="name" bind:value={name} maxlength="64" autocomplete="nickname" required />
       <p class="muted small">
         Your account lives only on this device.{#if invite.inviterName}{' '}You'll be connected to {invite.inviterName} right away.{/if}
         Save an encrypted backup soon after (the yellow card reminds you).
       </p>
-      <button type="submit" disabled={busy || !cleaned}>{busy ? 'Creating…' : 'Create my account'}</button>
+      <button type="submit" disabled={busy || !cleaned || (askSecret && !secretOk)}>{busy ? 'Creating…' : 'Create my account'}</button>
       <button type="button" class="link" onclick={() => (mode = 'restore')}>I already have a backup</button>
       {#if onPasted}
         <button type="button" class="link" onclick={otherLink}>Use a different link</button>

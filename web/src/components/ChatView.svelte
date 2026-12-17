@@ -2019,8 +2019,15 @@
     | { kind: 'later' }
     | { kind: 'retime'; id: string; current: number }
     | { kind: 'typed'; current: number }
+    | { kind: 'arm'; current: number }
     | null
   >(null);
+  /**
+   * "Send later…" picked before anything was typed: the time is kept here
+   * (for this chat), a chip above the box shows it, and the next Send
+   * schedules the message instead of sending it. × on the chip drops it.
+   */
+  let laterArm = $state.raw<{ pub: string; at: number } | null>(null);
   /** The time when the sheet opened (the app's clock): its choices are worked out from it. */
   let sheetNow = $state(0);
   /** The list that is open: my reminders ('rem'), or the messages scheduled in this chat ('later'). */
@@ -2029,6 +2036,8 @@
   const laterHere = $derived(c ? chats.scheduledFor(c.pub) : []);
   /** Send later: a chat with one person I can write to. Not my notes, not a group. */
   const canLater = $derived(chats.canSchedule(c) && !frozen);
+  /** The time "Send later…" armed for this chat (0: none). */
+  const armedAt = $derived(laterArm && c && laterArm.pub === c.pub && canLater && !editing ? laterArm.at : 0);
   /** If no device of mine can be woken, the reminder is only seen when cha7 is opened: the sheet says so. */
   const wakeHint = $derived.by(() => {
     if (!chats.devices.length || chats.devices.some((d) => d.push)) return '';
@@ -2050,7 +2059,12 @@
   function openLater() {
     attOpen = false;
     if (!c || !canLater || editing) return;
-    if (!draft.trim()) return say('Write the message first, then pick its time.');
+    if (!draft.trim()) {
+      // Nothing typed yet: the time first, the message after (the chip keeps the time).
+      sheetNow = clockNow();
+      timeSheet = { kind: 'arm', current: armedAt };
+      return;
+    }
     if (longText(draft)) {
       error = 'Message is over 10 KB.';
       return;
@@ -2066,6 +2080,9 @@
     if (!s || !c) return;
     if (s.kind === 'typed') {
       typedAt = minute;
+    } else if (s.kind === 'arm') {
+      laterArm = { pub: c.pub, at: minute };
+      say(`Now write the message. Send schedules it for ${whenText(minute, clockNow())}.`);
     } else if (s.kind === 'remind') {
       const at = await chats.setReminder(s.target, s.q, minute);
       say(`Reminder set: ${whenText(at, clockNow())}`);
@@ -2200,6 +2217,31 @@
       return;
     }
     if (!draft.trim()) return;
+    // A time picked with "Send later…" first: this Send schedules the message.
+    if (armedAt) {
+      if (onceOn && canOnce) {
+        error = "View once can't be scheduled. Turn it off, or remove the time.";
+        return;
+      }
+      if (longText(draft)) {
+        error = 'Message is over 10 KB.';
+        return;
+      }
+      const reply = replyTo ? ($state.snapshot(replyTo) as Quote) : undefined;
+      try {
+        const at = await chats.sendLater(c.pub, draft, armedAt, reply);
+        draft = '';
+        replyTo = null;
+        mq = null;
+        laterArm = null;
+        void kvDel('draft:' + c.pub);
+        say(`Scheduled for ${whenText(at, clockNow())}`);
+      } catch (err) {
+        // The text stays in the box (a time that passed meanwhile, no connection): pick another time or send it now.
+        fail(err, 'Could not schedule it.');
+      }
+      return;
+    }
     // A todo list (my notes): each line typed becomes a task.
     const text = todoOn && notes ? todoText(draft) : draft;
     // Too long for one message: nothing is sent or cleared, the composer asks whether it should go as a text file.
@@ -4833,6 +4875,14 @@
           <Icon name="clock" /> {laterHere.length} scheduled · {whenText(laterHere[0].at, clockNow())}
         </button>
       {/if}
+      {#if armedAt}
+        <!-- "Send later…" picked first: the next Send schedules the message for this time. -->
+        <div class="laterbar" role="status">
+          <button type="button" class="link" title="Change the time" onclick={() => ((sheetNow = clockNow()), (timeSheet = { kind: 'arm', current: armedAt }))}
+            ><Icon name="clock" /> Sends {whenText(armedAt, clockNow())}</button>
+          <button type="button" class="icon-btn" aria-label="Send normally" title="No time: Send sends it now" onclick={() => (laterArm = null)}><Icon name="close" /></button>
+        </div>
+      {/if}
       {#if typed}
         <!-- My notes, a note that starts with "remind me": what was understood. -->
         <div class="laterbar" role="status">
@@ -5001,7 +5051,7 @@
     mode={timeSheet.kind === 'remind' || timeSheet.kind === 'typed' ? 'remind' : 'later'}
     now={sheetNow}
     current={timeSheet.kind === 'later' ? 0 : timeSheet.current}
-    online={chats.status === 'online' || timeSheet.kind === 'typed'}
+    online={chats.status === 'online' || timeSheet.kind === 'typed' || timeSheet.kind === 'arm'}
     hint={timeSheet.kind === 'remind' || timeSheet.kind === 'typed' ? wakeHint : ''}
     onPick={pickTime}
     onRemove={timeSheet.kind === 'remind' && timeSheet.current ? removeRemind : undefined}

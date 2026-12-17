@@ -93,8 +93,10 @@ const all = ['CERT_KEY', 'VAPID_PRIVATE_JWK', 'VAPID_PUBLIC', 'ADMIN_BOOTSTRAP']
   check('plan: spaces around the admin secret are cut', planSecrets([], `  ${GOOD}\n`).admin === 'env');
 }
 check('plan: no admin secret anywhere -> stop, nothing made', !!planSecrets([]).stop && planSecrets([]).make === undefined && !!planSecrets(['CERT_KEY', 'VAPID_PRIVATE_JWK', 'VAPID_PUBLIC'], '  ').stop);
-for (const bad of ['short', 'has spaces in it but is long enough', 'x'.repeat(129), 'ümlaut-ümlaut-ümlaut-ümlaut', 'abcdefghijklmnopqrstu<'])
+for (const bad of ['short', 'has spaces in it but is long enough', 'x'.repeat(129), 'ümlaut-ümlaut-ümlaut-ümlaut', 'abcdefghijklmnopqrstu' + String.fromCharCode(9) + 'x'])
   check(`plan: an admin secret that does not fit (${bad.slice(0, 12)}…) -> stop`, !!planSecrets([], bad).stop);
+// A password generator's secret, symbols and all, fits.
+check('plan: a secret with symbols is taken', planSecrets([], 'Q7!x:Kp>2}mJ*ihc@Y$r^w&L(9)<#%').admin === 'env');
 check('plan: only one half of the push pair on the Worker -> stop', !!planSecrets(['CERT_KEY', 'ADMIN_BOOTSTRAP', 'VAPID_PUBLIC']).stop && !!planSecrets(['CERT_KEY', 'ADMIN_BOOTSTRAP', 'VAPID_PRIVATE_JWK']).stop);
 check('plan: a push pair but no CERT_KEY -> stop (not made by guess)', !!planSecrets(['ADMIN_BOOTSTRAP', 'VAPID_PRIVATE_JWK', 'VAPID_PUBLIC']).stop);
 {

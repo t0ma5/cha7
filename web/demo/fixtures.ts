@@ -13,6 +13,8 @@ import { waveOf } from '../src/lib/recorder.ts';
 import type { Identity } from '../src/lib/identity.ts';
 import { ILKE, MAYA, TAIKA, TOM } from './people.ts';
 import { hub } from './hub.ts';
+import { demoHold } from './stubs/inbox.ts';
+import { LATER_KEY, REMINDERS_KEY, remKey, reminderPayload, type LaterItem, type Reminder } from '../src/lib/held.ts';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -243,11 +245,43 @@ export async function seed(me: Identity, hero = false): Promise<void> {
   });
   theirs(gid, (t += 3 * MIN), 'Perfect. Bringing the map 🗺️', { from: M });
 
-  // ---- Notes ----
-  mine(me.pub, now - 2 * DAY, 'Gift idea for Taika: a better thermos', { status: 'sent' });
-  mine(me.pub, now - 3 * HOUR, '- [x] Book the cabin\n- [ ] Buy gas for the stove\n- [ ] Charge the headlamp', { status: 'sent' });
+  // ---- Notes: #tags, a checklist, a link, one archived, one in the trash ----
+  const note = (ts: number, text: string, more: Partial<Message> = {}) => mine(me.pub, ts, text, { status: 'sent', ...more });
+  const gift = note(now - 2 * DAY, 'Gift idea for Taika: a better thermos #ideas');
+  note(now - 5 * DAY, 'Groceries\noat milk, coffee, rye bread #shopping');
+  note(now - 26 * HOUR, 'Ridge trail, the map #trip\nhttps://example.com/ridge-trail');
+  const cabin = note(now - 3 * HOUR, 'Cabin trip #trip\n- [x] Book the cabin\n- [ ] Buy gas for the stove\n- [ ] Charge the headlamp');
+  note(now - 40 * DAY, 'Spring trip packing list #trip\n- [x] Tent\n- [x] Stove', { arch: true, archAt: now - 30 * DAY });
+  note(now - 4 * DAY, 'Draft: a long message to the landlord (never mind)', { trash: true, trashAt: now - 2 * DAY });
 
   for (const m of rows) await putMessage(m);
+
+  // ---- Remind me and Send later (held by the demo's inbox, demo/stubs/inbox.ts) ----
+  const noteQuote = (m: Message): Quote => ({ id: m.id, author: me.pub, kind: 'text', snippet: (m.text ?? '').split('\n')[0].slice(0, 100) });
+  const tomorrow9 = (() => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + 1);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  })();
+  // A reminder waiting (a bell on the cabin note), and one that comes in about 20 seconds after the demo opens
+  // (an unread "Reminder" in Notes, the way the server delivers it).
+  const reminders: Record<string, Reminder> = {};
+  for (const [m, at] of [[cabin, tomorrow9], [gift, now + 20_000]] as const) {
+    const rid = id();
+    const payload = reminderPayload(me.pub, m.id, noteQuote(m));
+    reminders[remKey(me.pub, m.id)] = { peer: me.pub, id: m.id, rid, at, set: now, q: payload.q };
+    demoHold(me.pub, rid, at, payload);
+  }
+  await kvSet(REMINDERS_KEY, reminders);
+  // A message to Taika scheduled for tomorrow 9:00 ("1 scheduled" above her chat's message box).
+  {
+    const lid = id();
+    const text = 'Happy Saturday! Don’t forget the map 🗺️';
+    const later: Record<string, LaterItem> = { [lid]: { peer: M, id: lid, at: tomorrow9, set: now, msg: { text } } };
+    await kvSet(LATER_KEY, later);
+    demoHold(M, lid, tomorrow9, { t: 'text', text, name: me.name });
+  }
 
   const contact = (pub: string, name: string, more: Partial<Contact> = {}): Contact => {
     const list = rows.filter((m) => m.peer === pub).sort((a, b) => a.ts - b.ts);

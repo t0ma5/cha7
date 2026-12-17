@@ -11,6 +11,8 @@ import {
   type ServerConfig,
   AUTH_SKEW_MS,
   BOOTSTRAP_RE,
+  BOOTSTRAP_RULE,
+  BOOTSTRAP_WHERE,
   H_FROM,
   H_SIG,
   H_TS,
@@ -1186,10 +1188,17 @@ export class RegistryDO extends DurableObject<Env> {
 
     if (expectKind === 'bootstrap') {
       const configured = this.env.ADMIN_BOOTSTRAP ?? '';
-      if (configured.length < 22 || !(await safeEqual(secret, configured))) return refused();
-      const devMode = String(this.env.DEV_MODE) === '1';
       // A crash after reserving must not burn the bootstrap: the same key may resume.
       const usedBy = this.meta('bootstrap_used');
+      // No admin yet, and this server's own secret can't work: say so (409, the
+      // app shows the text), so whoever set it up changes it on Cloudflare
+      // instead of trying links. Tells nothing useful: such a secret opens nothing.
+      if (!usedBy) {
+        if (!configured) return text(409, `This server has no admin secret yet. Add ADMIN_BOOTSTRAP (${BOOTSTRAP_RULE}) in ${BOOTSTRAP_WHERE}, then try again.`);
+        if (!BOOTSTRAP_RE.test(configured)) return text(409, `This server's admin secret can't work: ADMIN_BOOTSTRAP must be ${BOOTSTRAP_RULE}. Change it in ${BOOTSTRAP_WHERE}, then try again with the new one.`);
+      }
+      if (configured.length < 22 || !(await safeEqual(secret, configured))) return refused();
+      const devMode = String(this.env.DEV_MODE) === '1';
       if (usedBy && usedBy !== pub && !devMode) return refused();
       // Reserve synchronously before awaiting, so two racing requests cannot both win.
       this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('bootstrap_used', ?)", pub);

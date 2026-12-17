@@ -15,7 +15,7 @@
 import { webcrypto as crypto } from 'node:crypto';
 
 /** The same rule as shared/src/membership.ts BOOTSTRAP_RE (checked by scripts/deploy-test.ts). */
-export const BOOTSTRAP_RE = /^[A-Za-z0-9_-]{22,128}$/;
+export const BOOTSTRAP_RE = /^[!-~]{22,128}$/;
 
 const b64url = (bytes) => Buffer.from(bytes).toString('base64url');
 

@@ -7,7 +7,7 @@
 //   npm run build        app, then demo, then the demo check (demo/check.mjs)
 //   npx vite -c vite.demo.config.ts   the demo alone, at /demo.html
 
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, normalizePath, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, sep } from 'node:path';
@@ -26,7 +26,9 @@ function demoStubs(): Plugin {
       const from = importer.split(sep).join('/');
       if (!from.includes('/web/src/')) return null; // the stubs themselves import the real modules
       const m = RE.exec(source);
-      return m ? join(here, 'demo', 'stubs', `${m[1]}.ts`) : null;
+      // Forward slashes, as Vite writes the id when the demo's own files import a stub (demo/fixtures.ts,
+      // DemoApp.svelte): on Windows join() gives backslashes, and the same file would load twice.
+      return m ? normalizePath(join(here, 'demo', 'stubs', `${m[1]}.ts`)) : null;
     },
   };
 }

@@ -45,7 +45,7 @@
     action?.kind === 'invite'
       ? { kind: 'invite' as const, secret: action.token, inviterName: action.inviter.name || undefined }
       : action?.kind === 'bootstrap'
-        ? { kind: 'bootstrap' as const, secret: action.secret }
+        ? { kind: 'bootstrap' as const, secret: action.secret, bad: action.bad }
         : null,
   );
   /** The invite as a link again, to copy into the Home Screen app on iPhone. */
