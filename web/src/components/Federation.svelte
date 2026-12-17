@@ -253,6 +253,14 @@
     gap: 8px;
     margin-top: 0.4rem;
   }
+  /* A button with a long address in it ("Tell them this address (…)") wraps
+     inside the card on a phone instead of running past its edge (buttons don't shrink by default). */
+  .actions button {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
   code {
     overflow-wrap: anywhere;
   }

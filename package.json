@@ -48,6 +48,7 @@
     "test:forward": "node scripts/forward-test.ts",
     "test:batch": "node scripts/batch-test.ts",
     "test:notes": "node scripts/notes-test.ts",
+    "test:backstack": "node scripts/backstack-test.ts",
     "test:inbox": "node --experimental-transform-types --no-warnings scripts/inbox-test.ts",
     "test:prefilter": "node scripts/prefilter-test.ts",
     "test:frontdoor": "node scripts/frontdoor-test.ts",

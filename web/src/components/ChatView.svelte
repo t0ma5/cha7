@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import { openLayer } from '../lib/backstack.ts';
   import {
     EDIT_WINDOW_MS,
     MAX_ALBUM,
@@ -1915,6 +1916,35 @@
       gConfirm = null;
       confirmLeave = false;
     }
+  });
+
+  // ---------- The phone's back gesture over the chat (lib/backstack.ts) ----------
+  // A page open over the chat (a photo, a note, the gallery, the chat's info,
+  // the P2P pages) is one more step in the browser's history: back closes the
+  // top one, in the same order as Esc, and the chat stays open. Something
+  // still open under it (or a note that could not be saved) gets a step again.
+  const overChat = $derived(!!(onceShown || (p2pHere && p2pOpen && !nearSetup) || viewer || notePage || gallery || p2pNear || p2pInfo || menu));
+  let layerGen = $state(0);
+  function closeTop() {
+    if (onceShown) onceShown = null;
+    else if (p2pHere && p2pOpen && !nearSetup) p2pOpen = false;
+    else if (viewer) viewer = null;
+    else if (notePage) notePageEl?.requestClose(); // (saves what is being typed first)
+    else if (gallery) (gallery = false), (galleryClean = false);
+    else if (p2pNear) p2pNear = false;
+    else if (p2pInfo) p2pInfo = false;
+    else if (menu) menu = false;
+  }
+  $effect(() => {
+    void layerGen;
+    if (!overChat) return;
+    const release = openLayer(() => {
+      closeTop();
+      layerGen++;
+    });
+    // Closed by a button, Esc or another chat opening: its step goes too. (Closed by back, or by the chat
+    // closing, it is gone from the stack already and this does nothing.)
+    return release;
   });
 
   function onKeyWindow(e: KeyboardEvent) {

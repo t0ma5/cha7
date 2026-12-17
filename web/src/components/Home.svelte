@@ -51,6 +51,7 @@
     clearNotifications,
   } from '../lib/notify.ts';
   import { kvDel, kvGet, kvSet, wipeLocal } from '../lib/db.ts';
+  import { dropLayers, leaveLayers, popLayer } from '../lib/backstack.ts';
 
   let {
     me: initial,
@@ -783,11 +784,16 @@
   /** Switch screens. Leaving a chat by any route closes it, so new messages
    *  are not marked read while the user looks at something else. */
   function show(v: 'list' | 'add' | 'me') {
+    // Pages open over the chat (a note, a photo…) go with it, and their history steps too.
+    const n = dropLayers();
+    if (v === 'list') layersToo += n;
+    else leaveLayers(n);
     if (chats.active) chats.close();
     view = v;
   }
 
   function back() {
+    layersToo += dropLayers();
     chats.close();
     view = 'list';
   }
@@ -798,6 +804,8 @@
   let inHistory = false;
   /** Our own history.back() is on its way (browsers run it a moment later). */
   let ownBack = false;
+  /** History steps of pages that were open over the chat when it closed: the back to the list goes past them too. */
+  let layersToo = 0;
   $effect(() => {
     const inner = view !== 'list';
     if (inner && !inHistory) {
@@ -806,10 +814,14 @@
     } else if (!inner && inHistory) {
       inHistory = false;
       ownBack = true;
-      history.back(); // left by the app's own back button: drop our entry
+      const steps = 1 + layersToo;
+      layersToo = 0;
+      history.go(-steps); // left by the app's own back button: drop our entry (and those of pages that were open over the chat)
     }
   });
   const onPop = () => {
+    // A page over the chat (a note, a photo…): back closes it, the chat stays (lib/backstack.ts).
+    if (popLayer()) return;
     if (ownBack) {
       ownBack = false;
       // A chat opened before that back landed: it took our new entry with it,

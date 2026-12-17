@@ -4092,7 +4092,12 @@ local one costs)
   greyed out; arrows, Enter, Esc); the green magnifier (like "Today", no button background) shows that day.
 - **Back gesture:** a chat, Add or Settings is one step in the browser
   history, so the phone's back swipe or back button returns to the chat list
-  instead of leaving cha7.
+  instead of leaving cha7. A page open over a chat (a photo or video, a note,
+  the gallery, the chat's info, the P2P pages) is one more step
+  (`lib/backstack.ts`): back closes it first, in the same order as Esc, and
+  the chat stays; the next back leaves the chat. A page closed by its own
+  button takes its step back too, and the chat's back arrow with a page
+  open goes to the list in one move. Tests: `scripts/backstack-test.ts`.
 - **Keyboard:** text fields show a green focus ring; round icon buttons show
   it inside the circle, so it never runs over the button next to it; the gallery, photo viewer
   and calendar keep focus inside while open and give it back on close; the
