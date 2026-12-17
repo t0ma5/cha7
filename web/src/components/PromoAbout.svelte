@@ -19,7 +19,7 @@
     <li>
       <span class="fi"><Icon name="lock" /></span>
       <h3>End-to-end encrypted, post-quantum</h3>
-      <p>Messages, photos, voice, files and calls are encrypted on your device. Every message is sealed with X25519 and ML-KEM together, so even a future quantum computer can't open what is recorded today.</p>
+      <p>Messages, photos, voice, files and calls are encrypted on your device. Every message is sealed with X25519 and ML-KEM together. Verify keys with safety numbers or a QR code.</p>
     </li>
     <li>
       <span class="fi"><Icon name="incognito" /></span>
@@ -71,6 +71,11 @@
       <p>Notes on all your devices, end-to-end encrypted: #tags, a list of cards, long notes, export to Markdown. Bring your Keep and Obsidian notes, and your WhatsApp and Telegram chats, on your device only.</p>
     </li>
     <li>
+      <span class="fi"><Icon name="search" /></span>
+      <h3>Find anything</h3>
+      <p>Search all your chats at once, or tap a #tag to see every message with it, in every chat. It runs on your device, even when offline.</p>
+    </li>
+    <li>
       <span class="fi"><Icon name="shield" /></span>
       <h3>App lock and panic PIN</h3>
       <p>A PIN or Face ID / fingerprint opens cha7. A second, panic PIN wipes the device on the spot.</p>
@@ -91,14 +96,9 @@
       <p>Link a phone and a laptop with a QR code and a short code. Same account, same chats.</p>
     </li>
     <li>
-      <span class="fi"><Icon name="fingerprint" /></span>
-      <h3>Verify who you talk to</h3>
-      <p>Compare safety numbers once, or scan each other's QR code, to be sure nobody swapped a key in between.</p>
-    </li>
-    <li>
       <span class="fi"><Icon name="timer" /></span>
-      <h3>Messages that disappear</h3>
-      <p>A timer per chat, from 1 hour to 1 week, or view once: a photo or text that opens one time.</p>
+      <h3>Messages on your time</h3>
+      <p>Messages that disappear after 1 hour to 1 week, or view once. Write now, send later, up to a week. Remind me on any message or note, up to 4 weeks. The server knows when, never what.</p>
     </li>
   </ul>
 
