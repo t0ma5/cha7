@@ -57,9 +57,13 @@ const peerSlot = (pub: string) => `rk:${pub}`;
 /** An unanswered ask is repeated after this long (the first one waits on the server for my other devices anyway). */
 const ASK_AGAIN_MS = 24 * 3600_000;
 
-/** `ok`: the server confirmed this chain is the account's (false: made here, publish not confirmed yet). */
+/**
+ * `ok`: the server confirmed this chain is the account's (false: made here, publish not confirmed yet).
+ * `rs`: a chain made to replace one no device has any more (`reset`), not the account's first.
+ */
 interface StoredChain extends Chain {
   ok: boolean;
+  rs?: true;
 }
 interface StoredAsk {
   /** One-time X25519 secret the answer is sealed to. */
@@ -128,8 +132,13 @@ export class KeyRing {
   private announced = new Map<string, number>();
   /** One-time keys already answered this session (a replayed ask gets nothing new). */
   private given = new Set<string>();
-  /** Called when this device got its chain by making it or by a handoff (not from a link or backup). */
-  onNew: (() => void) | null = null;
+  /**
+   * Called when this device got its chain by making it or by a handoff (not from a link or backup).
+   * `reset`: it replaced a chain no device has any more, so nothing sealed to the old one can be opened.
+   */
+  onNew: ((reset: boolean) => void) | null = null;
+  /** The chain on trial was made by a `reset`. */
+  private resetting = false;
   /**
    * The clock epochs are counted by. The app sets its corrected one
    * (lib/clock.ts): epochs must be the server's, also on a device whose own
@@ -150,7 +159,10 @@ export class KeyRing {
     const c = await this.store.get<StoredChain>(CHAIN);
     if (validChain(c)) {
       if (c.ok) this.chain = { e: c.e, ck: c.ck };
-      else this.trial = { e: c.e, ck: c.ck };
+      else {
+        this.trial = { e: c.e, ck: c.ck };
+        this.resetting = c.rs === true;
+      }
     }
     const a = await this.store.get<StoredAsk>(ASK);
     if (validAsk(a)) this.asking = { hx: a.hx, hm: a.hm, at: Number(a.at) || 0 };
@@ -202,6 +214,18 @@ export class KeyRing {
   mine(now: number): EpochKeys | null {
     if (!this.chain) return this.srv && rkeyUsable(this.srv.e, now) ? { e: this.srv.e, x: this.srv.x, m: this.srv.m } : null;
     const e = Math.max(epochOf(now), this.chain.e);
+    const k = this.day(e);
+    return k ? { e, x: k.pub.x, m: k.pub.m } : null;
+  }
+
+  /**
+   * My own rotating keys of epoch `e`, a day to come: what an envelope my
+   * inbox holds for me until that day is sealed to (a reminder). Every device
+   * of mine works the same keys out from the chain. null: no chain here, or
+   * the day is before what the chain still holds.
+   */
+  mineAt(e: number): EpochKeys | null {
+    if (!this.chain || !Number.isSafeInteger(e) || e < this.chain.e) return null;
     const k = this.day(e);
     return k ? { e, x: k.pub.x, m: k.pub.m } : null;
   }
@@ -265,7 +289,9 @@ export class KeyRing {
     this.announced.clear();
     await this.store.set(CHAIN, { ...c, ok: true } satisfies StoredChain);
     await this.store.del(ASK);
-    this.onNew?.();
+    const reset = this.resetting;
+    this.resetting = false;
+    this.onNew?.(reset);
   }
 
   /**
@@ -307,9 +333,12 @@ export class KeyRing {
 
   private async begin(mode: 'first' | 'reset', now: number): Promise<Next> {
     // `first` reuses a chain made earlier: if that publish did arrive, the next hello confirms it.
-    const c = mode === 'first' && this.trial ? this.trial : newChain(now);
+    const reused = mode === 'first' && !!this.trial;
+    const c = reused && this.trial ? this.trial : newChain(now);
     this.trial = c;
-    await this.store.set(CHAIN, { ...c, ok: false } satisfies StoredChain);
+    // (A trial reused by `first` keeps what it was made as.)
+    if (!reused) this.resetting = mode === 'reset';
+    await this.store.set(CHAIN, { ...c, ok: false, ...(this.resetting ? { rs: true as const } : {}) } satisfies StoredChain);
     const cur = Math.max(epochOf(now), c.e);
     return { publish: { t: 'rkeys', mode, keys: this.records(c, cur, cur + RKEY_AHEAD) } };
   }

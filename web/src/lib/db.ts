@@ -303,6 +303,13 @@ export interface Message {
    * the text from before the edit. Gone from the row once the text is in.
    */
   note?: NoteRef;
+  /**
+   * A reminder that arrived (my notes chat only): the message I wanted to be
+   * reminded of. The row is on the incoming side (`out` false) and unread
+   * until I see it; its `reply` is the quote of that message. It is no note:
+   * not a card in the list view, not counted, not exported.
+   */
+  rmd?: { peer: string; id: string };
   /** My reaction (one of REACTIONS), synced to my devices and sent to the other side. */
   reactMe?: string;
   /** Their reaction. */

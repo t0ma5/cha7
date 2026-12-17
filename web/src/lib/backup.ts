@@ -18,6 +18,7 @@ import type { Chain } from './e2e.ts';
 import { packChain, unpackChain } from './keys.ts';
 import { carryOnce, cleanOnce } from './once.ts';
 import { groupStatus } from './groups.ts';
+import { cleanHeld, type HeldPack } from './held.ts';
 
 const FORMAT = 'cha7-backup';
 /** v2: carries the chain of rotating keys. v1 files (account key only) are refused. */
@@ -55,6 +56,8 @@ export interface Payload {
   labels?: Record<string, string>;
   /** The names of my devices (the ones they gave themselves and the ones I typed), like the names I gave contacts. */
   devices?: DeviceNames;
+  /** My reminders and scheduled messages that still wait (lib/held.ts): the restored device shows them, and can put a reminder again. */
+  held?: HeldPack;
 }
 
 export interface Restored {
@@ -66,6 +69,8 @@ export interface Restored {
   invites: Record<string, number>;
   labels: Record<string, string>;
   devices: DeviceNames;
+  /** Checked and cleaned (lib/held.ts); none: undefined. */
+  held?: HeldPack;
 }
 
 /** Where the admin's names for members are kept (this device, and backups). */
@@ -145,6 +150,7 @@ export interface BackupExtra {
   invites?: Record<string, number>;
   labels?: Record<string, string>;
   devices?: DeviceNames;
+  held?: HeldPack;
 }
 
 export async function createBackup(id: StoredIdentity, passphrase: string, extra: BackupExtra): Promise<Blob> {
@@ -182,6 +188,7 @@ export function buildPayload(id: StoredIdentity, extra: BackupExtra): Payload {
     invites: extra.invites,
     labels: extra.labels,
     devices: extra.devices && Object.keys(extra.devices).length ? extra.devices : undefined,
+    held: extra.held,
   };
 }
 
@@ -213,6 +220,7 @@ export function parsePayload(p: Payload, damaged = 'Backup file is damaged.'): R
     invites: validInvites(p.invites),
     labels: validLabels(p.labels),
     devices: cleanDeviceNames(p.devices),
+    held: cleanHeld(p.held),
   };
 }
 
@@ -234,7 +242,9 @@ function leanRow(c: Contact): Contact {
 /** The data blob's JSON: the account (no seed), its chain, contacts, group chats, open invites, member names. Never messages. */
 export function passkeyPayload(id: StoredIdentity, extra: Omit<BackupExtra, 'messages'>): string {
   const { seed: _s, messages: _m, ...rest } = buildPayload(id, { ...extra, messages: undefined });
-  const lean: PasskeyPayload = { ...rest, contacts: rest.contacts?.map(leanRow), groups: rest.groups?.map(leanRow) };
+  // Never messages: of the reminders only that they are set (no quote), and no scheduled message at all.
+  const rem = rest.held?.rem?.map(({ q: _q, ...r }) => r);
+  const lean: PasskeyPayload = { ...rest, contacts: rest.contacts?.map(leanRow), groups: rest.groups?.map(leanRow), held: rem?.length ? { rem } : undefined };
   return JSON.stringify(lean);
 }
 
@@ -535,7 +545,13 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
   const now = Date.now();
   for (const m of (list as Message[]).filter((x) => validMessage(x) && (KEY_RE.test(x.peer) || gids.has(x.peer)))) {
     // `rcv` (when this device got it) is the other device's own clock: not carried over.
-    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, al: _al, card: _cd, loc: _lc, rc: _rc, ...rest } = m;
+    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, al: _al, card: _cd, loc: _lc, rc: _rc, rmd: _rd, ...rest } = m;
+    // A reminder that arrived (my notes): which message it is about, if that is well-formed. Only on a received row.
+    const rd = m.rmd as { peer?: unknown; id?: unknown } | undefined;
+    const rmd =
+      !m.out && !m.deleted && typeof rd === 'object' && rd !== null && typeof rd.peer === 'string' && (KEY_RE.test(rd.peer) || ID_RE.test(rd.peer)) && typeof rd.id === 'string' && ID_RE.test(rd.id)
+        ? { peer: rd.peer, id: rd.id }
+        : undefined;
     // A shared contact or place: checked like a received one (a malformed one drops the row). An album id: kept if it is one.
     const card = m.card === undefined || m.deleted ? undefined : typeof m.card === 'object' && m.card !== null ? parseCard(m.card.pub, m.card.name, m.card.h, m.card.hk) : null;
     const loc = m.loc === undefined || m.deleted ? undefined : typeof m.loc === 'object' && m.loc !== null ? parseLoc(m.loc.lat, m.loc.lon, m.loc.acc) : null;
@@ -561,6 +577,7 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
       ...(al ? { al } : {}),
       ...(card ? { card } : {}),
       ...(loc ? { loc } : {}),
+      ...(rmd ? { rmd } : {}),
       ...receiptTimesOf(m),
     };
     out.push(carryOnce(row));

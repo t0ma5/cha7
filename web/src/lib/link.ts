@@ -30,6 +30,7 @@ import type { Identity, StoredIdentity } from './identity.ts';
 import { kvDel, kvGet, kvSet, type Contact, type Message } from './db.ts';
 import type { Chain } from './e2e.ts';
 import { packChain, unpackChain } from './keys.ts';
+import { cleanHeld, type HeldPack } from './held.ts';
 import { carryOnce } from './once.ts';
 import { HeldError, heldFetch, signedFetch } from './clock.ts';
 
@@ -46,6 +47,8 @@ interface Bundle {
   groups?: Contact[];
   /** The names of my devices (theirs and the ones I typed), so the new device shows them at once. Optional: there may be none. */
   devices?: DeviceNames;
+  /** My reminders and scheduled messages that still wait (lib/held.ts). Optional: there may be none. */
+  held?: HeldPack;
   messages: Message[];
 }
 
@@ -80,6 +83,8 @@ export interface LinkResult {
   messages: Message[];
   /** Checked and cleaned (devices.ts `cleanDeviceNames`). */
   devices: DeviceNames;
+  /** Checked and cleaned (held.ts `cleanHeld`); none: undefined. */
+  held?: HeldPack;
 }
 
 /** Room for the (gzipped) bundle: every part, minus nonce, tag and some slack. */
@@ -191,6 +196,7 @@ export async function createLink(
   contacts: Contact[],
   messages: Message[],
   devices: DeviceNames = {},
+  held?: HeldPack,
 ): Promise<{ link: string; code: string; exp: number; left: number }> {
   const { pub: _p, sign: _s, xSecret: _x, seed, ...rest } = me;
   // Media files stay on this device; the new one shows them as unavailable.
@@ -204,6 +210,7 @@ export async function createLink(
     v: BUNDLE_VERSION, identity: { ...rest, seed: toB64url(seed) }, fs: packChain(chain),
     contacts: contacts.filter((c) => !c.group), groups: contacts.filter((c) => !!c.group),
     ...(Object.keys(devices).length ? { devices: cleanDeviceNames(devices) } : {}),
+    ...(held ? { held } : {}),
   };
   // Profile photos don't shrink: with very many contacts they alone could fill the link. Past half
   // of it they stay behind (a backup carries them; a contact's comes again when they change it).
@@ -432,5 +439,6 @@ export async function fetchLink(id: string, qrSecret: string, code: string, stor
     groups: Array.isArray(b.groups) ? b.groups : [],
     messages: Array.isArray(b.messages) ? b.messages : [],
     devices: cleanDeviceNames(b.devices),
+    held: cleanHeld(b.held),
   };
 }

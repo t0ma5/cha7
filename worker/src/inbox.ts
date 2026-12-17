@@ -144,10 +144,28 @@ import {
   type ServerFrame,
   type InboxStore,
   STORE_IDLE_DAYS,
+  LATER_FRAMES_PER_MINUTE,
+  LATER_PER_RUN,
+  LATER_TIMED_OUT,
+  SCHED_MIN_GAP_MS,
+  laterFull,
+  laterOutcome,
+  laterPutCheck,
+  laterRetryAt,
+  rkeyExpiry,
+  LATER_GIVE_UP_MS,
+  SCHED_NO_CLEANUP,
+  schedCleanupDue,
+  schedEnter,
+  schedKeep,
+  schedStay,
+  schedNext,
+  type ClientFrame,
 } from '@cha7/shared';
 import { SAFE_HEADERS, certRefused, issueCert, json, noContent, readBodyCapped, readBytesCapped, serverKey, sha256b64, stale, text, verifyEd25519 } from './util.ts';
 import { pushEndpointOk, sendPush } from './push.ts';
 import { meteredSql, type Metered } from './meter.ts';
+import { fedSendHeld } from './fed.ts';
 
 
 interface Attachment {
@@ -196,7 +214,28 @@ interface FedFrom {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake (it is part of `Hot`). */
-const SCHEMA_VERSION = 17;
+const SCHEMA_VERSION = 18;
+
+/** A row of `later`: an envelope held until `at` (shared/src/sched.ts). */
+interface LaterRow {
+  at: number;
+  dest: string;
+  id: string;
+  env: string;
+  h: string | null;
+  hk: string | null;
+  tries: number;
+}
+/**
+ * Where a scheduled message that failed for good is filed (its `at`): past
+ * every real time, so the range of due rows never reads it. It waits there,
+ * without its envelope, until a device of the owner says it saw the failure.
+ */
+const LATER_FAILED_AT = 8_640_000_000_000_000;
+/** At most this many failures wait for an `ack`; a further one is dropped (told only to the devices connected then). */
+const MAX_LATER_FAILED = 50;
+/** A reminder that found the inbox full is tried again this much later. */
+const LATER_FULL_RETRY_MS = 5 * 60_000;
 
 /**
  * KV "hot": everything an inbox needs on every wake, in one value (one row
@@ -216,6 +255,16 @@ interface Hot {
   reads?: { day: number; n: number };
   /** Exact number of stored messages, kept only while a limit could apply (see storedCount). */
   n?: number;
+  /**
+   * Only while an envelope is held (shared/src/sched.ts, "held mode"): when
+   * the retention cleanup is due (ms; 0: nothing to clean up). The one alarm
+   * may then come for a held envelope first, so the cleanup's time is kept
+   * here. Not set: nothing is held, the alarm's own time is the cleanup's,
+   * and no row is written for it (as before held envelopes existed).
+   */
+  cl?: number;
+  /** Scheduled messages that failed for good and wait for an `ack` (rows at LATER_FAILED_AT). */
+  lf?: number;
 }
 /** Small tables that are rewritten without a rowid (v8). Same columns as in ensureSchema. */
 const SMALL_TABLES: [string, string][] = [
@@ -409,7 +458,12 @@ export class InboxDO extends DurableObject<Env> {
   /** When this instance woke: anything stored before is not in `seqOf`. */
   private readonly wokeAt = Date.now();
   private blobBytes: number | undefined;
+  /** An alarm is set that runs by the cleanup's time (`hot.cl`): nothing more to ask or set for it this wake. */
   private alarmSet = false;
+  /** Held envelopes being delivered right now, by "<recipient> <id>": a `del` for one of them comes too late. */
+  private firing = new Set<string>();
+  /** Dev log (DEV_MODE): one line per alarm run. */
+  private readonly dev: boolean;
   /**
    * Live deliveries waiting for acks, by "<sender> <id>". `ack`: a device has
    * it. `drop`: a device's last socket closed, its ack won't come.
@@ -436,6 +490,7 @@ export class InboxDO extends DurableObject<Env> {
     this.meterTail = m.tail;
     this.as = m.as;
     this.wrote = m.wrote;
+    this.dev = String(env.DEV_MODE) === '1';
     // Dev log: one line per start of an instance (cold start or back from
     // hibernation), with the start of the DO's id (not the member's key) to
     // tell inboxes apart.
@@ -449,13 +504,14 @@ export class InboxDO extends DurableObject<Env> {
       const v = this.hot.v || (this.kv.get<number>('schema') ?? 0);
       this.hasSchema =
         this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
-      if (this.hasSchema) this.ensureSchema(v);
+      if (this.hasSchema) this.ensureSchema(v, true);
     }
     // Keepalive pings are answered without waking the DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
-  private ensureSchema(from = 0): void {
+  /** `existed`: the tables were there already (an upgrade), not a new inbox. */
+  private ensureSchema(from = 0, existed = false): void {
     this.hasSchema = true;
     // v10: the persisted counts could drift upward (acks right after a wake
     // weren't subtracted) and now mean "not received by any device": forget
@@ -544,6 +600,14 @@ export class InboxDO extends DurableObject<Env> {
         id TEXT PRIMARY KEY, device TEXT NOT NULL, s TEXT, proof TEXT NOT NULL, panic TEXT,
         tries INTEGER NOT NULL, at INTEGER NOT NULL, tok TEXT, next TEXT
       ) WITHOUT ROWID;
+      -- v18: envelopes the owner's app sealed and signed for later (shared/src/sched.ts): held until at,
+      -- then delivered. dest: the recipient (the owner: a reminder). h, hk: the recipient's server, if another one.
+      -- tries: failed hand-overs so far. s: 0, or the status a scheduled message failed with (then at is
+      -- LATER_FAILED_AT and env is ''). Due rows are a range on the key: no index, no scan.
+      CREATE TABLE IF NOT EXISTS later (
+        at INTEGER NOT NULL, dest TEXT NOT NULL, id TEXT NOT NULL, env TEXT NOT NULL, h TEXT, hk TEXT,
+        tries INTEGER NOT NULL DEFAULT 0, s INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (at, dest, id)
+      ) WITHOUT ROWID;
     `);
     // v14: the token columns of `locks`, the key columns of `push`, and the block list outside the tables.
     const cols = (table: string) => this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((c) => c.name);
@@ -605,6 +669,8 @@ export class InboxDO extends DurableObject<Env> {
     // v17: the address a push subscription came from (`push.origin`). Rows from before have none:
     // the device's next connect fills it in, with the subscription it sends anyway.
     if (from < 17 && !cols('push').includes('origin')) this.sql.exec('ALTER TABLE push ADD COLUMN origin TEXT');
+    // (v18 needs nothing more: an inbox from before holds no envelope, so its alarm is the cleanup's, as it was.)
+    void existed;
     this.hot.v = SCHEMA_VERSION;
     this.saveHot();
   }
@@ -641,6 +707,7 @@ export class InboxDO extends DurableObject<Env> {
     this.cfgCache = undefined;
     this.reads = undefined;
     this.alarmSet = false;
+    this.firing.clear();
     this.invalidate();
   }
 
@@ -685,7 +752,7 @@ export class InboxDO extends DurableObject<Env> {
   async configChanged(cfg: ServerConfig): Promise<void> {
     if (!this.hasSchema) return;
     this.setCfg(cfg);
-    await this.alarmBy(Date.now() + CLEANUP_SOON_MS);
+    await this.cleanupBy(Date.now() + CLEANUP_SOON_MS, true);
   }
 
   /**
@@ -709,7 +776,9 @@ export class InboxDO extends DurableObject<Env> {
     const idle = away.length;
     const idleDays = idle ? Math.floor((now - Math.min(...away.map((d) => d.seen))) / DAY_MS) : 0;
     const oldest = Math.min(m.t ?? Infinity, f.t ?? Infinity);
-    return { db, msgs: m.n, msgBytes: m.b ?? 0, files: f.n, fileBytes: f.b ?? 0, oldest: Number.isFinite(oldest) ? Math.floor(oldest) : 0, idle, idleDays };
+    // Held envelopes (reminders, scheduled messages) count with the messages kept: they are sealed envelopes waiting here.
+    const l = this.sql.exec<{ n: number; b: number | null }>('SELECT COUNT(*) AS n, SUM(LENGTH(env)) AS b FROM later').one();
+    return { db, msgs: m.n + l.n, msgBytes: (m.b ?? 0) + (l.b ?? 0), files: f.n, fileBytes: f.b ?? 0, oldest: Number.isFinite(oldest) ? Math.floor(oldest) : 0, idle, idleDays };
   }
 
   /** Counts one event under `key`; false if over `limit` per minute. */
@@ -744,17 +813,41 @@ export class InboxDO extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(at);
   }
 
-  private async ensureAlarm(at: number): Promise<void> {
-    if (this.alarmSet) return;
-    if ((await this.ctx.storage.getAlarm()) === null) await this.setAlarm(at);
-    this.alarmSet = true;
-  }
-
   /** Makes sure the alarm runs by `at` (an alarm already set for later is moved up). */
   private async alarmBy(at: number): Promise<void> {
     const cur = await this.ctx.storage.getAlarm();
     if (cur === null || cur > at) await this.setAlarm(at);
-    this.alarmSet = true;
+  }
+
+  /**
+   * The retention cleanup has to run by `at`. Without `move`: only if no
+   * cleanup waits yet (something was stored; a time already set is sooner or
+   * as good). With `move`: also brought forward (new settings, a shared
+   * file's grace time). Everything that sets the alarm for the cleanup comes
+   * through here.
+   *
+   * While nothing is held (`hot.cl` undefined) the alarm is the cleanup's
+   * alone, as before held envelopes existed: its time is the cleanup's time
+   * and no row is written for it. In held mode the cleanup's time is kept in
+   * `hot.cl`, since the alarm may come for a held envelope first.
+   */
+  private async cleanupBy(at: number, move = false): Promise<void> {
+    const cl = this.hot.cl;
+    if (cl === undefined) {
+      if (!move && this.alarmSet) return;
+      const cur = await this.ctx.storage.getAlarm();
+      // (Held mode may have begun while that was asked: then it is kept there, below.)
+      if (this.hot.cl === undefined) {
+        if (cur === null || (move && cur > at)) await this.setAlarm(at);
+        this.alarmSet = true;
+        return;
+      }
+    }
+    const kept = this.hot.cl ?? SCHED_NO_CLEANUP;
+    if (kept !== SCHED_NO_CLEANUP && !(move && kept > at)) return; // a cleanup waits already, soon enough (an alarm for it, or sooner, is set)
+    this.hot.cl = at;
+    this.saveHot();
+    await this.alarmBy(at);
   }
 
   // ---------- Media chunks ----------
@@ -928,7 +1021,7 @@ export class InboxDO extends DurableObject<Env> {
       stored = true;
       return 202;
     });
-    if (stored) await this.ensureAlarm(now + this.retention());
+    if (stored) await this.cleanupBy(now + this.retention());
     return text(status);
   }
 
@@ -1023,7 +1116,7 @@ export class InboxDO extends DurableObject<Env> {
     const at = Date.now() + SHARE_GRACE_MS;
     drops[id] = at;
     this.kv.put('bdrop', drops);
-    await this.alarmBy(at);
+    await this.cleanupBy(at, true);
   }
 
   /** RPC from the registry when an invite (or the bootstrap) is redeemed. */
@@ -1309,6 +1402,8 @@ export class InboxDO extends DurableObject<Env> {
       }
     }
     this.deliverPending(ws, device);
+    // Scheduled messages that failed for good: told on every connect until a device says it saw them.
+    if (this.hot.lf) this.tellFailed(ws);
   }
 
   /** This server's public key (shared/src/cert.ts), once a hello needed it. */
@@ -2162,6 +2257,10 @@ export class InboxDO extends DurableObject<Env> {
       }
       return;
     }
+    if (frame.t === 'later') {
+      await this.onLater(ws, frame);
+      return;
+    }
     if (frame.t === 'rkeys') {
       const now = Date.now();
       const s = this.rateOk('rkeys', KEY_PUBLISHES_PER_MINUTE) ? await this.publishRkeys(frame.mode, frame.keys, now) : 429;
@@ -2329,6 +2428,24 @@ export class InboxDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * RPC from another inbox of this server: a message its owner scheduled for
+   * this inbox's owner, whose time has come. Everything a send goes through
+   * (member, blocked, limits, key, signature), except the certificate: only
+   * the sender's own inbox, which exists because they are a member, gets
+   * here. The owner's devices are woken as for any message. Returns the
+   * status a send would answer with.
+   */
+  async heldSend(inbox: string, body: string, retry: boolean): Promise<number> {
+    try {
+      if (!this.hasSchema) return 202; // no such inbox: the usual answer, nothing written
+      if (this.overReadCap()) return 503;
+      return (await this.takeSend(inbox, body, '1', retry, null, null, true)).status;
+    } finally {
+      this.settle('inbox:heldsend');
+    }
+  }
+
   /** Requests one friend server made to this inbox today (UTC), in memory: a flood keeps the inbox awake, so the count holds while it matters. */
   private fedDay = new Map<string, { win: number; n: number }>();
 
@@ -2379,7 +2496,7 @@ export class InboxDO extends DurableObject<Env> {
    * The envelopes of one send, from a member of this server (`cert`) or
    * passed on by another server (`remote`, checked by the Worker).
    */
-  private async takeSend(inbox: string, body: string, mark: string | null, retry: boolean, cert: string | null, remote: FedFrom | null): Promise<Response> {
+  private async takeSend(inbox: string, body: string, mark: string | null, retry: boolean, cert: string | null, remote: FedFrom | null, held = false): Promise<Response> {
     let parsed: unknown;
     try {
       parsed = JSON.parse(body);
@@ -2400,7 +2517,8 @@ export class InboxDO extends DurableObject<Env> {
      */
     const fedOver = (known: boolean): Response | null => (remote ? this.fedLimit(remote.key, known) : null);
     if (!remote) {
-      const noCert = await certRefused(this.env, from, cert);
+      // (`held`: handed over by the sender's own inbox on this server, which only its member can fill: no certificate.)
+      const noCert = held ? null : await certRefused(this.env, from, cert);
       if (noCert) return noCert;
     } else if (from === inbox) return fedOver(false) ?? text(400); // nobody writes to themselves through another server
     const dropped = () => (batch ? json(200, { s: envs.map(() => 202) }) : text(202));
@@ -2603,7 +2721,7 @@ export class InboxDO extends DurableObject<Env> {
       }
       return true;
     });
-    if (kept) await this.ensureAlarm(now + this.retention());
+    if (kept) await this.cleanupBy(now + this.retention());
     return 202;
   }
 
@@ -2748,16 +2866,304 @@ export class InboxDO extends DurableObject<Env> {
     });
   }
 
-  // ---------- Retention ----------
+  // ---------- Held envelopes: reminders and scheduled messages (shared/src/sched.ts) ----------
 
-  async alarm(): Promise<void> {
-    if (!this.hasSchema) return;
-    const now = Date.now();
-    if (this.overReadCap()) {
-      // Cleanup waits for the new day.
-      await this.setAlarm((Math.floor(now / 86_400_000) + 1) * 86_400_000 + 60_000);
+  /** A `later` frame to one socket. */
+  private laterAnswer(ws: WebSocket, f: Extract<ServerFrame, { t: 'later' }>): void {
+    try {
+      ws.send(JSON.stringify(f));
+    } catch {
+      // closed meanwhile: the app asks again (a put or del is safe to repeat)
+    }
+  }
+
+  /** The owner's devices that are connected learn what became of a scheduled message. */
+  private tellLater(id: string, to: string, s: number): void {
+    const f = JSON.stringify({ t: 'later', op: 'done', id, to, s } satisfies ServerFrame);
+    for (const ws of this.sockets()) {
+      try {
+        ws.send(f);
+      } catch {
+        // closing
+      }
+    }
+  }
+
+  /** On connect: the scheduled messages that failed for good and nobody has seen yet. Reads only those rows. */
+  private tellFailed(ws: WebSocket): void {
+    const rows = this.sql.exec<{ dest: string; id: string; s: number }>('SELECT dest, id, s FROM later WHERE at = ?', LATER_FAILED_AT).toArray();
+    if (rows.length !== this.hot.lf) this.setFailed(rows.length);
+    for (const r of rows) this.laterAnswer(ws, { t: 'later', op: 'done', id: r.id, to: r.dest, s: r.s });
+  }
+
+  private setFailed(n: number): void {
+    if (n > 0) this.hot.lf = n;
+    else delete this.hot.lf;
+    this.saveHot();
+  }
+
+  /**
+   * Makes sure the alarm runs by `at` for a held envelope. The first one
+   * starts held mode: the alarm that is set now is the cleanup's, and its
+   * time is written down (`hot.cl`, one row, paid by the held envelope) so an
+   * earlier alarm never loses it.
+   */
+  private async heldBy(at: number): Promise<void> {
+    const cur = await this.ctx.storage.getAlarm();
+    if (this.hot.cl === undefined) {
+      this.hot.cl = schedEnter(cur);
+      this.saveHot();
+    }
+    if (cur === null || cur > at) await this.setAlarm(at);
+  }
+
+  /**
+   * A `later` frame from the owner's app: hold an envelope until its time
+   * (`put`), take one back (`del`), list what is held (`list`), or say that a
+   * failure was seen (`ack`). The rules of `put` are in laterPutCheck.
+   */
+  private async onLater(ws: WebSocket, frame: Extract<ClientFrame, { t: 'later' }>): Promise<void> {
+    const owner = this.owner();
+    if (!owner) return;
+    const ok = this.rateOk('later', LATER_FRAMES_PER_MINUTE);
+    if (frame.op === 'list') {
+      // Too fast: no answer at all (an empty list would say "nothing is held").
+      if (!ok) return;
+      const list = this.sql
+        .exec<{ at: number; dest: string; id: string; s: number }>('SELECT at, dest, id, s FROM later')
+        .toArray()
+        .map((r) => ({ id: r.id, to: r.dest, at: r.at, s: r.s }));
+      return this.laterAnswer(ws, { t: 'later', op: 'list', list });
+    }
+    if (frame.op === 'ack') {
+      if (this.sql.exec('DELETE FROM later WHERE at = ? AND dest = ? AND id = ?', LATER_FAILED_AT, frame.to, frame.id).rowsWritten) this.setFailed((this.hot.lf ?? 1) - 1);
       return;
     }
+    if (frame.op === 'del') {
+      let s = ok ? 404 : 429;
+      // One that is being delivered right now is no longer held: too late.
+      if (ok && !this.firing.has(`${frame.to} ${frame.id}`)) {
+        const row = this.sql.exec<{ at: number; s: number }>('SELECT at, s FROM later WHERE dest = ? AND id = ?', frame.to, frame.id).toArray()[0];
+        if (row) {
+          this.sql.exec('DELETE FROM later WHERE at = ? AND dest = ? AND id = ?', row.at, frame.to, frame.id);
+          // One that failed was not held any more: the answer is the status it failed with (and that counts as seen).
+          if (row.s) {
+            this.setFailed((this.hot.lf ?? 1) - 1);
+            s = row.s === 200 || row.s === 404 ? 400 : row.s;
+          } else s = 200;
+        }
+      }
+      return this.laterAnswer(ws, { t: 'later', op: 'del', id: frame.id, to: frame.to, s });
+    }
+    if (frame.op !== 'put') return;
+    const { env, at } = frame;
+    const reply = (s: number) => this.laterAnswer(ws, { t: 'later', op: 'put', id: env.id, to: env.to, s });
+    if (!ok) return reply(429);
+    const now = Date.now();
+    const bad = laterPutCheck(env, at, now, owner, this.dev);
+    if (bad) return reply(bad);
+    if (frame.h !== undefined && !HOST_RE.test(frame.h)) return reply(400);
+    if (!(await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))) return reply(400);
+    // From here in one piece: the limit, the row it replaces, the new row.
+    const rows = this.sql.exec<{ at: number; dest: string; id: string; s: number }>('SELECT at, dest, id, s FROM later').toArray();
+    const old = rows.find((r) => r.dest === env.to && r.id === env.id);
+    const others = rows.filter((r) => r !== old && r.s === 0);
+    const held = { self: others.filter((r) => r.dest === owner).length, peer: others.filter((r) => r.dest !== owner).length };
+    if (laterFull(env.to === owner, held)) return reply(507);
+    if (old) {
+      // The same recipient and id: the new one takes its place (a changed time, an edit).
+      this.sql.exec('DELETE FROM later WHERE at = ? AND dest = ? AND id = ?', old.at, old.dest, old.id);
+      if (old.s) this.setFailed((this.hot.lf ?? 1) - 1);
+    }
+    this.sql.exec(
+      'INSERT INTO later (at, dest, id, env, h, hk, tries, s) VALUES (?, ?, ?, ?, ?, ?, 0, 0)',
+      at, env.to, env.id, JSON.stringify(env), frame.h ?? null, frame.hk ?? null,
+    );
+    await this.heldBy(at);
+    reply(202);
+  }
+
+  /**
+   * Delivers the held envelopes that are due. To the owner's own key (a
+   * reminder): into this inbox like any message, for every device, with a
+   * push for the devices that are not in front (a copy to myself pushes
+   * nowhere else). To someone else (a scheduled message): handed to their
+   * inbox, on this server or another one. `over`: the inbox is past its
+   * daily read cap; the owner's own few rows still go, the rest waits.
+   * `left`: due rows this run did not take.
+   */
+  private async fireHeld(now: number, over: boolean): Promise<{ self: number; out: number; retry: number; failed: number; left: boolean }> {
+    const res = { self: 0, out: 0, retry: 0, failed: 0, left: false };
+    const owner = this.owner();
+    if (!owner) return res;
+    const rows = this.sql
+      .exec<LaterRow & Record<string, SqlStorageValue>>('SELECT at, dest, id, env, h, hk, tries FROM later WHERE at <= ? ORDER BY at LIMIT ?', now, LATER_PER_RUN + 1)
+      .toArray();
+    if (rows.length > LATER_PER_RUN) {
+      rows.pop();
+      res.left = true;
+    }
+    if (!rows.length) return res;
+    let wake = false;
+    const missed = new Set<string>();
+    const onWake = (m: Set<string>) => {
+      wake = true;
+      for (const d of m) missed.add(d);
+    };
+    const gone = (r: LaterRow) => this.sql.exec('DELETE FROM later WHERE at = ? AND dest = ? AND id = ?', r.at, r.dest, r.id);
+    /** Tried again at `at` (the key moves, so the row is written anew). */
+    const again = (r: LaterRow, at: number) => {
+      this.sql.exec('UPDATE later SET at = ?, tries = ? WHERE at = ? AND dest = ? AND id = ?', at, r.tries + 1, r.at, r.dest, r.id);
+      res.retry++;
+    };
+    /** Failed for good: the row stays without its envelope until a device says it saw that. */
+    const failed = (r: LaterRow, s: number) => {
+      res.failed++;
+      this.tellLater(r.id, r.dest, s);
+      if ((this.hot.lf ?? 0) >= MAX_LATER_FAILED) return void gone(r);
+      if (this.sql.exec("UPDATE later SET at = ?, env = '', s = ? WHERE at = ? AND dest = ? AND id = ?", LATER_FAILED_AT, s, r.at, r.dest, r.id).rowsWritten) this.setFailed((this.hot.lf ?? 0) + 1);
+    };
+    const one = async (r: LaterRow): Promise<void> => {
+      let env: Envelope | null = null;
+      try {
+        env = parseEnvelope(JSON.parse(r.env));
+      } catch {
+        // not an envelope: handled below
+      }
+      if (r.dest === owner) {
+        // A reminder nothing can open any more (not an envelope of this version, a key out of time): it goes.
+        if (!env || !envKeyOk(env, now)) {
+          gone(r);
+          res.failed++;
+          return;
+        }
+        const st = await this.acceptEnv(env, now, undefined, onWake);
+        if (st === 202) {
+          gone(r);
+          res.self++;
+        } else again(r, Date.now() + LATER_FULL_RETRY_MS); // this inbox is full: later
+        return;
+      }
+      if (!env) return failed(r, 400);
+      // Out of time: the key it is sealed to expires too soon for another try.
+      if (now > rkeyExpiry(env.k) - LATER_GIVE_UP_MS) return failed(r, LATER_TIMED_OUT);
+      let st = 0;
+      try {
+        st =
+          r.h || r.hk
+            ? await fedSendHeld(this.env, owner, r.dest, r.h ?? '', r.hk ?? '', r.env, r.tries > 0)
+            : await this.env.INBOX.get(this.env.INBOX.idFromName(r.dest)).heldSend(r.dest, r.env, r.tries > 0);
+      } catch {
+        st = 0; // no answer: tried again
+      }
+      const what = laterOutcome(st);
+      if (what === 'done') {
+        gone(r);
+        res.out++;
+        this.tellLater(r.id, r.dest, 202);
+      } else if (what === 'fail') failed(r, st);
+      else {
+        const at = laterRetryAt(r.tries + 1, Date.now(), env.k);
+        if (at === null) failed(r, LATER_TIMED_OUT);
+        else again(r, at);
+      }
+    };
+    // Started together (each runs up to its first wait), so the reminders share one wait for the devices' acks.
+    const jobs: Promise<void>[] = [];
+    for (const r of rows) {
+      const key = `${r.dest} ${r.id}`;
+      if (this.firing.has(key)) continue; // an earlier run still waits for its answer
+      if (over && r.dest !== owner) {
+        res.left = true;
+        continue;
+      }
+      this.firing.add(key);
+      jobs.push(one(r).finally(() => this.firing.delete(key)));
+    }
+    await Promise.all(jobs);
+    if (wake) this.ctx.waitUntil(this.pushAll(now, missed));
+    return res;
+  }
+
+  // ---------- The alarm: held envelopes, and the retention cleanup ----------
+
+  /**
+   * The one alarm of this inbox (shared/src/sched.ts). While nothing is held
+   * it is the cleanup's: the cleanup runs and sets its next alarm, nothing
+   * else is read or written. In held mode it is a small scheduler: the held
+   * envelopes that are due, the cleanup only if its own time (`hot.cl`) has
+   * come, then one alarm for whichever is next; and once nothing is held any
+   * more, the alarm is the cleanup's again.
+   */
+  async alarm(): Promise<void> {
+    if (!this.hasSchema) return;
+    const t0 = Date.now();
+    const over = this.overReadCap();
+    // Nothing is held (`hot.cl` undefined): the alarm is the cleanup's, and this run is what it always was.
+    const heldMode = this.hot.cl !== undefined;
+    const did = heldMode ? await this.fireHeld(t0, over) : { self: 0, out: 0, retry: 0, failed: 0, left: false };
+    const now = Date.now();
+    let cleaned = false;
+    /** When the cleanup is due next, if it ran now (null: nothing to clean up). */
+    let after: number | null | undefined;
+    if (schedCleanupDue(heldMode ? this.hot.cl : undefined, now)) {
+      // Over the daily read cap: the cleanup waits for the new day.
+      after = over ? (Math.floor(now / 86_400_000) + 1) * 86_400_000 + 60_000 : await this.cleanup(now);
+      cleaned = !over;
+    }
+    if (this.hot.cl === undefined) {
+      // Still nothing held: one alarm for the cleanup, no row but the alarm's own.
+      const next = after ?? null;
+      this.alarmSet = next !== null;
+      if (next !== null) await this.setAlarm(next);
+      if (this.dev) console.log(`[alarm] cleanup=${cleaned ? 1 : 0} next=${next === null ? 'none' : `${Math.round((next - now) / 1000)}s`} ms=${Date.now() - t0}`);
+      this.meterTail('inbox:alarm');
+      return;
+    }
+    // Held mode (also if it began while the cleanup above ran): the cleanup's time as it is now.
+    const cl = after !== undefined ? schedKeep(after) : this.hot.cl;
+    const end = Date.now();
+    // The next held envelope: one row (the key is ordered by time). After `t0`, the moment the due ones were
+    // read: one that came due while this run waited is found here, and the alarm comes again for it at once.
+    const ahead = this.sql.exec<{ at: number }>('SELECT at FROM later WHERE at > ? ORDER BY at LIMIT 1', t0).toArray()[0]?.at;
+    let held = ahead !== undefined && ahead < LATER_FAILED_AT ? ahead : null;
+    if (did.left) {
+      const soon = over ? (Math.floor(end / 86_400_000) + 1) * 86_400_000 + 60_000 : end + SCHED_MIN_GAP_MS;
+      held = held === null ? soon : Math.min(held, soon);
+    }
+    const cleanupAt = cl === SCHED_NO_CLEANUP ? null : cl;
+    const next = schedNext(end, held, cleanupAt);
+    if (schedStay(held)) {
+      if (this.hot.cl !== cl) {
+        this.hot.cl = cl;
+        this.saveHot();
+      }
+    } else {
+      // The last held envelope is gone: the alarm is the cleanup's alone again, and nothing is written down for it.
+      delete this.hot.cl;
+      this.saveHot();
+    }
+    this.alarmSet = !schedStay(held) && next !== null;
+    if (next !== null) await this.setAlarm(next);
+    // Dev log: what this run did and how long the inbox was at it (the time an alarm keeps it awake is what costs).
+    if (this.dev) {
+      console.log(
+        `[alarm] self=${did.self} out=${did.out} retry=${did.retry} failed=${did.failed} left=${did.left ? 1 : 0} cleanup=${cleaned ? 1 : 0} ` +
+          `next=${next === null ? 'none' : `${Math.round((next - end) / 1000)}s`} ms=${Date.now() - t0}`,
+      );
+    }
+    // Dev log only: the alarm's rows stay counted for the next event's flush, as before.
+    this.meterTail('inbox:alarm');
+  }
+
+  // ---------- Retention ----------
+
+  /**
+   * The retention cleanup: devices not seen for too long, messages and files
+   * past the retention, and the small things that expire. Returns when it is
+   * due next (null: nothing is kept that could expire).
+   */
+  private async cleanup(now: number): Promise<number | null> {
     // "seen" is only written on connect: a socket open for weeks is not stale.
     const online = new Set(this.sockets().map((ws) => this.deviceOf(ws)));
     // `seen` may be up to a day older than the device's last connect (see DEVICE_SEEN_GRANULARITY_MS):
@@ -2797,9 +3203,6 @@ export class InboxDO extends DurableObject<Env> {
     // only a shared file's grace time brings the alarm earlier.
     const expiry = stored === null ? null : Math.max(stored, now + DAY_MS);
     const next = expiry === null ? shareNext : shareNext === null ? expiry : Math.min(expiry, shareNext);
-    this.alarmSet = next !== null;
-    if (next !== null) await this.setAlarm(Math.max(next, now + 60_000));
-    // Dev log only: the alarm's rows stay counted for the next event's flush, as before.
-    this.meterTail('inbox:alarm');
+    return next === null ? null : Math.max(next, now + 60_000);
   }
 }

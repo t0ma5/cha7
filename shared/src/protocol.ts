@@ -332,7 +332,17 @@ export type ServerFrame =
    * host and its HTTP status (201 = accepted; 0 = not reached; 404/410 = the
    * subscription is gone). `s` 429 = asked too often; no results then.
    */
-  | { t: 'pushtest'; s: number; results: { device: string; host: string; status: number }[] };
+  | { t: 'pushtest'; s: number; results: { device: string; host: string; status: number }[] }
+  /**
+   * Held envelopes (shared/src/sched.ts). `put`: the answer to a put (202 held,
+   * 400 malformed or too far ahead, 410 the key does not fit the time, 507 the
+   * limit is reached, 429 too fast). `del`: 200 removed, 404 not held (it went
+   * already, or never was), or the status a scheduled message failed with. `done`: a scheduled message was handed over (202),
+   * or failed for good (any other status; sent on every connect until an `ack`).
+   */
+  | { t: 'later'; op: 'put' | 'del' | 'done'; id: string; to: string; s: number }
+  /** Answer to `list`: what is held. `s`: 0 waiting, else the status it failed with. */
+  | { t: 'later'; op: 'list'; list: { id: string; to: string; at: number; s: number }[] };
 
 /**
  * How the inbox treats a sender. Anyone not listed is a stranger (request).
@@ -385,7 +395,17 @@ export type ClientFrame =
    * different key for an epoch already there is refused). `reset`: replace
    * them all (no device has the old chain any more).
    */
-  | { t: 'rkeys'; mode: 'first' | 'add' | 'reset'; keys: Rkey[] };
+  | { t: 'rkeys'; mode: 'first' | 'add' | 'reset'; keys: Rkey[] }
+  /**
+   * Hold this envelope (from me; to myself: a reminder, to someone else: a
+   * scheduled message) until `at`, which is its `ts`. A second put with the
+   * same recipient and id replaces the first. `h`, `hk`: the recipient's
+   * server (its address, its key), if it is another one than mine.
+   */
+  | { t: 'later'; op: 'put'; at: number; env: Envelope; h?: string; hk?: string }
+  /** `del`: take a held envelope back. `ack`: I saw that this scheduled message failed. */
+  | { t: 'later'; op: 'del' | 'ack'; to: string; id: string }
+  | { t: 'later'; op: 'list' };
 
 export const MAX_ACK_KEYS = 500;
 export const MAX_CONTACTS = 1000;
@@ -463,6 +483,20 @@ export function parseClientFrame(raw: string): ClientFrame | null {
     if (!Array.isArray(o.keys) || o.keys.length === 0 || o.keys.length > MAX_RKEYS) return null;
     const keys = o.keys.map(parseRkey);
     return keys.every((r): r is Rkey => r !== null) ? { t: 'rkeys', mode: o.mode, keys } : null;
+  }
+  if (o.t === 'later') {
+    if (o.op === 'list') return { t: 'later', op: 'list' };
+    if (o.op === 'del' || o.op === 'ack') {
+      if (typeof o.to !== 'string' || !PUBKEY_RE.test(o.to) || typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
+      return { t: 'later', op: o.op, to: o.to, id: o.id };
+    }
+    if (o.op !== 'put') return null;
+    const env = parseEnvelope(o.env);
+    if (!env || typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
+    // (Whether `h` is a host is checked where it is used; here only that it is a short text.)
+    if (o.h !== undefined && (typeof o.h !== 'string' || o.h.length === 0 || o.h.length > 259 || env.to === env.from)) return null;
+    if (o.hk !== undefined && (typeof o.hk !== 'string' || !PUBKEY_RE.test(o.hk) || env.to === env.from)) return null;
+    return { t: 'later', op: 'put', at: o.at, env, ...(o.h !== undefined ? { h: o.h } : {}), ...(o.hk !== undefined ? { hk: o.hk } : {}) };
   }
   if (o.t === 'contact') {
     if (typeof o.pub !== 'string' || !PUBKEY_RE.test(o.pub)) return null;

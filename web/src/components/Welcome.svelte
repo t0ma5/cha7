@@ -5,6 +5,7 @@
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
   import { restoreBackup } from '../lib/backup.ts';
   import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
+  import { restoreHeld } from '../lib/heldstore.ts';
   import { fetchLink, forgetLink } from '../lib/link.ts';
   import { saveChain } from '../lib/keys.ts';
   import { cleanContacts, cleanGroups, cleanMessages, unsentFailed } from '../lib/backup.ts';
@@ -146,6 +147,8 @@
       }
       // The names of my other devices (this one names itself at its first start).
       if (Object.keys(r.devices).length) await kvSet(DEVICE_NAMES_KEY, r.devices);
+      // My reminders and scheduled messages (the inbox is asked once what it still holds).
+      await restoreHeld(r.held);
       await kvSet('askForgetDevices', true);
       await saveChain(r.chain); // before the account: it is never here without its rotating keys
       const id = await saveIdentity(r.identity);

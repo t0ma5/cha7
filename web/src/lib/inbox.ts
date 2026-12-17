@@ -65,6 +65,8 @@ import {
   fedRetryable,
   homeMatches,
   takeHome,
+  epochOf,
+  laterPeerLimit,
   type ClientFrame,
   type Envelope,
   type Payload,
@@ -185,6 +187,20 @@ export interface InboxOptions {
    * keeps it with the contacts and groups on that server.
    */
   onServer?(o: { pub: string; had: FedRoute | null; was: string[]; now: { home: string; key: string } }): void;
+  /**
+   * What became of a message I scheduled for `to` (Send later): `s` 202, my
+   * inbox handed it over; anything else, it failed for good. Waited for, so
+   * what the inbox sends next finds the message in its chat.
+   */
+  onLater?(o: { id: string; to: string; s: number }): Promise<void>;
+}
+
+/** One envelope my inbox holds for later, as its list says it: `s` 0 waiting, else the status it failed with. */
+export interface HeldEntry {
+  id: string;
+  to: string;
+  at: number;
+  s: number;
 }
 
 export type KeyState = 'ready' | 'starting' | 'waiting';
@@ -223,6 +239,8 @@ const STALE_CONNECT_MS = 5_000;
 const BUSY_GRACE_MS = 2_000;
 /** How long a `self` frame waits for the server's answer before falling back to HTTP. */
 const SELF_WAIT_MS = 5_000;
+/** How long a `later` frame waits for the inbox's answer (there is no other way to ask: it counts as "no connection"). */
+const LATER_WAIT_MS = 8_000;
 /** Bytes per batched POST (the server allows MAX_BATCH bodies of MAX_BODY_BYTES). */
 const BATCH_BYTES = MAX_BATCH * MAX_BODY_BYTES;
 const MAX_BACKOFF_MS = 30_000;
@@ -259,6 +277,9 @@ export class Inbox {
   private queue: Promise<void> = Promise.resolve();
   /** `self` frames waiting for the server's `sent`, by envelope id. */
   private selfWait = new Map<string, (status: number) => void>();
+  /** `later` frames waiting for the inbox's answer, by "<op> <recipient> <id>"; and whoever asked for the list. */
+  private laterWait = new Map<string, (status: number) => void>();
+  private listWait: ((list: HeldEntry[] | null) => void) | null = null;
   /** When this session began (the app's clock, like a message's time): what was written before may have been sent in an earlier one. */
   private since = clockNow();
   private begun = false;
@@ -698,6 +719,7 @@ export class Inbox {
       if (this.authed === ws) this.authed = null;
       for (const done of this.selfWait.values()) done(0); // fall back to HTTP
       this.selfWait.clear();
+      this.laterGone();
       if (ev.code !== 4001 && ev.code !== 4003) {
         // What may have been lost with the connection goes out again on the next one.
         this.later = [...this.unconfirmed, ...this.later].slice(0, 500); // older ones first
@@ -801,6 +823,7 @@ export class Inbox {
     this.ws = null;
     for (const done of this.selfWait.values()) done(0); // fall back to HTTP
     this.selfWait.clear();
+    this.laterGone();
     this.opts.onStatus('offline');
     if (this.closed) return;
     if (!now) return this.scheduleReconnect();
@@ -854,6 +877,23 @@ export class Inbox {
       if (typeof r.id === 'string' && typeof r.s === 'number') {
         this.selfWait.get(r.id)?.(r.s);
         this.selfWait.delete(r.id);
+      }
+      return;
+    }
+    if (f.t === 'later') {
+      const r = frame as { op?: unknown; id?: unknown; to?: unknown; s?: unknown; list?: unknown };
+      if (r.op === 'list') {
+        const done = this.listWait;
+        this.listWait = null;
+        done?.(Array.isArray(r.list) ? r.list.filter(heldEntry) : null);
+      } else if (typeof r.id === 'string' && MSG_ID_RE.test(r.id) && typeof r.to === 'string' && PUBKEY_RE.test(r.to) && typeof r.s === 'number') {
+        if (r.op === 'done') await this.opts.onLater?.({ id: r.id, to: r.to, s: r.s }).catch(() => {});
+        else if (r.op === 'put' || r.op === 'del') {
+          const key = `${r.op} ${r.to} ${r.id}`;
+          const done = this.laterWait.get(key);
+          this.laterWait.delete(key);
+          done?.(r.s);
+        }
       }
       return;
     }
@@ -1350,6 +1390,134 @@ export class Inbox {
     });
   }
 
+  // ---------- Held envelopes: reminders and scheduled messages (shared/src/sched.ts) ----------
+
+  /** The connection is gone: nobody answers the `later` frames that were out. */
+  private laterGone(): void {
+    for (const done of this.laterWait.values()) done(0);
+    this.laterWait.clear();
+    const list = this.listWait;
+    this.listWait = null;
+    list?.(null);
+  }
+
+  /** A `put` or `del` frame; resolves with the inbox's status, or 0 if no answer came (not connected). */
+  private laterAsk(op: 'put' | 'del', to: string, id: string, frame: ClientFrame): Promise<number> {
+    const ws = this.live;
+    if (!ws) return Promise.resolve(0);
+    const key = `${op} ${to} ${id}`;
+    return new Promise((resolve) => {
+      const done = (s: number) => {
+        clearTimeout(timer);
+        resolve(s);
+      };
+      const timer = setTimeout(() => {
+        if (this.laterWait.get(key) === done) this.laterWait.delete(key);
+        resolve(0);
+      }, LATER_WAIT_MS);
+      this.laterWait.get(key)?.(0); // an earlier ask for the same one gives up
+      this.laterWait.set(key, done);
+      try {
+        ws.send(JSON.stringify(frame));
+      } catch {
+        this.laterWait.delete(key);
+        done(0);
+      }
+    });
+  }
+
+  private async put(env: Envelope, at: number, far: FedRoute | null, tooFar: string): Promise<void> {
+    const s = await this.laterAsk('put', env.to, env.id, { t: 'later', op: 'put', at, env, ...(far?.home ? { h: far.home } : {}), ...(far?.key ? { hk: far.key } : {}) });
+    if (s === 202) return;
+    if (s === 0) throw new SendError('Needs a connection.', true);
+    if (s === 400) throw new SendError(tooFar, false, 400);
+    if (s === 410) throw new SendError('The key for that day did not fit. Try again.', true, 410);
+    if (s === 507) throw new SendError(env.to === this.me.pub ? 'You have 50 reminders already. Remove one first.' : '20 messages are scheduled already. Send or delete one first.', false, 507);
+    if (s === 429) throw new SendError('Too fast. Try again in a moment.', true, 429);
+    throw new SendError(`The server did not take it (${s}).`, s >= 500, s);
+  }
+
+  /**
+   * A reminder: an envelope from me to me that my own inbox holds until `at`
+   * and then delivers to every device of mine. Sealed now, to my own key of
+   * the delivery day (worked out from the chain, like every device of mine
+   * will), with `ts` = `at`. Resolves once the inbox holds it. Throws SendError.
+   */
+  async holdForMe(id: string, at: number, payload: Payload): Promise<void> {
+    if (!this.live) throw new SendError('Needs a connection.', true);
+    const mine = this.keys.ready ? this.keys.mine(clockNow()) : null;
+    const their = mine ? this.keys.mineAt(epochOf(at)) : null;
+    if (!mine || !their) throw new SendError(this.keys.waiting ? WAITING_FOR_KEYS : 'Setting up encryption. Try again in a moment.', true);
+    let env: Envelope;
+    try {
+      env = this.envelope(this.me.pub, their, mine, { id, ts: at, payload });
+    } catch (e) {
+      throw new SendError(e instanceof Error ? e.message : 'Could not encrypt.', false);
+    }
+    await this.put(env, at, null, 'Up to 4 weeks ahead.');
+  }
+
+  /**
+   * A scheduled message: sealed and signed now, with `ts` = `at`, held by my
+   * own inbox and handed to `to`'s inbox at that time. Sealed to a key their
+   * inbox hands out today (one lookup if the one held is older and `at` is
+   * past what it allows), so `at` is at most about a week ahead. Resolves
+   * once my inbox holds it. Throws SendError.
+   */
+  async sendLater(to: string, id: string, at: number, payload: Payload): Promise<void> {
+    if (!this.live) throw new SendError('Needs a connection.', true);
+    if (to === this.me.pub) throw new SendError('Scheduled messages are for someone else.', false);
+    const now = clockNow();
+    const keys = await this.sealKeys(to);
+    if (at > laterPeerLimit(now, keys.their.e) && keys.their.e < epochOf(now)) {
+      // An older key of theirs: today's gives the most time.
+      this.keys.forgetPeer(to);
+      keys.their = await this.lookup(to);
+    }
+    if (at > laterPeerLimit(now, keys.their.e)) throw new SendError('Up to 7 days ahead.', false, 400);
+    const env = this.seal(to, { id, ts: at, payload }, keys, this.keys.untold(to, keys.mine.e));
+    try {
+      await this.put(env, at, this.route(to), 'Up to 7 days ahead.');
+    } catch (e) {
+      if (e instanceof SendError && e.status === 410) this.keys.forgetPeer(to);
+      throw e;
+    }
+  }
+
+  /** Takes a held envelope back. 200: removed. 404: not held (it went already, or never was). 0: no answer. */
+  laterDel(to: string, id: string): Promise<number> {
+    return this.laterAsk('del', to, id, { t: 'later', op: 'del', to, id });
+  }
+
+  /** What my inbox holds for later; null: no answer. */
+  laterList(): Promise<HeldEntry[] | null> {
+    const ws = this.live;
+    if (!ws) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const done = (list: HeldEntry[] | null) => {
+        clearTimeout(timer);
+        resolve(list);
+      };
+      const timer = setTimeout(() => {
+        if (this.listWait === done) this.listWait = null;
+        resolve(null);
+      }, LATER_WAIT_MS);
+      this.listWait?.(null);
+      this.listWait = done;
+      try {
+        ws.send(JSON.stringify({ t: 'later', op: 'list' } satisfies ClientFrame));
+      } catch {
+        this.listWait = null;
+        done(null);
+      }
+    });
+  }
+
+  /** I saw that this scheduled message failed: the inbox lets its record go. */
+  laterAck(to: string, id: string): void {
+    this.sendFrame({ t: 'later', op: 'ack', to, id });
+  }
+
   /** One POST: a single envelope as before, several as a JSON array. */
   private async post(to: string, envs: Envelope[], push: boolean, ring = false, retry = false): Promise<(SendError | null)[]> {
     const all = (e: SendError | null) => envs.map(() => e);
@@ -1407,6 +1575,12 @@ function breathe(): Promise<void> {
     };
     ch.port2.postMessage(0);
   });
+}
+
+/** A well-formed entry of the inbox's list of held envelopes. */
+function heldEntry(x: unknown): x is HeldEntry {
+  const o = x as HeldEntry | null;
+  return typeof o === 'object' && o !== null && typeof o.id === 'string' && MSG_ID_RE.test(o.id) && typeof o.to === 'string' && PUBKEY_RE.test(o.to) && typeof o.at === 'number' && typeof o.s === 'number';
 }
 
 /** The ack for something in a `msgs` frame that isn't an envelope this app reads, if it at least says whose and which. */

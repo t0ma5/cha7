@@ -91,8 +91,8 @@ function mediaTitle(m: Message): string {
   return 'Note';
 }
 
-/** Is this row of the notes chat a note? (Not a line like "You pinned a message", not a deleted row.) */
-export const isNote = (m: Pick<Message, 'sys' | 'deleted' | 'once'>): boolean => !m.sys && !m.deleted && !m.once;
+/** Is this row of the notes chat a note? (Not a line like "You pinned a message", not a deleted row, not a reminder that arrived.) */
+export const isNote = (m: Pick<Message, 'sys' | 'deleted' | 'once' | 'rmd'>): boolean => !m.sys && !m.deleted && !m.once && !m.rmd;
 
 /** The card of one message. Null: the row is no note. */
 export function noteCard(m: Message): NoteCard | null {

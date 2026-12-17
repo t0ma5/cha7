@@ -376,7 +376,7 @@ signed envelopes along and deletes them once they're delivered.
     them before the file has come in. The chat view and the list draw the
     first 4 KB with **Open note**; the note page draws all of it. In other
     chats "Too long for one message: Send as file" stays.
-  - *Export* (chat info › Notes › **Export notes (.zip)**): one Markdown file
+  - *Export* (chat info › Notes › **Export notes**, saved as a .zip): one Markdown file
     per note, named after its title (cleaned, made unique), with front matter
     (`id`, `date`, `edited`, `tags`, `pinned`, `archived`); photos and files
     in `media/`, linked from the note; checklists stay `- [ ]` / `- [x]`.
@@ -415,6 +415,64 @@ signed envelopes along and deletes them once they're delivered.
   (the `byTs` index, database version 7) and opens each one, since rows
   are sealed and can't be indexed by text: about 20,000 rows a second on a
   phone.
+- <a id="remind-me"></a>**Remind me** (up to 4 weeks ahead): **Remind me**
+  in the menu of any message (any chat) or note, or the bell on the note
+  page, opens a time sheet: In 1 hour, This evening 18:00 (until 17:00),
+  Tomorrow 9:00, Next week (Mon 9:00), or a day, hour and minute
+  (`TimeSheet.svelte`, shared with Send later). At that time the reminder arrives
+  in **Notes** as an **unread** incoming message, "Reminder" with a quote of
+  the note or message (for another chat with its name; a tap opens that
+  chat at the message), on all my devices. Until then the original shows a
+  bell with the time, and a **Reminders** chip in the Notes tag row lists
+  what is waiting, with Change time and Remove. A delivered reminder's menu
+  has Remind me again, Copy, Select and Delete.
+  - *Typed, in Notes:* a note like `remind me to call the bank in 2 minutes`
+    or `… tomorrow`, `… Fri 9:00`, `… in 3 days` shows a chip above the
+    message box with the time it understood ("Today, 19:59"); tap it to
+    change, × to send a plain note. English only, on purpose narrow: what
+    isn't understood as a whole stays a plain note (`tomorrow 25:00`). A day
+    without a time means 9:00. The note keeps its text as typed.
+  - *How:* my app seals the reminder now, to **my own key of the delivery
+    day** (every device of mine can work that key out; nothing is looked
+    up), and hands it to my own inbox (`{t:'later', op:'put', at, env}`),
+    which holds the sealed envelope in its `later` table. The inbox's alarm
+    delivers it to all my devices at the time (0 to 59 random seconds into
+    the minute picked, so a wake on the full minute doesn't say "reminder") and asks for the usual
+    empty push. The server learns *when* and *how big*, never what. The
+    quote it carries is at most 200 characters, sealed like any copy
+    between my devices.
+  - *Notification:* with cha7 closed, the usual "New message" (the service
+    worker is unchanged); with cha7 open, "Reminder" (text only as the
+    "Show message text" setting allows).
+  - *Synced:* the list of waiting reminders goes to my other devices
+    (`sync` op `remind`, newest wins), into backups (a passkey backup keeps
+    only that a reminder is set, without its quote) and to a newly linked
+    device, which also asks the inbox once (`later list`). After an account
+    reset the waiting reminders are sealed again to the new keys.
+  - *Limits:* 50 waiting per account, at least a minute ahead, at most 4
+    weeks ("Up to 4 weeks ahead."). A reminder for a note deleted for good
+    is removed; one in the trash stays. Needs a connection to set.
+- <a id="send-later"></a>**Send later** (up to 7 days ahead; text in 1:1
+  chats): **Send later** in the + menu, or right-click / long-press on Send
+  (iOS Safari: the + menu only), opens the same time sheet (In 1 hour,
+  Tomorrow 9:00, or a day and time). A bar above the message box shows what is
+  scheduled in this chat, with Send now, Edit, Change time and Delete.
+  - *How:* the same held envelopes as Remind me. My app seals the message
+    now to the contact's key of today, my own inbox holds it and hands it
+    to theirs at the time (a contact on another server too, signed server to
+    server like any federated send); their server learns nothing before.
+    The envelope's time is the delivery time, so a disappearing timer
+    counts from then and the contact sees it as sent then. They can't tell
+    it was scheduled.
+  - *Why 7 days:* the contact's key of today is valid until the end of
+    today (UTC) + 7 days, minus 6 hours for retries. Sealing to their key of
+    the delivery day would allow about 4 weeks; not built.
+  - *If it can't go:* a server that is down, paused or not trusted at that
+    moment is tried again (1, 5, 15, 60 minutes) until the key runs out;
+    then it fails (out of time: status 408) and the scheduled list of that
+    chat shows it as not sent. 20 waiting per account. No photos,
+    files, view once or groups. Scheduled messages sync to my other devices
+    (`sync` op `later`) and are in backups.
 - **Floating date:** one day label floats at the top of the chat and shows
   the day of the messages under it (never more than one: the day separators
   themselves stay in the flow and scroll away). It shows only for older
@@ -4878,6 +4936,18 @@ What keeps usage low:
   than 8 days of silence, and at most every 10 minutes, then up to every 6
   hours, for someone who has no key published. Rotating itself is local
   arithmetic: no request, no row.
+- **Reminders and scheduled messages pay their own way:** an account that
+  holds none costs exactly what it did before ([Remind me](#remind-me)):
+  the inbox's one alarm is then the cleanup's, as always, and nothing extra
+  is written. Setting one writes 1 to 3 rows over the open socket (the held
+  envelope; once, a note that the alarm now also serves held envelopes;
+  the alarm if it moves earlier); delivering it removes that row, stores a
+  copy only for a device that didn't take it live, and pushes. Per account
+  at most 50 reminders and 20 scheduled messages wait, and 240 `later`
+  frames a minute. Locally an alarm run took 1 to 10 ms (about 100 ms when
+  it handed over 4 envelopes); the Durable Object's time in memory after
+  the alarm is what the free plan counts, so on a big server many due
+  reminders at once are the thing to watch.
 - **Fewer connects:** keepalive every 50 s (answered without waking the
   Durable Object), no reconnect while offline or hidden (unless background
   pop-ups are on), at most 30 connects a minute per inbox.
@@ -5211,6 +5281,19 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
   long note purged before this device fetched its file leaves the server
   copy to run out by retention. A backup keeps the trash as it was, so
   restoring an old backup can purge its old trashed notes at once.
+- <a id="limits-later"></a>**Remind me and Send later, what they don't do
+  yet:** 4 weeks (reminders) and 7 days (scheduled messages) at most; no
+  repeating reminders; Send later is text in 1:1 chats only (no photos,
+  files, view once or groups). With cha7 closed the notification says only
+  "New message". An original deleted while this device was offline still
+  gets its reminder (with its quote). Undo after "Delete for me" brings the
+  message back but not its reminder. A delivered reminder shows the
+  original as it is now only for a note in the loaded part of Notes, else
+  the quote saved when it was set. The typed `remind me …` form is English
+  only and works in the Notes message box, not on the New note page or
+  with a reply quote. The bell isn't drawn on a bare photo or video bubble
+  (the menu still shows the time). Old delivered reminders stay in Notes
+  until deleted.
 - **No deniability:** every envelope carries the sender's signature. The
   app checks it and drops it, so a device (or a backup) holds only the plain
   text, which anyone could have typed. The signature exists only on the

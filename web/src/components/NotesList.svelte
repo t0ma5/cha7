@@ -18,6 +18,7 @@
   import { thumbUrl } from '../lib/media.ts';
   import { passesFilter, shelfCards, sortCards, trashDaysLeft, type NoteCard, type NoteFilter, type NotesShelf } from '../lib/notes.ts';
   import { clockNow } from '../lib/clock.ts';
+  import { whenText } from '../lib/remind.ts';
   import { tagQuery } from '../lib/tags.ts';
   import Icon from './Icon.svelte';
 
@@ -179,6 +180,7 @@
               {#if c.tasks}<span class="tasks" class:alldone={c.tasks.done === c.tasks.total}>{BOX_DONE} {c.tasks.done}/{c.tasks.total}</span>{/if}
               {#if c.n && c.n > 1}<span class="count">{c.n} photos</span>{/if}
               {#if c.wait}<span class="count">text on its way</span>{/if}
+              {#if chats.reminderOf(peer, c.id)}<span class="count"><Icon name="bell" label="Reminder" /> {whenText(chats.reminderOf(peer, c.id)?.at ?? 0, clockNow())}</span>{/if}
               {#each c.tags.slice(0, TAGS_SHOWN) as t (t)}<span class="chip">#{t}</span>{/each}
               {#if c.tags.length > TAGS_SHOWN}<span class="count">+{c.tags.length - TAGS_SHOWN}</span>{/if}
               <span class="date">{trash ? left(c) : when(c.at)}</span>

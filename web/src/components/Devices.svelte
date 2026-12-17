@@ -5,6 +5,7 @@
   import type { Chats } from '../lib/chats.svelte.ts';
   import type { Identity } from '../lib/identity.ts';
   import { listAllMessages, listContacts } from '../lib/db.ts';
+  import { heldForBackup } from '../lib/heldstore.ts';
   import { createLink, formatCode } from '../lib/link.ts';
   import { loadChain } from '../lib/keys.ts';
   import LinkCard from './LinkCard.svelte';
@@ -68,7 +69,7 @@
     try {
       const chain = await loadChain();
       if (!chain) throw new Error('This device has no keys yet. Open cha7 on your other device once, then try again.');
-      link = await createLink(me, chain, await listContacts(), await listAllMessages(), $state.snapshot(chats.deviceNames));
+      link = await createLink(me, chain, await listContacts(), await listAllMessages(), $state.snapshot(chats.deviceNames), await heldForBackup());
       tickDown();
       if (timer) clearInterval(timer);
       timer = setInterval(tickDown, 1000);

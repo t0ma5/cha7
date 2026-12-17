@@ -30,6 +30,7 @@
     onPurge,
     onOpenImage,
     onTag,
+    onRemind,
   }: {
     chats: Chats;
     /** The notes chat (my own key). */
@@ -46,6 +47,8 @@
     onOpenImage: (url: string, mime: string, m: Message) => void;
     /** A tag in the note was tapped. */
     onTag: (tag: string) => void;
+    /** "Remind me" for this note: the chat view opens the time sheet. */
+    onRemind?: (m: Message) => void;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -288,6 +291,10 @@
       <button type="button" class="icon-btn" aria-label="Restore" title="Restore" onclick={restore}><Icon name="undo" /></button>
       <button type="button" class="icon-btn danger" aria-label="Delete for ever" title="Delete for ever" aria-expanded={confirmDelete} onclick={() => (confirmDelete = !confirmDelete)}><Icon name="trash" /></button>
       {:else}
+      {#if onRemind && chats.canRemind(m)}
+        {@const rm = chats.reminderOf(peer, m.id)}
+        <button type="button" class="icon-btn" aria-label={rm ? 'Reminder is set' : 'Remind me'} title={rm ? 'Reminder is set: change or remove it' : 'Remind me'} aria-pressed={!!rm} onclick={() => m && onRemind(m)}><Icon name="bell" /></button>
+      {/if}
       <button type="button" class="icon-btn" aria-label={isPinned ? 'Unpin' : 'Pin'} title={isPinned ? 'Unpin' : 'Pin'} aria-pressed={isPinned} onclick={togglePin}><Icon name="pin" /></button>
       <button type="button" class="icon-btn" aria-label={m.arch ? 'Unarchive' : 'Archive'} title={m.arch ? 'Unarchive' : 'Archive'} aria-pressed={!!m.arch} onclick={toggleArchive}><Icon name="archive" /></button>
       <button type="button" class="icon-btn danger" aria-label="Move to Trash" title="Move to Trash" onclick={remove}><Icon name="trash" /></button>

@@ -9,6 +9,7 @@ import { kvSet, markSeen, putContact, putMessage } from './db.ts';
 import { saveIdentity, type Identity } from './identity.ts';
 import { saveChain } from './keys.ts';
 import { forgetLink } from './link.ts';
+import { restoreHeld } from './heldstore.ts';
 
 export async function applyRestored(r: Restored): Promise<Identity> {
   for (const c of r.contacts) await putContact(c);
@@ -23,6 +24,8 @@ export async function applyRestored(r: Restored): Promise<Identity> {
   if (Object.keys(r.labels).length) await kvSet(MEMBER_LABELS_KEY, r.labels);
   // The names of my devices (this one is new: it names itself at its first start).
   if (Object.keys(r.devices).length) await kvSet(DEVICE_NAMES_KEY, r.devices);
+  // Reminders and scheduled messages that waited when the backup was made (the inbox is asked once what it still holds).
+  await restoreHeld(r.held);
   await kvSet('askForgetDevices', true);
   await saveChain(r.chain); // before the account: it is never here without its rotating keys
   const id = await saveIdentity(r.identity);

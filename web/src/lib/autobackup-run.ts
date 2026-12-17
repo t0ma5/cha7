@@ -9,6 +9,7 @@ import { kvDel, kvGet, kvSet, kvUpdate, listAllMessages, listContacts } from './
 import { MY_INVITES_KEY, type MyInvites } from './api.ts';
 import type { StoredIdentity } from './identity.ts';
 import { loadChain } from './keys.ts';
+import { heldForBackup } from './heldstore.ts';
 import { holdAutoLock } from './lock.svelte.ts';
 import { holdReload } from './update.svelte.ts';
 
@@ -173,6 +174,7 @@ async function runOnce(force: boolean): Promise<AutoResult> {
       invites: (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? undefined,
       labels: (await kvGet<Record<string, string>>(MEMBER_LABELS_KEY)) ?? undefined,
       devices: cleanDeviceNames(await kvGet<unknown>(DEVICE_NAMES_KEY)),
+      held: await heldForBackup(),
     });
     const name = autoBackupName(now);
     // Written to a temporary file by the browser and swapped in on close: a crash half-way leaves the old file.

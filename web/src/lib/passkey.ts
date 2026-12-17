@@ -15,6 +15,7 @@ import { MY_INVITES_KEY, PkApiError, pkData, pkDel, pkGet, pkList, pkPut, type M
 import { kvDel, kvGet, kvSet, kvUpdate, listContacts } from './db.ts';
 import type { Identity } from './identity.ts';
 import { loadChain } from './keys.ts';
+import { heldForBackup } from './heldstore.ts';
 import { holdAutoLock } from './lock.svelte.ts';
 import { PK_PRF_INPUT, PkError, dataHash, makeWrap, openData, openMeta, openWrap, pkId, sealData, sealMeta, type PkMeta } from './passkeycrypto.ts';
 import { bioError, bytesOf, deviceBound, forgetPasskey, passkeysHere, prfInput, prfMissing, prfOf } from './webauthn.ts';
@@ -216,6 +217,7 @@ async function buildData(me: Identity): Promise<{ json: string; hash: string }> 
     invites: (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? undefined,
     labels: (await kvGet<Record<string, string>>(MEMBER_LABELS_KEY)) ?? undefined,
     devices: cleanDeviceNames(await kvGet<unknown>(DEVICE_NAMES_KEY)),
+    held: await heldForBackup(),
   });
   return { json, hash: dataHash(json) };
 }

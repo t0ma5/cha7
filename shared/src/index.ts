@@ -22,3 +22,4 @@ export * from './usage.ts';
 export * from './stored.ts';
 export * from './clock.ts';
 export * from './wait.ts';
+export * from './sched.ts';

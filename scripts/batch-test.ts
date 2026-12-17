@@ -7,6 +7,7 @@ import { batchNeeds, emptyState, planBatch, rowKey, type BatchCtx, type BatchNee
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
 import { receiptOut } from '../web/src/lib/receipts.ts';
+import { LATER_KEY, REMINDERS_KEY, cleanLater, cleanReminders, remKey } from '../web/src/lib/held.ts';
 import { DELETE_WINDOW_MS, DEVICE_NAMES_KEY, EDIT_WINDOW_MS, RETENTION_MS, decodePayload, deviceLabel, encodePayload, type DeviceNames, type Payload } from '../shared/src/index.ts';
 
 let failures = 0;
@@ -930,6 +931,117 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   d.ctx = { ...d.ctx, active: GID };
   const grp = eff(d.run([env(BOB, { t: 'text', text: 'open group', name: 'Bob', g: GID }, { got: true })]), 'receipt');
   check('got, group open: "read", marked, with the group', grp.length === 1 && grp[0].kind === 'read' && grp[0].got === true && grp[0].g === GID);
+}
+
+// ---------- Remind me and Send later (lib/held.ts) ----------
+{
+  const id22 = (s: string) => s.padEnd(22, '0');
+  const NOTE = id22('note');
+  const RID = id22('rid1');
+  const RID2 = id22('rid2');
+  const RID3 = id22('rid3');
+  const q = { id: NOTE, author: ME, kind: 'text' as const, snippet: 'call the bank' };
+  const d = fresh(contact(ME, 'accepted', { name: 'Notes' }), contact(ANN, 'accepted'));
+  d.messages.set(rowKey(ME, NOTE), { peer: ME, id: NOTE, out: true, kind: 'text', text: 'call the bank', ts: NOW - 5000, status: 'sent' });
+  const rem = () => cleanReminders(d.kv.get(REMINDERS_KEY))[remKey(ME, NOTE)];
+  const remind = (rid: string, at: number, set: number, from = ME): Incoming => env(from, { t: 'sync', op: 'remind', peer: ME, id: NOTE, rid, at, set });
+
+  // A reminder set on another device of mine.
+  let p = d.run([remind(RID, NOW + 3600_000, NOW - 1000)]);
+  check('remind: kept in the list, the screen is told once', rem()?.at === NOW + 3600_000 && rem()?.rid === RID && kinds(p) === 'held');
+  check('remind: no row is written for it', d.of(ME).length === 1);
+  d.run([remind(RID2, NOW + 7200_000, NOW - 2000)]);
+  check('remind: an older change that comes late loses', rem()?.rid === RID);
+  d.run([remind(RID2, NOW + 7200_000, NOW - 500)]);
+  check('remind: the newest change wins', rem()?.rid === RID2 && rem()?.at === NOW + 7200_000);
+  // In any order: both orders end the same.
+  {
+    const a = fresh(contact(ME, 'accepted'));
+    const b = fresh(contact(ME, 'accepted'));
+    a.run([remind(RID, NOW + 1000, NOW - 300), remind(RID2, NOW + 2000, NOW - 200)]);
+    b.run([remind(RID2, NOW + 2000, NOW - 200)]);
+    b.run([remind(RID, NOW + 1000, NOW - 300)]);
+    check('remind: any order ends the same', JSON.stringify(a.kv.get(REMINDERS_KEY)) === JSON.stringify(b.kv.get(REMINDERS_KEY)));
+  }
+  const before0 = JSON.stringify(d.kv.get(REMINDERS_KEY));
+  d.run([remind(RID3, NOW + 1, NOW, ANN)]);
+  check('remind: only my own key may sync', JSON.stringify(d.kv.get(REMINDERS_KEY)) === before0);
+
+  // The reminder is due: the envelope my inbox held arrives, with the app in the background.
+  d.ctx = { ...d.ctx, hidden: true };
+  const due = env(ME, { t: 'sync', op: 'reminder', peer: ME, id: NOTE, q }, { id: RID2, ts: NOW - 100, at: NOW - 100 });
+  p = d.run([due]);
+  const row = () => d.messages.get(rowKey(ME, RID2));
+  check('reminder: a row in my notes, on the incoming side', row()?.out === false && row()?.peer === ME && row()?.rmd?.id === NOTE && row()?.rmd?.peer === ME && row()?.reply?.snippet === 'call the bank' && row()?.text === '');
+  check('reminder: unread, and the chat list says what it is', row()?.status === 'received' && d.contacts.get(ME)!.unread === 1 && d.contacts.get(ME)!.lastText === 'Reminder: call the bank' && d.contacts.get(ME)!.lastOut === false);
+  check('reminder: a pop-up called "Reminder"', eff(p, 'notify').length === 1 && eff(p, 'notify')[0].title === 'Reminder' && eff(p, 'notify')[0].body === 'call the bank' && eff(p, 'notify')[0].pub === ME);
+  check('reminder: no receipt goes to my own key', eff(p, 'receipt').length === 0);
+  check('reminder: the bell on the original goes', rem()?.at === 0 && eff(p, 'held').length === 1);
+  const once = d.dump();
+  const again = d.run([due]);
+  check('reminder: a second delivery writes nothing and counts nothing', d.dump() === once && d.contacts.get(ME)!.unread === 1 && again.effects.length === 0);
+  d.run([remind(RID2, NOW + 7200_000, NOW - 500)]);
+  check('reminder: a late copy of the change that set it cannot bring the bell back', rem()?.at === 0);
+  check('reminder: not from someone else', (() => {
+    const x = fresh(contact(ME, 'accepted'), contact(ANN, 'accepted'));
+    x.run([env(ANN, { t: 'sync', op: 'reminder', peer: ME, id: NOTE, q }, { id: RID3 })]);
+    return x.of(ME).length === 0 && x.contacts.get(ME)!.unread === 0;
+  })());
+
+  // Read on another device of mine: it is read here too.
+  d.run([env(ME, { t: 'sync', op: 'read', peer: ME })]);
+  check('read: clears the badge and the row', d.contacts.get(ME)!.unread === 0 && row()?.status === 'seen');
+
+  // Notes open in front: seen as it arrives, nothing counted, no pop-up.
+  d.ctx = { ...d.ctx, hidden: false, active: ME };
+  p = d.run([env(ME, { t: 'sync', op: 'reminder', peer: ANN, id: NOTE, q: { ...q, author: ANN, snippet: 'see you at 5' } }, { id: RID3 })]);
+  const row3 = () => d.messages.get(rowKey(ME, RID3));
+  check('reminder, notes open: seen at once', row3()?.status === 'seen' && d.contacts.get(ME)!.unread === 0 && eff(p, 'notify').length === 0);
+  check('reminder for a message in another chat: still a row of my notes, pointing there', row3()?.peer === ME && row3()?.rmd?.peer === ANN && d.of(ANN).length === 0);
+  check('reminder: a disappearing or view-once original leaves no text', (() => {
+    const x = fresh(contact(ME, 'accepted'));
+    x.ctx = { ...x.ctx, hidden: true };
+    const pl = x.run([env(ME, { t: 'sync', op: 'reminder', peer: ANN, id: NOTE, q: { id: NOTE, author: ANN, kind: 'text', snippet: '', exp: true } }, { id: RID })]);
+    return x.contacts.get(ME)!.lastText === 'Reminder: Disappearing message' && eff(pl, 'notify')[0].body === 'Disappearing message';
+  })());
+
+  // Deleted on another device of mine (the cancel that came too late): it goes here too.
+  d.run([env(ME, { t: 'sync', op: 'delete', peer: ME, id: RID3 })]);
+  check('delete: the reminder row goes', row3() === undefined && d.seen.size > 0);
+  d.ctx = { ...d.ctx, hidden: true, active: null };
+  const RID4 = id22('rid4');
+  d.run([env(ME, { t: 'sync', op: 'reminder', peer: ME, id: NOTE, q }, { id: RID4 })]);
+  const badge = d.contacts.get(ME)!.unread;
+  d.run([env(ME, { t: 'sync', op: 'delete', peer: ME, id: RID4 })]);
+  check('delete: an unread one takes its badge along', badge === 1 && d.contacts.get(ME)!.unread === 0 && d.messages.get(rowKey(ME, RID4)) === undefined);
+  // Outside my notes a sync delete never touches a row I did not send, a reminder mark or not.
+  const theirs = text(ANN, 'theirs');
+  d.run([theirs]);
+  d.messages.set(rowKey(ANN, RID), { peer: ANN, id: RID, out: false, kind: 'text', text: '', ts: NOW, status: 'seen', rmd: { peer: ME, id: NOTE } });
+  d.run([env(ME, { t: 'sync', op: 'delete', peer: ANN, id: theirs.id }), env(ME, { t: 'sync', op: 'delete', peer: ANN, id: RID })]);
+  check('delete: refused outside my notes', d.messages.get(rowKey(ANN, theirs.id))?.deleted !== true && d.messages.has(rowKey(ANN, RID)));
+  // An edit never reaches a reminder row.
+  d.run([env(ME, { t: 'sync', op: 'reminder', peer: ME, id: NOTE, q }, { id: id22('rid5') })]);
+  d.run([env(ME, { t: 'sync', op: 'edit', peer: ME, id: id22('rid5'), text: 'changed', at: NOW - 1 })]);
+  check('edit: a reminder row is not edited', d.messages.get(rowKey(ME, id22('rid5')))?.text === '');
+
+  // Send later: the list of scheduled messages follows my other devices.
+  const LID = id22('later');
+  const later = () => cleanLater(d.kv.get(LATER_KEY))[LID];
+  const sched = (at: number, set: number, msg?: { text: string }, peer = ANN): Incoming => env(ME, { t: 'sync', op: 'later', peer, id: LID, at, set, ...(msg ? { msg } : {}) });
+  p = d.run([sched(NOW + 3600_000, NOW - 1000, { text: 'happy birthday' })]);
+  check('later: kept with its text, no row in the chat', later()?.msg?.text === 'happy birthday' && later()?.peer === ANN && !d.messages.has(rowKey(ANN, LID)) && kinds(p) === 'held');
+  d.run([sched(0, NOW - 2000)]);
+  check('later: an older "taken back" loses', later()?.at === NOW + 3600_000);
+  d.run([sched(NOW + 7200_000, NOW - 400, { text: 'happy birthday!' })]);
+  check('later: edited and moved, the newest wins', later()?.msg?.text === 'happy birthday!' && later()?.at === NOW + 7200_000);
+  d.run([sched(0, NOW - 10)]);
+  check('later: taken back', later()?.at === 0 && later()?.msg === undefined);
+  d.run([sched(NOW + 7200_000, NOW - 400, { text: 'happy birthday!' })]);
+  check('later: and stays taken back', later()?.at === 0);
+  const beforeSelf = JSON.stringify(d.kv.get(LATER_KEY));
+  d.run([env(ME, { t: 'sync', op: 'later', peer: ME, id: id22('self'), at: NOW + 1000, set: NOW, msg: { text: 'to me' } })]);
+  check('later: never one to myself', JSON.stringify(d.kv.get(LATER_KEY)) === beforeSelf);
 }
 
 console.log(failures === 0 ? '\nAll batch checks passed.'

@@ -62,8 +62,9 @@ import {
   sysPreview, sysRow,
 } from './groups.ts';
 import { ONCE_PREVIEW, onceKindOf, onceQuote, onceScrub } from './once.ts';
-import { expQuote, expiryOf } from './expire.ts';
+import { EXP_PREVIEW, expQuote, expiryOf } from './expire.ts';
 import { receiptTimes } from './receipts.ts';
+import { LATER_KEY, REMINDERS_KEY, applyLater, applyRemind, cleanLater, cleanReminders, reminderFired } from './held.ts';
 
 /** Outgoing statuses in order: a receipt only ever moves a message forward. */
 export const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
@@ -106,10 +107,28 @@ export function cardHomeFor(
 /** May this message be the chat's pinned one? Not a deleted one, a line about the chat, or a view-once message. */
 export const pinnable = (m: Pick<Message, 'deleted' | 'sys' | 'once'>): boolean => !m.deleted && !m.sys && !m.once;
 
+/** What a reminder that arrived is called: in the pop-up, and above its quote. */
+export const REMINDER_TITLE = 'Reminder';
+
+/** What a quote says in one line: its text, or what kind of message it was. Nothing of a view-once or a disappearing one. */
+export function quoteLine(q: Quote | undefined): string {
+  if (!q) return '';
+  if (q.exp) return EXP_PREVIEW;
+  if (q.once) return ONCE_PREVIEW;
+  return q.snippet || (q.kind === 'image' ? 'Photo' : q.kind === 'audio' ? 'Voice message' : q.kind === 'video' ? 'Video' : q.kind === 'file' ? 'File' : '');
+}
+
+/** The line of a reminder that arrived: "Reminder: <what it is about>". */
+export function reminderLine(q: Quote | undefined): string {
+  const what = quoteLine(q);
+  return what ? `${REMINDER_TITLE}: ${what}` : REMINDER_TITLE;
+}
+
 /** One-line summary for the chat list, notifications and quotes (formatting markers taken out, spoilers hidden). */
-export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys' | 'once' | 'card' | 'loc'>): string {
+export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys' | 'once' | 'card' | 'loc' | 'rmd' | 'reply'>): string {
   if (m.sys) return sysPreview(m.sys);
   if (m.deleted) return 'Message deleted';
+  if (m.rmd) return reminderLine(m.reply);
   // View once: never its text, its caption or a file's name.
   if (m.once) return ONCE_PREVIEW;
   if (m.card) return cardPreview(m.card.name);
@@ -131,7 +150,7 @@ export function preview(m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' |
  */
 export function lastLine(
   c: Pick<Contact, 'lastAl' | 'lastAlN'>,
-  m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys' | 'once' | 'card' | 'loc' | 'al'>,
+  m: Pick<Message, 'text' | 'kind' | 'media' | 'deleted' | 'sys' | 'once' | 'card' | 'loc' | 'al' | 'rmd' | 'reply'>,
 ): Pick<Contact, 'lastText' | 'lastAl' | 'lastAlN'> {
   if (m.al && m.kind === 'image' && !m.deleted && !m.once) {
     const n = c.lastAl === m.al ? (c.lastAlN ?? 1) + 1 : 1;
@@ -267,6 +286,8 @@ export type Effect =
   | { t: 'syncContact'; pub: string }
   /** Another device of mine named a device (itself, or one I renamed there): the names as they are now. */
   | { t: 'devnames'; names: DeviceNames }
+  /** My reminders or scheduled messages changed (another device of mine, or a reminder arrived): the lists are read again. */
+  | { t: 'held' }
   /** Someone joined a group I own: tell them its disappearing-messages timer. */
   | { t: 'gtimer'; g: string; who: string }
   /** A chat with this contact began on this device (they joined with my invite): it gets my default timer, if I set one. */
@@ -319,6 +340,8 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
   let media = false;
   let hello = false;
   let devname = false;
+  let rem = false;
+  let lat = false;
   const row = (peer: string, id: string) => rows.set(rowKey(peer, id), [peer, id]);
   for (const m of items) {
     const p = m.payload;
@@ -336,6 +359,21 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       // A device's name: only the names kept on this device are read (and written).
       if (p.op === 'devname') {
         devname = true;
+        continue;
+      }
+      // A reminder set or removed, a message scheduled: only the list kept on this device.
+      if (p.op === 'remind') {
+        rem = true;
+        continue;
+      }
+      if (p.op === 'later') {
+        lat = true;
+        continue;
+      }
+      // A reminder that is due: a row in my notes under the envelope's id (is it free?), and the list.
+      if (p.op === 'reminder') {
+        rem = true;
+        row(ctx.me, m.id);
         continue;
       }
       if (p.op === 'msg') {
@@ -375,14 +413,14 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
     }
   }
   return {
-    stores: write ? ['messages', 'seen', 'contacts', ...(media ? ['media'] : []), ...(hello || devname ? ['kv'] : [])] : ['seen', 'contacts'],
+    stores: write ? ['messages', 'seen', 'contacts', ...(media ? ['media'] : []), ...(hello || devname || rem || lat ? ['kv'] : [])] : ['seen', 'contacts'],
     write,
     seen: [...seen.values()],
     rows: [...rows.values()],
     last: [...last],
     unread: [...unread],
     files: [...files],
-    kv: [...(hello ? [ctx.invitesKey] : []), ...(devname ? [DEVICE_NAMES_KEY] : [])],
+    kv: [...(hello ? [ctx.invitesKey] : []), ...(devname ? [DEVICE_NAMES_KEY] : []), ...(rem ? [REMINDERS_KEY] : []), ...(lat ? [LATER_KEY] : [])],
   };
 }
 
@@ -1182,6 +1220,17 @@ class Planner {
       this.effects.push({ t: 'devnames', names: next });
       return;
     }
+    if (p.op === 'remind') {
+      // A reminder set, changed or removed on another device of mine: the newest change wins (lib/held.ts).
+      this.held(REMINDERS_KEY, applyRemind(cleanReminders(this.s.kv.get(REMINDERS_KEY)), { peer, id: p.id, rid: p.rid, at: p.at, set: p.set }, now));
+      return;
+    }
+    if (p.op === 'later') {
+      // A message scheduled, changed or taken back on another device of mine. Never one to myself.
+      if (peer !== me) this.held(LATER_KEY, applyLater(cleanLater(this.s.kv.get(LATER_KEY)), { peer, id: p.id, at: p.at, set: p.set, ...(p.msg ? { msg: p.msg } : {}) }, now));
+      return;
+    }
+    if (p.op === 'reminder') return this.reminder(p, m);
     if (peer === me) {
       // My notes chat: its messages and their changes sync, and the name I gave
       // it. From a `contact` op only the alias is taken: no status, no name,
@@ -1191,7 +1240,8 @@ class Planner {
         if (c && c.alias !== p.alias) this.save({ ...c, alias: p.alias });
         return;
       }
-      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready' && p.op !== 'chat' && p.op !== 'pinmsg' && p.op !== 'note') return;
+      // (`read`: a reminder that arrived is the one thing in my notes that can be unread.)
+      if (p.op !== 'msg' && p.op !== 'edit' && p.op !== 'delete' && p.op !== 'react' && p.op !== 'want' && p.op !== 'ready' && p.op !== 'chat' && p.op !== 'pinmsg' && p.op !== 'note' && p.op !== 'read') return;
     }
     // Only my notes have long notes and archived ones.
     if (peer !== me && (p.op === 'note' || (p.op === 'msg' && p.msg.note) || (p.op === 'edit' && p.note))) return;
@@ -1341,6 +1391,13 @@ class Planner {
       return;
     }
     const orig = this.row(peer, p.id);
+    if (orig?.rmd && peer === me && p.op === 'delete') {
+      // A reminder that arrived, deleted on another device of mine: it goes here too.
+      // (The one row of my notes that is not mine to have sent; only there, never in another chat.)
+      const c = this.s.contacts.get(me);
+      if (orig.status === 'received' && c?.unread) this.save({ ...c, unread: c.unread - 1 });
+      return this.drop(orig);
+    }
     if (!orig || !orig.out || orig.sys) return;
     if (p.op === 'edit') {
       if (orig.once || orig.card || orig.loc) return; // never edited
@@ -1366,6 +1423,41 @@ class Planner {
     } else if (peer === me) return this.drop(orig);
     else this.wipe(orig);
     this.refreshLast(peer);
+  }
+
+  /** One of the two lists of lib/held.ts changed (null: it did not): written, and the screen is told once. */
+  private held(key: string, next: object | null): void {
+    if (!next) return;
+    this.s.kv.set(key, next);
+    this.kv.add(key);
+    if (!this.effects.some((e) => e.t === 'held')) this.effects.push({ t: 'held' });
+  }
+
+  /**
+   * A reminder is due: the envelope my own inbox held until now. It becomes a
+   * message in my notes, on the incoming side and unread (the one thing there
+   * that can be), with the quote of what I wanted to be reminded of. The row's
+   * id is the envelope's, so a second delivery writes nothing. The bell on the
+   * original goes. `m`: the envelope.
+   */
+  private reminder(p: Extract<SyncPayload, { op: 'reminder' }>, m: Incoming): void {
+    const { me, now, hidden } = this.ctx;
+    if (this.row(me, m.id)) return; // never over a row my notes already have
+    const c = { ...(this.s.contacts.get(me) ?? blankContact(me, 'Notes', 'accepted', now)) };
+    const viewing = this.active === me && !hidden;
+    const arrived = Math.min(m.at, now);
+    const msg: Message = {
+      peer: me, id: m.id, out: false, kind: 'text', text: '', ts: arrived, sts: m.ts, rcv: now,
+      status: viewing ? 'seen' : 'received', reply: p.q, rmd: { peer: p.peer, id: p.id },
+    };
+    c.lastTs = Math.max(c.lastTs, arrived);
+    Object.assign(c, lastLine(c, msg));
+    c.lastOut = false;
+    if (!viewing) c.unread++;
+    this.store(msg);
+    this.save(c);
+    this.held(REMINDERS_KEY, reminderFired(cleanReminders(this.s.kv.get(REMINDERS_KEY)), p.peer, p.id, m.id, m.ts));
+    if (hidden && !c.muted) this.effects.push({ t: 'notify', title: REMINDER_TITLE, body: quoteLine(p.q).slice(0, 140) || REMINDER_TITLE, pub: me });
   }
 
   /**

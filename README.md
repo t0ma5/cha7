@@ -94,6 +94,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
 - Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).
 - [Notes](DOCS.md#notes), the best notes in any messenger: on all your devices, #tags, a list of cards with filters and a note page, archive, a trash that keeps deleted notes 30 days, a "New note" shortcut on the app icon, long notes up to 1 MB, export to Markdown, import from Obsidian, Keep and Markdown files; edit for ever, tappable todo lists.
+- [Remind me](DOCS.md#remind-me) on any message or note, up to 4 weeks ahead (arrives in Notes, unread; or type `remind me … tomorrow`), and [Send later](DOCS.md#send-later), up to 7 days: the server holds the sealed message and learns when, never what.
 - [#tags](DOCS.md#tags) in every chat, [search across all chats](DOCS.md#search-all) (words or a #tag), and [Forward](DOCS.md#forward).
 - [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
 - [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices; [All / Unread / Groups tabs](DOCS.md#chat-filters) above the chat list.

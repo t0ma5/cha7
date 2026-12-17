@@ -25,6 +25,10 @@
   import { firstMessageFrom, getMedia, getMessage, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
   import { bigEmoji, cleanLinks } from '../lib/text.ts';
   import { longText, noteFile } from '../lib/longtext.ts';
+  import { parseRemind, whenText } from '../lib/remind.ts';
+  import type { Reminder } from '../lib/held.ts';
+  import TimeSheet from './TimeSheet.svelte';
+  import HeldList from './HeldList.svelte';
   import { MAX_FORMAT_NOTE, todoText, toggleTask } from '../lib/markdown.ts';
   import { NOTE_CUT, isNote, rowOnShelf, shelfCards, sortCards, tagCounts, type NoteFilter, type NotesShelf } from '../lib/notes.ts';
   import { tagQuery } from '../lib/tags.ts';
@@ -305,7 +309,7 @@
   }
 
   /** What Reply in the menu asks too: not a deleted message or a system line, and I can write here. */
-  const dblAllowed = (m: Message) => ({ deleted: !!m.deleted || !!m.sys, canReply: !!c && !frozen });
+  const dblAllowed = (m: Message) => ({ deleted: !!m.deleted || !!m.sys || !!m.rmd, canReply: !!c && !frozen });
 
   /**
    * Desktop: double-click on a bubble's background, mine or theirs, starts a
@@ -776,6 +780,18 @@
       })
       .catch(() => {});
   });
+  // A reminder that arrived shows in the chat view only. So the chat shows (for this visit; the
+  // list is back next time) when Notes opens with an unread one, or one comes in while the list is up.
+  let rmdShown = '';
+  $effect(() => {
+    if (!notes || notesView !== 'list') return;
+    const last = chats.messages[chats.messages.length - 1];
+    const unread = chats.unreadFrom;
+    const id = unread && chats.messages.some((m) => m.id === unread && m.rmd) ? unread : last?.rmd && clockNow() - (last.rcv ?? 0) < 10_000 ? last.id : '';
+    if (!id || id === rmdShown) return;
+    rmdShown = id;
+    notesView = 'chat';
+  });
   function setNotesView(v: 'chat' | 'list') {
     if (selecting) endSelect();
     notesView = v;
@@ -965,7 +981,7 @@
 
   // ---------- Notes: export and import ----------
   let noteExportBusy = $state(false);
-  /** "Export notes (.zip)": one Markdown file per note and its photos and files, made on this device (lib/notesexport.ts). */
+  /** "Export notes": a .zip with one Markdown file per note and its photos and files, made on this device (lib/notesexport.ts). */
   async function exportNotesZip() {
     if (!c || noteExportBusy) return;
     error = '';
@@ -1184,7 +1200,7 @@
   const pinText = $derived(pinRow ? preview(pinRow) || 'Message' : pinRow === null ? 'Not on this device' : '');
   /** May this message be pinned here? Not where nothing can be sent, and not an imported message (it exists only on my devices). */
   const canPin = (m: Message) =>
-    pinnable(m) && !m.imported && !frozen && chats.status !== 'removed' && !!c && (notes || c.status === 'accepted');
+    pinnable(m) && !m.imported && !m.rmd && !frozen && chats.status !== 'removed' && !!c && (notes || c.status === 'accepted');
 
   async function pinMsg(m: Message) {
     menuFor = null;
@@ -1422,6 +1438,8 @@
     (m.media?.kind === 'image' || m.media?.kind === 'video') && !m.deleted && !m.once && !m.text && !m.reply && !m.fwd;
   /** A bubble that must show its time and ticks even inside a run (sending or failed). */
   const needsMeta = (m: Message) => {
+    // A reminder is set for it: the bell stands with the time.
+    if (chats.reminderOf(m.peer, m.id)) return true;
     if (!m.out) return false;
     const st = statusOf(m);
     return st === 'sending' || st === 'failed' || (!!m.mem && (unreached(counts(m)).length > 0 || waitingFor(counts(m)).length > 0));
@@ -1985,6 +2003,184 @@
     }
   }
 
+  // ---------- Remind me and Send later (lib/remind.ts, lib/held.ts) ----------
+  // Both are sealed here and held by my own inbox until their time: a reminder
+  // arrives in my notes as an unread message, a scheduled message goes to the
+  // contact. The time is picked in one sheet (TimeSheet.svelte).
+
+  /**
+   * The time sheet is open: for a reminder of a message (`remind`), for the
+   * text in the box as a scheduled message (`later`), for another time of a
+   * scheduled message (`retime`), or for the reminder a note's own text asks
+   * for (`typed`: only the chip changes, nothing is set before the note is sent).
+   */
+  let timeSheet = $state.raw<
+    | { kind: 'remind'; target: { peer: string; id: string }; q: Quote; current: number }
+    | { kind: 'later' }
+    | { kind: 'retime'; id: string; current: number }
+    | { kind: 'typed'; current: number }
+    | null
+  >(null);
+  /** The time when the sheet opened (the app's clock): its choices are worked out from it. */
+  let sheetNow = $state(0);
+  /** The list that is open: my reminders ('rem'), or the messages scheduled in this chat ('later'). */
+  let heldList = $state<'rem' | 'later' | null>(null);
+  /** The messages scheduled in this chat that still wait. */
+  const laterHere = $derived(c ? chats.scheduledFor(c.pub) : []);
+  /** Send later: a chat with one person I can write to. Not my notes, not a group. */
+  const canLater = $derived(chats.canSchedule(c) && !frozen);
+  /** If no device of mine can be woken, the reminder is only seen when cha7 is opened: the sheet says so. */
+  const wakeHint = $derived.by(() => {
+    if (!chats.devices.length || chats.devices.some((d) => d.push)) return '';
+    const brave = typeof navigator !== 'undefined' && !!(navigator as Navigator & { brave?: unknown }).brave && /Android/i.test(navigator.userAgent);
+    return brave ? "Brave on Android can't wake cha7. The reminder shows in Notes when you open cha7." : 'Notifications are off. The reminder shows in Notes when you open cha7.';
+  });
+
+  /** "Remind me" on a message (a reminder that arrived: again, for the message it was about). */
+  function openRemind(m: Message) {
+    menuFor = null;
+    const target = m.rmd ? { peer: m.rmd.peer, id: m.rmd.id } : { peer: m.peer, id: m.id };
+    const q = m.rmd ? m.reply : chats.quoteOf($state.snapshot(m) as Message);
+    if (!q) return;
+    sheetNow = clockNow();
+    timeSheet = { kind: 'remind', target, q: $state.snapshot(q) as Quote, current: chats.reminderOf(target.peer, target.id)?.at ?? 0 };
+  }
+
+  /** "Send later…": the text in the box, at a time to pick. */
+  function openLater() {
+    attOpen = false;
+    if (!c || !canLater || editing) return;
+    if (!draft.trim()) return say('Write the message first, then pick its time.');
+    if (longText(draft)) {
+      error = 'Message is over 10 KB.';
+      return;
+    }
+    error = '';
+    sheetNow = clockNow();
+    timeSheet = { kind: 'later' };
+  }
+
+  /** A time was picked in the sheet. Throws with a line the sheet shows (it stays open). */
+  async function pickTime(minute: number) {
+    const s = timeSheet;
+    if (!s || !c) return;
+    if (s.kind === 'typed') {
+      typedAt = minute;
+    } else if (s.kind === 'remind') {
+      const at = await chats.setReminder(s.target, s.q, minute);
+      say(`Reminder set: ${whenText(at, clockNow())}`);
+    } else if (s.kind === 'retime') {
+      const at = await chats.changeLater(s.id, { minute });
+      say(`Scheduled for ${whenText(at, clockNow())}`);
+    } else {
+      const reply = replyTo ? ($state.snapshot(replyTo) as Quote) : undefined;
+      const at = await chats.sendLater(c.pub, draft, minute, reply);
+      draft = '';
+      replyTo = null;
+      mq = null;
+      void kvDel('draft:' + c.pub);
+      say(`Scheduled for ${whenText(at, clockNow())}`);
+    }
+    timeSheet = null;
+  }
+
+  async function removeRemind() {
+    const s = timeSheet;
+    if (s?.kind !== 'remind') return;
+    await chats.removeReminder(s.target.peer, s.target.id);
+    timeSheet = null;
+    say('Reminder removed.');
+  }
+
+  /** "Change time" in one of the lists. */
+  async function heldTime(o: { rem?: Reminder; id?: string; at: number }) {
+    sheetNow = clockNow();
+    if (o.id) {
+      timeSheet = { kind: 'retime', id: o.id, current: o.at };
+      return;
+    }
+    if (!o.rem) return;
+    const q = await chats.quoteFor(o.rem.peer, o.rem.id);
+    if (!q) {
+      error = 'That message is no longer on this device.';
+      return;
+    }
+    timeSheet = { kind: 'remind', target: { peer: o.rem.peer, id: o.rem.id }, q, current: o.rem.at };
+  }
+
+  /** Goes to a message a reminder is about: a note of mine, or a message in another chat (that chat opens at it). */
+  function goTo(peer: string, id: string) {
+    if (!c) return;
+    if (peer === c.pub) {
+      const row = chats.messages.find((x) => x.id === id);
+      if (notes && row && !row.sys && !row.deleted && !row.rmd) openNote(id);
+      else void reveal(id);
+      return;
+    }
+    if (!chats.contacts.some((x) => x.pub === peer)) {
+      error = 'That chat is no longer on this device.';
+      return;
+    }
+    chats.jump = { peer, id };
+    onOpenChat(peer);
+  }
+
+  /** The quote of a reminder that arrived: the message as it is now if it is on screen, else as it was when I set the reminder. */
+  const remindedQuote = (m: Message): Quote | undefined => {
+    const t = m.rmd;
+    const cur = t && t.peer === c?.pub ? chats.messages.find((x) => x.id === t.id) : undefined;
+    return cur && !cur.deleted ? chats.quoteOf(cur) : m.reply;
+  };
+  /** Where that message is: "Note", or the chat's name. */
+  const remindedFrom = (m: Message): string => {
+    const peer = m.rmd?.peer;
+    if (!peer || peer === myPub) return 'Note';
+    const x = chats.contacts.find((k) => k.pub === peer);
+    return x ? displayName(x) : 'Another chat';
+  };
+
+  async function copyReminder(m: Message) {
+    menuFor = null;
+    try {
+      await navigator.clipboard.writeText(remindedQuote(m)?.snippet ?? '');
+    } catch {
+      error = 'Copy failed.';
+    }
+  }
+
+  /** A reminder that arrived is no note: Delete removes it at once, on all my devices (no trash). */
+  async function delReminder(m: Message) {
+    menuFor = null;
+    try {
+      await chats.deleteForMe($state.snapshot(m) as Message);
+    } catch (err) {
+      fail(err, 'Delete failed.');
+    }
+  }
+
+  // The typed form in my notes: a note whose first line starts with "remind me"
+  // and names a time (lib/remind.ts). The chip above the box shows what was
+  // understood; a tap on it sets another time, the x makes it a plain note.
+  let typedOff = $state(false);
+  let typedAt = $state(0);
+  const typed = $derived(notes && !editing && !replyTo && !typedOff && /^\s*remind me/i.test(draft.slice(0, 40)) ? parseRemind(draft, clockNow()) : null);
+  $effect(() => {
+    if (draft.trim()) return;
+    typedOff = false;
+    typedAt = 0;
+  });
+
+  /** Sends the note, then sets the reminder its text asked for. */
+  async function sendWithReminder(text: string, minute: number) {
+    const row = await chats.addNote(text);
+    try {
+      const at = await chats.setReminder({ peer: row.peer, id: row.id }, chats.quoteOf(row), minute);
+      say(`Reminder set: ${whenText(at, clockNow())}`);
+    } catch (err) {
+      error = `The note is saved. The reminder was not set: ${err instanceof Error ? err.message : 'set it from the note’s menu.'}`;
+    }
+  }
+
   // ---------- Sending ----------
 
   async function send(e: SubmitEvent) {
@@ -2018,6 +2214,8 @@
       return;
     }
     todoOn = false;
+    // My notes, the typed form ("remind me … in 8 days"): the time the chip shows (read before the box is cleared).
+    const remindAt = typed && !('far' in typed) ? typedAt || typed.at : 0;
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     const once = takeOnce();
@@ -2026,7 +2224,8 @@
     mq = null;
     void kvDel('draft:' + c.pub);
     try {
-      await chats.send(c.pub, text, reply, false, namedIn(text), once);
+      if (remindAt) await sendWithReminder(text, remindAt);
+      else await chats.send(c.pub, text, reply, false, namedIn(text), once);
     } catch (err) {
       fail(err, 'Send failed.');
     }
@@ -2392,7 +2591,7 @@
   let lastPointer = '';
 
   function doubleTap(e: MouseEvent, m: Message) {
-    if (lastPointer !== 'touch' || m.deleted || m.sys || frozen) return;
+    if (lastPointer !== 'touch' || m.deleted || m.sys || m.rmd || frozen) return;
     if ((e.target as HTMLElement).closest('a, button, [role="button"], input, audio')) return;
     const now = Date.now();
     if (lastTap?.id === m.id && now - lastTap.t < 350) {
@@ -2454,6 +2653,8 @@
     // A touch long-press opens the menu, even when it starts on a photo or
     // link (a deleted message's menu still has Select and Delete for me).
     if (e.pointerType !== 'mouse') armHold(e, m);
+    // A reminder that arrived has its menu, and no swipe (nothing to reply to or edit).
+    if (m.rmd) return;
     // A photo, the play and speed buttons and a quote only take taps, so a
     // swipe may start on them. What has a drag of its own (the audio seek
     // bar, links, text fields) keeps it: no swipe starts there.
@@ -3321,7 +3522,7 @@
       </div>
     {/if}
 
-    {#if notes && (tagRow.length || archCount || trashCount || (listMode && chats.noteCards.length))}
+    {#if notes && (tagRow.length || archCount || trashCount || chats.reminders.length || (listMode && chats.noteCards.length))}
       <!-- My notes: the tags in use, most used first. A tap filters (the list) or searches the chat for the tag; again clears it.
            In the list, first: only the notes with a checklist, with a photo or file, or with a link (one at a time, together with a tag).
            "Archived" shows the archived notes instead of the others, "Trash" the ones in the trash. -->
@@ -3339,6 +3540,10 @@
         {/if}
         {#if trashCount}
           <button type="button" class="tagchip arch" aria-pressed={showTrash} onclick={toggleTrash}><Icon name="trash" /> Trash<span class="n">{trashCount}</span></button>
+        {/if}
+        {#if chats.reminders.length}
+          <!-- The reminders that are set (not yet delivered), soonest first: a list to change or remove them. -->
+          <button type="button" class="tagchip arch" aria-haspopup="dialog" onclick={() => (heldList = 'rem')}><Icon name="bell" /> Reminders<span class="n">{chats.reminders.length}</span></button>
         {/if}
       </div>
     {/if}
@@ -3583,14 +3788,14 @@
         <div class="sect">
           <span class="label"><Icon name="note" /> Notes</span>
           <div class="row">
-            <button type="button" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes (.zip)'}</button>
+            <button type="button" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes'}</button>
             <button type="button" aria-pressed={!!c.pinned} onclick={() => gDo(() => chats.setPinned(c.pub, !c.pinned))}>
               <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
             </button>
           </div>
           <p class="muted small">
-            One Markdown file per note, named after its title, with its date and tags; photos and files in a “media” folder.
-            Made on this device: nothing goes to the server.
+            One Markdown file per note, named after its title, with date and tags; photos and files in a “media” folder.
+            Saved as a zip file. Made on this device: nothing goes to the server.
           </p>
           <div class="row">
             <button type="button" disabled={noteImportBusy} onclick={() => noteFilesInput?.click()}><Icon name="import" /> Import files or .zip</button>
@@ -3602,8 +3807,8 @@
           <input bind:this={noteDirInput} type="file" multiple webkitdirectory hidden onchange={(e) => pickNotes(e.currentTarget)} />
           <p class="muted small">
             Markdown or text files (Obsidian, Joplin, Bear, a cha7 export), with the pictures they link to; or a Google Keep
-            export (the Takeout .zip). Each file becomes a note with its date, labels become #tags. Imported notes go to
-            your other devices like any note.
+            export (the Takeout .zip). Each file becomes a note with its date, labels become #tags. Imported notes sync
+            across devices.
           </p>
           {#if noteImport}
             {@const withPics = noteImport.drafts.filter((d) => d.images.length).length}
@@ -3808,8 +4013,17 @@
 
     <!-- A message's menu (under its bubble; for a photo of an album, under the album). -->
     {#snippet msgMenu(m: Message)}
-              <MsgMenu reactions={!m.deleted && !m.imported && !frozen && !m.trash} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
-                {#if notes && m.trash}
+              <MsgMenu reactions={!m.deleted && !m.imported && !frozen && !m.trash && !m.rmd} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
+                {#if notes && m.rmd}
+                  <!-- A reminder that arrived: set it again, copy what it is about, or delete it. Nothing to edit, reply to, forward or archive. -->
+                  <button type="button" role="menuitem" onclick={() => openRemind(m)}><Icon name="bell" /> Remind me again</button>
+                  {#if remindedQuote(m)?.snippet}
+                    <button type="button" role="menuitem" onclick={() => copyReminder(m)}><Icon name="copy" /> Copy</button>
+                  {/if}
+                  <button type="button" role="menuitem" onclick={() => startSelect(m.id)}><Icon name="check" /> Select</button>
+                  <hr class="menusep" />
+                  <button type="button" role="menuitem" class="danger wide" onclick={() => delReminder(m)}><Icon name="trash" /> Delete</button>
+                {:else if notes && m.trash}
                   <!-- A note in the trash: read it, take it back, or delete it for good (asked first). -->
                   <button type="button" role="menuitem" onclick={() => openNote(m.id)}><Icon name="note" /> Open note</button>
                   <button type="button" role="menuitem" onclick={() => restoreNotes(trashedWith(m))}><Icon name="undo" /> Restore</button>
@@ -3858,6 +4072,13 @@
                 {:else if canPin(m)}
                   <button type="button" role="menuitem" onclick={() => pinMsg(m)}><Icon name="pin" /> Pin</button>
                 {/if}
+                <!-- Remind me: my inbox holds a sealed note to myself until the time I pick; it arrives in my notes. -->
+                {#if chats.canRemind(m)}
+                  {@const rm = chats.reminderOf(m.peer, m.id)}
+                  <button type="button" role="menuitem" onclick={() => openRemind(m)}>
+                    <Icon name="bell" /> {rm ? 'Reminder' : 'Remind me'}{#if rm}<span class="left">{whenText(rm.at, clockNow())}</span>{/if}
+                  </button>
+                {/if}
                 {#if m.out && m.mem && !m.deleted && Object.keys(m.mem).length}
                   <!-- My message in a group: how many got and read it, then each member with the time. -->
                   <!-- N/M: of the members in the group now (not me, not who left or was removed, not someone I blocked). -->
@@ -3898,6 +4119,8 @@
     {#snippet meta(m: Message, tm: Message, shown: string | null, noTime = false)}<span class="meta"
         >{#if m.edited && !m.deleted}<button type="button" class="ed" title={editedText(m)} aria-label={editedText(m)} aria-expanded={edShown === m.id} onclick={() => (edShown = edShown === m.id ? null : m.id)}
             ><Icon name="edit" />{#if edShown === m.id}<span>{editedText(m)}</span>{/if}</button
+          >{/if}{#if chats.reminderOf(m.peer, m.id)}{@const rm = chats.reminderOf(m.peer, m.id)}<button type="button" class="ed rem" title="Reminder" aria-label={`Reminder: ${whenText(rm?.at ?? 0, clockNow())}`} onclick={() => openRemind(m)}
+            ><Icon name="bell" /><span>{whenText(rm?.at ?? 0, clockNow())}</span></button
           >{/if}{#if tm.exp}<span class="exp" title={`Disappears ${new Date(tm.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span
           >{/if}{#if !noTime}<span>{time(tm.ts)}</span>{/if}{#if m.imported}<span>· {m.imported === 'whatsapp' ? 'WhatsApp' : 'Telegram'}</span>{/if}{@render ticks(tm, shown)}</span
       >{/snippet}
@@ -3952,7 +4175,8 @@
           onDelete={deleteNote}
           onPurge={(rowsOf) => purgeNotes(rowsOf.map((x) => x.id))}
           onOpenImage={(url, mime, m) => openViewer(url, mime, m)}
-          onTag={tagTap} />
+          onTag={tagTap}
+          onRemind={openRemind} />
       {/key}
     {/if}
 
@@ -4163,7 +4387,12 @@
             {#if m.deleted}
               <div class="text gone"><Icon name="ban" /> {m.out ? 'You deleted this message' : 'This message was deleted'}{@render meta(m, m, null)}</div>
             {:else}
-              {#if m.reply}{@render quoteOf(m.reply)}{/if}
+              {#if m.rmd}
+                {@const rq = remindedQuote(m)}
+                <!-- A reminder that arrived: what it is about (as it is now if it is on screen, else as it was when I set it). A tap goes there. -->
+                <span class="fwd rmdhead"><Icon name="bell" /> Reminder</span>
+                {#if rq}<QuoteBox name={remindedFrom(m)} kind={rq.kind} text={quoteText(rq)} onclick={() => m.rmd && goTo(m.rmd.peer, m.rmd.id)} />{/if}
+              {:else if m.reply}{@render quoteOf(m.reply)}{/if}
               {#if m.fwd}<span class="fwd"><Icon name="forward" /> Forwarded</span>{/if}
               {#if m.once}
                 <!-- View once: a closed bubble, never the content. A tap opens a received one, one time. -->
@@ -4598,6 +4827,24 @@
           {/each}
         </div>
       {/if}
+      {#if laterHere.length}
+        <!-- Messages scheduled in this chat: not in the chat until they are sent. A tap lists them (send now, edit, change time, delete). -->
+        <button type="button" class="laterbar" aria-haspopup="dialog" onclick={() => (heldList = 'later')}>
+          <Icon name="clock" /> {laterHere.length} scheduled · {whenText(laterHere[0].at, clockNow())}
+        </button>
+      {/if}
+      {#if typed}
+        <!-- My notes, a note that starts with "remind me": what was understood. -->
+        <div class="laterbar" role="status">
+          {#if 'far' in typed}
+            <span><Icon name="bell" /> Up to 4 weeks ahead: this goes as a plain note</span>
+          {:else}
+            <button type="button" class="link" title="Change the time" onclick={() => ((sheetNow = clockNow()), (timeSheet = { kind: 'typed', current: typedAt || typed.at }))}
+              ><Icon name="bell" /> {whenText(typedAt || typed.at, clockNow())}</button>
+          {/if}
+          <button type="button" class="icon-btn" aria-label="No reminder" title="No reminder: a plain note" onclick={() => (typedOff = true)}><Icon name="close" /></button>
+        </div>
+      {/if}
       <form class="composer" onsubmit={send}>
         {#if !editing}
           <!-- Up to ten files at once: several photos go as one album. -->
@@ -4653,6 +4900,10 @@
                     ><Icon name="box-done" /> Todo list <span class="switch" class:on={todoOn} aria-hidden="true"></span></button
                   >
                 {/if}
+                {#if canLater}
+                  <!-- The text in the box, sealed now and handed over at a time to pick (text only). -->
+                  <button type="button" role="menuitem" onclick={openLater}><Icon name="clock" /> Send later…</button>
+                {/if}
                 {#if canOnce}
                   <!-- The menu stays open, so the switch is seen to move. -->
                   <button type="button" role="menuitemcheckbox" aria-checked={onceOn} class="oncerow" onclick={toggleOnce}
@@ -4702,7 +4953,14 @@
             class="icon-btn solid"
             onmousedown={(e) => e.preventDefault()}
             onpointerdown={(e) => e.preventDefault()}
+            oncontextmenu={(e) => {
+              // A right-click or a long press on Send: Send later (also in the attach menu).
+              if (!canLater || editing) return;
+              e.preventDefault();
+              openLater();
+            }}
             aria-label={editing ? 'Save edit' : 'Send'}
+            title={canLater && !editing ? 'Send (right-click or hold: Send later)' : undefined}
             disabled={c.status === 'blocked' || (!editing && draft.trim() === '')}><Icon name={editing ? 'check' : 'send'} /></button>
         {/if}
       </form>
@@ -4732,6 +4990,22 @@
     time={viewerMsg ? when(viewerMsg.ts) : ''}
     status={viewerTick} />
 
+{/if}
+
+{#if heldList && c}
+  <HeldList {chats} peer={heldList === 'later' ? c.pub : null} onOpen={(r) => ((heldList = null), goTo(r.peer, r.id))} onTime={heldTime} onClose={() => (heldList = null)} />
+{/if}
+
+{#if timeSheet && c}
+  <TimeSheet
+    mode={timeSheet.kind === 'remind' || timeSheet.kind === 'typed' ? 'remind' : 'later'}
+    now={sheetNow}
+    current={timeSheet.kind === 'later' ? 0 : timeSheet.current}
+    online={chats.status === 'online' || timeSheet.kind === 'typed'}
+    hint={timeSheet.kind === 'remind' || timeSheet.kind === 'typed' ? wakeHint : ''}
+    onPick={pickTime}
+    onRemove={timeSheet.kind === 'remind' && timeSheet.current ? removeRemind : undefined}
+    onClose={() => (timeSheet = null)} />
 {/if}
 
 {#if onceShown}
@@ -5309,6 +5583,37 @@
   }
   .meta .ed :global(svg) {
     font-size: 0.62rem;
+  }
+  /* The bell of a reminder that is set, with its time. */
+  .meta .ed.rem {
+    font-style: normal;
+  }
+  /* "Reminder", above the quote of a reminder that arrived. */
+  .rmdhead {
+    font-style: normal;
+    font-weight: 600;
+    font-size: 0.8rem;
+    color: var(--text);
+  }
+  /* Above the message box: the messages scheduled in this chat, and the reminder a note's text asks for. */
+  .laterbar {
+    align-self: flex-start;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    margin: 0 0 6px;
+    padding: 6px 10px;
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-ctl);
+    font-size: 0.82rem;
+    font-weight: 500;
+  }
+  .laterbar .icon-btn {
+    width: 28px;
+    height: 28px;
   }
   @media (pointer: coarse) {
     /* A bigger target for a finger, without moving anything. */

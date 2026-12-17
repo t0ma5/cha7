@@ -50,7 +50,7 @@ import {
   rkeyGetSigningBytes, signServer, splitPath, toB64url, utf8, verifyCert, verifyInstance, verifyServer,
   type FedPeer, type FedReason, type InboxRoute, type ServerKey,
 } from '@cha7/shared';
-import { SAFE_HEADERS, readBodyCapped, readBytesCapped, serverKey, stale, verifyEd25519 } from './util.ts';
+import { SAFE_HEADERS, issueCert, readBodyCapped, readBytesCapped, serverKey, stale, verifyEd25519 } from './util.ts';
 
 export const PEER_PATH = '/api/peer';
 
@@ -576,31 +576,65 @@ export async function fedOutbound(request: Request, env: Env): Promise<Response 
   const counted = chunk ? fedCount(rates, `outblob:${from}`, FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER, now) : fedCount(rates, `out:${from}`, FED_OUT_PER_MINUTE_PER_MEMBER, now);
   if (!counted) return fedRefuse('busy', undefined, peer);
 
+  if (route.action === 'send') {
+    // A message wakes the other side's devices as usual; a call's offer rings there ("Incoming call").
+    const mark = request.headers.get(PUSH_HEADER);
+    const sent = await sendOut(env, key, peer, from, cert, route.inbox, body, hash, mark === PUSH_RING ? PUSH_RING : mark === '1' ? '1' : '0', request.headers.get(RETRY_HEADER) === '1');
+    return typeof sent === 'string' ? fedRefuse(sent, undefined, peer) : passOn(sent, peer);
+  }
   const headers: Record<string, string> = { [H_FROM]: from, [MEMBER_HEADER]: cert };
   let path = `/inbox/${route.inbox}/${route.action}`;
-  let method = 'POST';
+  let method = 'GET';
   let payload: BodyInit | null = null;
-  if (route.action === 'key') {
-    method = 'GET';
-    headers[H_TS] = request.headers.get(H_TS) ?? '';
-    headers[H_SIG] = request.headers.get(H_SIG) ?? '';
-  } else if (route.action === 'blob') {
+  headers[H_TS] = request.headers.get(H_TS) ?? '';
+  headers[H_SIG] = request.headers.get(H_SIG) ?? '';
+  if (route.action === 'blob') {
     method = 'PUT';
     path = `/inbox/${route.inbox}/blob/${route.blobId}/${route.idx}?n=${total}`;
     headers['Content-Type'] = 'application/octet-stream';
-    headers[H_TS] = request.headers.get(H_TS) ?? '';
-    headers[H_SIG] = request.headers.get(H_SIG) ?? '';
     payload = bytes as Uint8Array<ArrayBuffer>;
-  } else {
-    headers['Content-Type'] = 'application/json';
-    // A message wakes the other side's devices as usual; a call's offer rings there ("Incoming call").
-    const mark = request.headers.get(PUSH_HEADER);
-    headers[PUSH_HEADER] = mark === PUSH_RING ? PUSH_RING : mark === '1' ? '1' : '0';
-    if (request.headers.get(RETRY_HEADER) === '1') headers[RETRY_HEADER] = '1';
-    payload = body;
   }
   const res = await fedCall(env, key, peer, method, path, hash, from, cert, headers, payload, chunk ? FED_CHUNK_TIMEOUT_MS : FED_TIMEOUT_MS);
   return typeof res === 'string' ? fedRefuse(res, undefined, peer) : passOn(res, peer);
+}
+
+/**
+ * The send of envelopes to a friend server, signed with this server's key:
+ * what a member's request (`fedOutbound`) and a held message whose time has
+ * come (`fedSendHeld`) both end in. `mark`: the push mark for the other side.
+ */
+function sendOut(
+  env: Env, key: ServerKey, peer: FedPeer, from: string, cert: string, inbox: string, body: string, hash: string, mark: string, retry: boolean,
+): Promise<Response | FedReason> {
+  const headers: Record<string, string> = { [H_FROM]: from, [MEMBER_HEADER]: cert, 'Content-Type': 'application/json', [PUSH_HEADER]: mark, ...(retry ? { [RETRY_HEADER]: '1' } : {}) };
+  return fedCall(env, key, peer, 'POST', `/inbox/${inbox}/send`, hash, from, cert, headers, body);
+}
+
+/**
+ * A scheduled message (Send later) of member `from` for `inbox` on another
+ * server, handed over by the member's own inbox when its time has come. The
+ * inbox existing is the proof of membership, so the certificate is made here,
+ * fresh. `host`, `hk`: that server as the member's app named it. Returns the
+ * other inbox's status (202: taken). A server that can't be reached or isn't
+ * taken right now (down, paused, off the admin's list, another version)
+ * answers 503: the inbox tries again until the message runs out of time.
+ */
+export async function fedSendHeld(env: Env, from: string, inbox: string, host: string, hk: string, body: string, retry: boolean): Promise<number> {
+  const key = await serverKey(env);
+  const now = Date.now();
+  const named = cleanHost(host);
+  const at = named && fedOrigin(named, isDev(env)) ? named : '';
+  const byKey = PUBKEY_RE.test(hk) ? hk : '';
+  if (!at && !byKey) return 400;
+  const peer = await trusted(env, (all) => fedResolve(all, at, byKey), now);
+  if (fedBlocked(peer) || !peer) return 503;
+  const cert = await issueCert(env, from, now);
+  const res = await sendOut(env, key, peer, from, cert, inbox, body, await sha256b64(body), '1', retry);
+  if (typeof res === 'string') return res === 'unsupported' ? 400 : 503;
+  await res.arrayBuffer().catch(() => {});
+  // The other server's word on this server (not on its list, paused there, another version): later, maybe.
+  if (res.headers.get(FED_REASON_HEADER) || (res.status >= 300 && res.status < 400)) return 503;
+  return res.status;
 }
 
 /** Is this request one of the three above? (Called for every /api and /inbox request: header lookups only.) */

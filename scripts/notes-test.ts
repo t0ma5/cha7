@@ -6,7 +6,7 @@ import { tagsOf, tagParts, tagQuery, tagFromLabel, hasTag, TAG_MAX } from '../we
 import { noteTitle, notePreview, noteCard, mergeAlbums, sortCards, tagCounts, isLongNote, noteCaption, passesFilter, shelfCards, onShelf, rowOnShelf, trashDue, trashDaysLeft, TRASH_DAYS, TRASH_MS, type NoteCard, type NoteFilter, type NotesShelf } from '../web/src/lib/notes.ts';
 import { zipStore, crc32 } from '../web/src/lib/zip.ts';
 import { readZip } from '../web/src/lib/importer.ts';
-import { frontMatter, noteMarkdown, fileBase, freeName } from '../web/src/lib/notesexport.ts';
+import { frontMatter, noteMarkdown, fileBase, freeName, groupNotes } from '../web/src/lib/notesexport.ts';
 import { parseFrontMatter, parseMarkdownNote, parseKeepNote, isKeepNote } from '../web/src/lib/notesimport.ts';
 import { searchHit, type Message } from '../web/src/lib/db.ts';
 import { MAX_CAPTION_BYTES, MAX_NOTE_BYTES, MAX_TEXT_BYTES, decodePayload, encodePayload, utf8, type Payload } from '../shared/src/index.ts';
@@ -171,6 +171,19 @@ check('Keep note recognised', isKeepNote(keep) && !isKeepNote({ foo: 1 }));
 const k = parseKeepNote(keep)!;
 check('Keep: title, checklist, label as tag, archived, dates', k.text.startsWith('# Groceries') && k.text.includes('- [x] milk') && k.text.includes('- [ ] eggs') && tagsOf(k.text).includes('home_stuff') && k.archived === true && k.ts === 2000 && k.edited === 5000);
 check("Keep: a note in Keep's bin is skipped", parseKeepNote({ ...keep, isTrashed: true }) === null);
+
+// ---------- a reminder that arrived is no note ----------
+{
+  const quoteOf = { id: 'n'.repeat(22), author: 'p', kind: 'text' as const, snippet: 'Call the bank #work' };
+  const rmd = row('', { id: 'r'.repeat(22), out: false, status: 'received', reply: quoteOf, rmd: { peer: 'p', id: 'n'.repeat(22) } });
+  const note = row('Call the bank #work', { id: 'n'.repeat(22) });
+  check('reminder row: no note card', noteCard(rmd) === null && noteCard(note)?.title === 'Call the bank #work');
+  const cards = [note, rmd].map(noteCard).filter((c): c is NoteCard => c !== null);
+  check('reminder row: not in the list view, on no shelf', shelfCards(cards, 'notes').length === 1 && shelfCards(cards, 'arch').length === 0 && shelfCards(cards, 'trash').length === 0);
+  check('reminder row: not counted in the tag row', same(tagCounts(cards), [{ tag: 'work', n: 1 }]));
+  check('reminder row: not exported', same(groupNotes([note, rmd]).map((g) => g.map((m) => m.id)), [['n'.repeat(22)]]));
+  check('reminder row: the search of my notes does not find it by its quote', !searchHit(rmd, 'bank') && searchHit(note, 'bank'));
+}
 
 console.log(failures ? `\n${failures} failed.` : '\nAll notes checks passed.');
 if (failures) process.exit(1);

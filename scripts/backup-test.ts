@@ -1,6 +1,7 @@
 // Unit test for web/src/lib/backup.ts. Run: node scripts/backup-test.ts
 
-import { cleanMessages, createBackup, createBackupWithKey, deriveBackupKey, restoreBackup } from '../web/src/lib/backup.ts';
+import { cleanMessages, createBackup, createBackupWithKey, deriveBackupKey, passkeyPayload, restoreBackup } from '../web/src/lib/backup.ts';
+import { packHeld, remKey, unpackHeld, type LaterItem, type Reminder } from '../web/src/lib/held.ts';
 import { AUTO_KEEP, agoText, autoBackupDue, autoBackupMayRetry, autoBackupName, autoBackupPrune, isAutoBackup, isAutoBackupName } from '../web/src/lib/autobackup.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -90,6 +91,37 @@ check('open invites restored, expired and malformed dropped', Object.keys(withIn
   check('a backup without device names restores with none', Object.keys(r.devices).length === 0 && Object.keys(noHist.devices).length === 0);
   const auto = await restoreBackup(await createBackupWithKey(id, await deriveBackupKey(pass), { chain, contacts, devices }).text(), pass);
   check('an automatic backup carries them too', auto.devices[dev]?.name === 'Work laptop');
+}
+
+// Reminders and scheduled messages that still wait (lib/held.ts): a backup carries them, a restore gets them back.
+{
+  const chain = newChain(Date.now());
+  const now = Date.now();
+  const noteId = 'n'.repeat(22);
+  const rem: Reminder = { peer: pub, id: noteId, rid: 'r'.repeat(22), at: now + 3 * 86_400_000, set: now - 1000, q: { id: noteId, author: pub, kind: 'text', snippet: 'call the bank' } };
+  const gone: Reminder = { peer: pub, id: 'g'.repeat(22), rid: 's'.repeat(22), at: 0, set: now - 500 };
+  const item: LaterItem = { peer: pub, id: 'l'.repeat(22), at: now + 86_400_000, set: now - 100, msg: { text: 'happy birthday', ttl: 3600 } };
+  const held = packHeld({ [remKey(rem.peer, rem.id)]: rem, [remKey(gone.peer, gone.id)]: gone }, { [item.id]: item, junk: { peer: 'x' } });
+  const back = await restoreBackup(await (await createBackup(id, pass, { chain, contacts, held })).text(), pass);
+  check('held: a reminder that waits comes back, with its quote and its envelope id', back.held?.rem?.length === 1 && back.held.rem[0].rid === rem.rid && back.held.rem[0].at === rem.at && back.held.rem[0].q?.snippet === 'call the bank');
+  check('held: a removed one and junk do not travel', !back.held?.rem?.some((r) => r.id === gone.id) && back.held?.later?.length === 1);
+  check('held: a scheduled message comes back with its text and timer', back.held?.later?.[0].msg?.text === 'happy birthday' && back.held.later[0].msg.ttl === 3600 && back.held.later[0].at === item.at);
+  const lists = unpackHeld(back.held);
+  check('held: the restored device has the same two lists', lists.rem[remKey(pub, noteId)]?.set === rem.set && lists.later[item.id]?.peer === pub);
+  const none = await restoreBackup(await (await createBackup(id, pass, { chain, contacts })).text(), pass);
+  check('held: a backup without any restores with none', none.held === undefined);
+  // An automatic backup carries them; a passkey backup (never message text) only that reminders are set.
+  const auto = await restoreBackup(await createBackupWithKey(id, await deriveBackupKey(pass), { chain, contacts, held }).text(), pass);
+  check('held: an automatic backup carries them too', auto.held?.rem?.length === 1 && auto.held.later?.length === 1);
+  const pk = JSON.parse(passkeyPayload(id, { chain, contacts, held })) as { held?: { rem?: Reminder[]; later?: unknown } };
+  check('held: a passkey backup carries no quote and no scheduled text', pk.held?.rem?.length === 1 && pk.held.rem[0].q === undefined && pk.held.later === undefined && !JSON.stringify(pk).includes('happy birthday') && !JSON.stringify(pk).includes('call the bank'));
+  // A reminder that arrived is a row of my notes: its mark survives, checked.
+  const rmdRow = { peer: pub, id: 'm'.repeat(22), out: false, text: '', ts: 5, status: 'seen', rmd: { peer: pub, id: noteId }, reply: { id: noteId, author: pub, kind: 'text', snippet: 'call the bank' } } as unknown as Message;
+  const [kept] = cleanMessages([rmdRow]);
+  check('held: a delivered reminder row keeps what it is about', kept?.rmd?.id === noteId && kept.rmd.peer === pub && kept.reply?.snippet === 'call the bank');
+  const [bad] = cleanMessages([{ ...rmdRow, rmd: { peer: 'x', id: 7 } } as unknown as Message]);
+  const [mine] = cleanMessages([{ ...rmdRow, out: true } as unknown as Message]);
+  check('held: a malformed mark, or one on a row I sent, is dropped (the row stays)', bad !== undefined && bad.rmd === undefined && mine !== undefined && mine.rmd === undefined);
 }
 
 // Reactions in a backup or device link: only the six, else the field is dropped (the message stays).

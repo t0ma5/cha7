@@ -395,7 +395,34 @@ export type SyncPayload =
    * (`auto`: true, e.g. "Chrome on Windows") or one I typed (`auto`: false; ''
    * takes it away again). `peer`: my own key. The newest `at` wins (devices.ts).
    */
-  | { t: 'sync'; op: 'devname'; peer: string; dev: string; name: string; auto: boolean; at: number };
+  | { t: 'sync'; op: 'devname'; peer: string; dev: string; name: string; auto: boolean; at: number }
+  /**
+   * A reminder that is due: the payload of an envelope my own inbox held until
+   * its time (shared/src/sched.ts). `peer`, `id`: the message I wanted to be
+   * reminded of (a note: `peer` is my own key). `q`: its quote as of the day I
+   * set the reminder. The envelope's id is the reminder's id (`rid`) and
+   * becomes the id of the message in my notes.
+   */
+  | { t: 'sync'; op: 'reminder'; peer: string; id: string; q: Quote }
+  /**
+   * I set, changed or removed a reminder for this message. `rid`: the held
+   * envelope. `at`: when it is due; 0: removed. `set`: when I changed it; the
+   * newest change wins, like `pinmsg`.
+   */
+  | { t: 'sync'; op: 'remind'; peer: string; id: string; rid: string; at: number; set: number }
+  /**
+   * I scheduled a message to this contact (`id`: its id, `at`: when it leaves),
+   * changed it, or (`at` 0, no `msg`) took it back. `msg`: what it says, so
+   * every device of mine can show, edit and resend it. The newest `set` wins.
+   */
+  | { t: 'sync'; op: 'later'; peer: string; id: string; at: number; set: number; msg?: LaterMsg };
+
+/** What a scheduled message says: a text, maybe a reply quote and the chat's disappearing timer. */
+export interface LaterMsg {
+  text: string;
+  reply?: Quote;
+  ttl?: number;
+}
 
 /** The media part of a synced message: the payload without what the message row carries itself. */
 export type SyncMedia = Omit<MediaPayload, 't' | 'name' | 'caption' | 'reply' | 'fwd' | 'g' | 'mentions' | 'once' | 'ttl' | 'al'>;
@@ -541,7 +568,19 @@ const B64 = /^[A-Za-z0-9_-]*$/;
 const isStr = (x: unknown, max: number): x is string => typeof x === 'string' && x.length <= max;
 const isNum = (x: unknown, max: number): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= max;
 
-function parseQuote(x: unknown): Quote | undefined | null {
+/** A scheduled message's content, checked like a text that arrives. null if malformed. */
+export function parseLaterMsg(x: unknown): LaterMsg | null {
+  if (typeof x !== 'object' || x === null) return null;
+  const m = x as Record<string, unknown>;
+  if (typeof m.text !== 'string' || m.text.length === 0 || utf8(m.text).length > MAX_TEXT_BYTES) return null;
+  const reply = parseQuote(m.reply);
+  const ttl = parseTtl(m.ttl);
+  if (reply === null || !ttl) return null;
+  return { text: m.text, ...(reply ? { reply } : {}), ...ttl };
+}
+
+/** A reply quote, checked. undefined: none; null: malformed. */
+export function parseQuote(x: unknown): Quote | undefined | null {
   if (x === undefined) return undefined;
   if (typeof x !== 'object' || x === null) return null;
   const q = x as Record<string, unknown>;
@@ -1004,6 +1043,27 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       const name = cleanDeviceName(o.name);
       if (o.auto && !name) return null; // a device always has a name for itself
       return { t: 'sync', op: 'devname', peer, dev: o.dev, name, auto: o.auto, at: o.at };
+    }
+    case 'reminder': {
+      if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
+      const q = parseQuote(o.q);
+      // The quote is of that very message.
+      if (!q || q.id !== o.id) return null;
+      return { t: 'sync', op: 'reminder', peer, id: o.id, q };
+    }
+    case 'remind':
+      if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || typeof o.rid !== 'string' || !MSG_ID_RE.test(o.rid)) return null;
+      if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at < 0) return null;
+      if (typeof o.set !== 'number' || !Number.isSafeInteger(o.set) || o.set <= 0) return null;
+      return { t: 'sync', op: 'remind', peer, id: o.id, rid: o.rid, at: o.at, set: o.set };
+    case 'later': {
+      if (inGroup || typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null; // 1:1 chats only
+      if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at < 0) return null;
+      if (typeof o.set !== 'number' || !Number.isSafeInteger(o.set) || o.set <= 0) return null;
+      // Taken back: nothing else. Scheduled: what it says.
+      if (o.at === 0) return o.msg === undefined ? { t: 'sync', op: 'later', peer, id: o.id, at: 0, set: o.set } : null;
+      const msg = parseLaterMsg(o.msg);
+      return msg && { t: 'sync', op: 'later', peer, id: o.id, at: o.at, set: o.set, msg };
     }
   }
   return null;

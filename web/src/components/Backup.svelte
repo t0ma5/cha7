@@ -4,6 +4,7 @@
   import { MEMBER_LABELS_KEY, backupFileName, createBackup, passphraseProblem } from '../lib/backup.ts';
   import { saveIdentity, type Identity } from '../lib/identity.ts';
   import { kvGet, listAllMessages, listContacts } from '../lib/db.ts';
+  import { heldForBackup } from '../lib/heldstore.ts';
   import { MY_INVITES_KEY, type MyInvites } from '../lib/api.ts';
   import { loadChain } from '../lib/keys.ts';
   import { holdReload } from '../lib/update.svelte.ts';
@@ -47,6 +48,7 @@
         invites: (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? undefined,
         labels: (await kvGet<Record<string, string>>(MEMBER_LABELS_KEY)) ?? undefined,
         devices: cleanDeviceNames(await kvGet<unknown>(DEVICE_NAMES_KEY)),
+        held: await heldForBackup(),
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

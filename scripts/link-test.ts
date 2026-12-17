@@ -19,6 +19,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { LINK_TTL_MS, MAX_LINK_PARTS, PROTOCOL_VERSION, deviceLabel, epochOf, linkReadGraceMs, randomBytes, toB64url, type DeviceNames } from '../shared/src/index.ts';
 import type { Identity } from '../web/src/lib/identity.ts';
 import type { Message } from '../web/src/lib/db.ts';
+import type { HeldPack } from '../web/src/lib/held.ts';
 import { newChain, open as openEnvelope, rotatingKeys, rotatingPub, seal, signRkey, verifyRkey, type Chain } from '../web/src/lib/e2e.ts';
 
 /** A message sealed (hybrid) to the keys the account has published for today: does the chain `linked` open it? */
@@ -160,8 +161,13 @@ check('grace: nonsense counts as one part', linkReadGraceMs(0) === 3 * 60_000 &&
   const devA = 'd'.repeat(22);
   const devB = 'e'.repeat(22);
   const devNames = { [devA]: { auto: 'Chrome on Windows', autoAt: 100, name: 'Work\u0000 laptop', at: 200 }, [devB]: { auto: 'Safari on iPhone', autoAt: 300 }, junk: { name: 'x', at: 1 } } as unknown as DeviceNames;
+  // A reminder and a scheduled message that still wait (lib/held.ts), and junk that must not arrive.
+  const heldPack = {
+    rem: [{ peer, id: 'n'.repeat(22), rid: 'r'.repeat(22), at: Date.now() + 86_400_000, set: 5, q: { id: 'n'.repeat(22), author: peer, kind: 'text', snippet: 'call the bank' } }, { peer: 'x' }],
+    later: [{ peer, id: 'l'.repeat(22), at: Date.now() + 3_600_000, set: 6, msg: { text: 'happy birthday' } }],
+  } as unknown as HeldPack;
   const open = async () => {
-    const made = await createLink(me, chain, [{ pub: peer, name: 'Bea', alias: 'Bea from work', status: 'accepted', added: 1, lastTs: 0, lastText: '', unread: 0 }], history, devNames);
+    const made = await createLink(me, chain, [{ pub: peer, name: 'Bea', alias: 'Bea from work', status: 'accepted', added: 1, lastTs: 0, lastText: '', unread: 0 }], history, devNames, heldPack);
     const [id, key] = made.link.split('#link=')[1].split('.');
     return { id, key, code: made.code, left: made.left };
   };
@@ -190,6 +196,7 @@ check('grace: nonsense counts as one part', linkReadGraceMs(0) === 3 * 60_000 &&
     check('a contact\'s name on this device comes along', r.contacts[0]?.alias === 'Bea from work');
     check('the names of my devices come along: the typed one and each device\'s own, cleaned', r.devices[devA]?.name === 'Work laptop' && r.devices[devA].at === 200 && r.devices[devA].auto === 'Chrome on Windows' && r.devices[devB]?.auto === 'Safari on iPhone' && Object.keys(r.devices).length === 2);
     check('...so the new device shows them at once', deviceLabel(devA, r.devices) === 'Work laptop' && deviceLabel(devB, r.devices) === 'Safari on iPhone');
+    check('my reminders and scheduled messages come along, checked', r.held?.rem?.length === 1 && r.held.rem[0].rid === 'r'.repeat(22) && r.held.rem[0].q?.snippet === 'call the bank' && r.held.later?.[0].msg?.text === 'happy birthday');
     check('the chain of rotating keys comes along (same keys on the new device)', r.chain.e === chain.e && rotatingPub(r.chain, chain.e + 3) === rotatingPub(chain, chain.e + 3));
     check('the new device has the same ML-KEM keys and opens new (hybrid) messages', rotatingKeys(r.chain, chain.e + 3)!.pub.m === rotatingKeys(chain, chain.e + 3)!.pub.m && opensNew(r.identity.seed, chain, r.chain) && !opensNew(r.identity.seed, chain, newChain(Date.now())));
     check('success clears the kept download', m.size === 0, [...m.keys()].join());

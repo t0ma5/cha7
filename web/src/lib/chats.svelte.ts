@@ -74,8 +74,13 @@ import {
   type Quote,
   type ServerFrame,
   type SyncPayload,
+  LATER_MIN_AHEAD_MS,
+  LATER_PEER_MAX_MS,
+  LATER_SELF_MAX_MS,
+  type LaterMsg,
 } from '@cha7/shared';
 import {
+  markSeen,
   deleteContact,
   deleteMedia,
   deleteMessage,
@@ -155,6 +160,11 @@ import { inDemo } from './demoflag.ts';
 import { GroupCalls } from './groupcall.svelte.ts';
 import { groupCallBlock } from './groupcall.ts';
 import { holding } from './update.svelte.ts';
+import {
+  HELD_CHECK_KEY, LATER_KEY, REMINDERS_KEY, activeLater, activeReminders, applyLater, applyRemind, cleanLater, cleanReminders, remKey, reminderPayload,
+  type LaterItem, type LaterItems, type Reminder, type Reminders,
+} from './held.ts';
+import { LATER_TOO_FAR, NEEDS_CONNECTION, REMIND_TOO_FAR, laterOk, remindOk, withSeconds } from './remind.ts';
 
 /** A file on its way to the server: no automatic update reload in the middle of it (lib/update.svelte.ts). */
 const upload: typeof uploadChunks = (...a) => holding('upload', () => uploadChunks(...a));
@@ -271,6 +281,9 @@ export interface OnceContent {
 
 /** At most this many chats can be pinned to the top of the list. */
 export const MAX_PINNED = 5;
+/** The inbox is asked what it holds for later at most this often, and a scheduled message that is overdue is looked at again after this long. */
+const HELD_ASK_GAP_MS = 60_000;
+const HELD_LOOK_AGAIN_MS = 15 * 60_000;
 /** Disappearing messages that are due are looked for this often while the app is open (one index read). */
 const EXPIRE_SWEEP_MS = 30_000;
 
@@ -431,10 +444,12 @@ export class Chats {
     this.keys = new KeyRing(me, kvKeys);
     // Rotating keys that didn't come with a backup or a link: every backup
     // file made before can't bring them back, so ask for a new one.
-    this.keys.onNew = () => {
+    this.keys.onNew = (reset) => {
       void kvUpdate<StoredIdentity | undefined>('identity', (s) => (s?.backedUpAt ? { ...s, backedUpAt: null } : s)).catch(() => {});
       // A passkey backup's data holds the old chain: it is uploaded again at the next chance.
       void passkeyStale().catch(() => {});
+      // A new chain in place of one no device has: the reminders my inbox holds are sealed to the old one. Put again.
+      if (reset) this.later(() => this.reputReminders());
     };
     // The membership certificate: the stored one to start with; a newer one from the inbox is
     // written back only now and then (lib/cert.ts), never on every connect.
@@ -444,6 +459,7 @@ export class Chats {
       routeOf: (pub) => this.routeOf(pub),
       homeWas: (pub) => this.contacts.find((x) => x.pub === pub && !x.group)?.hwas ?? [],
       onServer: (o) => void this.serverNews(o).catch(() => {}),
+      onLater: (o) => this.laterDone(o),
       keepAliveHidden: () => this.keepAliveHidden,
       onKeys: (s) => {
         if (s === 'waiting') {
@@ -468,6 +484,7 @@ export class Chats {
           void this.flushOutbox();
           void this.retryDownloads();
           void this.retryNotes();
+          void this.checkHeld().catch(() => {});
         }
       },
       onRefused: () => this.clockChanged(),
@@ -610,6 +627,7 @@ export class Chats {
     if (ad === 'small' || ad === 'never') this.autoDownload = ad;
     await this.ensureNotes();
     this.contacts = await listContacts();
+    await this.loadHeld().catch(() => {});
     this.noteQueued(await this.outbox());
     await this.restorePending();
     void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
@@ -721,6 +739,8 @@ export class Chats {
     this.trashTimer = null;
     if (this.expireTimer) clearInterval(this.expireTimer);
     this.expireTimer = null;
+    if (this.heldTimer) clearTimeout(this.heldTimer);
+    this.heldTimer = null;
     // Waiting receipts are saved (savePending): the tab that runs the app next sends them.
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
@@ -1346,6 +1366,7 @@ export class Chats {
         else if (e.t === 'started') this.later(() => this.startTimer(e.pub, true));
         else if (e.t === 'avatar') this.later(() => this.shareAvatar());
         else if (e.t === 'devnames') this.deviceNames = e.names;
+        else if (e.t === 'held') this.later(() => this.loadHeld());
         else this.later(() => this.syncContact(e.pub));
       } catch {
         // one failed pop-up or frame must not stop the rest
@@ -1537,6 +1558,7 @@ export class Chats {
     const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, once: _o, al: _al, card: _cd, loc: _lc, ...rest } = m;
     await this.store({ ...rest, text: '', deleted: true });
     await this.unpinGone(m.peer, [m.id]);
+    this.dropReminders(m.peer, [m.id]);
   }
 
   /** Recomputes the chat-list preview from the newest message. */
@@ -1733,6 +1755,8 @@ export class Chats {
     const set = new Set(rows.map((r) => r.id));
     // (Another chat may be open by now: its rows are left alone.)
     if (this.active === pub) this.messages = this.messages.map((m) => (set.has(m.id) ? { ...m, status: 'seen' as const } : m));
+    // My notes: what is unread there is a reminder my own inbox delivered. Nobody is told: no receipt to my own key.
+    if (this.isNotes(pub)) return;
     // Read receipts off (for this kind of chat): they already got "delivered" when it arrived.
     if (!this.readOn(!!c.group)) return;
     if (c.group) {
@@ -2122,6 +2146,8 @@ export class Chats {
     const byPeer = new Map<string, string[]>();
     for (const r of rows) byPeer.set(r.peer, [...(byPeer.get(r.peer) ?? []), r.id]);
     for (const [peer, ids] of byPeer) await this.unpinGone(peer, ids).catch(() => {});
+    // Nor does a reminder for it stay.
+    for (const [peer, ids] of byPeer) this.dropReminders(peer, ids);
     for (const r of rows) {
       unread.set(r.peer, (unread.get(r.peer) ?? 0) + (r.unread ? 1 : 0));
       if (r.peer === this.active) shown.add(r.id);
@@ -2492,6 +2518,7 @@ export class Chats {
     const { marked: _mk, ...rest } = c;
     await this.save({ ...rest, status: 'blocked', unread: 0 });
     this.dropP2p(pub);
+    this.dropScheduled(pub);
     this.inbox.sendFrame({ t: 'contact', pub, state: 'blocked' });
     await this.syncContact(pub);
   }
@@ -2671,6 +2698,8 @@ export class Chats {
       this.dropUrl(f.id);
     }
     await deleteMessages(pub);
+    this.dropReminders(pub);
+    this.dropScheduled(pub);
     // Queued sends to them (a group: every member's copy), and queued sync copies of those sends for my other devices.
     const drop = new Set((await this.outbox()).filter((k) => k.startsWith(`${pub} `) || k.startsWith(`g ${pub} `)));
     for (const k of await this.outbox()) {
@@ -2712,6 +2741,8 @@ export class Chats {
       if (f.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: f.id });
     }
     await deleteMessages(pub);
+    this.dropReminders(pub);
+    this.dropScheduled(pub);
     const c = await getContact(pub);
     if (c?.status === 'blocked') {
       // The block stays; what I knew of them as a contact (verified, the timer, pin, archive, the pinned message) goes.
@@ -2999,6 +3030,7 @@ export class Chats {
       this.dropUrl(f.id);
     }
     await deleteMessages(gid);
+    this.dropReminders(gid);
     await deleteContact(gid);
     this.contacts = this.contacts.filter((x) => x.pub !== gid);
     this.tellMembers(c.group.members);
@@ -3547,6 +3579,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     else await this.dropFromOutbox(messageKey(m.peer, m.id));
     // (A long note whose text never got here keeps its file on the server: an undo fetches it after all.)
     if (this.isNotes(m.peer)) this.notesGone([m.id]);
+    // Gone for good: a reminder for it goes too. (A note in the trash keeps its reminder.)
+    this.dropReminders(m.peer, [m.id]);
   }
 
   /** Drops every member's waiting copy of one group message. */
@@ -3574,6 +3608,377 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     else if (!this.isNotes(m.peer)) await this.queueControl(m.peer, { t: 'delete', id: m.id }, false);
     await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id }, false);
     await this.flushOutbox();
+  }
+
+  // ---------- Remind me and Send later (lib/held.ts, shared/src/sched.ts) ----------
+  // Both are an envelope sealed here, now, that my own inbox holds until its
+  // time: to my own key (a reminder: it arrives in my notes as an unread
+  // message) or to a contact (a scheduled message: my inbox hands it over).
+  // The inbox has to take it, so setting, changing and removing need a
+  // connection. What this device knows of them is in two kv lists; my other
+  // devices get each change as a sync item.
+
+  /** My reminders that are set, soonest first. */
+  reminders = $state.raw<Reminder[]>([]);
+  /** The messages I scheduled that still wait, soonest first. */
+  scheduled = $state.raw<LaterItem[]>([]);
+  private remBy = $derived(new Map(this.reminders.map((r) => [remKey(r.peer, r.id), r] as const)));
+  private heldTimer: ReturnType<typeof setTimeout> | null = null;
+  private heldRun: Promise<void> | null = null;
+  /** When the inbox was last asked what it holds (this device's clock). */
+  private heldAskedAt = 0;
+
+  /** The reminder set for this message, if there is one. */
+  reminderOf(peer: string, id: string): Reminder | undefined {
+    return this.remBy.get(remKey(peer, id));
+  }
+
+  /** The messages scheduled in this chat, soonest first. */
+  scheduledFor(pub: string): LaterItem[] {
+    return this.scheduled.filter((x) => x.peer === pub);
+  }
+
+  /** The two lists, from storage to the screen. */
+  private async loadHeld(): Promise<void> {
+    this.reminders = activeReminders(cleanReminders(await kvGet<unknown>(REMINDERS_KEY)));
+    this.scheduled = activeLater(cleanLater(await kvGet<unknown>(LATER_KEY)));
+    this.armHeld();
+  }
+
+  /**
+   * When the next scheduled message is due, a look at what became of it (if
+   * nothing said so by then). One that is past its time and still held is
+   * being tried again by my inbox, which says so when it went: only a slow
+   * look for that.
+   */
+  private armHeld(): void {
+    if (this.heldTimer) clearTimeout(this.heldTimer);
+    this.heldTimer = null;
+    if (!this.scheduled.length) return;
+    const now = clockNow();
+    const ahead = this.scheduled.find((x) => x.at + 8_000 > now);
+    const overdue = this.scheduled[0].at + 8_000 <= now;
+    const wait = Math.min(ahead ? ahead.at + 8_000 - now : Infinity, overdue ? HELD_LOOK_AGAIN_MS : Infinity);
+    this.heldTimer = setTimeout(() => void this.checkHeld().catch(() => {}), Math.min(2 ** 31 - 1, wait));
+  }
+
+  /** The quote a reminder for this message carries: of the message as it is on this device, else the one kept with the reminder. */
+  async quoteFor(peer: string, id: string): Promise<Quote | undefined> {
+    const m = await getMessage(peer, id).catch(() => undefined);
+    return m ? this.quoteOf(m) : this.reminderOf(peer, id)?.q;
+  }
+
+  /** May a reminder be set for this message? Not a deleted one, a view-once one, a line about the chat or a note in the trash. */
+  canRemind(m: Message): boolean {
+    return !m.deleted && !m.once && !m.sys && !m.trash && !m.imported;
+  }
+
+  /** A change of one reminder, on this device: kept, shown, and told to my other devices. */
+  private async putRemind(p: Reminder): Promise<void> {
+    await kvUpdate<Reminders>(REMINDERS_KEY, (v) => {
+      const all = cleanReminders(v);
+      return applyRemind(all, p, p.set) ?? all;
+    });
+    await this.loadHeld();
+    await this.syncOut({ t: 'sync', op: 'remind', peer: p.peer, id: p.id, rid: p.rid, at: p.at, set: p.set });
+  }
+
+  /**
+   * Sets (or changes) the reminder for a message: `minute` is the time I
+   * picked; a few random seconds are added, so the push does not leave on the
+   * full minute. `q`: the quote of the message, which the held envelope
+   * carries, so a device without the original still shows what it is about.
+   * A changed time is a new held envelope; the one before is taken back.
+   * Returns the time it is set for. Throws with a line for the person.
+   */
+  async setReminder(target: { peer: string; id: string }, q: Quote, minute: number): Promise<number> {
+    const now = clockNow();
+    const at = withSeconds(minute, now + LATER_SELF_MAX_MS);
+    if (!remindOk(at, now)) throw new Error(at > now + LATER_MIN_AHEAD_MS ? REMIND_TOO_FAR : 'That time has passed.');
+    if (this.status !== 'online') throw new Error(NEEDS_CONNECTION);
+    const old = cleanReminders(await kvGet<unknown>(REMINDERS_KEY))[remKey(target.peer, target.id)];
+    const rid = toB64url(randomBytes(16));
+    const payload = reminderPayload(target.peer, target.id, { ...q, id: target.id });
+    await this.inbox.holdForMe(rid, at, payload);
+    // (404 for the old one: it arrived meanwhile. It stays as the reminder it is, and the new one comes too.)
+    if (old?.at) void this.inbox.laterDel(this.me.pub, old.rid);
+    await this.putRemind({ peer: target.peer, id: target.id, rid, at, set: Math.max(now, (old?.set ?? 0) + 1), q: payload.q });
+    return at;
+  }
+
+  /**
+   * Removes the reminder for a message. If the inbox no longer holds it, it
+   * went a moment ago: the reminder message it left is deleted again, on all
+   * my devices. `quiet`: the original is gone (deleted, expired); nothing is
+   * said, and a reminder that already went is left alone.
+   */
+  async removeReminder(peer: string, id: string, quiet = false): Promise<void> {
+    const cur = this.reminderOf(peer, id);
+    if (!cur) return;
+    const s = this.status === 'online' ? await this.inbox.laterDel(this.me.pub, cur.rid) : 0;
+    if (s !== 200 && s !== 404) {
+      if (quiet) return;
+      throw new Error(s === 429 ? 'Too fast. Try again in a moment.' : NEEDS_CONNECTION);
+    }
+    await this.putRemind({ peer, id, rid: cur.rid, at: 0, set: Math.max(clockNow(), cur.set + 1) });
+    if (s === 404 && !quiet) await this.unremind(cur.rid);
+  }
+
+  /** A reminder that was delivered while I removed it: its message goes again, here and on my other devices. */
+  private async unremind(rid: string): Promise<void> {
+    const me = this.me.pub;
+    // One still on its way to this device is dropped when it comes (it counts as seen).
+    await markSeen(me, rid).catch(() => {});
+    const row = await getMessage(me, rid);
+    if (row?.rmd) {
+      await deleteMessage(me, rid);
+      if (this.active === me) this.messages = this.messages.filter((x) => x.id !== rid);
+      const c = await getContact(me);
+      if (row.status === 'received' && c?.unread) await this.save({ ...c, unread: c.unread - 1 });
+      await this.refreshLast(me);
+    }
+    await this.syncOut({ t: 'sync', op: 'delete', peer: me, id: rid });
+  }
+
+  /** Messages of this chat are gone for good (`ids`; none: all of them): the reminders set for them go too. Not waited for. */
+  private dropReminders(peer: string, ids?: Iterable<string>): void {
+    const set = ids ? new Set(ids) : null;
+    for (const r of this.reminders) {
+      if (r.peer === peer && (!set || set.has(r.id))) this.later(() => this.removeReminder(r.peer, r.id, true).catch(() => {}));
+    }
+  }
+
+  /**
+   * After a chain reset (no device had the old chain any more): the reminders
+   * my inbox holds are sealed to keys nobody has. Each is put again, sealed
+   * to the new chain, and the old one taken back.
+   */
+  private async reputReminders(): Promise<void> {
+    const now = clockNow();
+    for (const r of this.reminders) {
+      if (r.at <= now + 2 * LATER_MIN_AHEAD_MS) continue;
+      const row = r.q ? undefined : await getMessage(r.peer, r.id);
+      const q = r.q ?? (row ? this.quoteOf(row) : undefined);
+      if (!q) continue;
+      try {
+        const rid = toB64url(randomBytes(16));
+        const payload = reminderPayload(r.peer, r.id, q);
+        await this.inbox.holdForMe(rid, r.at, payload);
+        void this.inbox.laterDel(this.me.pub, r.rid);
+        await this.putRemind({ peer: r.peer, id: r.id, rid, at: r.at, set: Math.max(now, r.set + 1), q: payload.q });
+      } catch {
+        // Not taken (no connection): the old one stays held, unreadable, and still shows in the list.
+      }
+    }
+    diag('keys: reminders put again after a new chain');
+  }
+
+  /** What the "Reminders" list shows of each reminder: its first line and, if it is not a note, the chat's name. */
+  async reminderLines(): Promise<{ r: Reminder; line: string; chat: string }[]> {
+    const out: { r: Reminder; line: string; chat: string }[] = [];
+    for (const r of this.reminders) {
+      const row = await getMessage(r.peer, r.id).catch(() => undefined);
+      const q = row ? this.quoteOf(row) : r.q;
+      const c = this.isNotes(r.peer) ? undefined : this.contacts.find((x) => x.pub === r.peer);
+      out.push({ r, line: (q ? (q.exp ? 'Disappearing message' : q.snippet) : '') || 'Message', chat: c ? displayName(c) : '' });
+    }
+    return out;
+  }
+
+  /** May a message be scheduled in this chat? 1:1 chats with an accepted contact; not my notes, not a group. */
+  canSchedule(c: Contact | undefined): boolean {
+    return !!c && !c.group && c.status === 'accepted' && !this.isNotes(c.pub) && this.status !== 'removed';
+  }
+
+  /** A change of one scheduled message, on this device: kept, shown, and told to my other devices. */
+  private async putLater(p: LaterItem): Promise<void> {
+    await kvUpdate<LaterItems>(LATER_KEY, (v) => {
+      const all = cleanLater(v);
+      return applyLater(all, p, p.set) ?? all;
+    });
+    await this.loadHeld();
+    await this.syncOut({ t: 'sync', op: 'later', peer: p.peer, id: p.id, at: p.at, set: p.set, ...(p.msg && p.at ? { msg: p.msg } : {}) });
+  }
+
+  /** Seals a scheduled message for `at` and hands it to my inbox (a second time with the same id replaces the first). */
+  private async holdLater(pub: string, id: string, at: number, msg: LaterMsg): Promise<void> {
+    const now = clockNow();
+    if (!laterOk(at, now)) throw new Error(at > now + LATER_MIN_AHEAD_MS ? LATER_TOO_FAR : 'That time has passed.');
+    if (this.status !== 'online') throw new Error(NEEDS_CONNECTION);
+    const old = cleanLater(await kvGet<unknown>(LATER_KEY))[id];
+    await this.inbox.sendLater(pub, id, at, { t: 'text', text: msg.text, name: this.me.name, ...(msg.reply ? { reply: msg.reply } : {}), ...(msg.ttl ? { ttl: msg.ttl } : {}) });
+    await this.putLater({ peer: pub, id, at, set: Math.max(now, (old?.set ?? 0) + 1), msg });
+  }
+
+  /**
+   * Send later: the text is sealed and signed now, with the time I picked as
+   * its own time (a disappearing timer counts from then), and my inbox hands
+   * it over at that time. 1:1 chats, text only. Returns the time it is set for.
+   */
+  async sendLater(pub: string, text: string, minute: number, reply?: Quote): Promise<number> {
+    const t = cleanLinks(text.trim());
+    if (!t) throw new Error('Message is empty.');
+    if (utf8(t).length > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
+    if (this.isNotes(pub) || isGroupId(pub)) throw new Error('A message can be scheduled in a chat with one person.');
+    const c = await this.ready(pub);
+    const at = withSeconds(minute, clockNow() + LATER_PEER_MAX_MS);
+    await this.holdLater(pub, toB64url(randomBytes(16)), at, { text: t, ...(reply ? { reply } : {}), ...(isTtl(c.ttl) ? { ttl: c.ttl } : {}) });
+    return at;
+  }
+
+  /** New text for a scheduled message (sealed again, the same time), or a new time (`minute`). */
+  async changeLater(id: string, to: { text?: string; minute?: number }): Promise<number> {
+    const it = this.scheduled.find((x) => x.id === id);
+    if (!it?.msg) throw new Error('Already sent.');
+    const text = to.text === undefined ? it.msg.text : cleanLinks(to.text.trim());
+    if (!text) throw new Error('Message is empty.');
+    if (utf8(text).length > MAX_TEXT_BYTES) throw new Error('Message is over 10 KB.');
+    const at = to.minute === undefined ? it.at : withSeconds(to.minute, clockNow() + LATER_PEER_MAX_MS);
+    // (Sealed again: the chat's disappearing timer as it is now.)
+    const c = await getContact(it.peer);
+    const { ttl: _t, ...rest } = it.msg;
+    await this.holdLater(it.peer, id, at, { ...rest, text, ...(isTtl(c?.ttl) ? { ttl: c!.ttl } : {}) });
+    return at;
+  }
+
+  /**
+   * Takes a scheduled message back from my inbox. 'removed': it is gone.
+   * 'sent': too late, it left already (it is in the chat now). Throws when
+   * the inbox could not be asked.
+   */
+  private async takeBack(it: LaterItem): Promise<'removed' | 'sent'> {
+    if (this.status !== 'online') throw new Error(NEEDS_CONNECTION);
+    const s = await this.inbox.laterDel(it.peer, it.id);
+    if (s === 200) {
+      await this.putLater({ peer: it.peer, id: it.id, at: 0, set: Math.max(clockNow(), it.set + 1) });
+      return 'removed';
+    }
+    if (s === 0 || s === 429) throw new Error(s ? 'Too fast. Try again in a moment.' : NEEDS_CONNECTION);
+    // 404: not held any more, so it was handed over. Anything else: the status it failed with.
+    await this.laterDone({ id: it.id, to: it.peer, s: s === 404 ? 202 : s });
+    return 'sent';
+  }
+
+  /** Deletes a scheduled message. False: it was sent already. */
+  async cancelLater(id: string): Promise<boolean> {
+    const it = this.scheduled.find((x) => x.id === id);
+    return !it || (await this.takeBack(it)) === 'removed';
+  }
+
+  /** Sends a scheduled message now, as an ordinary message. */
+  async sendLaterNow(id: string): Promise<void> {
+    const it = this.scheduled.find((x) => x.id === id);
+    if (!it?.msg || (await this.takeBack(it)) !== 'removed') return;
+    await this.send(it.peer, it.msg.text, it.msg.reply);
+  }
+
+  /** The chat with this contact is gone, or they are blocked: what was scheduled for them is taken back. Not waited for. */
+  private dropScheduled(pub: string): void {
+    for (const it of this.scheduledFor(pub)) {
+      this.later(async () => {
+        if (this.status === 'online' && (await this.inbox.laterDel(it.peer, it.id)) === 200) await this.putLater({ peer: it.peer, id: it.id, at: 0, set: Math.max(clockNow(), it.set + 1) });
+      });
+    }
+  }
+
+  /**
+   * What became of a scheduled message: my inbox handed it over (`s` 202) or
+   * it failed for good. It becomes a row of its chat on this device: sent,
+   * with its own time, or "Not sent" with the usual retry. Each device of
+   * mine does this for itself (live, or from the inbox's list when it comes
+   * back), so nothing is synced.
+   */
+  private async laterDone(o: { id: string; to: string; s: number }): Promise<void> {
+    const it = cleanLater(await kvGet<unknown>(LATER_KEY))[o.id];
+    if (!it?.msg || !it.at || it.peer !== o.to) return;
+    const ok = o.s === 202;
+    // I saw the failure: the inbox lets its record go.
+    if (!ok) this.inbox.laterAck(o.to, o.id);
+    const now = clockNow();
+    const ts = Math.min(it.at, now);
+    const exp = expiryOf(it.at, it.msg.ttl, now);
+    if (!(await getMessage(it.peer, it.id)) && (exp === undefined || exp > now)) {
+      const msg: Message = {
+        peer: it.peer, id: it.id, out: true, kind: 'text', text: it.msg.text, ts, status: ok ? 'sent' : 'failed',
+        ...(it.msg.reply ? { reply: it.msg.reply } : {}),
+        ...(exp !== undefined ? { ttl: it.msg.ttl, exp } : {}),
+      };
+      await this.store(msg);
+      const c = await getContact(it.peer);
+      if (c) {
+        const { avWait: _aw, ...row } = c;
+        await this.save({ ...(ok ? row : c), lastTs: Math.max(c.lastTs, ts), ...lastLine(c, msg), lastOut: true });
+        if (ok && c.avWait) this.later(() => this.shareAvatar());
+      }
+      if (!ok) {
+        this.errorPeer = it.peer;
+        this.error = 'A scheduled message was not sent. Tap it to try again.';
+      }
+    }
+    // Off the list (a mark stays, so a late copy of an older change can't bring it back).
+    await kvUpdate<LaterItems>(LATER_KEY, (v) => {
+      const all = cleanLater(v);
+      const cur = all[o.id];
+      return cur ? { ...all, [o.id]: { peer: cur.peer, id: cur.id, at: 0, set: cur.set } } : all;
+    });
+    await this.loadHeld();
+  }
+
+  /**
+   * Brings the two lists in line with what my inbox really holds. Asked only
+   * when there is a reason: right after a device link or a restore, when a
+   * scheduled message is past its time and nothing said what became of it
+   * (this device was away), or a reminder is long past its time. One frame.
+   */
+  private checkHeld(): Promise<void> {
+    this.heldRun ??= this.checkHeldNow().finally(() => {
+      this.heldRun = null;
+      this.armHeld();
+    });
+    return this.heldRun;
+  }
+
+  private async checkHeldNow(): Promise<void> {
+    if (this.status !== 'online') return;
+    const now = clockNow();
+    // As they are now: what is set after the inbox was asked is not in its answer.
+    const rems = this.reminders;
+    const items = this.scheduled;
+    const asked = (await kvGet<boolean>(HELD_CHECK_KEY)) === true;
+    if (!asked && !items.some((x) => x.at <= now - 3_000) && !rems.some((r) => r.at <= now - 2 * 60_000)) return;
+    // Not again and again (a connection that comes and goes): the list is read from the inbox's table each time.
+    if (Date.now() - this.heldAskedAt < HELD_ASK_GAP_MS) return;
+    this.heldAskedAt = Date.now();
+    const list = await this.inbox.laterList();
+    if (!list) return;
+    const held = new Map(list.map((e) => [`${e.to} ${e.id}`, e] as const));
+    for (const it of items) {
+      const e = held.get(`${it.peer} ${it.id}`);
+      if (e?.s) await this.laterDone({ id: it.id, to: it.peer, s: e.s });
+      // Not held and due: it was handed over while this device was away.
+      else if (!e && it.at <= now) await this.laterDone({ id: it.id, to: it.peer, s: 202 });
+      else if (!e) {
+        // Not held and not due: taken back where this device did not hear of it (a backup from before). Dropped here.
+        await kvUpdate<LaterItems>(LATER_KEY, (v) => {
+          const all = cleanLater(v);
+          return all[it.id]?.at ? { ...all, [it.id]: { peer: it.peer, id: it.id, at: 0, set: all[it.id].set } } : all;
+        });
+      }
+    }
+    const gone = rems.filter((r) => !held.has(`${this.me.pub} ${r.rid}`));
+    if (gone.length) {
+      // No longer held: it arrived, or was removed. The bell goes.
+      await kvUpdate<Reminders>(REMINDERS_KEY, (v) => {
+        const all = { ...cleanReminders(v) };
+        for (const r of gone) {
+          const key = remKey(r.peer, r.id);
+          if (all[key]?.rid === r.rid && all[key].at) all[key] = { peer: r.peer, id: r.id, rid: r.rid, at: 0, set: all[key].set };
+        }
+        return all;
+      });
+    }
+    if (asked) await kvDel(HELD_CHECK_KEY);
+    await this.loadHeld();
   }
 
   // ---------- Sending (outbox) ----------

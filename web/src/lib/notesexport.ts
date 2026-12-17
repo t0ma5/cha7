@@ -1,4 +1,4 @@
-// "Export notes (.zip)": one Markdown file per note, named from its title,
+// "Export notes" (a .zip): one Markdown file per note, named from its title,
 // with a short front-matter block (date, edited, tags, pinned, archived) and
 // the note's photos and files in `media/`, linked from the note. Made on
 // this device from the rows and files already here; nothing is fetched and
