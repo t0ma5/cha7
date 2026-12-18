@@ -56,7 +56,7 @@ export class Inbox {
         device: this.opts.deviceId(),
         devices: [{ id: this.opts.deviceId(), added: now - 40 * 86400_000, seen: now, push: false, on: true }],
         vapid: '',
-        maxGroup: 20,
+        maxGroup: 10,
       });
     }, 400);
   }

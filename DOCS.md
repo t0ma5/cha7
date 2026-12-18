@@ -1250,7 +1250,7 @@ signed envelopes along and deletes them once they're delivered.
   the size it gives (message text 14.4, 16 or 18.4 px), so the buttons
   show what you pick.
 - Photos, voice notes and audio files up to the instance's file limit: 25 MB
-  is the built-in maximum, and the admin chooses (Settings › Admin › Files;
+  is the built-in maximum, and the admin chooses (Settings › Admin › Settings › Chats;
   10 MB by default). The start page says "up to 25 MB" for that reason. A per-chat gallery of
   photos, audio, files and links. Received files download by themselves, only up to
   1 MB, or on a tap (Settings › General › Photos, audio and files).
@@ -1580,23 +1580,34 @@ signed envelopes along and deletes them once they're delivered.
   it stays on your device and in your encrypted backups (not device links),
   never on the server. Your name wins over the contact name; an empty name
   goes back to it. The short key stays under a renamed member.
-- Server settings, changed from Settings › Admin without a deploy, in groups:
-  - *Free-plan safety:* daily read limit per inbox, the share of it one
-    sender may use (10% by default, 1 to 100; see
-    [the Free plan](#staying-within-the-cloudflare-free-plan)), daily read
-    limit for the registry, connects per minute per inbox;
-  - *Messages:* messages per minute per sender, stranger messages before
-    acceptance, days undelivered messages and files are kept (up to 30);
-  - *Files:* file sharing limit (photo, video, audio, files: the largest one
-    file can be, 1 to 25 MB, 10 by default), file space for strangers (0 to
-    25 MB, 2 by default);
-  - *Groups:* max group size (members of one group chat, owner included: 3
-    by default, 3 to 10). The apps check it when a group is created or
-    members are added (the server can't see groups); groups that are
-    already bigger keep working;
+- <a id="admin-page"></a>**The admin page** (Settings › Admin) has four
+  tabs: **Overview** (Usage today, and what still needs setting up, such
+  as the call relay), **People** (members, pending invites), **Settings**
+  (below) and **Federation** (trusted servers). It opens on Overview.
+- Server settings (Settings › Admin › Settings), changed without a deploy.
+  The ones most admins change come first; the rest is folded under
+  **Advanced: free-plan safety and limits** (it says how many of them differ
+  from the default). A setting that differs from its default says
+  "Changed · default N" under it, with **Reset** (it takes effect on Save);
+  the allowed range is the field's tooltip, and the browser stops a value
+  outside it.
   - *Members and invites:* pause new members, members can invite, invite
-    validity in days, open invites and new invites per member per day;
-  - *Devices:* days after which an unseen device is forgotten.
+    validity in days;
+  - *Chats:* file sharing limit (photo, video, audio, files: the largest one
+    file can be, 1 to 25 MB, 10 by default), max group size (members of one
+    group chat, owner included: 3 by default, 3 to 10; the apps check it
+    when a group is created or members are added, the server can't see
+    groups; groups that are already bigger keep working), days undelivered
+    messages and files are kept (up to 30);
+  - *Advanced, free-plan safety:* daily read limit per inbox, the share of
+    it one sender may use (10% by default, 1 to 100; see
+    [the Free plan](#staying-within-the-cloudflare-free-plan)), daily read
+    limit for the registry, connects per minute per inbox, messages per
+    minute per sender;
+  - *Advanced, strangers (message requests):* messages before acceptance,
+    file space (0 to 25 MB, 2 by default);
+  - *Advanced, invites per member:* open invites, new invites per day;
+  - *Advanced, devices:* days after which an unseen device is forgotten.
 
   Stored by the registry and clamped to safe ranges. Saving sends them to
   every member's inbox (one request each, see [Telling every inbox](#telling-every-inbox) below);
@@ -6826,7 +6837,7 @@ Files up to 25 MB (`MAX_MEDIA_BYTES`; admin setting *File sharing limit*
 now 1 to 25, still 10 by default) need **Worker and app deployed
 together, the Worker first**. No migration, no new secret or binding, no
 change to `_headers`; nothing changes for members until the admin raises
-the limit in Settings › Admin › Files. Reload every open tab before raising
+the limit in Settings › Admin › Settings › Chats. Reload every open tab before raising
 it: an app from before drops a message whose file is over 10 MB as
 unreadable. Rebuild the command line with `npm run build:cli`.
 

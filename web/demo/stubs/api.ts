@@ -8,7 +8,7 @@ import { demoMembers } from '../people.ts';
 export { MY_INVITES_KEY, type MyInvites } from '../../src/lib/api.ts';
 
 const NOT_HERE = 'Not in the demo: this needs a real cha7 account.';
-let config: ServerConfig = { ...DEFAULT_CONFIG, maxGroupSize: 20 };
+let config: ServerConfig = { ...DEFAULT_CONFIG, maxGroupSize: 10 };
 
 export async function join(_kind: 'invite' | 'bootstrap', _secret: string, _seed: Uint8Array): Promise<JoinResponse> {
   throw new Error(NOT_HERE);

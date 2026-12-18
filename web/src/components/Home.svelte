@@ -333,6 +333,16 @@
   let deleteBusy = $state(false);
   let deleteError = $state('');
 
+  // ---------- Admin: four tabs, one job each ----------
+  type AdminTab = 'overview' | 'people' | 'settings' | 'federation';
+  let adminTab = $state<AdminTab>('overview');
+  const adminTabs: { id: AdminTab; icon: 'server' | 'group' | 'sliders' | 'circle-nodes'; label: string }[] = [
+    { id: 'overview', icon: 'server', label: 'Overview' },
+    { id: 'people', icon: 'group', label: 'People' },
+    { id: 'settings', icon: 'sliders', label: 'Settings' },
+    { id: 'federation', icon: 'circle-nodes', label: 'Federation' },
+  ];
+
   // ---------- Admin: server settings ----------
   let cfg = $state<ServerConfig | null>(null);
   let cfgDefaults = $state<ServerConfig | null>(null);
@@ -342,8 +352,33 @@
   let cfgMsg = $state('');
   type NumKey = keyof typeof CONFIG_RANGES;
   type Field = { key: NumKey; label: string; unit?: string; hint?: string } | { key: 'membersCanInvite' | 'joinsPaused'; label: string; bool: true; hint?: string };
-  /** The settings, grouped as shown. */
-  const cfgGroups: { title: string; fields: Field[] }[] = [
+  type CfgGroup = { title: string; fields: Field[] };
+  /** The settings most admins change, shown first. */
+  const cfgCommon: CfgGroup[] = [
+    {
+      title: 'Members and invites',
+      fields: [
+        { key: 'joinsPaused', label: 'Pause new members (invite links stop working)', bool: true },
+        { key: 'membersCanInvite', label: 'Members can invite (off: only the admin)', bool: true },
+        { key: 'inviteDays', label: 'Invite links stay valid for', unit: 'days' },
+      ],
+    },
+    {
+      title: 'Chats',
+      fields: [
+        {
+          key: 'maxFileMB',
+          label: 'File sharing limit (photo, video, audio, files)',
+          unit: 'MB',
+          hint: 'The largest one file can be. A lower limit means shorter videos. P2P chat has its own limit.',
+        },
+        { key: 'maxGroupSize', label: 'Max group size', unit: 'members', hint: 'Bigger groups cost more requests. Groups already bigger keep working.' },
+        { key: 'retentionDays', label: 'Keep undelivered messages and files', unit: 'days', hint: 'Then they are deleted from the server.' },
+      ],
+    },
+  ];
+  /** Limits that keep the server inside the Free plan and keep members from flooding each other: folded away. */
+  const cfgAdvanced: CfgGroup[] = [
     {
       title: 'Free-plan safety',
       fields: [
@@ -361,40 +396,19 @@
         },
         { key: 'registryDailyReads', label: 'Daily read limit for the registry', unit: 'rows', hint: 'Joins, invites, admin and device links. Settings always stay reachable.' },
         { key: 'connectsPerMinute', label: 'Connects per minute per inbox', hint: 'Each app open or reconnect counts.' },
-      ],
-    },
-    {
-      title: 'Messages',
-      fields: [
         { key: 'sendsPerMinute', label: 'Messages per minute from one sender', hint: 'Per inbox. Receipts and sync copies count too.' },
+      ],
+    },
+    {
+      title: 'Strangers (message requests)',
+      fields: [
         { key: 'strangerMessages', label: 'Messages a stranger can send before being accepted', hint: '0 = message requests are dropped.' },
-        { key: 'retentionDays', label: 'Keep undelivered messages and files', unit: 'days', hint: 'Then they are deleted from the server.' },
+        { key: 'strangerFileMB', label: 'File space for a stranger', unit: 'MB', hint: '0 = strangers can send no files.' },
       ],
     },
     {
-      title: 'Files',
+      title: 'Invites per member',
       fields: [
-        { key: 'maxFileMB', label: 'File sharing limit (photo, video, audio, files)', unit: 'MB', hint: 'The largest one file can be, in chats. A video is shrunk to fit it, so a lower limit means shorter videos. One contact can have 50 MB of files waiting in an inbox: two files at 25 MB. P2P chat has its own limit.' },
-        { key: 'strangerFileMB', label: 'File space for a stranger (message request)', unit: 'MB', hint: '0 = strangers can send no files.' },
-      ],
-    },
-    {
-      title: 'Groups',
-      fields: [
-        {
-          key: 'maxGroupSize',
-          label: 'Max group size',
-          unit: 'members',
-          hint: 'Members of one group chat, owner included. Each group message is sent once per member, so bigger groups cost that many times more requests. Groups that are already bigger keep working.',
-        },
-      ],
-    },
-    {
-      title: 'Members and invites',
-      fields: [
-        { key: 'joinsPaused', label: 'Pause new members (invite links stop working)', bool: true },
-        { key: 'membersCanInvite', label: 'Members can invite (off: only the admin)', bool: true },
-        { key: 'inviteDays', label: 'Invite links stay valid for', unit: 'days' },
         { key: 'memberOpenInvites', label: 'Open invites per member', hint: 'Unused, not expired invites at once.' },
         { key: 'memberInvitesPerDay', label: 'New invites per member per day' },
       ],
@@ -404,6 +418,9 @@
       fields: [{ key: 'deviceForgetDays', label: 'Forget a device not seen for', unit: 'days', hint: 'Messages are kept for every known device until then.' }],
     },
   ];
+  /** A setting that differs from the default (the form shows "changed" and a reset). */
+  const cfgChanged = (k: Field['key']): boolean => !!cfg && !!cfgDefaults && cfg[k] !== cfgDefaults[k];
+  const advChanged = $derived(cfgAdvanced.flatMap((g) => g.fields).filter((f) => cfgChanged(f.key)).length);
   /** Input width class: as many characters as the largest allowed value has. */
   const widthOf = (k: NumKey) => `w${String(CONFIG_RANGES[k][1]).length}`;
 
@@ -1381,6 +1398,14 @@
           {#if inviteError}<p class="error">{inviteError}</p>{/if}
         </section>
       {:else if mePanel === 'admin' && me.admin}
+        <!-- Overview (usage, what needs setting up), People (members, invites), Settings, Federation. -->
+        <div class="seg admintabs" role="group" aria-label="Admin">
+          {#each adminTabs as t (t.id)}
+            <button type="button" aria-pressed={adminTab === t.id} onclick={() => (adminTab = t.id)}
+              ><Icon name={t.icon} /> {t.label}</button>
+          {/each}
+        </div>
+        {#if adminTab === 'overview'}
         <Usage {me} nameOf={memberName} />
         {#if relaySet === false}
           <!-- No TURN key on this server (the Deploy button can't make one): say what that means and where the how-to is. -->
@@ -1393,7 +1418,9 @@
             </p>
           </section>
         {/if}
+        {:else if adminTab === 'federation'}
         <Federation {me} />
+        {:else if adminTab === 'settings'}
         <section class="panel">
           <h2>Server settings</h2>
           {#if cfg}
@@ -1403,15 +1430,16 @@
                 e.preventDefault();
                 void loadCfg($state.snapshot(cfg) as ServerConfig);
               }}>
-              {#each cfgGroups as g (g.title)}
+              {#snippet group(g: CfgGroup, c: ServerConfig)}
                 <fieldset class="group">
                   <legend>{g.title}</legend>
                   {#each g.fields as f (f.key)}
                     {#if 'bool' in f}
                       <label class="check">
-                        <input type="checkbox" bind:checked={cfg[f.key]} />
+                        <input type="checkbox" bind:checked={c[f.key]} />
                         {f.label}
                       </label>
+                      {@render changed(f.key, c)}
                     {:else}
                       <label class="field">
                         <span class="fl">{f.label}</span>
@@ -1422,19 +1450,33 @@
                             inputmode="numeric"
                             min={CONFIG_RANGES[f.key][0]}
                             max={CONFIG_RANGES[f.key][1]}
-                            bind:value={cfg[f.key]} />
+                            title={`${CONFIG_RANGES[f.key][0].toLocaleString()} to ${CONFIG_RANGES[f.key][1].toLocaleString()}`}
+                            bind:value={c[f.key]} />
                           {#if f.unit}<span class="unit">{f.unit}</span>{/if}
                         </span>
-                        <span class="muted small">
-                          {f.hint ? `${f.hint} ` : ''}{CONFIG_RANGES[f.key][0].toLocaleString()}–{CONFIG_RANGES[f.key][1].toLocaleString()}{cfgDefaults
-                            ? `, default ${cfgDefaults[f.key].toLocaleString()}`
-                            : ''}.
-                        </span>
+                        {#if f.hint}<span class="muted small">{f.hint}</span>{/if}
                       </label>
+                      {@render changed(f.key, c)}
                     {/if}
                   {/each}
                 </fieldset>
-              {/each}
+              {/snippet}
+              <!-- Only a setting that differs from the default says so, with its default and a reset (the range is on the field's tooltip). -->
+              {#snippet changed(k: Field['key'], c: ServerConfig)}
+                {#if cfgDefaults && c[k] !== cfgDefaults[k]}
+                  {@const d = cfgDefaults[k]}
+                  <span class="changed small">
+                    Changed · default {typeof d === 'boolean' ? (d ? 'on' : 'off') : d.toLocaleString()}
+                    <button type="button" class="link" onclick={() => ((c[k] as unknown) = d)}>Reset</button>
+                  </span>
+                {/if}
+              {/snippet}
+              {#each cfgCommon as g (g.title)}{@render group(g, cfg)}{/each}
+              <details class="advanced">
+                <summary>Advanced: free-plan safety and limits{advChanged ? ` · ${advChanged} changed` : ''}</summary>
+                <p class="muted small">Limits that keep this server inside Cloudflare's Free plan and stop one member from flooding others. The defaults suit a small server.</p>
+                {#each cfgAdvanced as g (g.title)}{@render group(g, cfg)}{/each}
+              </details>
               <div class="row-actions">
                 <button type="submit" disabled={cfgBusy}>{cfgBusy ? 'Saving…' : 'Save settings'}</button>
                 {#if cfgDefaults}
@@ -1447,6 +1489,7 @@
           {/if}
           {#if cfgMsg}<p class="small" class:error={!cfgMsg.startsWith('Saved')}>{cfgMsg}</p>{/if}
         </section>
+        {:else}
         <section class="panel">
           <h2>Members {members ? `(${members.length})` : ''}</h2>
           <p class="muted small">
@@ -1532,6 +1575,7 @@
           <button type="button" class="ghost" onclick={loadInvites}>Refresh</button>
           {#if invitesError}<p class="error small">{invitesError}</p>{/if}
         </section>
+        {/if}
       {/if}
     </div>
   {/if}
@@ -1819,6 +1863,39 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  /* A setting that differs from the default: said under it, with a reset. */
+  .changed {
+    margin-top: -10px;
+    color: var(--accent-text);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .changed .link {
+    padding: 0;
+    font: inherit;
+    line-height: inherit;
+    text-decoration: underline;
+  }
+  /* Advanced settings: folded under one line until opened. */
+  .advanced {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .advanced[open] > summary {
+    margin-bottom: 12px;
+  }
+  .advanced > summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.92rem;
+    padding: 10px 2px;
+  }
+  .advanced > p,
+  .advanced > fieldset {
+    margin-bottom: 18px;
   }
   .fl {
     color: var(--text);
