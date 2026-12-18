@@ -3726,7 +3726,7 @@
                     {#if isContact(p)}
                       <button type="button" class="ghost small" onclick={() => void chats.open(p)}>Message</button>
                     {:else if !isBlocked(p)}
-                      <button type="button" class="ghost small" disabled={gBusy} onclick={() => gDo(() => chats.add(p, chats.memberOwnName(p, c.pub)))}>Add contact</button>
+                      <button type="button" class="ghost small" disabled={gBusy} onclick={() => gDo(() => chats.addMember(p, chats.memberOwnName(p, c.pub)))}>Add contact</button>
                     {/if}
                     {#if iOwn && !gOut}
                       {#if !waits}<button type="button" class="ghost small" onclick={() => (gConfirm = { pub: p, what: 'owner' })}>Make owner</button>{/if}

@@ -2498,6 +2498,13 @@ export class Chats {
     return pub;
   }
 
+  /** "Add contact" on a group member: their server comes from the group's state (none: mine). */
+  addMember(pub: string, name: string): Promise<string> {
+    const m = memberHome(this.contacts, pub);
+    const far = m && m.key !== this.sk ? m : null;
+    return this.add(pub, name, far?.host ?? '', far?.key ?? '');
+  }
+
   async accept(pub: string): Promise<void> {
     const c = await getContact(pub);
     if (!c) return;
@@ -4080,7 +4087,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     let c = await getContact(pub);
     if (c?.status === 'blocked') throw new Error('Unblock this contact to send messages.');
     if (!c || c.status !== 'accepted') {
-      await this.add(pub, c?.name ?? '');
+      // A request from someone on another server keeps that server: without it, add() would take
+      // them for someone of mine and refuse ("You have this contact on …").
+      await this.add(pub, c?.name ?? '', c?.home ?? '', c?.hk ?? '');
       c = await getContact(pub);
     }
     return c!;
