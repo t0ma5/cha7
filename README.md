@@ -101,7 +101,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, and a [text size](DOCS.md#text-size) setting.
 - Offline queue: messages wait on the device and go out when the connection is back.
 - Message requests: a stranger can send up to 10 messages until you accept.
-- [Import WhatsApp / Telegram history](DOCS.md#import); export a chat as .txt or .json.
+- [Import WhatsApp / Telegram history](DOCS.md#import), or a cha7 .txt export (from either side of the chat); export a chat as .txt or .json.
 
 **Admin**
 - Member list with who invited whom; remove or rename members.

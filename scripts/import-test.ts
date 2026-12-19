@@ -166,5 +166,52 @@ check('Telegram zip: result.json and the photo file found', tp.chat.msgs.length 
   check('zip: so is the file that takes the zip past its total cap', /too big to unpack/.test(total), total);
 }
 
+// --- cha7's own .txt export (lib/export.ts), picked with the WhatsApp button.
+// The bug this guards: read as a WhatsApp file, "me" was guessed by message count
+// (the other person, if they wrote more), and "Name (edited)" became a third person.
+{
+  const cha7 = [
+    'cha7 chat with Ann',
+    'Exported 2026-12-19 13:24',
+    '',
+    '[2026-11-17 12:56] Ann: hi',
+    '[2026-11-17 12:56] Ann: are you there',
+    '[2026-11-17 12:56] Ann: [photo]',
+    '[2026-11-17 12:57] Ben: yes',
+    '[2026-11-17 12:57] Ben (edited): fixed text',
+    'and a second line',
+    '[2026-11-17 12:58] Ann (edited): sure',
+    '  ↳ yes',
+    '  (reactions: Ben ❤️)',
+    '[2026-11-17 12:58] Ann: [deleted]',
+    '[2026-11-17 12:59] * Ben set disappearing messages to 1 day',
+    '[2026-11-17 13:00] Ben: [photo] the view: nice',
+    '[2026-11-17 13:01] Ann: [file: plan.pdf]',
+    '[2026-11-17 13:02] Ben: [view once]',
+    '[2026-11-17 13:03] Ann: [audio]',
+    '',
+  ].join('\n');
+  const { chat } = await readExport('whatsapp', 'cha7-Ann.txt', new TextEncoder().encode(cha7));
+  const msgs = chat.msgs;
+  check('cha7 export: read as cha7, not WhatsApp', chat.source === 'cha7', chat.source);
+  check('cha7 export: me is whoever the header does not name, though the other wrote more', chat.me === 'Ben', String(chat.me));
+  check('cha7 export: "(edited)" is no third person', chat.senders.length === 2 && chat.senders.every((s) => s.id === 'Ann' || s.id === 'Ben'), chat.senders.map((s) => s.id).join(','));
+  check('cha7 export: deleted, view once and lines about the chat are left out', msgs.length === 9, String(msgs.length));
+  const edited = msgs.filter((m) => m.edited);
+  check('cha7 export: edited ones are marked, both sides', edited.length === 2 && edited.some((m) => m.sender === 'Ben') && edited.some((m) => m.sender === 'Ann'));
+  check('cha7 export: a message over two lines stays one', msgs.some((m) => m.text === 'fixed text\nand a second line'), JSON.stringify(msgs.find((m) => m.edited && m.sender === 'Ben')?.text));
+  check('cha7 export: a reply shows its quote above it, the reactions line is not text', msgs.some((m) => m.sender === 'Ann' && m.text === '> yes\n\nsure'), JSON.stringify(msgs.find((m) => m.edited && m.sender === 'Ann')?.text));
+  check('cha7 export: [photo] is a photo the export left out', msgs.filter((m) => m.media?.kind === 'image').length === 2 && msgs.some((m) => m.media?.kind === 'image' && m.text === 'the view: nice'));
+  check('cha7 export: [file: …] and [audio] too', msgs.some((m) => m.media?.kind === 'file' && m.media.file === 'plan.pdf') && msgs.some((m) => m.media?.kind === 'audio'));
+  check('cha7 export: local times, in order', msgs[0].ts === at(2026, 11, 17, 12, 56) && msgs.every((m, i) => i === 0 || m.ts >= msgs[i - 1].ts));
+  // The same chat exported from the other side: me is Ann there.
+  const other = cha7.replace('cha7 chat with Ann', 'cha7 chat with Ben');
+  const { chat: c2 } = await readExport('whatsapp', 'x.txt', new TextEncoder().encode(other));
+  check('cha7 export from the other side: me is Ann', c2.me === 'Ann', String(c2.me));
+  // A WhatsApp file is still read as WhatsApp.
+  const { chat: wa } = await readExport('whatsapp', 'wa.txt', new TextEncoder().encode('[11/16/26, 9:22:21 AM] Ana: hola\n[11/16/26, 9:23:00 AM] You: hi'));
+  check('a WhatsApp .txt is still WhatsApp', wa.source === 'whatsapp' && wa.me === 'You');
+}
+
 console.log(failures === 0 ? '\nAll import checks passed.' : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

@@ -73,7 +73,7 @@
   import P2PNear from './P2PNear.svelte';
   import { menuKeys, trapFocus } from '../lib/focus.ts';
   import { watchMenu } from '../lib/msgmenu.ts';
-  import { imageMime, readExport, type ImportSource, type PickedChat } from '../lib/importer.ts';
+  import { imageMime, readExport, sourceName, type ImportSource, type PickedChat } from '../lib/importer.ts';
   import type { Quote } from '@cha7/shared';
 
   let {
@@ -384,6 +384,33 @@
       importMe = picked.chat.me ?? picked.chat.senders[0]?.id ?? '';
     } catch (err) {
       fail(err, 'Could not read that file.');
+    } finally {
+      importBusy = false;
+    }
+  }
+
+  // An import that went wrong (say the two people swapped): its messages can all go again.
+  /** How many messages of this chat were imported (counted when its info page opens). */
+  let importedHere = $state(0);
+  let confirmUnimport = $state(false);
+  $effect(() => {
+    if (!menu || !c) return;
+    const pub = c.pub;
+    confirmUnimport = false;
+    void chats.importedCount(pub).then((n) => {
+      if (c?.pub === pub) importedHere = n;
+    });
+  });
+  async function unimport() {
+    if (!c) return;
+    importBusy = true;
+    try {
+      const n = await chats.removeImported(c.pub);
+      importedHere = 0;
+      confirmUnimport = false;
+      say(`Removed ${n} imported messages.`);
+    } catch (err) {
+      fail(err, 'Could not remove them.');
     } finally {
       importBusy = false;
     }
@@ -3920,12 +3947,12 @@
           </div>
           <input bind:this={waInput} type="file" accept=".zip,.txt,.md,application/zip,text/plain,text/markdown" hidden onchange={(e) => pickImport('whatsapp', e.currentTarget)} />
           <input bind:this={tgInput} type="file" accept=".json,.zip,application/json,application/zip" hidden onchange={(e) => pickImport('telegram', e.currentTarget)} />
-          <p class="muted small">Import your history from WhatsApp &amp; Telegram chats. Saved on this device only.</p>
+          <p class="muted small">Import your history from WhatsApp &amp; Telegram chats, or a cha7 .txt export (with Import WhatsApp). Saved on this device only.</p>
           {#if importing}
             <div class="importbox" role="group" aria-label="Import">
               <p class="small">
                 <strong>{importing.picked.chat.msgs.length.toLocaleString()}</strong> messages from
-                {importing.picked.chat.source === 'whatsapp' ? 'WhatsApp' : 'Telegram'},
+                {sourceName(importing.picked.chat.source)},
                 {day(importing.picked.chat.msgs[0].ts)} – {day(importing.picked.chat.msgs.at(-1)!.ts)}.
               </p>
               <label for="impme">Which one is you?</label>
@@ -3942,6 +3969,16 @@
                 <button type="button" disabled={importBusy} onclick={() => (importing = null)}>Cancel</button>
               </div>
             </div>
+          {:else if importedHere > 0}
+            {#if confirmUnimport}
+              <p class="small">Remove the {importedHere.toLocaleString()} imported messages of this chat, with their photos? Messages sent and received in cha7 stay.</p>
+              <div class="seg">
+                <button type="button" class="danger" disabled={importBusy} onclick={unimport}>Yes, remove them</button>
+                <button type="button" disabled={importBusy} onclick={() => (confirmUnimport = false)}>Keep</button>
+              </div>
+            {:else}
+              <button type="button" class="ghost" disabled={importBusy} onclick={() => (confirmUnimport = true)}>Remove imported messages ({importedHere.toLocaleString()})</button>
+            {/if}
           {/if}
         </div>
         <div class="seg dangerrow">
@@ -4194,7 +4231,7 @@
           >{/if}{#if chats.reminderOf(m.peer, m.id)}{@const rm = chats.reminderOf(m.peer, m.id)}<button type="button" class="ed rem" title="Reminder" aria-label={`Reminder: ${whenText(rm?.at ?? 0, clockNow())}`} onclick={() => openRemind(m)}
             ><Icon name="bell" /><span>{whenText(rm?.at ?? 0, clockNow())}</span></button
           >{/if}{#if tm.exp}<span class="exp" title={`Disappears ${new Date(tm.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span
-          >{/if}{#if !noTime}<span>{time(tm.ts)}</span>{/if}{#if m.imported}<span>· {m.imported === 'whatsapp' ? 'WhatsApp' : 'Telegram'}</span>{/if}{@render ticks(tm, shown)}</span
+          >{/if}{#if !noTime}<span>{time(tm.ts)}</span>{/if}{#if m.imported}<span>· {sourceName(m.imported)}</span>{/if}{@render ticks(tm, shown)}</span
       >{/snippet}
 
     <!-- My message's status: a clock while it waits to be sent, a red "!" if it wasn't, else the ticks. -->

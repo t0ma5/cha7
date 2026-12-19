@@ -11,10 +11,15 @@
 //   thing the .txt lacks, which message a reply quotes. Either alone works.
 // - Telegram Desktop: `result.json` (a 1:1 chat), alone or zipped with its
 //   folder so the photos come along.
+// - cha7's own .txt export (lib/export.ts), picked with the WhatsApp button:
+//   its header names the other person, so "me" is known, not guessed.
 
 import { REACTIONS, type Reaction } from '@cha7/shared';
 
-export type ImportSource = 'whatsapp' | 'telegram';
+export type ImportSource = 'whatsapp' | 'telegram' | 'cha7';
+
+/** The source's name, as the app shows it. */
+export const sourceName = (s: ImportSource): string => ({ whatsapp: 'WhatsApp', telegram: 'Telegram', cha7: 'cha7' })[s];
 
 /** One message as read from an export, before it is placed in a chat. */
 export interface RawMsg {
@@ -225,6 +230,99 @@ export function parseWhatsAppTxt(input: string): RawMsg[] {
     out.push({ ts: waTime(r, order), sender: r.sender, text: att ? att.text : text, ...(att ? { media: att.media } : {}), ...(edited ? { edited } : {}) });
   }
   return out;
+}
+
+// ---------- cha7's own .txt export ----------
+// "cha7 chat with <name>", "Exported …", then `[YYYY-MM-DD HH:MM] Name: text`,
+// "Name (edited): text" for an edited one, "  ↳ quote" under a reply,
+// "  (reactions: …)" and "[…] * …" lines about the chat (lib/export.ts).
+// Times are the exporting device's local time, to the minute.
+
+const CHA7_HEAD = /^cha7 chat with (.+)$/;
+const CHA7_LINE = /^\[(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})\] (.*)$/;
+const CHA7_SENDER = /^(.+?)( \(edited\))?: ([\s\S]*)$/;
+const CHA7_MEDIA: [RegExp, NonNullable<RawMsg['media']>['kind']][] = [
+  [/^\[photo\](?: ([\s\S]*))?$/, 'image'],
+  [/^\[video\](?: ([\s\S]*))?$/, 'video'],
+  [/^\[audio\](?: ([\s\S]*))?$/, 'audio'],
+];
+/** What the export writes instead of a message that is gone or was never exportable: nothing to import. */
+const CHA7_NOTHING = /^\[(?:deleted|view once|disappearing message)\]$/;
+
+/** A cha7 chat export (not a group's): its first two lines say so. */
+export function isCha7Export(text: string): boolean {
+  const [a = '', b = ''] = text.replace(/^﻿/, '').split(/\r?\n/, 2);
+  return CHA7_HEAD.test(a) && b.startsWith('Exported ');
+}
+
+export function parseCha7Txt(input: string): ParsedChat {
+  const lines = input.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
+  const peer = CHA7_HEAD.exec(lines[0] ?? '')?.[1] ?? '';
+  const msgs: RawMsg[] = [];
+  let cur: { ts: number; sender: string; body: string; quote: string; edited: boolean } | null = null;
+  const flush = () => {
+    if (!cur) return;
+    const c = cur;
+    cur = null;
+    const body = c.body.trim();
+    if (!body || CHA7_NOTHING.test(body)) return;
+    // A reply: the export has only the quoted text, shown as a quote above the message.
+    const withQuote = (t: string) => (c.quote ? `> ${c.quote}${t ? `\n\n${t}` : ''}` : t);
+    let media: RawMsg['media'];
+    let text = body;
+    for (const [re, kind] of CHA7_MEDIA) {
+      const m = re.exec(body);
+      if (m) {
+        media = { kind };
+        text = (m[1] ?? '').trim();
+        break;
+      }
+    }
+    const file = /^\[file: (.+?)\]$/.exec(body.split('\n')[0]);
+    if (!media && file) {
+      media = { kind: 'file', file: file[1] };
+      text = body.split('\n').slice(1).join('\n').trim();
+    }
+    msgs.push({ ts: c.ts, sender: c.sender, text: withQuote(text), ...(media ? { media } : {}), ...(c.edited ? { edited: true } : {}) });
+  };
+  let skip = false;
+  for (const line of lines.slice(2)) {
+    const m = CHA7_LINE.exec(line);
+    if (!m) {
+      if (skip || !cur) continue;
+      if (line.startsWith('  ↳ ')) cur.quote = line.slice(4).trim();
+      else if (!line.startsWith('  (reactions: ')) cur.body += '\n' + line;
+      continue;
+    }
+    flush();
+    skip = false;
+    const [, y, mo, d, h, mi, rest] = m;
+    // A line about the chat (a timer set, a message pinned): not a message.
+    if (rest.startsWith('* ')) {
+      skip = true;
+      continue;
+    }
+    // The other person is named in the header; anyone else is the one who exported it.
+    let sender: string;
+    let edited = false;
+    let body: string;
+    if (peer && rest.startsWith(`${peer} (edited): `)) [sender, edited, body] = [peer, true, rest.slice(peer.length + 11)];
+    else if (peer && rest.startsWith(`${peer}: `)) [sender, body] = [peer, rest.slice(peer.length + 2)];
+    else {
+      const s = CHA7_SENDER.exec(rest);
+      if (!s) {
+        skip = true;
+        continue;
+      }
+      [sender, edited, body] = [s[1], !!s[2], s[3]];
+    }
+    cur = { ts: new Date(+y, +mo - 1, +d, +h, +mi).getTime(), sender, body, quote: '', edited };
+  }
+  flush();
+  const chat = finish('cha7', msgs, (id) => id, null);
+  // Me: whoever is not the person the header names.
+  chat.me = chat.senders.find((s) => s.id !== peer)?.id ?? null;
+  return chat;
 }
 
 // ---------- WhatsApp .md (WhatsApp Web) ----------
@@ -461,6 +559,8 @@ export async function readExport(source: ImportSource, name: string, bytes: Uint
     }
     return { chat: parseTelegram(json), files };
   }
+  // cha7's own export, picked with the WhatsApp button: read as what it is.
+  if (isCha7Export(text)) return { chat: parseCha7Txt(text), files };
   const chat = /\.md$/i.test(name) ? parseWhatsApp(null, text) : parseWhatsApp(text, null);
   return { chat, files };
 }

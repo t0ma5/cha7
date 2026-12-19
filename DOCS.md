@@ -837,7 +837,7 @@ signed envelopes along and deletes them once they're delivered.
     "messages per minute per sender" limit in every chat. Code:
     `forwardMany`, `MAX_FORWARD_CHATS`, `MAX_FORWARD_MESSAGES` in
     `web/src/lib/chats.svelte.ts`.
-- <a id="import"></a>**Import WhatsApp / Telegram history** (chat info page: tap the contact's name; above Export): the
+- <a id="import"></a>**Import WhatsApp / Telegram / cha7 history** (chat info page: tap the contact's name; above Export): the
   history goes into the open chat, on this device only. Nothing is sent to
   the server or the contact, so it costs no Cloudflare usage; it travels in
   backups and device links like other messages (each device that wants it
@@ -855,6 +855,23 @@ signed envelopes along and deletes them once they're delivered.
     export folder zipped so the photos come along. Exact times, replies,
     edits, formatting (bold, italic, strike, code, as Markdown) and the reactions that are
     among cha7's six.
+  - *cha7's own `.txt` export* (Export .txt of a 1:1 chat), picked with
+    Import WhatsApp: recognised by its first two lines ("cha7 chat with
+    Name", "Exported …") and read as itself (`parseCha7Txt`), shown as
+    "from cha7". Its header names the other person, so "Which one is you?"
+    starts on the other name: right whoever wrote more, and right for a file
+    exported on the other side of the chat (there the names swap). "(edited)"
+    marks an edited message (not a third person); `[photo]`, `[video]`,
+    `[audio]` and `[file: …]` become notes of what the export left out, with
+    their caption; a reply's quote is shown as a quote above it (the export
+    keeps only its text); reaction lines, `[deleted]`, `[view once]`,
+    `[disappearing message]` and lines about the chat (`*`) are left out.
+    Times are the exporting device's, to the minute.
+  - *Remove imported messages (N)* (same place, once a chat has imported
+    ones): deletes every imported message of the chat, with its photos,
+    after asking. They exist only on this device, so nothing is sent; what
+    was sent and received in cha7 stays. For an import that went wrong (the
+    wrong "Which one is you?"): remove, then import again.
   - Files up to 500 MB (read whole into memory: on phones, big zips can be
     too much for the browser tab). A compressed file inside a zip may unpack
     to 256 MB at most, and all that are read from one zip to 2 GB together

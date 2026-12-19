@@ -95,6 +95,7 @@ import {
   listContacts,
   listMediaRefs,
   listMessages,
+  importedOf,
   listMessagesAfter,
   listMessagesAround,
   listMessagesBefore,
@@ -3572,6 +3573,27 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     await this.unpinGone(peer, ids);
     await this.refreshLast(peer);
     if (this.isNotes(peer)) for (const id of ids) await this.syncOut({ t: 'sync', op: 'delete', peer, id });
+  }
+
+  /** How many messages of this chat came from an imported history. */
+  async importedCount(peer: string): Promise<number> {
+    return (await importedOf(peer)).length;
+  }
+
+  /**
+   * Removes every imported message of this chat (an import that went wrong,
+   * say with the two people swapped), with its photos. Imported messages exist
+   * only on this device, so nothing is sent anywhere. Returns how many went.
+   */
+  async removeImported(peer: string): Promise<number> {
+    const rows = await importedOf(peer);
+    if (!rows.length) return 0;
+    const ids = new Set(rows.map((m) => m.id));
+    for (const m of rows) await this.removeLocal(m);
+    this.messages = this.messages.filter((x) => !(x.peer === peer && ids.has(x.id)));
+    await this.unpinGone(peer, ids);
+    await this.refreshLast(peer);
+    return rows.length;
   }
 
   /** Removes one message's files, row and queued send, leaving the UI list alone. */

@@ -287,7 +287,7 @@ export interface Message {
    */
   mts?: number;
   /** Imported from a WhatsApp or Telegram export: only on my devices, never sent. */
-  imported?: 'whatsapp' | 'telegram';
+  imported?: 'whatsapp' | 'telegram' | 'cha7';
   /** A note (my notes chat) I archived: out of the list view and the chat view, behind "Archived" (synced to my devices). */
   arch?: true;
   /** When the note was last archived or unarchived (the changer's clock): an older change that arrives late is ignored. */
@@ -634,6 +634,17 @@ export async function listMessages(peer: string, limit = 500): Promise<Message[]
     return out.length < limit;
   });
   return out.reverse();
+}
+
+/** Every message of this chat that came from an imported history (WhatsApp, Telegram, a cha7 export). */
+export async function importedOf(peer: string): Promise<Message[]> {
+  const out: Message[] = [];
+  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'next', (v) => {
+    const m = mOut(v);
+    if (m.imported) out.push(m);
+    return true;
+  });
+  return out;
 }
 
 /**
