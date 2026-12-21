@@ -1177,6 +1177,39 @@
     viewer = items.length > 1 && at >= 0 ? { url, mime, id: m?.id, album: { ids: items.map((x) => x.id), at } } : { url, mime, id: m?.id };
   }
 
+  /** The media page, while open: a photo deleted from the viewer leaves its grid too. */
+  let galleryView = $state<{ forget: (id: string) => void } | undefined>();
+
+  /**
+   * The viewer's delete: the photo's message is deleted for me (in my notes,
+   * to the trash), like Delete for me in its menu, with the same undo bar. A
+   * photo of an album: the viewer moves on to the album's next one (or the one
+   * before, at the end); the last one closes it.
+   */
+  async function viewerDelete() {
+    const v = viewer;
+    const m = viewerMsg;
+    if (!v || !m || viewerBusy) return;
+    const ids = v.album ? v.album.ids.filter((id) => id !== m.id) : [];
+    const at = Math.min(v.album?.at ?? 0, ids.length - 1);
+    const md = ids.length ? chats.messages.find((x) => x.id === ids[at])?.media : undefined;
+    viewerBusy = true;
+    try {
+      const url = md?.have ? await chats.holdUrl(md.id) : null;
+      if (viewer === v) {
+        if (url && md) {
+          viewer = ids.length > 1 ? { url, mime: md.mime, id: ids[at], album: { ids, at } } : { url, mime: md.mime, id: ids[at] };
+          await tick(); // the viewer holds it itself now
+        } else viewer = null;
+      }
+      if (url && md) chats.releaseUrl(md.id, url);
+    } finally {
+      viewerBusy = false;
+    }
+    galleryView?.forget(m.id);
+    await delForMe(m);
+  }
+
   let viewerBusy = false;
   /** The album's previous / next photo, read from this device (one at a time; the one before is let go). */
   async function viewerStep(dir: 1 | -1) {
@@ -3518,7 +3551,8 @@
         cleanFirst={galleryClean}
         onClose={() => ((gallery = false), (galleryClean = false))}
         onShow={(id) => ((gallery = false), (galleryClean = false), void reveal(id))}
-        onOpenImage={(url, mime) => openViewer(url, mime)} />
+        onOpenImage={(url, mime, m) => openViewer(url, mime, m)}
+        bind:this={galleryView} />
     {/if}
 
     {#if selecting}
@@ -5105,7 +5139,8 @@
     onNext={viewer.album && viewer.album.at < viewer.album.ids.length - 1 ? () => void viewerStep(1) : undefined}
     position={viewer.album ? `${viewer.album.at + 1} / ${viewer.album.ids.length}` : ''}
     time={viewerMsg ? when(viewerMsg.ts) : ''}
-    status={viewerTick} />
+    status={viewerTick}
+    onDelete={viewerMsg && !viewerMsg.deleted ? () => void viewerDelete() : undefined} />
 
 {/if}
 

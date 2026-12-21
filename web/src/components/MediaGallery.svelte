@@ -29,8 +29,14 @@
     cleanFirst?: boolean;
     onClose: () => void;
     onShow: (id: string) => void;
-    onOpenImage: (url: string, mime: string) => void;
+    /** `m`: the photo's message, so the viewer can delete it. */
+    onOpenImage: (url: string, mime: string, m: Message) => void;
   } = $props();
+
+  /** A message deleted from the viewer: its tile goes. */
+  export function forget(id: string) {
+    if (items) items = items.filter((m) => m.id !== id);
+  }
 
   let tab = $state<'image' | 'video' | 'audio' | 'file' | 'link'>('image');
   let items = $state<Message[] | null>(null);
@@ -213,7 +219,7 @@
         <ul class="grid">
           {#each g.items as m (m.id)}
             <li class="tile">
-              <MediaView {chats} {m} {onOpenImage} />
+              <MediaView {chats} {m} onOpenImage={(url, mime) => onOpenImage(url, mime, m)} />
               <button type="button" class="goto" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>
               <span class="tcap">{when(m.ts)} · {size(m.media!.size)}</span>
             </li>
@@ -229,7 +235,7 @@
           {#each g.items as m (m.id)}
             <li class="tile">
               <!-- The same picture-and-play as in the chat; it plays right here, full screen from the player's own button. -->
-              <MediaView {chats} {m} {onOpenImage} />
+              <MediaView {chats} {m} onOpenImage={(url, mime) => onOpenImage(url, mime, m)} />
               <button type="button" class="goto" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>
               <span class="tcap">{sentBy(m)} · {when(m.ts)} · {size(m.media!.size)}</span>
             </li>
@@ -246,7 +252,7 @@
             <li class="card">
               <span class="badge" aria-hidden="true"><Icon name={m.media?.fname ? 'music' : 'mic'} /></span>
               <div class="main">
-                <MediaView {chats} {m} {onOpenImage} />
+                <MediaView {chats} {m} onOpenImage={(url, mime) => onOpenImage(url, mime, m)} />
                 <span class="sub">{sentBy(m)} · {when(m.ts)}</span>
               </div>
               <button type="button" class="goto flat" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>
@@ -265,7 +271,7 @@
               <span class="badge" aria-hidden="true"><Icon name="file" /></span>
               <div class="main">
                 <!-- Name, size and Save (or the load button), the same row as in the chat. -->
-                <MediaView {chats} {m} {onOpenImage} noIcon />
+                <MediaView {chats} {m} onOpenImage={(url, mime) => onOpenImage(url, mime, m)} noIcon />
                 <span class="sub">{sentBy(m)} · {when(m.ts)}</span>
               </div>
               <button type="button" class="goto flat" aria-label="Show in chat" title="Show in chat" onclick={() => onShow(m.id)}><Icon name="chats" /></button>

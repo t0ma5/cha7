@@ -6,6 +6,7 @@
   // left / right go to the album's other photos (`onPrev` / `onNext`).
   // Under the photo's bottom right corner: when it was sent and, for mine,
   // its ticks (`time`, `status`): in the chat a photo shows neither.
+  // The bar: delete for me (`onDelete`), full size, save, close.
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { trapFocus } from '../lib/focus.ts';
@@ -19,7 +20,10 @@
     position = '',
     time = '',
     status = null,
+    onDelete,
   }: {
+    /** Set when the photo's message can be deleted for me from here. */
+    onDelete?: () => void;
     /** When the photo was sent ("21:07", or with the day). */
     time?: string;
     /** My photo's status: the icon, whether it is "read", and what it says. */
@@ -135,10 +139,13 @@
       <button type="button" class="icon-btn" aria-label="Next photo" disabled={!onNext} onclick={() => onNext?.()}><Icon name="right" /></button>
       <span class="gap"></span>
     {/if}
-    <a class="icon-btn" href={url} download={fileName} aria-label="Save photo"><Icon name="download" /></a>
+    {#if onDelete}
+      <button type="button" class="icon-btn" aria-label="Delete for me" title="Delete for me" onclick={onDelete}><Icon name="trash" /></button>
+    {/if}
     <button type="button" class="icon-btn" aria-label={zoom ? 'Fit to screen' : 'Full size'} onclick={() => toggle()}>
       <Icon name={zoom ? 'zoom-out' : 'zoom-in'} />
     </button>
+    <a class="icon-btn" href={url} download={fileName} aria-label="Save photo"><Icon name="download" /></a>
     <button type="button" class="icon-btn" aria-label="Close photo" bind:this={closeBtn} onclick={onClose}>
       <Icon name="close" />
     </button>

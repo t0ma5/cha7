@@ -58,7 +58,9 @@ const FLAG_BACKUP_ELIGIBLE = 0x08;
  */
 export function backupEligible(c: PublicKeyCredential): boolean | null {
   try {
-    const data = (c.response as AuthenticatorAttestationResponse).getAuthenticatorData?.();
+    // A new passkey hands it out by getAuthenticatorData(), one being used as authenticatorData.
+    const r = c.response as AuthenticatorAttestationResponse & { authenticatorData?: ArrayBuffer };
+    const data = r.getAuthenticatorData?.() ?? r.authenticatorData;
     if (!data || data.byteLength < 37) return null;
     return (new Uint8Array(data)[32] & FLAG_BACKUP_ELIGIBLE) !== 0;
   } catch {

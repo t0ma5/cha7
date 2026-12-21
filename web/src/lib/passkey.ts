@@ -85,7 +85,14 @@ export async function passkeyProblem(): Promise<string> {
 // ---------- Lines for the screen ----------
 
 const NO_KEY = "This password manager can't keep a key for cha7.";
-const DEVICE_ONLY = 'This passkey stays on this device only, so it is no backup.';
+/** Where the person deletes a passkey that stays on this device, as a sentence. */
+function deleteHint(): string {
+  const w = deviceWord();
+  if (w === 'Windows') return 'Delete "cha7 backup" in Windows Settings › Accounts › Passkeys.';
+  return 'Delete "cha7 backup" in your password manager.';
+}
+const SYNCED = 'Pick a phone (QR code), a security key, or a password manager that syncs (Google, iCloud, 1Password, Bitwarden).';
+const deviceOnly = () => `This passkey stays on this ${deviceWord() === 'this device' ? 'device' : deviceWord() + ' device'} only, so a lost or reset device loses it: it is no backup.`;
 const NO_OPEN = "This backup doesn't open. It was changed, or it belongs to another passkey.";
 const NEWER = 'This backup was made by a newer cha7. Update the app and try again.';
 const TOO_BIG = 'Too many contacts and groups for a passkey backup. Use a backup file.';
@@ -165,7 +172,11 @@ export async function pkCreate(name: string, exclude: Uint8Array[] = []): Promis
     forgetPasskey(cred, location.hostname);
     return new Error(`${line} Nothing was saved.`);
   };
-  if (deviceBound(c)) throw nothing(DEVICE_ONLY);
+  if (deviceBound(c)) {
+    // Windows Hello and the like keep it anyway (they don't hear forgetPasskey): say where to delete it.
+    forgetPasskey(cred, location.hostname);
+    throw new Error(`${deviceOnly()} No backup was saved. ${deleteHint()} ${SYNCED}`);
+  }
   const prf = prfOf(c);
   if (!prf.results?.first && !prf.enabled) throw nothing(NO_KEY);
   return { cred, ...(transports?.length ? { transports } : {}), prf: prf.results?.first ? bytesOf(prf.results.first) : null, label: labelOf(c, transports) };
@@ -173,6 +184,11 @@ export async function pkCreate(name: string, exclude: Uint8Array[] = []): Promis
 
 /** Asks a passkey for its key. The browser call is the first thing that happens (see pkCreate). `creds` empty: the browser shows every passkey of this address. */
 async function ask(creds: { id: Uint8Array; transports?: string[] }[]): Promise<Uint8Array> {
+  return (await askFull(creds)).prf;
+}
+
+/** ask(), and whether the picked passkey stays on this device only. */
+async function askFull(creds: { id: Uint8Array; transports?: string[] }[]): Promise<{ prf: Uint8Array; bound: boolean }> {
   holdAutoLock();
   let c: PublicKeyCredential | null;
   try {
@@ -193,7 +209,7 @@ async function ask(creds: { id: Uint8Array; transports?: string[] }[]): Promise<
   if (!first) throw new Error("This passkey gave no key. It can't hold a cha7 backup.");
   const out = bytesOf(first);
   if (out.length < 32) throw new Error("This passkey gave no key. It can't hold a cha7 backup.");
-  return out;
+  return { prf: out, bound: !!c && deviceBound(c) };
 }
 
 /** Step 2 (a second tap), where the new passkey gave no key when it was made. Returns its key. */
@@ -323,8 +339,9 @@ export async function pkRemove(me: Identity, row: PkRow): Promise<void> {
  */
 export async function pkRestore(): Promise<Restored> {
   let prf: Uint8Array;
+  let bound = false;
   try {
-    prf = await ask([]);
+    ({ prf, bound } = await askFull([]));
   } catch (e) {
     const line = pkLine(e);
     // The browser doesn't say whether the list was empty or the person closed it.
@@ -332,7 +349,11 @@ export async function pkRestore(): Promise<Restored> {
     throw e;
   }
   const got = await pkGet(pkId(prf));
-  if (!got) throw new Error('No cha7 backup for this passkey. Pick the one named "cha7 backup" (not "cha7 app lock"), or use a backup file.');
+  if (!got) {
+    // A passkey that stays on this device was refused as a backup when it was made, but the device kept it.
+    if (bound) throw new Error(`No cha7 backup for this passkey: it stays on this device only, so cha7 refused it when it was made. ${deleteHint()} Use a backup file, or a passkey saved on a phone, a security key or a password manager that syncs.`);
+    throw new Error('No cha7 backup for this passkey. Pick the one named "cha7 backup" (not "cha7 app lock"), or use a backup file.');
+  }
   try {
     return openBackup(prf, got);
   } catch (e) {

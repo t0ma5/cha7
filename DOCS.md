@@ -1002,7 +1002,10 @@ signed envelopes along and deletes them once they're delivered.
     red "!" if it failed, and the disappearing timer if the chat has one.
     With a caption, a quote or "Forwarded" they keep the bubble and time.
     Albums follow the same rule. The photo viewer shows the time and ticks
-    under the photo's bottom right corner. Voice messages and audio files
+    under the photo's bottom right corner. Its bar, left to right: Delete
+    for me (trash; the same as in the message menu, so no undo for a photo; in
+    an album the viewer moves on to the next photo; from "Shared in this
+    chat" the tile goes too), Full size, Save, Close. Voice messages and audio files
     show no time (ticks stay).
   - My bubbles are a darker grey
   (`--out: #232832`). Both sides keep the same gap to the edge: the chat's
@@ -1535,7 +1538,12 @@ signed envelopes along and deletes them once they're delivered.
     open the same account).
   - *Refused:* a passkey that can't leave the device it was made on
     (Windows Hello, a phone's passkey with sync off): "stays on this device
-    only, so it is no backup". And a password manager whose passkeys give
+    only, so it is no backup", with where to delete it (Windows keeps it
+    anyway: Settings › Accounts › Passkeys) and what to pick instead (a
+    phone by QR code, a security key, a password manager that syncs). If
+    that stray passkey is picked at Restore, the error says the same
+    (read from the passkey's "backup eligible" flag), not just "No cha7
+    backup for this passkey". And a password manager whose passkeys give
     no key (no PRF extension): "can't keep a key for cha7". In both cases
     nothing is saved. A save only counts after the app fetched the backup
     again and opened it.
