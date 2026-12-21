@@ -1538,11 +1538,15 @@ signed envelopes along and deletes them once they're delivered.
     open the same account).
   - *Refused:* a passkey that can't leave the device it was made on
     (Windows Hello, a phone's passkey with sync off): "stays on this device
-    only, so it is no backup", with where to delete it (Windows keeps it
-    anyway: Settings › Accounts › Passkeys) and what to pick instead (a
-    phone by QR code, a security key, a password manager that syncs). If
-    that stray passkey is picked at Restore, the error says the same
-    (read from the passkey's "backup eligible" flag), not just "No cha7
+    only, so it is no backup". On Windows it is said before the tap: the
+    card has an "On Windows" note (Windows Hello is not accepted; when
+    Windows asks, pick "iPhone, iPad or Android device" and scan the QR
+    code), and the browser is asked to offer the phone and security keys
+    first (WebAuthn `hints`). If Windows Hello is picked anyway, the error
+    says "Windows Hello is not accepted", what to pick next time, and
+    where to delete the unused passkey (Windows keeps it: Settings ›
+    Accounts › Passkeys). Picked at Restore, such a passkey gets the same
+    plain line (read from its "backup eligible" flag), not "No cha7
     backup for this passkey". And a password manager whose passkeys give
     no key (no PRF extension): "can't keep a key for cha7". In both cases
     nothing is saved. A save only counts after the app fetched the backup

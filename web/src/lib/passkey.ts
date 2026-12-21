@@ -85,14 +85,24 @@ export async function passkeyProblem(): Promise<string> {
 // ---------- Lines for the screen ----------
 
 const NO_KEY = "This password manager can't keep a key for cha7.";
-/** Where the person deletes a passkey that stays on this device, as a sentence. */
-function deleteHint(): string {
-  const w = deviceWord();
-  if (w === 'Windows') return 'Delete "cha7 backup" in Windows Settings › Accounts › Passkeys.';
-  return 'Delete "cha7 backup" in your password manager.';
+/**
+ * Windows Hello passkeys stay on the PC: never a backup. On Windows the card
+ * says so before the tap, and the browser is asked to offer the phone first.
+ */
+export const onWindows = (): boolean => deviceWord() === 'Windows';
+/** What to pick in the Windows passkey dialog (its own words). */
+export const WINDOWS_PICK = 'pick "iPhone, iPad or Android device" and scan the QR code with your phone';
+
+/** A passkey that stays on this device was just made: refused, and what to do. */
+function deviceOnly(): string {
+  if (onWindows()) return `Windows Hello is not accepted: its passkey stays on this PC, so it is no backup. Nothing was saved. Save again and ${WINDOWS_PICK}. You can delete the unused "cha7 backup" in Windows Settings › Accounts › Passkeys.`;
+  return 'This passkey stays on this device only, so it is no backup. Nothing was saved. Save again with a password manager that syncs, or a security key.';
 }
-const SYNCED = 'Pick a phone (QR code), a security key, or a password manager that syncs (Google, iCloud, 1Password, Bitwarden).';
-const deviceOnly = () => `This passkey stays on this ${deviceWord() === 'this device' ? 'device' : deviceWord() + ' device'} only, so a lost or reset device loses it: it is no backup.`;
+/** That same passkey picked at Restore. */
+function deviceOnlyRestore(): string {
+  if (onWindows()) return 'This is a Windows Hello passkey: cha7 never accepts those as a backup, so there is none for it. Delete it in Windows Settings › Accounts › Passkeys, then restore with the passkey on your phone, or a backup file.';
+  return 'This passkey stays on this device only: cha7 never accepts those as a backup, so there is none for it. Restore with another passkey, or a backup file.';
+}
 const NO_OPEN = "This backup doesn't open. It was changed, or it belongs to another passkey.";
 const NEWER = 'This backup was made by a newer cha7. Update the app and try again.';
 const TOO_BIG = 'Too many contacts and groups for a passkey backup. Use a backup file.';
@@ -159,7 +169,9 @@ export async function pkCreate(name: string, exclude: Uint8Array[] = []): Promis
         attestation: 'none',
         timeout: 120_000,
         extensions: prfInput(PK_PRF_INPUT),
-      },
+        // Windows: the phone (QR code) or a security key first, not Windows Hello (WebAuthn level 3 hints; ignored where unknown).
+        ...(onWindows() ? { hints: ['hybrid', 'security-key'] } : {}),
+      } as PublicKeyCredentialCreationOptions,
     })) as PublicKeyCredential | null;
   } catch (e) {
     if ((e as { name?: string } | null)?.name === 'InvalidStateError') throw new Error('This password manager already holds a cha7 backup passkey for this address.');
@@ -175,7 +187,7 @@ export async function pkCreate(name: string, exclude: Uint8Array[] = []): Promis
   if (deviceBound(c)) {
     // Windows Hello and the like keep it anyway (they don't hear forgetPasskey): say where to delete it.
     forgetPasskey(cred, location.hostname);
-    throw new Error(`${deviceOnly()} No backup was saved. ${deleteHint()} ${SYNCED}`);
+    throw new Error(deviceOnly());
   }
   const prf = prfOf(c);
   if (!prf.results?.first && !prf.enabled) throw nothing(NO_KEY);
@@ -351,7 +363,7 @@ export async function pkRestore(): Promise<Restored> {
   const got = await pkGet(pkId(prf));
   if (!got) {
     // A passkey that stays on this device was refused as a backup when it was made, but the device kept it.
-    if (bound) throw new Error(`No cha7 backup for this passkey: it stays on this device only, so cha7 refused it when it was made. ${deleteHint()} Use a backup file, or a passkey saved on a phone, a security key or a password manager that syncs.`);
+    if (bound) throw new Error(deviceOnlyRestore());
     throw new Error('No cha7 backup for this passkey. Pick the one named "cha7 backup" (not "cha7 app lock"), or use a backup file.');
   }
   try {

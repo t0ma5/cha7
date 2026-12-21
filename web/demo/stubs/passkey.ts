@@ -27,6 +27,8 @@ export const passkeyOk = (s: PasskeyState | null): boolean => !!s && s.n > 0 && 
 export async function passkeyStale(): Promise<void> {}
 export async function passkeyRestored(): Promise<void> {}
 export const passkeySupported = (): boolean => true;
+export const onWindows = (): boolean => /Windows/.test(navigator.userAgent);
+export const WINDOWS_PICK = 'pick "iPhone, iPad or Android device" and scan the QR code with your phone';
 export async function passkeyProblem(): Promise<string> {
   return '';
 }
