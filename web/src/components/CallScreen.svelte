@@ -77,6 +77,36 @@
   const canShare = screenSupported();
   const shareOk = $derived(canShare && calls.canVideo && (call?.state === 'connected' || call?.state === 'reconnecting'));
 
+  // ---------- On a computer ----------
+  // A mouse and a window with room: with a camera on, the name and the time go up into the row of
+  // the back arrow, so the video gets their height. Phones, tablets and narrow windows keep them below it.
+
+  const wideMq = matchMedia('(min-width: 700px) and (hover: hover) and (pointer: fine)');
+  let wide = $state(wideMq.matches);
+  $effect(() => {
+    const on = () => (wide = wideMq.matches);
+    wideMq.addEventListener('change', on);
+    return () => wideMq.removeEventListener('change', on);
+  });
+  const desk = $derived(wide && hasVideo);
+
+  /** On a computer the dialog itself takes the focus, not its first button: no focus ring until Tab is used. */
+  function quietFocus(node: HTMLElement) {
+    if (wide) node.focus({ preventScroll: true });
+  }
+
+  let stage: HTMLDivElement | undefined = $state();
+  /** The video fills the whole screen (Esc, the button or a double-click ends it). */
+  let full = $state(false);
+  const canFull = $derived(wide && document.fullscreenEnabled);
+  function toggleFull() {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else void stage?.requestFullscreen().catch(() => {});
+  }
+  function stageDbl(e: MouseEvent) {
+    if (canFull && (calls.video || full) && !(e.target as Element).closest('button')) toggleFull();
+  }
+
   // ---------- Timer ----------
 
   let now = $state(Date.now());
@@ -305,9 +335,9 @@
     <button type="button" class="end" onclick={() => calls.end()}>End</button>
   </div>
 {:else if call}
-  <div class="callscreen" class:lit role="dialog" aria-modal="true" aria-label="Call with {name}" style:--light-px={lit ? `${lightPx}px` : undefined} use:trapFocus>
+  <div class="callscreen" class:lit role="dialog" aria-modal="true" aria-label="Call with {name}" tabindex="-1" style:--light-px={lit ? `${lightPx}px` : undefined} use:trapFocus use:quietFocus>
     {#if lit}<div bind:this={frame} class="lightframe" style:border-width="{lightPx}px" style:border-color={kelvinToCss(lightK)} aria-hidden="true"></div>{/if}
-    <div class="card" class:vid={hasVideo}>
+    <div class="card" class:vid={hasVideo} class:desk>
       <button type="button" class="icon-btn fold" aria-label="Back to the chats (the call goes on)" title="Back to the chats (the call goes on)" onclick={() => (calls.small = true)}><Icon name="back" /></button>
       {#if lightOk || shareOk}
         <!-- Small buttons in the top corner (the row below keeps Mute, Camera, End): share my screen, and the light. With the light on, its settings sit beside it. -->
@@ -341,8 +371,14 @@
           {/if}
         </span>
       {/if}
+      {#snippet whoLines()}
+        <div class="who">{call?.state === 'calling' ? `Calling ${name}…` : name}</div>
+        <div class="what" role="status">{call?.state === 'calling' ? 'Waiting for an answer' : status}</div>
+      {/snippet}
+      {#if desk}<div class="whoTop">{@render whoLines()}</div>{/if}
       {#if hasVideo}
-        <div class="stage" class:screen={calls.videoScreen}>
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div bind:this={stage} class="stage" class:screen={calls.videoScreen} ondblclick={stageDbl} onfullscreenchange={() => (full = document.fullscreenElement === stage)}>
           {#if calls.video}
             <video bind:this={theirs} class="theirs" autoplay playsinline muted aria-label={calls.videoScreen ? `${name}'s screen` : `${name}'s camera`}></video>
             {#if calls.videoScreen}<span class="tag"><Icon name="screen" /> Screen</span>{/if}
@@ -355,12 +391,14 @@
               <button type="button" class="icon-btn flip" aria-label="Switch camera" title="Switch camera" disabled={calls.camBusy} onclick={() => void calls.flipCam()}><Icon name="retry" /></button>
             {/if}
           {/if}
+          {#if canFull && (calls.video || full)}
+            <button type="button" class="icon-btn fullbtn" aria-label={full ? 'Leave full screen' : 'Full screen'} title={full ? 'Leave full screen (Esc)' : 'Full screen (or double-click the video)'} onclick={toggleFull}><Icon name={full ? 'compress' : 'expand'} /></button>
+          {/if}
         </div>
       {:else}
         <span class="avatar" aria-hidden="true"><Icon name="phone" /></span>
       {/if}
-      <div class="who">{call.state === 'calling' ? `Calling ${name}…` : name}</div>
-      <div class="what" role="status">{call.state === 'calling' ? 'Waiting for an answer' : status}</div>
+      {#if !desk}{@render whoLines()}{/if}
       {#if !hasVideo}<p class="small muted">{ipLine}</p>{/if}
       {#if calls.error}<p class="error" role="alert">{calls.error}</p>{/if}
       {#if calls.sharing}<p class="small muted" role="status">You are sharing your screen.</p>{/if}
@@ -369,12 +407,13 @@
         <div role="status"><button type="button" class="darkhint" onclick={() => (light = true)}><Icon name="light" /> Too dark? Turn on Light</button></div>
       {/if}
       <div class="ctl">
-        <button type="button" class="round" aria-pressed={call.muted} onclick={() => calls.toggleMute()}>
+        <!-- (On a computer, in a video call, white with a crossed-out icon means off, for both: .desk .off.) -->
+        <button type="button" class="round" class:off={call.muted} aria-pressed={call.muted} onclick={() => calls.toggleMute()}>
           <span class="disc"><Icon name={call.muted ? 'mic-off' : 'mic'} /></span>{call.muted ? 'Unmute' : 'Mute'}
         </button>
         {#if calls.canVideo && (call.state === 'connected' || call.state === 'reconnecting')}
-          <button type="button" class="round" aria-pressed={!!calls.preview && !calls.sharing} disabled={calls.camBusy} onclick={() => void calls.toggleCam()}>
-            <span class="disc"><Icon name="video" /></span>{calls.preview && !calls.sharing ? 'Camera off' : 'Camera'}
+          <button type="button" class="round" class:off={!calls.preview || calls.sharing} aria-pressed={!!calls.preview && !calls.sharing} disabled={calls.camBusy} onclick={() => void calls.toggleCam()}>
+            <span class="disc"><Icon name={desk && (!calls.preview || calls.sharing) ? 'video-off' : 'video'} /></span>{calls.preview && !calls.sharing ? 'Camera off' : 'Camera'}
           </button>
         {/if}
         {#if outs.length > 1}
@@ -430,6 +469,9 @@
     outline-offset: -2px;
   }
   /* Over everything, the photo viewer included: a call can't be missed. */
+  .callscreen:focus {
+    outline: none;
+  }
   .callscreen {
     position: fixed;
     inset: 0;
@@ -582,6 +624,56 @@
   .stage.screen {
     aspect-ratio: 16 / 9;
   }
+  /* A computer, with a camera on: name and time in the top row, 12 px of air under it, a larger video. */
+  .card.desk {
+    width: min(960px, 100%);
+    padding-top: 64px;
+  }
+  .whoTop {
+    position: absolute;
+    top: 8px;
+    /* (Clear of the buttons on both sides: up to three at the right.) */
+    left: 160px;
+    right: 160px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .whoTop .who {
+    min-width: 0;
+    font-size: 1rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .whoTop .what {
+    flex-shrink: 0;
+    font-size: 0.95rem;
+  }
+  .desk .stage {
+    /* (The buttons under it, a hint and the name of the speaker need about 300 px.) */
+    max-height: calc(min(74vh, 100dvh - 300px) - 2 * var(--light-px, 0px));
+  }
+  .desk .mine {
+    max-width: 200px;
+  }
+  .stage:fullscreen {
+    border-radius: 0;
+  }
+  .stage:fullscreen .mine {
+    right: 16px;
+    bottom: 16px;
+    max-width: 260px;
+  }
+  .fullbtn {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    color: #fff;
+    background: rgb(0 0 0 / 0.5);
+  }
   .tag {
     position: absolute;
     top: 8px;
@@ -724,7 +816,15 @@
     background: var(--text);
     color: var(--bg);
   }
-  .hang .disc {
+  .desk .round .disc {
+    background: var(--panel-2);
+    color: var(--text);
+  }
+  .desk .round.off .disc {
+    background: var(--text);
+    color: var(--bg);
+  }
+  .round.hang .disc {
     background: var(--danger);
     border-color: var(--danger);
     color: #fff;

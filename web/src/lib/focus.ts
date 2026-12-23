@@ -20,7 +20,8 @@ export function trapFocus(node: HTMLElement) {
     if (!list.length) return;
     const first = list[0];
     const last = list[list.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
+    // (The box itself may hold the focus: the call screen starts so on a computer.)
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === node)) {
       e.preventDefault();
       last.focus();
     } else if (!e.shiftKey && document.activeElement === last) {

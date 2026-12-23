@@ -705,6 +705,13 @@ signed envelopes along and deletes them once they're delivered.
     front / back (on a computer it steps through the cameras). If the
     camera is blocked the screen says so and the call goes on as voice.
     The green bar of a folded call shows no video.
+    - *On a computer* (a mouse and a window at least 700 px wide), with a
+      camera on: the name and the time stand in the top row between the back
+      arrow and the small buttons, and the card is up to 960 px wide, so the
+      video is larger. A double-click on the video, or the button in its
+      corner, shows it full screen (Esc ends it). Mute and Camera look the
+      same way there: white with a crossed-out icon means off. Phones,
+      tablets and narrow windows keep the name and time under the video.
     - *Quality, to keep the relay free:* a direct path costs nothing, so
       it gets up to 1280×720, 1.5 Mbps, 30 fps (sharp on a computer
       screen too). Over the TURN relay (or while the path isn't known yet)
