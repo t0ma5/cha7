@@ -43,6 +43,7 @@ import type { Identity } from './identity.ts';
 import { SendError, heldError, refusedError } from './inbox.ts';
 import { HeldError, RefusedError, signedFetch } from './clock.ts';
 import { CertError, certRefused, memberCert } from './cert.ts';
+import { HUGE_IMAGE, isHugeImage, thumbOk } from './imagesize.ts';
 
 export const MAX_IMAGE_SIDE = 1600;
 const THUMB_SIDE = 40;
@@ -116,16 +117,32 @@ function canEncodeWebp(): boolean {
 }
 
 /**
+ * Why a picked picture could not be made into a photo. 'huge': over
+ * MAX_IMAGE_PIXELS (lib/imagesize.ts), never decoded. 'unreadable': not a
+ * picture this browser can decode (HEIC on most, a camera raw file).
+ */
+export class PhotoError extends Error {
+  code: 'huge' | 'unreadable';
+  constructor(code: PhotoError['code'], message: string) {
+    super(message);
+    this.name = 'PhotoError';
+    this.code = code;
+  }
+}
+
+/**
  * Decodes a picture onto a canvas, at most 1600 px on its long side: the
  * photo's working size. The caller owns the canvas and gives it back with
  * `freeCanvas` (the photo editor works on it in between).
  */
 export async function decodeToCanvas(file: Blob): Promise<HTMLCanvasElement> {
+  // Measured before it is decoded: a picture over the limit would freeze or close the tab.
+  if (await isHugeImage(file)) throw new PhotoError('huge', HUGE_IMAGE);
   let bmp: ImageBitmap;
   try {
     bmp = await createImageBitmap(file);
   } catch {
-    throw new Error("Can't read that image.");
+    throw new PhotoError('unreadable', "Can't read that image.");
   }
   const c = document.createElement('canvas');
   try {
@@ -535,6 +552,19 @@ export async function downloadFile(me: Identity, ref: BlobRef, at: string = me.p
   return out;
 }
 
-export const thumbUrl = (thumb?: string) => (thumb ? `data:image/jpeg;base64,${thumb.replace(/-/g, '+').replace(/_/g, '/')}` : '');
+/** Previews already measured (see `thumbOk`): a list redraws often, each preview is measured once. */
+const thumbsOk = new Map<string, boolean>();
+
+/** The small preview that came with a message, as a data URL. '': none, or one that states a size no preview has (it is not shown). */
+export const thumbUrl = (thumb?: string): string => {
+  if (!thumb) return '';
+  let ok = thumbsOk.get(thumb);
+  if (ok === undefined) {
+    if (thumbsOk.size >= 2000) thumbsOk.clear();
+    ok = thumbOk(thumb);
+    thumbsOk.set(thumb, ok);
+  }
+  return ok ? `data:image/jpeg;base64,${thumb.replace(/-/g, '+').replace(/_/g, '/')}` : '';
+};
 
 export const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;

@@ -75,6 +75,10 @@ import {
   MIN_PK_DATA_BYTES,
   PK_DATA_PUTS_PER_DAY,
   PK_GETS_PER_MINUTE,
+  signedAdd,
+  signedOver,
+  signedStart,
+  type SignedCount,
   PK_ID_RE,
   PK_META_RE,
   PK_WRAP_HEADER,
@@ -94,18 +98,17 @@ import { fedAnnounce, fedAsk, fedProbe, fedVersionFile } from './fed.ts';
 
 const MAX_API_BODY = 4 * 1024;
 const MAX_OPEN_INVITES = 100;
-/** Members (not the admin): open invites at once, and new invites per day. */
 /** Bump when migrate() changes. */
 const REGISTRY_SCHEMA = 6;
 /** Inbox calls per request or alarm (Workers Free allows 50 subrequests). */
 const FANOUT_BATCH = 40;
-/** A call that keeps failing is dropped after this many tries (the inbox's daily check catches up). */
+/** A call that keeps failing is dropped after this many tries (an inbox asks the registry about a member again once what it remembers runs out: up to a week). */
 const FANOUT_TRIES = 10;
 /** A removal is sent to every inbox again (on a repeated delete or remove) at most this often per removed key... */
 const RESEND_EVERY_MS = 3600_000;
 /** TURN credentials last this long: longer than any P2P chat (a relayed allocation can't outlive them). */
 const TURN_TTL_S = 4 * 3600;
-/** Credentials a member may fetch per day (one per P2P chat they start or join). */
+/** Credentials a member may fetch per UTC day (one per P2P chat they start or join). */
 const TURN_PER_MEMBER_PER_DAY = 30;
 /** "Usage today": Cloudflare is asked again at most this often... */
 const USAGE_REUSE_MS = 5 * 60_000;
@@ -164,7 +167,7 @@ function cleanIceServers(x: unknown): { urls: string[]; username?: string; crede
   }
   return out;
 }
-/** ...and only this long after the removal: by then every inbox's daily membership check has caught up anyway. */
+/** ...and only this long after the removal: a day of repeats, then no more (an inbox that still missed it asks the registry again once what it remembers runs out, within a week). */
 const RESEND_WINDOW_MS = DAY_MS;
 /** Link drops held at once (each up to MAX_LINK_PARTS rows). */
 const MAX_LINK_ROWS = 64;
@@ -250,17 +253,22 @@ export class RegistryDO extends DurableObject<Env> {
 
   async fetch(req: Request): Promise<Response> {
     const action = new URL(req.url).pathname.split('/')[2] ?? '?';
-    // Daily read cap. "config" stays open so the admin can always raise it, and
-    // "usage" so they can see why; inboxes' membership checks (RPC) are not
-    // counted against it.
-    if (action !== 'config' && action !== 'usage' && this.readsToday().n >= this.config().registryDailyReads)
-      return text(503, 'The server reached its daily limit. It works again after 00:00 UTC.', untilMidnight(Date.now()));
+    // The read cap of the UTC day. "config" stays open so the admin can always
+    // raise it, "usage" so they can see why, and "remove" so the admin can
+    // still remove a member (for anyone else it stays closed: see
+    // removeMember). Inboxes' membership checks (RPC) are not counted against it.
+    const over = this.readsToday().n >= this.config().registryDailyReads;
+    if (over && action !== 'config' && action !== 'usage' && action !== 'remove') return this.overCap();
     try {
-      return await this.route(req);
+      return await this.route(req, over);
     } finally {
       const { read } = this.meter(`registry:${action}`) as { read: number };
       this.countReads(read);
     }
+  }
+
+  private overCap(): Response {
+    return text(503, 'The server reached its daily limit. It works again after 00:00 UTC.', untilMidnight(Date.now()));
   }
 
   private reads: { day: number; n: number; saved: number } | undefined;
@@ -285,7 +293,7 @@ export class RegistryDO extends DurableObject<Env> {
     }
   }
 
-  private async route(req: Request): Promise<Response> {
+  private async route(req: Request, over = false): Promise<Response> {
     const seg = new URL(req.url).pathname.split('/').filter(Boolean);
     const action = seg[0] === 'api' ? parseApiPath(seg.slice(1)) : null;
     if (!action) return text(404);
@@ -299,7 +307,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (body instanceof Response) return body;
     if (action === 'invite') return this.createInvite(body);
     if (action === 'members') return this.listMembers(body);
-    if (action === 'remove') return this.removeMember(body);
+    if (action === 'remove') return this.removeMember(body, over);
     if (action === 'delete') return this.deleteSelf(body);
     if (action === 'config') return this.configAction(body);
     if (action === 'turn') return this.turnServers(body);
@@ -586,13 +594,59 @@ export class RegistryDO extends DurableObject<Env> {
     const srv = await this.serverPub();
     if (!srv) return text(503);
     if (!(await verifyEd25519(by, sig, adminSigningBytes(srv, action, fields, ts, nonce)))) return text(401, '', WAIT_AUTH_S);
+    // A member at their limit is answered before anything is read for them.
+    const slow = this.signedSlow(by, now);
+    if (slow) return slow;
     // Non-members never get to write a nonce row (but see deleteSelf's gate).
     const stop = gate(by);
     if (stop) return stop;
+    const full = this.signedCount(by, now);
+    if (full) return full;
     this.sql.exec('DELETE FROM nonces WHERE exp < ?', now);
     const ins = this.sql.exec('INSERT OR IGNORE INTO nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS);
     if (ins.rowsWritten === 0) return text(401); // replay
     return by;
+  }
+
+  // ---------- How many signed actions one member may make (shared/src/protocol.ts) ----------
+  // Counted per key that passed its gate (so for members), in memory; the
+  // day's count is also stored, a block ahead ("sg:<key>"), so it holds
+  // across the times this object is out of memory. The admin is never refused.
+
+  private signed = new Map<string, SignedCount>();
+  private adminKeys: Set<string> | undefined;
+
+  /** The admin's key (kept in memory; read again after a bootstrap). */
+  private admins(): Set<string> {
+    this.adminKeys ??= new Set(this.sql.exec<{ pub: string }>('SELECT pub FROM members WHERE admin = 1').toArray().map((r) => r.pub));
+    return this.adminKeys;
+  }
+
+  private signedRefusal(what: 'minute' | 'day', now: number): Response {
+    return what === 'day'
+      ? text(429, 'Too many requests today. Try again after 00:00 UTC.', untilMidnight(now))
+      : text(429, 'Too many requests. Wait a minute.', untilNextMinute(now));
+  }
+
+  /** A key this object has counted already and that is at a limit: refused from memory, with nothing read (unless it is the admin's). */
+  private signedSlow(by: string, now: number): Response | null {
+    const c = this.signed.get(by);
+    const what = c ? signedOver(c, now) : '';
+    return what && !this.admins().has(by) ? this.signedRefusal(what, now) : null;
+  }
+
+  /** Counts one signed action of a key that passed its gate. A Response: the stored count says the day is used up. */
+  private signedCount(by: string, now: number): Response | null {
+    let c = this.signed.get(by);
+    if (!c) {
+      c = signedStart(this.kv.get<unknown>(`sg:${by}`), now);
+      this.signed.set(by, c);
+      const what = signedOver(c, now);
+      if (what && !this.admins().has(by)) return this.signedRefusal(what, now);
+    }
+    const save = signedAdd(c, now);
+    if (save) this.kv.put(`sg:${by}`, save);
+    return null;
   }
 
   private adminGate = (by: string): Response | null => (this.isMember(by)?.admin ? null : text(403, '', WAIT_AUTH_S));
@@ -991,13 +1045,16 @@ export class RegistryDO extends DurableObject<Env> {
     this.sql.exec('DELETE FROM members WHERE pub = ?', pub);
     this.sql.exec('INSERT OR REPLACE INTO deleted (pub, at) VALUES (?, ?)', pub, Date.now());
     this.kv.delete(`turn:${pub}`); // their TURN fetch counter
+    this.kv.delete(`sg:${pub}`); // their count of signed actions
+    this.signed.delete(pub);
+    this.adminKeys = undefined; // it may have been the admin's own account
     // Their passkey backup: no passkey brings a removed account back.
     this.sql.exec('DELETE FROM pkwrap WHERE owner = ?', pub);
     this.sql.exec('DELETE FROM pkdata WHERE owner = ?', pub);
     this.kv.delete(`pkd:${pub}`);
     // Their open invites die with them: a removed member can't come back through one.
     this.sql.exec('DELETE FROM invites WHERE created_by = ? AND used_by IS NULL', pub);
-    // Inboxes remember "is a member" for a day: tell each one now.
+    // Inboxes remember "is a member" for up to a week: tell each one now.
     await this.toAllInboxes('forget', pub);
   }
 
@@ -1126,10 +1183,11 @@ export class RegistryDO extends DurableObject<Env> {
     return noContent();
   }
 
-  private async removeMember(b: Record<string, unknown>): Promise<Response> {
+  /** `over`: the day's read cap is reached. The admin's removal still works; anyone else gets the cap's answer, with nothing read for them. */
+  private async removeMember(b: Record<string, unknown>, over = false): Promise<Response> {
     const target = b.target;
     if (!isCanonicalPub(target)) return text(400);
-    const by = await this.checkSigned(b, 'remove', [target], this.adminGate);
+    const by = await this.checkSigned(b, 'remove', [target], over ? (k) => (this.admins().has(k) ? null : this.overCap()) : this.adminGate);
     if (by instanceof Response) return by;
     if (target === by) return text(409, "The admin can't remove themselves.");
     if (!this.isMember(target)) {
@@ -1258,6 +1316,7 @@ export class RegistryDO extends DurableObject<Env> {
       if (devMode) this.sql.exec('UPDATE members SET admin = 0 WHERE pub != ?', pub);
       this.sql.exec('INSERT OR IGNORE INTO members (pub, joined, admin) VALUES (?, ?, 1)', pub, now);
       if (devMode) this.sql.exec('UPDATE members SET admin = 1 WHERE pub = ?', pub);
+      this.adminKeys = undefined; // who the admin is has changed
       return json(200, { cert: await issueCert(this.env, pub), admin: true } satisfies JoinResponse);
     }
 
@@ -1302,8 +1361,12 @@ export class RegistryDO extends DurableObject<Env> {
     const srv = await this.serverPub();
     if (!srv) return text(503);
     if (!(await verifyEd25519(by, sig, adminSigningBytes(srv, 'invite', [hash], ts, nonce)))) return text(401, '', WAIT_AUTH_S);
+    const slow = this.signedSlow(by, now);
+    if (slow) return slow;
     const creator = this.isMember(by);
     if (!creator) return text(403, '', WAIT_AUTH_S);
+    const full = this.signedCount(by, now);
+    if (full) return full;
     this.sql.exec('DELETE FROM nonces WHERE exp < ?', now);
     if (this.sql.exec('INSERT OR IGNORE INTO nonces (nonce, exp) VALUES (?, ?)', nonce, now + 2 * AUTH_SKEW_MS).rowsWritten === 0)
       return text(401);
@@ -1326,6 +1389,7 @@ export class RegistryDO extends DurableObject<Env> {
         .one();
       if (mine.open >= cfg.memberOpenInvites)
         return text(429, `You have ${cfg.memberOpenInvites} open invites. Wait until one is used or expires.`);
+      // (Counted over the last 24 hours, not the UTC day: the wait asked for is only a hint.)
       if (mine.day >= cfg.memberInvitesPerDay) return text(429, 'Daily invite limit reached. Try again tomorrow.', untilMidnight(now));
     }
     const exp = now + Math.min(INVITE_TTL_MS * 5, cfg.inviteDays * DAY_MS);

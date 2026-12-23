@@ -49,6 +49,7 @@ import {
   MAX_PK_DATA_BYTES,
   PK_DATA_PUTS_PER_DAY,
   PK_GETS_PER_MINUTE,
+  REGISTRY_SIGNED_PER_MINUTE,
   PK_WRAP_HEADER,
   pkDataSigningBytes,
   pkFor,
@@ -2050,6 +2051,63 @@ async function main() {
     check('usage: by member: five at most, most bytes waiting first', listed.length <= 5 && listed.every((m, i) => i === 0 || Number(listed[i - 1].msgBytes) + Number(listed[i - 1].fileBytes) >= Number(m.msgBytes) + Number(m.fileBytes)), JSON.stringify(listed));
     check('usage: by member: nothing but the owner, counts and sizes', listed.every((m) => Object.keys(m).sort().join() === 'fileBytes,files,idle,idleDays,msgBytes,msgs,pub'), JSON.stringify(listed[0]));
     check('usage: no device was away for days in this run', store?.idleDays === 0 && listed.every((m) => m.idle === 0));
+  }
+
+  // ---------- Signed registry actions: one member's limit, and the admin's remove past the read cap ----------
+  // (Last: the second half shuts the registry for everyone but the admin until the settings are put back.)
+  {
+    const signed = (u: User, action: 'pklist' | 'members' | 'invites' | 'config' | 'remove', fields: string[], more: Record<string, unknown> = {}) => {
+      const ts = Date.now();
+      const nonce = toB64url(randomBytes(16));
+      return fetch(`${BASE}/api/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes(SK, action, fields, ts, nonce)), ...more }),
+      }).then(async (r) => ({ status: r.status, wait: r.headers.get(WAIT_HEADER), text: await r.text() }));
+    };
+    const joined = async () => {
+      const u = user();
+      u.cert = (await api('join', joinBody(u, 'invite', (await makeInvite(admin)).token))).json?.cert ?? '';
+      return u;
+    };
+    const busy = await joined();
+    const victim = await joined();
+    const bystander = await joined();
+
+    // One member, many signed actions in one minute: the 61st is refused, with the wait; other members are not.
+    await earlyInMinute();
+    const codes: number[] = [];
+    let slow: { status: number; wait: string | null; text: string } | null = null;
+    for (let i = 0; i < REGISTRY_SIGNED_PER_MINUTE + 5; i++) {
+      const r = await signed(busy, 'pklist', []);
+      codes.push(r.status);
+      if (r.status === 429) slow ??= r;
+    }
+    check(`signed limit: ${REGISTRY_SIGNED_PER_MINUTE} a minute from one member are answered`, codes.slice(0, REGISTRY_SIGNED_PER_MINUTE).every((s) => s === 200), codes.join());
+    check('signed limit: the next ones -> 429', codes.slice(REGISTRY_SIGNED_PER_MINUTE).every((s) => s === 429) && !!slow, codes.slice(REGISTRY_SIGNED_PER_MINUTE).join());
+    check('signed limit: the 429 says to wait for the next minute', toNextMinute(slow?.wait ?? null), String(slow?.wait));
+    check('signed limit: another member is not held up by it', (await signed(bystander, 'pklist', [])).status === 200);
+    const adminCodes: number[] = [];
+    for (let i = 0; i < REGISTRY_SIGNED_PER_MINUTE + 5; i++) adminCodes.push((await signed(admin, 'config', [''], { set: '' })).status);
+    check('signed limit: the admin is not limited', adminCodes.every((s) => s === 200), adminCodes.join());
+
+    // The day's read cap, set to its lowest and used up: only the admin's settings, usage and remove still work.
+    const low = await signed(admin, 'config', [JSON.stringify({ registryDailyReads: 50_000 })], { set: JSON.stringify({ registryDailyReads: 50_000 }) });
+    check('read cap: set to its lowest', low.status === 200 && JSON.parse(low.text).config?.registryDailyReads === 50_000, low.text.slice(0, 120));
+    let shut = false;
+    for (let i = 0; i < 6000 && !shut; i++) {
+      const r = await signed(admin, i % 2 ? 'members' : 'invites', []);
+      shut = r.status === 503;
+    }
+    check('read cap: used up, the registry answers 503 (also to the admin, for a list)', shut && (await signed(admin, 'members', [])).status === 503);
+    const outsider = await signed(bystander, 'remove', [victim.pub], { target: victim.pub });
+    check('read cap: a remove by someone who is not the admin gets the same 503, with the wait until 00:00 UTC', outsider.status === 503 && toMidnight(outsider.wait), `${outsider.status} ${outsider.wait}`);
+    const gone = await signed(admin, 'remove', [victim.pub], { target: victim.pub });
+    check("read cap: the admin's remove still works", gone.status === 204, `${gone.status} ${gone.text}`);
+    const back = await signed(admin, 'config', [JSON.stringify({ registryDailyReads: 1_000_000 })], { set: JSON.stringify({ registryDailyReads: 1_000_000 }) });
+    check('read cap: put back, the registry answers again', back.status === 200 && (await signed(admin, 'members', [])).status === 200);
+    const after = await signed(admin, 'members', []);
+    check('read cap: the removed member is gone from the list', after.status === 200 && !(JSON.parse(after.text).members as { pub: string }[]).some((m) => m.pub === victim.pub));
   }
 
   console.log(failures === 0 ? '\nAll checks passed.' : `\n${failures} check(s) failed.`);

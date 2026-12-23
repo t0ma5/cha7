@@ -14,7 +14,8 @@
 //     Worker its own name (WORKER_NAME, for "Usage today").
 //
 // It prints names only, never a value. Extra arguments go to
-// `wrangler deploy` (for example `npm run deploy -- --name my-cha7`).
+// `wrangler deploy` (for example `npm run deploy -- --name my-cha7`, or
+// `--name=my-cha7`: both are read as the Worker's name).
 //
 //   CHA7_NEW_WORKER=1   say "this Worker has never been deployed", only if
 //                       step 1 stops on a Worker that does not exist yet.
@@ -29,7 +30,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeVapidPair, randomSecret } from './instance-keys.mjs';
-import { ADMIN_SECRET, planSecrets, readSecretList, workerName } from './deploy-logic.mjs';
+import { ADMIN_SECRET, nameArg, planSecrets, readSecretList, workerName } from './deploy-logic.mjs';
 import { UPSTREAM_REPO, WORKFLOW_PATH, WORKFLOW_SOURCE, addWorkflowLink, repoOf } from './update-logic.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -87,7 +88,7 @@ say(`secrets made now: ${plan.make.filter((n) => n !== ADMIN_SECRET).join(', ') 
 say(`secrets kept: ${plan.kept.join(', ') || '(none)'}`);
 
 // 4. Code, files and new secrets in one step. --keep-vars: variables set in the dashboard stay.
-const args = ['deploy', '--config', config, '--name', name, '--var', `WORKER_NAME:${name}`, '--keep-vars', ...extra.filter((a, i) => a !== '--name' && extra[i - 1] !== '--name')];
+const args = ['deploy', '--config', config, '--name', name, '--var', `WORKER_NAME:${name}`, '--keep-vars', ...nameArg(extra).rest];
 let dir = '';
 if (Object.keys(fresh).length) {
   dir = mkdtempSync(join(tmpdir(), 'cha7-deploy-'));

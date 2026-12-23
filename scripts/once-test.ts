@@ -9,7 +9,7 @@ import { batchNeeds, emptyState, planBatch, preview, rowKey, type BatchCtx, type
 import { searchHit, type Contact, type Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
 import {
-  ONCE_PREVIEW, ONCE_TTL_MS, canOpenOnce, carryOnce, cleanOnce, hasOnceContent, onceExpired, onceKindOf, onceLabel, onceOpened, onceQuote, onceScrub, onceState, quoteText,
+  ONCE_PREVIEW, ONCE_TTL_MS, canOpenOnce, carryOnce, cleanOnce, hasOnceContent, onceExpired, onceKindOf, onceLabel, onceOpened, onceQuote, onceScrub, onceState, onceTake, quoteText,
 } from '../web/src/lib/once.ts';
 import { memberReceipt } from '../web/src/lib/groups.ts';
 import { parseOutboxKey, receiptKey } from '../web/src/lib/outbox.ts';
@@ -377,6 +377,22 @@ const device = () => {
     d.run([r]);
     check('in a group chat too', bare(quoteOfReply(d, GID, r.id)) && quoteOfReply(d, GID, r.id)?.kind === 'image');
   }
+}
+
+// ---------- opening: the one step that uses a message up ----------
+{
+  const closedText: Message = { peer: ANN, id: 'q'.repeat(22), out: false, kind: 'text', text: 'the secret', ts: NOW - 1000, status: 'seen', once: { st: 'closed', k: 'text' } };
+  const media = { id: 'm'.repeat(22), key: 'k', size: 10, chunks: 1, kind: 'image', mime: 'image/webp', have: true } as unknown as NonNullable<Message['media']>;
+  const closedPhoto: Message = { ...closedText, id: 'r'.repeat(22), kind: 'image', text: '', media };
+  const t = onceTake(closedText, undefined, NOW);
+  check('take: a closed text becomes "Opened", with no text left', t?.once?.st === 'opened' && t.once.at === NOW && t.text === '' && t.once.k === 'text');
+  const p = onceTake(closedPhoto, media.id, NOW);
+  check('take: a closed photo becomes "Opened", with no file left', p?.once?.st === 'opened' && p.media === undefined);
+  check('take: only once: the row it wrote is not taken again', onceTake(t!, undefined, NOW + 1) === null && onceTake(p!, media.id, NOW + 1) === null);
+  check('take: not a row that is not there', onceTake(undefined, undefined, NOW) === null);
+  check('take: not a deleted one, not mine, not an expired or opened one', onceTake({ ...closedText, deleted: true }, undefined, NOW) === null && onceTake({ ...closedText, out: true, once: { st: 'out', k: 'text' } }, undefined, NOW) === null && onceTake({ ...closedText, once: { st: 'expired', k: 'text' } }, undefined, NOW) === null && onceTake({ ...closedText, once: { st: 'none', k: 'text' } }, undefined, NOW) === null);
+  check('take: nothing to show (a text without text, a photo without its file): it stays closed', onceTake({ ...closedText, text: '' }, undefined, NOW) === null && onceTake({ ...closedPhoto, media: undefined }, undefined, NOW) === null);
+  check('take: another file than the one read for the screen: it stays closed', onceTake(closedPhoto, 'x'.repeat(22), NOW) === null && onceTake(closedPhoto, undefined, NOW) === null);
 }
 
 console.log(failures === 0 ? '\nAll view once checks passed.' : `\n${failures} failed.`);

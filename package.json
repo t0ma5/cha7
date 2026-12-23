@@ -19,7 +19,7 @@
   "scripts": {
     "build": "npm run build -w web",
     "deploy": "node scripts/deploy-worker.mjs",
-    "deploy:live": "npm run build && cd worker && wrangler deploy",
+    "deploy:live": "node scripts/deploy-live.mjs",
     "build:pages-site": "npm run build:landing -w web && node web/pages-site/build.mjs",
     "deploy:pages-site": "node scripts/deploy-pages-site.mjs",
     "dev:one": "wrangler dev --var DEV_MODE:1 --var WORKER_NAME:cha7",

@@ -20,6 +20,7 @@
   import type { Message } from '../lib/db.ts';
   import { clockNow } from '../lib/clock.ts';
   import { fmtDur, thumbUrl } from '../lib/media.ts';
+  import { HUGE_SHOWN } from '../lib/imagesize.ts';
   import { near } from '../lib/near.ts';
   import AudioPlayer from './AudioPlayer.svelte';
   import Icon from './Icon.svelte';
@@ -100,7 +101,7 @@
     chats
       .holdUrl(id, plain)
       .then((u) => {
-        if (!u) return;
+        if (!u) return void (tooLarge = !over && chats.tooLargeToShow(id));
         if (over) return chats.releaseUrl(id, u);
         held = u;
         url = u;
@@ -109,9 +110,12 @@
     return () => {
       over = true;
       url = null;
+      tooLarge = false;
       if (held) chats.releaseUrl(id, held);
     };
   });
+  /** A picture on this device that is over the pixel limit (lib/imagesize.ts): it is not decoded, so not shown. */
+  let tooLarge = $state(false);
 
   /** Cleaned again here: the name is shown and used as the name to save under. */
   const fileName = $derived(cleanFileName(media.fname ?? ''));
@@ -177,7 +181,8 @@
       <img src={url} alt="" class:blur={chats.blurPhotos} />
       {#if chats.blurPhotos}<span class="state"><Icon name="image" /> Tap to view</span>{/if}
     {:else}
-      {#if media.thumb}<img src={thumbUrl(media.thumb)} alt="" class="blur" />{/if}
+      {#if thumbUrl(media.thumb)}<img src={thumbUrl(media.thumb)} alt="" class="blur" />{/if}
+      {#if tooLarge}<span class="state"><Icon name="warn" /> {HUGE_SHOWN}</span>{/if}
       <!-- On this device but not read yet (far from view): just the preview, no label. -->
       {#if !media.have}
       <span class="state">
@@ -209,7 +214,7 @@
         bind:this={videoEl}
         use:unload
         src={url ?? undefined}
-        poster={media.thumb ? thumbUrl(media.thumb) : undefined}
+        poster={thumbUrl(media.thumb) || undefined}
         controls
         playsinline
         autoplay
@@ -225,7 +230,7 @@
         aria-label={media.have ? 'Play video' : waiting ? `Load video (${sizeLabel})` : canAsk ? 'Get video from my other devices' : 'Video'}
         disabled={!media.have && !waiting && !canAsk && !(!m.out && !!media.error && !expired && !removed)}
       >
-        {#if media.thumb}<img src={thumbUrl(media.thumb)} alt="" class:blur={chats.blurPhotos} />{/if}
+        {#if thumbUrl(media.thumb)}<img src={thumbUrl(media.thumb)} alt="" class:blur={chats.blurPhotos} />{/if}
         {#if media.have}
           <span class="vplay" aria-hidden="true"><Icon name="play" /></span>
         {/if}

@@ -49,7 +49,7 @@
   import type { MemberState } from '../lib/db.ts';
   import { chatToJson, chatToText, exportName } from '../lib/export.ts';
   import { groupCallLine } from '../lib/groupcall.ts';
-  import { fileAttachment, fmtDur, isGifFile, isImageFile, normalizeAudioMime, prepareAudio, prepareGif, prepareImage, stripId3, thumbUrl, type PreparedImage } from '../lib/media.ts';
+  import { PhotoError, fileAttachment, fmtDur, isGifFile, isImageFile, normalizeAudioMime, prepareAudio, prepareGif, prepareImage, stripId3, thumbUrl, type PreparedImage } from '../lib/media.ts';
   import type { EditStep } from '../lib/photoedit.ts';
   import PhotoEditor from './PhotoEditor.svelte';
   import { convertVideo, shrinkAudio, wantsShrink } from '../lib/transcode.ts';
@@ -276,7 +276,8 @@
     onceBusy = m.id;
     try {
       const row = $state.snapshot(m) as Message;
-      const content = await chats.openOnce(row);
+      // Still wanted when its content is in hand: this chat is the one on screen (else the message stays closed).
+      const content = await chats.openOnce(row, () => !gone && chats.active === row.peer);
       onceShown = { content, from: m.from ? chats.memberName(m.from, m.peer) : c ? displayName(c) : '', m: row };
     } catch (err) {
       fail(err, 'Could not open it.');
@@ -1151,9 +1152,15 @@
 
   // Full-screen photo. `album`: the photo is one of an album; the ids of its
   // photos that are on this device, and which one is showing.
-  let viewer = $state<{ url: string; mime: string; id?: string; album?: { ids: string[]; at: number } } | null>(null);
-  /** The message of the open photo: its time and ticks show under the photo (in the chat a photo has none). */
-  const viewerMsg = $derived(viewer?.id ? chats.messages.find((x) => x.id === viewer?.id) : undefined);
+  // `row`: the photo's message as it was when the photo opened, for a photo
+  // outside the loaded part of the chat (opened from the media page).
+  let viewer = $state<{ url: string; mime: string; id?: string; row?: Message; album?: { ids: string[]; at: number } } | null>(null);
+  /**
+   * The message of the open photo: its time and ticks show under the photo (in
+   * the chat a photo has none), and Delete works on it. The loaded row when
+   * the chat has it (it is kept up to date), else the one the viewer keeps.
+   */
+  const viewerMsg = $derived(viewer?.id ? (chats.messages.find((x) => x.id === viewer?.id) ?? viewer.row) : undefined);
   const viewerTick = $derived.by(() => {
     const m = viewerMsg;
     if (!m || !m.out || m.deleted || notes || m.imported) return null;
@@ -1174,7 +1181,8 @@
     const row = m?.al ? rows.find((r) => r.n > 1 && chats.messages.slice(r.i, r.i + r.n).some((x) => x.id === m.id)) : undefined;
     const items = row ? chats.messages.slice(row.i, row.i + row.n).filter((x) => x.media?.have) : [];
     const at = m ? items.findIndex((x) => x.id === m.id) : -1;
-    viewer = items.length > 1 && at >= 0 ? { url, mime, id: m?.id, album: { ids: items.map((x) => x.id), at } } : { url, mime, id: m?.id };
+    const kept = m ? ($state.snapshot(m) as Message) : undefined;
+    viewer = items.length > 1 && at >= 0 ? { url, mime, id: m?.id, row: kept, album: { ids: items.map((x) => x.id), at } } : { url, mime, id: m?.id, row: kept };
   }
 
   /** The media page, while open: a photo deleted from the viewer leaves its grid too. */
@@ -1200,7 +1208,10 @@
         if (url && md) {
           viewer = ids.length > 1 ? { url, mime: md.mime, id: ids[at], album: { ids, at } } : { url, mime: md.mime, id: ids[at] };
           await tick(); // the viewer holds it itself now
-        } else viewer = null;
+        } else {
+          viewer = null;
+          await tick(); // the viewer is closed and has let go of the file before the file is deleted
+        }
       }
       if (url && md) chats.releaseUrl(md.id, url);
     } finally {
@@ -1878,7 +1889,7 @@
     const busy =
       draft.trim() !== '' || !!editing || !!replyTo ||
       !!pending || !!album || !!photoInEdit || preparing || !!prepProgress || shrinking !== null || videoProgress !== null || !!videoOffer ||
-      recording || !!voice || !!locDraft ||
+      recording || !!voice || !!locDraft || !!photoOffer ||
       !!importing || importBusy || !!forwarding || fwdBusy || sharing || shareBusy || cardBusy || gBusy || selecting || qrScan;
     if (busy) return holdReload('chat');
   });
@@ -1904,11 +1915,12 @@
     dropVoice();
     locSeq++;
     // Leaving mid-read: remember where, so reopening resumes there.
-    if (scrollPub) {
+    // (Not for a chat that was just deleted: its place and its draft went with it.)
+    if (scrollPub && chats.deletedChat !== scrollPub) {
       if (memoId) void kvSet('scroll:' + scrollPub, memoId);
       else void kvDel('scroll:' + scrollPub);
     }
-    if (!draftPub || !draftReady || editing) return;
+    if (!draftPub || !draftReady || editing || chats.deletedChat === draftPub) return;
     if (draft) void kvSet('draft:' + draftPub, draft);
     else void kvDel('draft:' + draftPub);
   });
@@ -3133,7 +3145,10 @@
   /**
    * Turns a picked file into what is sent: a photo (shrunk, re-encoded), an
    * animated GIF, audio (compressed where it pays), or any other file as it
-   * is. Throws with a line for the screen.
+   * is. Throws with a line for the screen. A picture or a video that can't
+   * be made into one is never sent as the file it is by itself (that file
+   * may say where and when it was taken, and with what): it throws, and
+   * only `asFile` (the person said so) sends it as a plain file.
    */
   async function prepareFile(f: File, asFile = false): Promise<Attachment> {
     if (f.size === 0) throw new Error('That file is empty.');
@@ -3144,13 +3159,18 @@
     if (gif) {
       a = { kind: 'image', data: gif.data, mime: gif.mime, w: gif.w, h: gif.h, thumb: gif.thumb };
     } else if (isImageFile(f)) {
-      try {
-        const p = await prepareImage(f);
-        a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
-        // Kept for "Edit": the editor works from the picked file, so an edited photo is encoded once, not twice.
-        photoEdit.set(a, { src: f, steps: [] });
-      } catch {
-        // Not a picture this browser can read (HEIC, a camera raw file): as a plain file below.
+      if (!asFile) {
+        try {
+          const p = await prepareImage(f);
+          a = { kind: 'image', data: p.data, mime: p.mime, w: p.w, h: p.h, thumb: p.thumb };
+          // Kept for "Edit": the editor works from the picked file, so an edited photo is encoded once, not twice.
+          photoEdit.set(a, { src: f, steps: [] });
+        } catch (err) {
+          // Over the pixel limit: said as it is.
+          if (err instanceof PhotoError && err.code === 'huge') throw err;
+          // Not a picture this browser can make a photo of (HEIC, a camera raw file): never sent as it is unasked.
+          throw new PhotoError('unreadable', "This browser can't read that picture.");
+        }
       }
     } else if (looksLikeVideo(f.type, f.name)) {
       // Re-encoded here, always (lib/transcode.ts): smaller, and where and when it was filmed is gone.
@@ -3192,9 +3212,13 @@
     if (!editing) draft = '';
   }
 
+  /** A picked picture this browser can't read: it waits here for "Send as a file" (or is dropped). `fits`: it is within the size limit. */
+  let photoOffer = $state.raw<{ file: File; fits: boolean } | null>(null);
+
   async function takeFile(f: File, asFile = false) {
     error = '';
     videoOffer = null;
+    photoOffer = null;
     preparing = true;
     try {
       const a = await prepareFile(f, asFile);
@@ -3205,6 +3229,9 @@
       if (err instanceof VideoError) {
         // Stopped by the person: nothing to say. Otherwise: why, and (if it fits as it is) the offer to send it as a plain file.
         if (err.code !== 'cancelled') videoOffer = { file: f, why: err.message, fits: f.size <= chats.maxFile };
+      } else if (err instanceof PhotoError && err.code === 'unreadable') {
+        // Not sent unless the person says so: the file as it is may carry where and when it was taken.
+        photoOffer = { file: f, fits: f.size <= chats.maxFile };
       } else fail(err, "Can't use that file.");
     } finally {
       preparing = false;
@@ -4930,6 +4957,19 @@
           <button type="button" onclick={() => videoOffer && void takeFile(videoOffer.file, true)}>Send as a file</button>
         {/if}
         <button type="button" class="x" aria-label="Dismiss" onclick={() => (videoOffer = null)}><Icon name="close" /></button>
+      </div>
+    {/if}
+    {#if photoOffer}
+      <!-- Nothing is sent until "Send as a file" is pressed; the x drops the picture. -->
+      <div class="note warn" role="alert">
+        <span>
+          This browser can't read that picture, so it was not sent.
+          {#if photoOffer.fits}It can go as a plain file: sent as it is, with whatever it says about where and when it was taken and the camera, and only saved, not shown, on the other side.{:else}It is also too big to go as a file here.{/if}
+        </span>
+        {#if photoOffer.fits}
+          <button type="button" onclick={() => photoOffer && void takeFile(photoOffer.file, true)}>Send as a file</button>
+        {/if}
+        <button type="button" class="x" aria-label="Dismiss" onclick={() => (photoOffer = null)}><Icon name="close" /></button>
       </div>
     {/if}
     {#if longShown}

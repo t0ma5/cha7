@@ -214,6 +214,14 @@ signed envelopes along and deletes them once they're delivered.
     can't write in the chat (blocked, left the group).
   - *Several devices:* opening it on one of your devices deletes the copy on
     your others, which then show "Opened" too.
+  - *Used up only when it is shown:* the message becomes "Opened" in one
+    database step (`onceTake` in `lib/once.ts`), taken only when its text
+    or file is in hand and this chat is still the one on screen. If the
+    file could not be loaded, the content is not on the device, the picture
+    is too large to show, or the chat was left while the file loaded, it
+    stays closed and can be opened later. One open at a time per message:
+    a second tap, another tab or another device gets "already opened", so
+    it is never shown twice.
   - *The sender* never sees it again either: their own bubble says "Photo ·
     view once" from the start, and their app deletes the content once the
     message has left. Their other devices only ever learn that a view-once
@@ -483,6 +491,13 @@ signed envelopes along and deletes them once they're delivered.
   - *Limits:* 50 waiting per account, at least a minute ahead, at most 4
     weeks ("Up to 4 weeks ahead."). A reminder for a note deleted for good
     is removed; one in the trash stays. Needs a connection to set.
+  - *A message the other side deletes:* the reminder stays, its quote goes.
+    The words leave the list on this device, a reminder that arrived
+    already (its row in Notes) and one that arrives later: each then quotes
+    "Message deleted" (the held envelope was sealed with the words and
+    can't be changed, so the app leaves them out when it arrives; a device
+    that never had the message can't know and shows the quote it was
+    sent).
 - <a id="send-later"></a>**Send later** (up to 7 days ahead; text in 1:1
   chats): **Send later** in the + menu, or right-click / long-press on Send
   (iOS Safari: the + menu only), opens the same time sheet (In 1 hour,
@@ -505,7 +520,13 @@ signed envelopes along and deletes them once they're delivered.
     moment is tried again (1, 5, 15, 60 minutes) until the key runs out;
     then it fails (out of time: status 408) and the scheduled list of that
     chat shows it as not sent. 20 waiting per account. No photos,
-    files, view once or groups. Scheduled messages sync to my other devices
+    files, view once or groups.
+  - *A change at the very moment it leaves:* while my inbox is handing a
+    message over, a new text or time for it is refused (`put` answers 409)
+    and replaces nothing: the message goes as it was, once. The app says
+    "It is being sent right now, as it was. The change was not kept." and
+    shows the message as sent (with the text that left) when the inbox says
+    so. Scheduled messages sync to my other devices
     (`sync` op `later`) and are in backups.
 - **Floating date:** one day label floats at the top of the chat and shows
   the day of the messages under it (never more than one: the day separators
@@ -569,8 +590,10 @@ signed envelopes along and deletes them once they're delivered.
     to 1600 px and re-encoded as in the normal chat (which drops location
     and other metadata); they show as a thumbnail (blurred if "Blur photos"
     is on) and open in the photo viewer. Audio (the same types as in the
-    normal chat) and recorded voice notes get a player. Anything else, a
-    picture the browser can't read included, goes as it is and shows as a
+    normal chat) and recorded voice notes get a player (one recording at a
+    time: a second tap on the microphone while it is still opening starts
+    nothing). A picture the browser can't read is not sent (a line says
+    so: [why](#unreadable-photo)). Anything else goes as it is and shows as a
     row with its name, size and **Save**: it is never opened or shown by the
     app. File names are cleaned (no folders, no invisible characters, at
     most 120 characters). All of it is held in memory only and freed when
@@ -945,6 +968,17 @@ signed envelopes along and deletes them once they're delivered.
     fill a phone's browser storage fast. Ogg voice notes may not play in
     older Safari versions. Ids come from the content, so importing the
     same file again adds nothing twice.
+  - *Order:* many exports name only the minute, so several messages share
+    one time, and a chat sorts by time. Each later message with a time the
+    file already used is kept one millisecond on (`fileOrderTimes` in
+    `importer.ts`; at most 999, so it stays in its second): the chat reads
+    in the order of the file. Its id is still made from the export's own
+    time, so a second import of the same file adds nothing. Messages
+    imported by a version before 23.12.26 sit at the export's time, in no
+    fixed order within a minute: **importing the same file again puts them
+    in the file's order** (only their time changes, by under a second;
+    stars, reactions and the photos stay) and reports them as "already
+    here".
   - Imported messages say "· WhatsApp" / "· Telegram" under the bubble and
     can't be edited, deleted for everyone or reacted to (the contact doesn't
     have them); reply, forward, copy and delete for me work. The zip reader
@@ -1063,7 +1097,10 @@ signed envelopes along and deletes them once they're delivered.
     under the photo's bottom right corner. Its bar, left to right: Delete
     for me (trash; the same as in the message menu, so no undo for a photo; in
     an album the viewer moves on to the next photo; from "Shared in this
-    chat" the tile goes too), Full size, Save, Close. Voice messages and audio files
+    chat" the tile goes too, also for a photo from a part of the chat that
+    is not loaded: the viewer keeps the photo's message itself), Full size,
+    Save, Close. The viewer is closed and has let go of the file before the
+    file is deleted. Voice messages and audio files
     show no time (ticks stay).
   - My bubbles are a darker grey
   (`--out: #232832`). Both sides keep the same gap to the edge: the chat's
@@ -1406,9 +1443,19 @@ signed envelopes along and deletes them once they're delivered.
   chat" with **Clean up** showing. It is read when asked for (and again
   with **Refresh**), never by itself.
 - <a id="file-sharing"></a>**File sharing:** any other file up to the file limit (10 MB by default, 25 MB at most; a PDF, a zip, a document, a
-  photo the browser can't read such as HEIC, a video the browser can't
-  re-encode when you choose "Send as a file") through the attach button, drag
-  and drop or paste. It goes end-to-end encrypted like a photo and shows as a
+  photo the browser can't read such as HEIC or a video the browser can't
+  re-encode, each only when you choose "Send as a file") through the attach button, drag
+  and drop or paste.
+  <a id="unreadable-photo"></a>**A photo the browser can't read is never sent by itself:** a photo is
+  normally re-encoded, which drops where and when it was taken and the
+  camera. A picture this browser can't decode can't be re-encoded, and
+  the file as it is may carry all of that. So nothing is sent: a line says
+  "This browser can't read that picture, so it was not sent", with what
+  the plain file would carry, and **Send as a file** (the x drops it).
+  Picked together with other files, such a picture is left out ("One
+  couldn't be used"); pick it alone to send it as a file. The P2P chat
+  doesn't send such a picture either and points to the normal chat.
+  Any such file goes end-to-end encrypted like a photo and shows as a
   file icon with two lines: its name, with **Save** beside it once it's
   loaded, then its size, with the time and ticks beside it (a caption takes
   the time instead). A
@@ -1696,7 +1743,9 @@ signed envelopes along and deletes them once they're delivered.
   from the default). A setting that differs from its default says
   "Changed · default N" under it, with **Reset** (it takes effect on Save);
   the allowed range is the field's tooltip, and the browser stops a value
-  outside it.
+  outside it. **Reset to defaults** (next to Save) saves every setting back
+  to its default at once, so it asks first: "Put every setting back to its
+  default?" with **Yes, reset** and **Keep**.
   - *Members and invites:* pause new members, members can invite, invite
     validity in days;
   - *Chats:* file sharing limit (photo, video, audio, files: the largest one
@@ -3929,7 +3978,7 @@ local one costs)
 - Per server: connected / added, not confirmed / the other side has not
   added you / paused / key changed / another version (and which side is
   behind); online and build day from its static `/version.json`.
-- Check now, Pause / Resume, Remove.
+- Check now, Pause / Resume, Remove (Remove asks once more: **Yes, remove** / **Keep**).
 - At most 10 servers. One server, one row: the same key under a second
   address is refused. This server itself is refused.
 - Nothing runs on a timer. Opening the card reads each server's
@@ -4103,7 +4152,21 @@ local one costs)
   can't follow to its end marker, one with a single picture, or one wider
   or taller than 4096 px goes the normal photo way (a still, shrunk). The
   preview is its first frame. The Content Security Policy already allows
-  it (`img-src 'self' data: blob:`). **Voice notes** are recorded mono at 24 kbps (Opus/WebM;
+  it (`img-src 'self' data: blob:`).
+  <a id="huge-pictures"></a>**A picture is measured before it is decoded**
+  (`web/src/lib/imagesize.ts`): a small file can state a huge picture, and
+  decoding 40,000 x 40,000 pixels freezes or closes the tab. Width and
+  height are read from the file's first bytes (PNG, GIF, BMP, WebP, JPEG,
+  HEIC / AVIF; the first 256 KB, and the rest of a JPEG or HEIC whose
+  size is further in). Over **250 megapixels** (`MAX_IMAGE_PIXELS`; a
+  200-megapixel phone photo, 16,320 x 12,240, is under it) the picture is
+  not decoded: picked to send, the line is "That picture is too large to
+  open here (over 250 megapixels)."; one that is on the device (received,
+  imported) shows its small preview and "Too large to show" instead of the
+  photo, a view-once one stays closed with the same line, and one received
+  in a P2P chat counts as failed. The small preview inside a message is
+  not shown if it states a side over 512 px (the app makes them 40 px). A
+  format whose size is not read here is handled as before. **Voice notes** are recorded mono at 24 kbps (Opus/WebM;
   AAC/MP4 on Safari) with the browser's echo cancelling, noise suppression
   and auto gain, about 180 KB a minute.
 - **The photo editor** (`web/src/lib/photoedit.ts`, `PhotoEditor.svelte`)
@@ -4605,6 +4668,15 @@ that file). The start page's **How it works** opens it.
 
 ## Client storage and reliability
 
+- **Switching chats is one step.** The chat that is asked for is read
+  first (its newest messages); then the open chat and its messages change
+  together (`Chats.open`). Until then the chat that was open stays on
+  screen, so one chat's name never stands over another chat's messages,
+  and no empty chat shows in between. The last chat asked for wins.
+- **Delete chat takes the draft along.** What was typed in the message box
+  and the scroll position are kept per chat (`draft:<chat>`,
+  `scroll:<chat>`); a chat that is deleted loses both, and the view that
+  closes with it does not write them back.
 - **History and media load a piece at a time.** Opening a chat reads only its
   newest 200 messages; scrolling up adds 200 more each time. At most 600 are
   held in memory: go further and the rows at the other end are dropped (they
@@ -5573,6 +5645,33 @@ data blob (at most 256 KB per account, usually a few KB plus about 1.7 KB
 per saved passkey for its copy of the chain) and up to 8 wraps with
 labels of about 2.3 KB each count toward the 5 GB of storage. Not measured with `scripts/load.ts`. All of it goes to the one
 registry object, whose daily read cap (admin setting) covers it.
+
+<a id="signed-limit"></a>**One member can't use up the registry.** Every
+signed registry action (an invite, relay credentials, the passkey backup's
+list, save and delete, deleting the account) reads and writes rows of the
+one registry object, and all members share its read cap. So each member
+has a count of their own (`shared/src/protocol.ts`):
+**60 a minute** (`REGISTRY_SIGNED_PER_MINUTE`) and **2,000 a UTC day**
+(`REGISTRY_SIGNED_PER_DAY`); past it the answer is 429 with the wait
+("Too many requests. Wait a minute." / "Too many requests today. Try
+again after 00:00 UTC."), given from memory with nothing read. The app
+makes a handful a day (the admin page asks only when a tab is opened or
+Refresh is pressed; nothing polls on a timer), so nobody meets it in
+normal use. The count is checked after the signature, so only the key's
+owner can use it up. The day's count is stored 10 ahead
+(`REGISTRY_SIGNED_BLOCK`, kv `sg:<key>`: one row written per 10 actions,
+one read when the registry sees the member again after it was out of
+memory), so a registry that sleeps in between never counts fewer than
+were made; a member whose actions each fall in a separate wake has at
+least 200 a day. **The admin is never refused.** The other limits
+(invites per member, TURN credentials, link drops, passkeys) are
+unchanged.
+
+**The admin can always remove a member.** When the registry's read cap of
+the UTC day is reached, everything answers 503 until 00:00 UTC except
+the admin's own **settings** (to raise the cap), **usage** (to see why)
+and **remove**: a remove signed by the admin goes through; one signed by
+anyone else gets the same 503, with nothing read for it.
 **The open door:** `GET /api/pkget` needs no login (a device that restores
 has no account yet), so anyone can call it. Each call costs **1 Workers
 request** (the Pages Function) of the account's shared 100,000 a day; an
@@ -5653,8 +5752,12 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
   yet:** 4 weeks (reminders) and 7 days (scheduled messages) at most; no
   repeating reminders; Send later is text in 1:1 chats only (no photos,
   files, view once or groups). With cha7 closed the notification says only
-  "New message". An original deleted while this device was offline still
-  gets its reminder (with its quote). Undo after "Delete for me" brings the
+  "New message". An original I deleted while this device was offline still
+  gets its reminder (with its quote); one the other side deleted keeps its
+  reminder [without the words](#remind-me), on the devices that have the
+  message. A reminder set again for a message whose earlier reminder
+  already arrived: if the other side then deletes the message, the earlier
+  reminder's row is found by a walk over Notes, so it loses the words too. Undo after "Delete for me" brings the
   message back but not its reminder. A delivered reminder shows the
   original as it is now only for a note in the loaded part of Notes, else
   the quote saved when it was set. The typed `remind me …` form is English
@@ -5864,6 +5967,10 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     is possible); it opens nothing then and can be deleted there.
   - The lock screen itself shows that cha7 is installed and locked.
 - <a id="limits-p2p-chat"></a>**P2P chat:**
+  - A video the browser can't re-encode is sent as the file it is, at once
+    and without a question, so with whatever it says about where and when
+    it was taken. The normal chat [asks first](#unreadable-photo). (A
+    picture the browser can't read is not sent at all.)
   - Both sides learn each other's IP address (that is what "direct" means),
     and Cloudflare's STUN server sees each side's address when it starts. The
     cha7 server sees that two sealed envelopes passed between the two
@@ -6549,6 +6656,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `scripts/fed-test.ts` | Unit test of federation: addresses, links, the trusted list, the signed request, limits (`npm run test:fed`). |
 | `web/src/lib/blobcrypt.ts` | A file's key and its encrypted chunks: the pure half of `media.ts`, shared with the command line. |
 | `scripts/setup-instance.mjs` | A new instance from the command line. `--worker`: the name into the root `wrangler.jsonc`, an admin secret, the commands to run. Without it (Pages plus Worker): makes the secrets (`.instance-secrets.json`, git-ignored) and writes the app's address, push key and project name into the two `wrangler.jsonc` files. See [Run your own cha7](#run-your-own). |
+| `scripts/deploy-live.mjs` | `npm run deploy:live`: cha7's own live deploy. Stops unless the folder is what is on GitHub's main ([Deploy](#deploy-live-check)); its rule is `liveGuard` in `deploy-logic.mjs`. Tests: `scripts/deploy-test.ts`. |
 | `scripts/deploy-worker.mjs`, `deploy-logic.mjs`, `instance-keys.mjs` | `npm run deploy`: the deploy of cha7 as one Worker (the button's deploy command). Makes the missing keys once, keeps the rest, never prints a value ([what the deploy makes](#deploy-makes)). Its decisions, apart from the commands (testable). The keys themselves, shared with `setup-instance.mjs`. Tests: `scripts/deploy-test.ts` (`npm run test:deploy`). |
 | `.github/workflows/update-cha7.yml`, `scripts/update-cha7.yml`, `scripts/update-copy.mjs`, `update-logic.mjs` | The ["Update cha7" workflow](#updating-button) of a button copy (it never runs in cha7's own repo); the same text where a build can read it, for the link the deploy prints when a copy lacks the workflow; the script the workflow runs (files only: no commit, no push, no network); its decisions (testable). Tests: `scripts/update-test.ts` (`npm run test:update`, also on two small git repos it makes). |
 | `scripts/config-test.ts` | `npm run test:config`: the root `wrangler.jsonc` against `worker/wrangler.jsonc` (Durable Object classes, bindings, migrations, date, secrets), and what the button's form reads (`.dev.vars.example`, the form text, the build and deploy commands, no `vars`). |
@@ -6935,6 +7043,10 @@ node scripts/setup-instance.mjs --worker --name my-cha7
   Worker that exists: it would get a new `CERT_KEY`.
 - Later: `git pull`, `npm install`, `npm run build`, `npm run deploy`.
 - Extra arguments go to wrangler: `npm run deploy -- --name other-name`.
+  `--name other-name` and `--name=other-name` are both read as the
+  Worker's name (the secrets are listed and the code deployed for that
+  Worker, and the name is passed on once); `--name` without a value stops
+  the deploy.
 
 ## Development
 
@@ -7009,8 +7121,20 @@ push to the button's copy.
 the server and the app at `cha7.boxtaiwan.com`:
 
 ```bash
-npm run deploy:live        # = npm run build, then wrangler deploy in worker/
+npm run deploy:live        # the check below, npm run build, then wrangler deploy in worker/
 ```
+
+- <a id="deploy-live-check"></a>**Only what is on GitHub goes live** (`scripts/deploy-live.mjs`, its
+  rule `liveGuard` in `scripts/deploy-logic.mjs`). Before anything is
+  built, the deploy stops if a tracked file has a change that is not
+  committed, or if HEAD is not on `origin/main` (not pushed), and says
+  which. Untracked files only get a warning; so does an older commit that
+  is on `origin/main`. To deploy anyway:
+  `npm run deploy:live -- --allow-unpushed` (it says what it deploys).
+  Other arguments go to `wrangler deploy`. `CHA7_DEPLOY_DRY=1` asks git and
+  says what would run, building and sending nothing. `npm run deploy` (the
+  Deploy button's command, for everyone else's copy) does not go through
+  this check.
 
 - The Worker deploy uploads the app's files from `web/dist`: always build
   first. `npm run deploy:live` does.

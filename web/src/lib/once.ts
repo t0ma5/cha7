@@ -134,6 +134,19 @@ export function onceScrub(m: Message, st: OnceInfo['st'] = m.once?.st ?? 'none',
 }
 
 /**
+ * The one step that uses a received view-once message up: given the row as
+ * stored right now, the row to write instead ("Opened", no content), or null
+ * when it must not be opened: not there, not a received closed one, deleted,
+ * nothing in it to show, or its file is another one than the one that was
+ * read for the screen (`mediaId`; undefined: a text).
+ */
+export function onceTake(now: Message | undefined, mediaId: string | undefined, at: number): Message | null {
+  if (!now?.once || now.out || now.deleted || now.once.st !== 'closed') return null;
+  if (!hasOnceContent(now) || now.media?.id !== mediaId) return null;
+  return onceScrub(now, 'opened', at);
+}
+
+/**
  * A view-once row as a backup or a device link may carry it: never with its
  * content. A message not opened yet becomes "not on this device" (it can
  * still be opened on the device that has it); mine keeps only what it was.

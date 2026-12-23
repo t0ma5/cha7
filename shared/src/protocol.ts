@@ -336,7 +336,8 @@ export type ServerFrame =
   /**
    * Held envelopes (shared/src/sched.ts). `put`: the answer to a put (202 held,
    * 400 malformed or too far ahead, 410 the key does not fit the time, 507 the
-   * limit is reached, 429 too fast). `del`: 200 removed, 404 not held (it went
+   * limit is reached, 429 too fast, 409 the one it would replace is being
+   * delivered right now and stays as it was). `del`: 200 removed, 404 not held (it went
    * already, or never was), or the status a scheduled message failed with. `done`: a scheduled message was handed over (202),
    * or failed for good (any other status; sent on every connect until an `ack`).
    */
@@ -432,6 +433,71 @@ export function strangerRoom(total: number, sameServer: number | null): boolean 
 }
 /** Per sender, per recipient inbox: messages per minute (also receipts). */
 export const RATE_PER_MINUTE = 60;
+
+// ---------- Signed registry actions: how many one member may make ----------
+// A signed action (membership.ts SignedAction: an invite, relay credentials,
+// the passkey backup's list, the admin's pages) makes the registry read and
+// write rows, and all members share its day's rows. So each member has a
+// count of their own, far above what the app asks for in normal use (a
+// handful a day). The admin is not limited.
+
+/** Signed registry actions one member may make per minute. */
+export const REGISTRY_SIGNED_PER_MINUTE = 60;
+/** Signed registry actions one member may make per UTC day. */
+export const REGISTRY_SIGNED_PER_DAY = 2000;
+/**
+ * The day's count is stored ahead, this many at a time: one stored row per
+ * block instead of one per action, and a registry that was out of memory in
+ * between never counts fewer than were made.
+ */
+export const REGISTRY_SIGNED_BLOCK = 10;
+
+/** One member's count, as the registry keeps it in memory. `saved`: the day's count as stored (always at least `n`). */
+export interface SignedCount {
+  min: number;
+  inMin: number;
+  day: number;
+  n: number;
+  saved: number;
+}
+
+const MINUTE_MS = 60_000;
+const UTC_DAY_MS = 86_400_000;
+
+/** A member's count when the registry first sees them after it was out of memory. `stored`: what was saved for them ({ day, n }), if anything. */
+export function signedStart(stored: unknown, now: number): SignedCount {
+  const day = Math.floor(now / UTC_DAY_MS);
+  const s = (typeof stored === 'object' && stored !== null ? stored : {}) as { day?: unknown; n?: unknown };
+  const n = s.day === day && typeof s.n === 'number' && Number.isSafeInteger(s.n) && s.n > 0 ? s.n : 0;
+  return { min: Math.floor(now / MINUTE_MS), inMin: 0, day, n, saved: n };
+}
+
+/** Is this member at a limit now? '': no. Changes nothing. */
+export function signedOver(c: SignedCount, now: number): '' | 'minute' | 'day' {
+  if (c.day === Math.floor(now / UTC_DAY_MS) && c.n >= REGISTRY_SIGNED_PER_DAY) return 'day';
+  if (c.min === Math.floor(now / MINUTE_MS) && c.inMin >= REGISTRY_SIGNED_PER_MINUTE) return 'minute';
+  return '';
+}
+
+/** Counts one action. Returns the day's count to store now ({ day, n }: a block ahead), or null when what is stored already covers it. */
+export function signedAdd(c: SignedCount, now: number): { day: number; n: number } | null {
+  const day = Math.floor(now / UTC_DAY_MS);
+  const min = Math.floor(now / MINUTE_MS);
+  if (c.day !== day) {
+    c.day = day;
+    c.n = 0;
+    c.saved = 0;
+  }
+  if (c.min !== min) {
+    c.min = min;
+    c.inMin = 0;
+  }
+  c.n++;
+  c.inMin++;
+  if (c.n <= c.saved) return null;
+  c.saved = c.n + REGISTRY_SIGNED_BLOCK - 1;
+  return { day, n: c.saved };
+}
 /** Undelivered messages an inbox holds, per sender and in total. Beyond: 429. */
 export const MAX_STORED_PER_SENDER = 1000;
 export const MAX_STORED_TOTAL = 10000;

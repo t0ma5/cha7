@@ -59,8 +59,12 @@
   }
   void load();
 
+  /** The server whose "Remove" was tapped: it asks once more. */
+  let confirmRemove = $state<string | null>(null);
+
   /** Changes the list, then reads it again (with who is online). */
   async function change(op: 'pause' | 'resume' | 'remove' | 'check', host: string) {
+    confirmRemove = null;
     const r = await run(op, host);
     if (r && !r.error) await load();
   }
@@ -145,7 +149,12 @@
             <div class="actions">
               <button type="button" class="ghost" disabled={busy} onclick={() => change('check', p.host)}>Check now</button>
               <button type="button" class="ghost" disabled={busy} onclick={() => change(p.paused ? 'resume' : 'pause', p.host)}>{p.paused ? 'Resume' : 'Pause'}</button>
-              <button type="button" class="ghost danger" disabled={busy} onclick={() => change('remove', p.host)}>Remove</button>
+              {#if confirmRemove === p.host}
+                <button type="button" class="ghost danger" disabled={busy} onclick={() => change('remove', p.host)}>Yes, remove</button>
+                <button type="button" class="ghost" onclick={() => (confirmRemove = null)}>Keep</button>
+              {:else}
+                <button type="button" class="ghost danger" disabled={busy} onclick={() => (confirmRemove = p.host)}>Remove</button>
+              {/if}
             </div>
           </li>
         {/each}

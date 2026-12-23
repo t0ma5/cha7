@@ -89,6 +89,9 @@ export type Status = 'connecting' | 'online' | 'offline' | 'removed' | 'forgotte
  * `retryable`: no network or server trouble, try again later. Otherwise give up.
  * `until`: not sent at all, the server asked to leave that inbox alone until then (see `heldError`).
  */
+/** A change to a scheduled message came while my inbox was handing that message over. */
+export const LATER_LEAVING = 'It is being sent right now, as it was. The change was not kept.';
+
 export class SendError extends Error {
   constructor(
     message: string,
@@ -1433,6 +1436,8 @@ export class Inbox {
     if (s === 410) throw new SendError('The key for that day did not fit. Try again.', true, 410);
     if (s === 507) throw new SendError(env.to === this.me.pub ? 'You have 50 reminders already. Remove one first.' : '20 messages are scheduled already. Send or delete one first.', false, 507);
     if (s === 429) throw new SendError('Too fast. Try again in a moment.', true, 429);
+    // The one this would replace is going out at this moment, as it was: the change is not kept.
+    if (s === 409) throw new SendError(env.to === this.me.pub ? 'That reminder is arriving right now.' : LATER_LEAVING, false, 409);
     throw new SendError(`The server did not take it (${s}).`, s >= 500, s);
   }
 

@@ -2,7 +2,7 @@
 // Sample data is made up here; no real chat is part of the repo.
 
 import { gzip } from '../web/src/lib/link.ts';
-import { audioMime, parseTelegram, parseWhatsApp, parseWhatsAppMd, parseWhatsAppTxt, readExport, readZip } from '../web/src/lib/importer.ts';
+import { IMPORT_ORDER_SPAN, audioMime, fileOrderTimes, parseTelegram, parseWhatsApp, parseWhatsAppMd, parseWhatsAppTxt, readExport, readZip } from '../web/src/lib/importer.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, info = '') => {
@@ -211,6 +211,22 @@ check('Telegram zip: result.json and the photo file found', tp.chat.msgs.length 
   // A WhatsApp file is still read as WhatsApp.
   const { chat: wa } = await readExport('whatsapp', 'wa.txt', new TextEncoder().encode('[11/16/26, 9:22:21 AM] Ana: hola\n[11/16/26, 9:23:00 AM] You: hi'));
   check('a WhatsApp .txt is still WhatsApp', wa.source === 'whatsapp' && wa.me === 'You');
+}
+
+// --- Messages the export gave the same time stay in the order of the file
+{
+  const T = at(2026, 11, 16, 9, 22);
+  const same = ['16/11/2026, 09:22 - Ana: one', '16/11/2026, 09:22 - Bo: two', '16/11/2026, 09:22 - Ana: three', '16/11/2026, 09:23 - Bo: four', '16/11/2026, 09:22 - Ana: late line'].join(String.fromCharCode(10));
+  const parsed = parseWhatsAppTxt(same);
+  const times = fileOrderTimes(parsed.map((m) => m.ts));
+  check('same minute: each later message is one millisecond on, in file order', times.join() === [T, T + 1, T + 2, T + 60_000, T + 3].join(), times.join());
+  check('same minute: the first keeps the export\'s time exactly, and the parsed messages are not changed', times[0] === parsed[0].ts && parsed.every((m) => m.ts % 60_000 === 0));
+  check('same minute: sorted by the kept time, the chat reads in file order', parsed.map((m, i) => ({ m, t: times[i] })).filter((x) => x.m.ts === T).sort((a, b) => a.t - b.t).map((x) => x.m.text).join() === 'one,two,three,late line');
+  check('same minute: the same file gives the same times again (a second import moves nothing)', fileOrderTimes(parsed.map((m) => m.ts)).join() === times.join());
+  check('different times are left alone', fileOrderTimes([5000, 1000, 9000]).join() === '5000,1000,9000');
+  const many = fileOrderTimes(new Array(1500).fill(T));
+  check('never out of its second: past 1000 messages with one time, the rest share the last millisecond', many[998] === T + 998 && many[999] === T + IMPORT_ORDER_SPAN && many[1499] === T + IMPORT_ORDER_SPAN && IMPORT_ORDER_SPAN === 999);
+  check('no messages: no times', fileOrderTimes([]).length === 0);
 }
 
 console.log(failures === 0 ? '\nAll import checks passed.' : `\n${failures} failed.`);

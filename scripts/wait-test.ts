@@ -7,6 +7,7 @@
 import {
   Holds, WAIT_AUTH_S, WAIT_CLOSE, WAIT_HEADER, WAIT_JITTER_MAX_MS, WAIT_KEEP_MS, WAIT_MAX_S, WAIT_RESUME_MS, closeWait, retryAfter, scopeOf, untilMidnight, untilNextMinute,
   waitReason,
+  REGISTRY_SIGNED_BLOCK, REGISTRY_SIGNED_PER_DAY, REGISTRY_SIGNED_PER_MINUTE, signedAdd, signedOver, signedStart,
 } from '../shared/src/index.ts';
 
 let failures = 0;
@@ -268,6 +269,53 @@ const held = async (p: Promise<unknown>) => p.then(() => 0, (e: unknown) => (e i
   check('app: ...and its end too', Object.keys(heldDump() ?? { x: 1 }).join() === '/api/turn');
   heldRestore({ [`/inbox/${other}`]: [real + 2 * HOUR, real], [`/inbox/${pub}`]: [real + 40 * HOUR, real], junk: 5 });
   check('app: restored: held without a request; too far away or junk: dropped', (await held(heldFetch(send))) === real + 2 * HOUR && heldGo(mine) === 0 && heldDump() === null);
+}
+
+// ---------- signed registry actions: one member's count (shared/src/protocol.ts) ----------
+{
+  // 12:00:00 UTC of some day.
+  const T = Math.floor(1_800_000_000_000 / DAY) * DAY + 12 * HOUR;
+  const today = Math.floor(T / DAY);
+  check('signed: the limits are far above what the app asks for', REGISTRY_SIGNED_PER_MINUTE === 60 && REGISTRY_SIGNED_PER_DAY === 2000 && REGISTRY_SIGNED_BLOCK === 10);
+  const c = signedStart(undefined, T);
+  check('signed: a member seen for the first time starts at nothing', c.n === 0 && c.saved === 0 && signedOver(c, T) === '');
+  const first = signedAdd(c, T);
+  check('signed: the first action stores the count a block ahead', first?.day === today && first.n === REGISTRY_SIGNED_BLOCK && c.n === 1);
+  const quiet: unknown[] = [];
+  for (let i = 1; i < REGISTRY_SIGNED_BLOCK; i++) quiet.push(signedAdd(c, T + i));
+  check('signed: the rest of the block stores nothing', quiet.every((x) => x === null) && c.n === REGISTRY_SIGNED_BLOCK);
+  check('signed: the next block is stored when it starts', signedAdd(c, T + 20)?.n === 2 * REGISTRY_SIGNED_BLOCK);
+  // The minute.
+  const m = signedStart(undefined, T);
+  for (let i = 0; i < REGISTRY_SIGNED_PER_MINUTE - 1; i++) signedAdd(m, T + i);
+  check('signed: under the minute\'s limit: not refused', signedOver(m, T + 100) === '');
+  signedAdd(m, T + 100);
+  check('signed: at the minute\'s limit: refused for the rest of that minute', signedOver(m, T + 200) === 'minute' && signedOver(m, T + 59_999) === 'minute');
+  check('signed: the next minute is open again', signedOver(m, T + 60_000) === '' && (signedAdd(m, T + 60_000), m.inMin === 1));
+  // The day.
+  const d = signedStart({ day: today, n: REGISTRY_SIGNED_PER_DAY - 1 }, T);
+  check('signed: one under the day\'s limit: not refused', signedOver(d, T) === '');
+  signedAdd(d, T);
+  check('signed: at the day\'s limit: refused until the UTC day ends', signedOver(d, T + 5 * HOUR) === 'day' && signedOver(d, T + 12 * HOUR - 1) === 'day' && signedOver(d, T + 12 * HOUR) === '');
+  signedAdd(d, T + 12 * HOUR);
+  check('signed: a new day starts the count over, and stores it', d.n === 1 && d.day === today + 1 && d.saved === REGISTRY_SIGNED_BLOCK);
+  // Out of memory in between: what was stored counts in full (never fewer than were made).
+  const woke = signedStart({ day: today, n: 40 }, T);
+  check('signed: after a sleep the stored count is the count', woke.n === 40 && woke.saved === 40 && signedAdd(woke, T)?.n === 40 + REGISTRY_SIGNED_BLOCK);
+  check('signed: a count stored on another day is not today\'s', signedStart({ day: today - 1, n: 1999 }, T).n === 0);
+  check('signed: a stored value that is no count is no count', [null, 'x', { day: today }, { day: today, n: -5 }, { day: today, n: 1.5 }, { day: today, n: '9' }].every((x) => signedStart(x, T).n === 0));
+  check('signed: the day limit holds across sleeps: a block is used up per wake at most', (() => {
+    let stored: unknown;
+    let made = 0;
+    for (let wake = 0; wake < 1000; wake++) {
+      const x = signedStart(stored, T);
+      if (signedOver(x, T)) break;
+      const s = signedAdd(x, T);
+      made++;
+      if (s) stored = s;
+    }
+    return made === REGISTRY_SIGNED_PER_DAY / REGISTRY_SIGNED_BLOCK;
+  })());
 }
 
 if (failures) {

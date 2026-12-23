@@ -168,7 +168,7 @@
       {@const icon = kindIcon(c)}
       <li>
         <button type="button" class="card" onclick={() => onOpen(c.id)}>
-          {#if c.thumb}
+          {#if thumbUrl(c.thumb)}
             <img class="thumb" src={thumbUrl(c.thumb)} alt="" />
           {:else if icon}
             <span class="thumb kind" aria-hidden="true"><Icon name={icon} /></span>

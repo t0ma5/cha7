@@ -424,7 +424,11 @@
   /** Input width class: as many characters as the largest allowed value has. */
   const widthOf = (k: NumKey) => `w${String(CONFIG_RANGES[k][1]).length}`;
 
+  /** "Reset to defaults" was tapped: it asks once more before every setting is saved back to its default. */
+  let confirmCfgReset = $state(false);
+
   async function loadCfg(set?: Partial<ServerConfig>) {
+    confirmCfgReset = false;
     cfgBusy = true;
     cfgMsg = '';
     try {
@@ -1480,7 +1484,13 @@
               <div class="row-actions">
                 <button type="submit" disabled={cfgBusy}>{cfgBusy ? 'Saving…' : 'Save settings'}</button>
                 {#if cfgDefaults}
-                  <button type="button" class="link" disabled={cfgBusy} onclick={() => void loadCfg($state.snapshot(cfgDefaults) as ServerConfig)}>Reset to defaults</button>
+                  {#if confirmCfgReset}
+                    <span class="muted small">Put every setting back to its default?</span>
+                    <button type="button" class="ghost danger" disabled={cfgBusy} onclick={() => void loadCfg($state.snapshot(cfgDefaults) as ServerConfig)}>Yes, reset</button>
+                    <button type="button" class="ghost" onclick={() => (confirmCfgReset = false)}>Keep</button>
+                  {:else}
+                    <button type="button" class="link" disabled={cfgBusy} onclick={() => (confirmCfgReset = true)}>Reset to defaults</button>
+                  {/if}
                 {/if}
               </div>
             </form>

@@ -109,7 +109,8 @@ interface Conn {
   /** Waits for a `later` frame that `match` takes (one that came already counts). */
   frame(match: (f: any) => boolean, ms?: number): Promise<any>;
 }
-function open(u: User, dev: string): Promise<Conn> {
+/** `ack` false: a device that takes what it is sent and never says so. `onEnv`: called for each envelope as it comes. */
+function open(u: User, dev: string, o: { ack?: boolean; onEnv?: (e: Got) => void } = {}): Promise<Conn> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(inboxWsUrl(u.base, u, dev), { headers: { Origin: u.base } });
     const received: Got[] = [];
@@ -127,6 +128,8 @@ function open(u: User, dev: string): Promise<Conn> {
       if (f.t !== 'msgs') return;
       const got: Got[] = f.envs.map((e: Envelope, i: number) => ({ ...e, seq: f.ks?.[i] || undefined, gotAt: Date.now() }));
       received.push(...got);
+      for (const e of got) o.onEnv?.(e);
+      if (o.ack === false) return;
       ws.send(JSON.stringify({ t: 'ack', keys: got.map((e) => (e.seq ? { from: e.from, id: e.id, k: e.seq } : { from: e.from, id: e.id })) }));
     });
     ws.on('unexpected-response', (_req, res) => reject(new Error(String(res.statusCode))));
@@ -363,6 +366,22 @@ async function main(): Promise<void> {
   check('list: everything that was put, with its time', puts.every(([, e]) => held.some((h) => h.id === e.id && h.to === e.to && h.at === e.ts && h.s === 0)), `${held.length} held`);
   check('list: my other device sees the same', (await list(c2)).length === held.length);
 
+  // A change that comes while that very envelope is being delivered (its device is slow to say it has it,
+  // so the delivery is still under way when the change arrives): refused with 409, nothing is replaced.
+  const slow = await member(admin);
+  const slowRem = reminder(slow, T);
+  let midPut: Promise<number> | null = null;
+  let sl: Conn | null = null;
+  sl = await open(slow, newDev(), {
+    ack: false,
+    onEnv: (e) => {
+      if (e.id !== slowRem.id || midPut || !sl) return;
+      const again = heldEnv(slow, slow.pub, Date.now() + AHEAD + 60_000, said(slowRem)!, undefined, slowRem.id);
+      midPut = put(sl, again, again.ts);
+    },
+  });
+  check('put: a reminder for a device that is slow to answer is held (202)', (await put(sl, slowRem, T)) === 202);
+
   // Cancelled well before their time.
   check('del: a reminder before its time (200)', (await del(c2, me.pub, remGone.id)) === 200);
   check('del: a scheduled message before its time (200)', (await del(c1, ann.pub, cancelled.id)) === 200);
@@ -397,6 +416,17 @@ async function main(): Promise<void> {
   const pl = got ? said(got) : null;
   check('reminder: what it carries', pl?.t === 'sync' && pl.op === 'reminder' && pl.id === NOTE && pl.q.snippet === 'call the bank');
   check('reminder: a cancelled one never arrives', count(c1, remGone.id) === 0 && count(c2, remGone.id) === 0);
+  {
+    const mid = midPut ? await (midPut as Promise<number>) : -1;
+    check('put for an envelope that is being delivered right now: 409', mid === 409, mid === -1 ? 'the reminder never arrived' : String(mid));
+    const sent = sl.received.find((e) => e.id === slowRem.id);
+    const pl2 = sent ? said(sent) : null;
+    check('...it went as it was, with its own time', !!sent && sent.ts === T && pl2?.t === 'sync' && pl2.op === 'reminder');
+    check('...and nothing took its place: it is not held any more', !(await list(sl)).some((e) => e.id === slowRem.id));
+    const anew = heldEnv(slow, slow.pub, Date.now() + AHEAD + 60_000, said(slowRem)!, undefined, slowRem.id);
+    check('after the delivery a put is an ordinary put again (202), and can be taken back (200)', (await put(sl, anew, anew.ts)) === 202 && (await del(sl, slow.pub, anew.id)) === 200);
+    await close(sl);
+  }
   for (const r of raced) {
     const n = count(c1, r.env.id);
     check(`race (del ${r.off} ms around its time): ${r.s === 200 ? 'taken back, nothing arrives' : 'too late, it arrives once'}`, (r.s === 200 && n === 0) || (r.s === 404 && n === 1), `del ${r.s}, arrived ${n}`);

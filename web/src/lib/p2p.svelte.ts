@@ -30,7 +30,8 @@ import {
 import { CONNECT_MS, gathered, newPeer, outgoingSdp, rtcSupported, waitRelays } from './rtc.ts';
 import { nearKind, nearToSdp, openNear, sdpToNear, sealNear, type NearDesc } from './nearwire.ts';
 import { warmCamera } from './qrscan.ts';
-import { audioDuration, isImageFile, normalizeAudioMime, prepareGif, prepareImage } from './media.ts';
+import { PhotoError, audioDuration, isImageFile, normalizeAudioMime, prepareGif, prepareImage } from './media.ts';
+import { imageSize, tooManyPixels } from './imagesize.ts';
 import { convertVideo } from './transcode.ts';
 import { looksLikeVideo } from './videoplan.ts';
 
@@ -156,8 +157,9 @@ function drained(dc: RTCDataChannel): Promise<void> {
  * re-encoded (which drops metadata like GPS); a video is re-encoded to fit
  * (lib/transcode.ts) and goes as a video the other side can play; audio of a
  * known type goes as it is; anything else goes as a plain file that is only
- * ever saved, never shown: a picture the browser can't read, and a video
- * this browser can't re-encode (as videos always did here before).
+ * ever saved, never shown: also a video this browser can't re-encode (as
+ * videos always did here before). A picture the browser can't read is not
+ * sent: this throws with a line for the screen.
  */
 async function prepareFile(file: Blob, name: string, dur?: number): Promise<{ head: Omit<P2pFileHead, 't' | 'id' | 're'>; data: Blob }> {
   if (file.size === 0) throw new Error('That file is empty.');
@@ -169,8 +171,10 @@ async function prepareFile(file: Blob, name: string, dur?: number): Promise<{ he
       const img = await prepareImage(file);
       const ext = img.mime === 'image/jpeg' ? 'jpg' : img.mime.slice(6);
       return { head: { kind: 'image', mime: img.mime, size: img.data.size, name: `photo.${ext}`, w: img.w, h: img.h }, data: img.data };
-    } catch {
-      // not a picture this browser can read: as a plain file below
+    } catch (e) {
+      if (e instanceof PhotoError && e.code === 'huge') throw e;
+      // The file as it is may say where and when it was taken: never sent unasked. The normal chat asks.
+      throw new Error("This browser can't read that picture, so it was not sent. In the normal chat you can send it as a file.");
     }
   }
   if (looksLikeVideo(file.type, name)) {
@@ -758,8 +762,11 @@ export class P2p {
     f.done = inc.asm.got;
     if (r !== 'done') return;
     s.incoming = null;
+    // A picture over the pixel limit is not shown (decoding it could freeze or close the tab): it counts as failed.
+    const size = f.kind === 'image' ? imageSize(inc.asm.bytes) : null;
+    if (size && tooManyPixels(size)) f.failed = true;
     // The checked type from the header (a fixed list), never one sniffed from the bytes.
-    if (!f.gone) f.url = URL.createObjectURL(new Blob([inc.asm.bytes], { type: f.mime }));
+    else if (!f.gone) f.url = URL.createObjectURL(new Blob([inc.asm.bytes], { type: f.mime }));
     this.ack(s, inc.msg.id);
   }
 

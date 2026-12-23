@@ -1008,6 +1008,43 @@ const hi: Payload = { t: 'text', text: 'hi', name: 'X' };
   hs.stop();
 }
 
+// ---------- held envelopes: what the inbox answers to a put ----------
+{
+  const { SendError, LATER_LEAVING } = await import('../web/src/lib/inbox.ts');
+  const turns = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  const ix = new Inbox(me, {
+    onStatus: () => {},
+    onBatch: async (items) => items.map((): Taken => 'done'),
+    contactsFrame: async () => null,
+    deviceId: () => 'd'.repeat(22),
+    onHello: () => {},
+  }, ring);
+  ix.start();
+  const ws = FakeWS.last!;
+  ws.open();
+  await turns();
+  /** Puts a reminder and lets the fake inbox answer with `s`. Returns what the app gets: null (held), or the error. */
+  const put = async (id: string, s: number) => {
+    const at = Date.now() + 3600_000;
+    const asked = ix.holdForMe(id, at, { t: 'sync', op: 'reminder', peer: pub, id: 'o'.repeat(22), q: { id: 'o'.repeat(22), author: pub, kind: 'text', snippet: 'x' } }).then(() => null, (e: unknown) => e);
+    await turns();
+    const frame = ws.sent.filter((f) => f.t === 'later').at(-1) as unknown as { op: string; at: number; env: Envelope } | undefined;
+    if (frame?.env.id === id) ws.onmessage?.({ data: JSON.stringify({ t: 'later', op: 'put', id, to: pub, s }) });
+    return { err: await asked, frame };
+  };
+  const held = await put('1'.repeat(22), 202);
+  check('later put: 202 is "held"', held.err === null && held.frame?.op === 'put' && held.frame.env.to === pub);
+  const busy = await put('2'.repeat(22), 409);
+  const e409 = busy.err as InstanceType<typeof SendError> | null;
+  check('later put: 409 (it is being delivered right now) is an error that says so, and is not tried again by itself', e409 instanceof SendError && e409.status === 409 && e409.retryable === false && e409.message.includes('right now'));
+  check('later put: the line for a scheduled message says it went as it was', LATER_LEAVING.includes('as it was') && LATER_LEAVING.includes('not kept'));
+  const full = (await put('3'.repeat(22), 507)).err as InstanceType<typeof SendError> | null;
+  check('later put: the other answers are as before (507: the limit)', full instanceof SendError && full.status === 507);
+  ix.stop();
+}
+
 if (failures) {
   console.log(`${failures} inbox check(s) failed.`);
   process.exit(1);

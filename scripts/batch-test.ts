@@ -1089,6 +1089,44 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   d.run([env(ME, { t: 'sync', op: 'edit', peer: ME, id: id22('rid5'), text: 'changed', at: NOW - 1 })]);
   check('edit: a reminder row is not edited', d.messages.get(rowKey(ME, id22('rid5')))?.text === '');
 
+  // The other side deletes a message I set a reminder for: the reminder stays, the message's words go.
+  {
+    const x = fresh(contact(ME, 'accepted', { name: 'Notes' }), contact(ANN, 'accepted'));
+    const theirMsg = text(ANN, 'the door code is 4711', { id: id22('them') });
+    x.run([theirMsg]);
+    const key = remKey(ANN, theirMsg.id);
+    const SET = id22('set1');
+    const quote = { id: theirMsg.id, author: ANN, kind: 'text' as const, snippet: 'the door code is 4711' };
+    // Set on this device: the list keeps the quote the held envelope carries.
+    x.kv.set(REMINDERS_KEY, { [key]: { peer: ANN, id: theirMsg.id, rid: SET, at: NOW + 3600_000, set: NOW - 1000, q: quote } });
+    const pl = x.run([env(ANN, { t: 'delete', id: theirMsg.id })]);
+    const kept = cleanReminders(x.kv.get(REMINDERS_KEY))[key];
+    check('their delete: my reminder for it stays set', x.messages.get(rowKey(ANN, theirMsg.id))?.deleted === true && kept?.at === NOW + 3600_000 && kept.rid === SET);
+    check('their delete: the quote kept with the reminder loses the words', kept?.q?.snippet === 'Message deleted' && !JSON.stringify(x.kv.get(REMINDERS_KEY)).includes('4711'));
+    check('their delete: the reminders that arrived already are put right after the commit, and the list is read again', eff(pl, 'unquote').length === 1 && eff(pl, 'unquote')[0].peer === ANN && eff(pl, 'unquote')[0].id === theirMsg.id && eff(pl, 'held').length === 1);
+    check('their delete: the list is read with the delete', batchNeeds([env(ANN, { t: 'delete', id: theirMsg.id })], x.ctx).kv.includes(REMINDERS_KEY) && batchNeeds([env(ME, { t: 'sync', op: 'delete', peer: ANN, id: theirMsg.id })], x.ctx).kv.includes(REMINDERS_KEY));
+    // The held envelope was sealed with the words: when it arrives, the row quotes the deleted message without them.
+    x.ctx = { ...x.ctx, hidden: true };
+    const fired = x.run([env(ME, { t: 'sync', op: 'reminder', peer: ANN, id: theirMsg.id, q: quote }, { id: SET, ts: NOW - 50, at: NOW - 50 })]);
+    const rrow = x.messages.get(rowKey(ME, SET));
+    check('their delete: the reminder still arrives, pointing at the message', rrow?.rmd?.peer === ANN && rrow.rmd.id === theirMsg.id && rrow.status === 'received');
+    check('their delete: ...without the words: not in the row, the chat list or the pop-up', rrow?.reply?.snippet === 'Message deleted' && x.contacts.get(ME)!.lastText === 'Reminder: Message deleted' && eff(fired, 'notify')[0].body === 'Message deleted' && !x.dump().includes('4711'));
+    check('their delete: the message a reminder is about is read with it', batchNeeds([env(ME, { t: 'sync', op: 'reminder', peer: ANN, id: theirMsg.id, q: quote }, { id: SET })], x.ctx).rows.some(([peer, id]) => peer === ANN && id === theirMsg.id));
+  }
+  {
+    // No reminder for the deleted message: nothing about reminders happens.
+    const x = fresh(contact(ME, 'accepted'), contact(ANN, 'accepted'));
+    const theirMsg = text(ANN, 'nothing special', { id: id22('them2') });
+    x.run([theirMsg]);
+    const pl = x.run([env(ANN, { t: 'delete', id: theirMsg.id })]);
+    check('their delete, no reminder set: no list written, nothing to put right', eff(pl, 'unquote').length === 0 && eff(pl, 'held').length === 0 && x.kv.get(REMINDERS_KEY) === undefined);
+    // A reminder whose original is still there quotes it as before.
+    const other = text(ANN, 'still here', { id: id22('them3') });
+    x.run([other]);
+    x.run([env(ME, { t: 'sync', op: 'reminder', peer: ANN, id: other.id, q: { id: other.id, author: ANN, kind: 'text', snippet: 'still here' } }, { id: id22('rid9') })]);
+    check('a reminder for a message that is still there keeps its quote', x.messages.get(rowKey(ME, id22('rid9')))?.reply?.snippet === 'still here');
+  }
+
   // Send later: the list of scheduled messages follows my other devices.
   const LID = id22('later');
   const later = () => cleanLater(d.kv.get(LATER_KEY))[LID];

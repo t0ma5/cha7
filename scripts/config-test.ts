@@ -66,7 +66,15 @@ check('...and that address may connect', inbox.vars.ALLOWED_ORIGINS.split(',').i
 check('the button config claims no address and no route', one.routes === undefined && one.route === undefined);
 // With a route in the config, local `wrangler dev` would show every request as coming to that host.
 check('local dev of the live Worker keeps the real local address', JSON.parse(read('worker/package.json')).scripts.dev.includes('--infer-origin-from-routes=false'));
-check('one command builds and deploys the live instance', JSON.parse(read('package.json')).scripts['deploy:live'] === 'npm run build && cd worker && wrangler deploy');
+{
+  // scripts/deploy-live.mjs: the check that the folder is what is on GitHub, then the build, then wrangler deploy in worker/.
+  const live = read('scripts/deploy-live.mjs');
+  check(
+    'one command builds and deploys the live instance, after the check that it is what is on GitHub',
+    JSON.parse(read('package.json')).scripts['deploy:live'] === 'node scripts/deploy-live.mjs' &&
+      live.indexOf('liveGuard(') > 0 && live.indexOf('liveGuard(') < live.indexOf("['run', 'build']") && live.indexOf("['run', 'build']") < live.indexOf("'deploy', ...extra") && live.includes("cwd: join(root, 'worker')"),
+  );
+}
 // After the move (15.12.26): pages.dev is a static page, so only the live address may connect,
 // and the Usage card counts this Worker.
 check('only the live address may connect', inbox.vars.ALLOWED_ORIGINS === 'https://cha7.boxtaiwan.com');

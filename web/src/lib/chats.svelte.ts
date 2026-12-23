@@ -141,15 +141,16 @@ import { diag } from './diag.ts';
 import { serverKeyHint } from './serverkey.ts';
 import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, sweepDump, sweepNow, sweepRestore, syncClock } from './clock.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
+import { HUGE_IMAGE, isHugeImage } from './imagesize.ts';
 import { localFileId } from './blobcrypt.ts';
 import {
   acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberColour, memberCopy, memberHome, memberName, otherMembers, ownName, sysPreview, sysRow,
 } from './groups.ts';
 import { GROUP_RECEIPT_DELAY_MS, readOn, receiptDue, receiptOut, receiptPerson, receiptsDue, restoredDue } from './receipts.ts';
 import { planUploads, type ForwardUpload } from './forward.ts';
-import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from './once.ts';
+import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub, onceTake } from './once.ts';
 import { expQuote, expiryOf, isExpired } from './expire.ts';
-import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
+import { audioMime, fileOrderTimes, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import {
   LANES, RETRY_MIN_MS, countQueued, countQueuedBy, ctrlKey, flushLane, groupKey, groupKeyPrefix, laneKeys, mayHaveCopy, mayHaveLeft, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast,
   type Lane, type LaneState, type OutboxJob,
@@ -1254,6 +1255,7 @@ export class Chats {
 
   /** Shows a stored message in the open chat (if it belongs to the loaded window). */
   private mirror(m: Message): void {
+    if (this.opening === m.peer) this.openStale = true;
     if (this.active !== m.peer) return;
     const i = this.messages.findIndex((x) => x.id === m.id);
     if (i >= 0) {
@@ -1353,7 +1355,11 @@ export class Chats {
 
   /** A committed batch: one update of the open chat and of the chat list, then what isn't storage. */
   private applyPlan(plan: BatchPlan): void {
-    if (plan.closed && this.active === plan.closed) this.close();
+    if (plan.closed && this.opening === plan.closed) this.opening = null;
+    if (plan.closed && this.active === plan.closed) {
+      this.deletedChat = plan.closed; // deleted on another device of mine: its view keeps no draft for it
+      this.close();
+    }
     this.mirrorAll(plan.rows);
     for (const m of plan.rows) this.noteUp(m);
     if (plan.dropped.length) {
@@ -1392,6 +1398,7 @@ export class Chats {
         else if (e.t === 'avatar') this.later(() => this.shareAvatar());
         else if (e.t === 'devnames') this.deviceNames = e.names;
         else if (e.t === 'held') this.later(() => this.loadHeld());
+        else if (e.t === 'unquote') this.later(() => this.unquoteReminders(e.peer, e.id));
         else this.later(() => this.syncContact(e.pub));
       } catch {
         // one failed pop-up or frame must not stop the rest
@@ -1416,6 +1423,7 @@ export class Chats {
    * as one update of the list (200 single inserts would redraw 200 times).
    */
   private mirrorAll(rows: Message[]): void {
+    if (this.opening && rows.some((m) => m.peer === this.opening)) this.openStale = true;
     const mine = rows.filter((m) => m.peer === this.active);
     if (!mine.length) return;
     const list = [...this.messages];
@@ -2280,8 +2288,15 @@ export class Chats {
   async holdUrl(id: string, plain = false): Promise<string | null> {
     let e = this.urls.get(id);
     if (!e) {
+      if (this.hugeMedia.has(id)) return null;
       const data = await getMedia(id);
       if (!data) return null;
+      // A picture over the pixel limit is never handed to the screen (decoding it could freeze or close the tab).
+      if (!plain && data.type !== FILE_MIME && !data.type.startsWith('audio/') && !data.type.startsWith('video/') && (await isHugeImage(data))) {
+        if (this.hugeMedia.size >= 500) this.hugeMedia.clear();
+        this.hugeMedia.add(id);
+        return null;
+      }
       // Two views asked at once: the first one's URL serves both.
       e = this.urls.get(id);
       if (!e) e = { url: URL.createObjectURL(plain && data.type !== FILE_MIME ? new Blob([data], { type: FILE_MIME }) : data), refs: 0 };
@@ -2292,6 +2307,14 @@ export class Chats {
     this.urls.set(id, e);
     this.trimUrls();
     return e.url;
+  }
+
+  /** Stored pictures found to be over the pixel limit (lib/imagesize.ts): `holdUrl` gives no URL for them. */
+  private hugeMedia = new Set<string>();
+
+  /** Is this stored file a picture too large to show? Known once `holdUrl` was asked for it. */
+  tooLargeToShow(id: string): boolean {
+    return this.hugeMedia.has(id);
   }
 
   /** Gives back a URL from `holdUrl`. It stays cached for a while; see `urls`. */
@@ -2851,8 +2874,22 @@ export class Chats {
     }
     this.dropAvatarUrl(pub);
     await this.syncOut({ t: 'sync', op: 'remove', peer: pub });
+    this.chatGone(pub);
+  }
+
+  /**
+   * The chat that was deleted last (until it is opened again). Its view may
+   * still be on screen for a moment: what was typed there, and where it was
+   * scrolled to, is not kept for it any more.
+   */
+  deletedChat: string | null = null;
+
+  /** A chat was deleted: its draft and scroll position go, and it closes if it is open (or was about to open). */
+  private chatGone(pub: string): void {
+    this.deletedChat = pub;
     void kvDel(`draft:${pub}`);
     void kvDel(`scroll:${pub}`);
+    if (this.opening === pub) this.opening = null;
     if (this.active === pub) this.close();
   }
 
@@ -3075,9 +3112,7 @@ export class Chats {
       // Never was in it: the row was only the invitation.
       await deleteContact(gid);
       this.contacts = this.contacts.filter((x) => x.pub !== gid);
-      void kvDel(`draft:${gid}`);
-      void kvDel(`scroll:${gid}`);
-      if (this.active === gid) this.close();
+      this.chatGone(gid);
     } else {
       const { invite: _i, ...rest } = g;
       await this.save({ ...c, group: { ...rest, declined: Math.max(rest.declined ?? 0, inv.state.ver) } });
@@ -3128,28 +3163,43 @@ export class Chats {
     this.contacts = this.contacts.filter((x) => x.pub !== gid);
     this.tellMembers(c.group.members);
     await this.syncOut({ t: 'sync', op: 'remove', peer: gid });
-    void kvDel(`draft:${gid}`);
-    void kvDel(`scroll:${gid}`);
-    if (this.active === gid) this.close();
+    this.chatGone(gid);
   }
 
   // ---------- Chat view ----------
 
+  /** The chat that is being opened: its newest messages are being read. `active` is still the chat before it. */
+  private opening: string | null = null;
+  /** A message of the chat being opened was stored while its page was read: the page is read again. */
+  private openStale = false;
+
+  /**
+   * Opens a chat. Its newest messages are read first; then the open chat and
+   * its messages change in one step, so the screen never shows one chat's
+   * name over another chat's messages, nor an empty chat in between. Until
+   * then the chat that was open stays. The last chat asked for wins.
+   */
   async open(pub: string): Promise<void> {
     const t0 = performance.now();
     const ms = () => Math.round(performance.now() - t0);
-    this.active = pub;
-    this.unreadFrom = null;
-    this.hasOlder = false;
-    this.hasNewer = false;
+    this.opening = pub;
     // Disappearing messages that are due go first, so the chat opens without them.
     await this.sweepExpired().catch(() => {});
-    if (this.active !== pub) return;
+    if (this.opening !== pub) return;
     const swept = ms();
     // One extra row tells us whether anything is older than this window.
-    const now0 = clockNow();
-    const page = (await listMessages(pub, HISTORY_PAGE + 1)).filter((m) => !isExpired(m, now0));
-    if (this.active !== pub) return;
+    let page: Message[] = [];
+    for (let tries = 0; tries < 3; tries++) {
+      this.openStale = false;
+      const now0 = clockNow();
+      page = (await listMessages(pub, HISTORY_PAGE + 1)).filter((m) => !isExpired(m, now0));
+      if (this.opening !== pub) return;
+      if (!this.openStale) break;
+    }
+    this.opening = null;
+    if (this.deletedChat === pub) this.deletedChat = null;
+    this.active = pub;
+    this.hasNewer = false;
     this.hasOlder = page.length > HISTORY_PAGE;
     this.messages = this.hasOlder ? page.slice(page.length - HISTORY_PAGE) : page;
     this.unreadFrom = this.messages.find((m) => !m.out && m.status === 'received')?.id ?? null;
@@ -3280,6 +3330,7 @@ export class Chats {
   }
 
   close(): void {
+    this.opening = null;
     this.active = null;
     this.messages = [];
     this.hasOlder = false;
@@ -3306,9 +3357,13 @@ export class Chats {
   /**
    * Imports a WhatsApp or Telegram export into the chat with `peer`. Only on
    * this device: nothing is sent to the server or the contact. `me` is the
-   * export's sender id that is me. Ids come from the content, so importing
-   * the same file again adds nothing twice. Photos inside a zip are kept like
-   * received ones; anything the export left out becomes a short note.
+   * export's sender id that is me. Ids come from the content (with the time
+   * the export gave), so importing the same file again adds nothing twice.
+   * Messages the export gave the same time are kept a millisecond apart, in
+   * the order of the file (`fileOrderTimes`); a message that is here already
+   * from an earlier import of the same file is moved to that time too.
+   * Photos inside a zip are kept like received ones; anything the export left
+   * out becomes a short note.
    */
   async importHistory(
     peer: string,
@@ -3326,12 +3381,18 @@ export class Chats {
       const d = new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(`cha7-import-v1|${base}|${n}`)));
       ids.push(toB64url(d.subarray(0, 16)));
     }
+    const times = fileOrderTimes(chat.msgs.map((m) => m.ts));
     let added = 0;
     let skipped = 0;
     for (let i = 0; i < chat.msgs.length; i++) {
       const r = chat.msgs[i];
       onProgress?.(i, chat.msgs.length);
-      if (await getMessage(peer, ids[i])) {
+      const had = await getMessage(peer, ids[i]);
+      if (had) {
+        // Here already. One imported under the export's own time takes its place in the file's order (nothing else of it changes).
+        if (had.imported && had.ts === r.ts && times[i] !== r.ts) {
+          await updateMessage(peer, ids[i], (now) => (now?.imported && now.ts === r.ts ? { ...now, ts: times[i] } : undefined));
+        }
         skipped++;
         continue;
       }
@@ -3378,7 +3439,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         else reactThem = x.e;
       }
       await putMessage({
-        peer, id: ids[i], out, kind, text, ts: r.ts,
+        peer, id: ids[i], out, kind, text, ts: times[i],
         status: out ? 'sent' : 'seen',
         imported: chat.source,
         ...(media ? { media } : {}),
@@ -3857,6 +3918,30 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       await this.refreshLast(me);
     }
     await this.syncOut({ t: 'sync', op: 'delete', peer: me, id: rid });
+  }
+
+  /**
+   * A message was deleted by whoever sent it: the reminders of it that
+   * arrived already (rows of my notes) stay, quoting the deleted message
+   * without its words.
+   */
+  private async unquoteReminders(peer: string, id: string): Promise<void> {
+    const orig = await getMessage(peer, id);
+    if (!orig?.deleted) return;
+    const me = this.me.pub;
+    const q = quoteOfRow(orig, me);
+    const rids: string[] = [];
+    await scanMessages(me, (m) => {
+      if (m.rmd?.peer === peer && m.rmd.id === id) rids.push(m.id);
+    });
+    for (const rid of rids) {
+      const now = await updateMessage(me, rid, (row) => (row?.rmd ? { ...row, reply: q } : undefined));
+      if (now?.rmd) {
+        this.mirror(now);
+        this.noteUp(now);
+      }
+    }
+    if (rids.length) await this.refreshLast(me);
   }
 
   /** Messages of this chat are gone for good (`ids`; none: all of them): the reminders set for them go too. Not waited for. */
@@ -4479,8 +4564,28 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * takes the content out of the database (the row becomes "Opened", the file
    * is deleted), tells the sender and my other devices, and hands the content
    * to the screen, which holds it in memory until it is closed.
+   *
+   * The message is used up in one database step, and only when its content is
+   * in hand and the screen still wants it (`wanted`, asked in that same step:
+   * the chat was left while the file loaded, say). Anything that fails before
+   * that leaves it closed. One open at a time per message; a second one, here
+   * or in another tab, gets "already opened".
    */
-  async openOnce(m: Message): Promise<OnceContent> {
+  async openOnce(m: Message, wanted: () => boolean = () => true): Promise<OnceContent> {
+    const key = messageKey(m.peer, m.id);
+    if (this.onceOpening.has(key)) throw new Error('This message is opening already.');
+    this.onceOpening.add(key);
+    try {
+      return await this.openOnceNow(m, wanted);
+    } finally {
+      this.onceOpening.delete(key);
+    }
+  }
+
+  /** The view-once messages being opened right now (`openOnce`). */
+  private onceOpening = new Set<string>();
+
+  private async openOnceNow(m: Message, wanted: () => boolean): Promise<OnceContent> {
     let cur = await getMessage(m.peer, m.id);
     if (!cur?.once || cur.out || cur.deleted || cur.once.st !== 'closed') throw new Error('This message was already opened.');
     if (onceExpired(cur, clockNow())) {
@@ -4497,19 +4602,44 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       }
       const stored = await getMedia(cur.media.id);
       if (!stored) throw new Error('The file is no longer on this device.');
+      // A picture over the pixel limit can't be shown: it stays closed, nothing is used up.
+      if (cur.media.kind === 'image' && (await isHugeImage(stored))) throw new Error(HUGE_IMAGE);
       // Into memory, so nothing of it depends on the stored copy that is deleted next.
       data = new Blob([await stored.arrayBuffer()], { type: cur.media.kind === 'file' ? FILE_MIME : cur.media.mime });
     }
+    // Nothing to show (a row without its text or file): it stays closed.
+    if (!hasOnceContent(cur) || (cur.media ? !data || data.size === 0 : false)) throw new Error("This message's content is not on this device.");
     const content: OnceContent = {
       k: cur.once.k, text: cur.text, data, mime: cur.media?.mime ?? '',
       ...(cur.media?.fname ? { fname: cur.media.fname } : {}),
       ...(cur.media?.dur ? { dur: cur.media.dur } : {}),
     };
-    // Opened elsewhere in the meantime (another tab, another device of mine)? Then not here.
-    const now = await getMessage(m.peer, m.id);
-    if (!now?.once || now.once.st !== 'closed') throw new Error('This message was already opened.');
+    // One transaction reads the row and writes "Opened": opened elsewhere in the meantime
+    // (another tab, another device of mine), deleted, or no longer wanted on the screen? Then not here.
+    const at = clockNow();
+    const text = cur.text;
+    const mediaId = cur.media?.id;
+    let took: Message | null = null;
+    let unwanted = false;
+    const after = await updateMessage(m.peer, m.id, (row) => {
+      // (The step is run again after a lost database connection: the row this very open wrote is still its own.)
+      if (took && row?.once?.st === 'opened' && row.once.at === at) return undefined;
+      took = null;
+      const next = row?.text === text ? onceTake(row, mediaId, at) : null;
+      if (!next) return undefined;
+      unwanted = !wanted();
+      if (unwanted) return undefined;
+      took = row!;
+      return next;
+    });
+    const now = took as Message | null;
+    if (!now || !after) {
+      if (unwanted) throw new Error('Not opened: the chat was closed.');
+      throw new Error('This message was already opened.');
+    }
+    this.mirror(after);
+    this.noteUp(after);
     const blob = now.media?.id;
-    await this.store(onceScrub(now, 'opened', clockNow()));
     if (blob) {
       await deleteMedia(blob);
       this.dropUrl(blob);

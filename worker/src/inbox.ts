@@ -2950,7 +2950,9 @@ export class InboxDO extends DurableObject<Env> {
   /**
    * A `later` frame from the owner's app: hold an envelope until its time
    * (`put`), take one back (`del`), list what is held (`list`), or say that a
-   * failure was seen (`ack`). The rules of `put` are in laterPutCheck.
+   * failure was seen (`ack`). The rules of `put` are in laterPutCheck; a put
+   * for an envelope that is being delivered at that moment is answered 409
+   * and changes nothing (what became of the delivery is said as always).
    */
   private async onLater(ws: WebSocket, frame: Extract<ClientFrame, { t: 'later' }>): Promise<void> {
     const owner = this.owner();
@@ -2995,6 +2997,8 @@ export class InboxDO extends DurableObject<Env> {
     if (frame.h !== undefined && !HOST_RE.test(frame.h)) return reply(400);
     if (!(await verifyEd25519(env.from, env.sig, envelopeSigningBytes(env)))) return reply(400);
     // From here in one piece: the limit, the row it replaces, the new row.
+    // The one it would replace is being delivered right now: it goes as it is, and nothing takes its place.
+    if (this.firing.has(`${env.to} ${env.id}`)) return reply(409);
     const rows = this.sql.exec<{ at: number; dest: string; id: string; s: number }>('SELECT at, dest, id, s FROM later').toArray();
     const old = rows.find((r) => r.dest === env.to && r.id === env.id);
     const others = rows.filter((r) => r !== old && r.s === 0);

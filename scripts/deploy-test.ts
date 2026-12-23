@@ -5,7 +5,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { webcrypto as crypto } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ import { BOOTSTRAP_RE as SHARED_BOOTSTRAP_RE, fromB64url } from '../shared/src/i
 // @ts-expect-error plain .mjs modules, no types
 import { BOOTSTRAP_RE, makeVapidPair, randomSecret } from './instance-keys.mjs';
 // @ts-expect-error plain .mjs modules, no types
-import { planSecrets, readSecretList, workerName } from './deploy-logic.mjs';
+import { LIVE_OVERRIDE, liveGuard, nameArg, planSecrets, readSecretList, workerName } from './deploy-logic.mjs';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -52,6 +52,59 @@ check('name: --name on the command line wins over both', workerName(cfg, { CLOUD
 check('name: an empty build variable is not a name', workerName(cfg, { CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: ' ' }).name === 'cha7');
 check('name: no name -> stop', !!workerName('{}').stop);
 check('name: a name Cloudflare would not take -> stop', !!workerName(cfg, {}, ['--name', 'Bad Name']).stop && !!workerName(cfg, {}, ['--name', '-x']).stop && !!workerName(cfg, { CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: 'a"b' }).stop);
+
+check('name: --name=other is the same as --name other', workerName(cfg, {}, ['--name=other']).name === 'other' && workerName(cfg, {}, ['--name=other']).from === '--name' && workerName(cfg, { CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: 'my-chat' }, ['--minify', '--name=third']).name === 'third');
+check('name: --name without a value -> stop, never another name', !!workerName(cfg, {}, ['--name']).stop && !!workerName(cfg, {}, ['--name=']).stop && !!workerName(cfg, { CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: 'my-chat' }, ['--name=']).stop);
+check('name: --name=Bad -> stop like any name Cloudflare would not take', !!workerName(cfg, {}, ['--name=Bad Name']).stop);
+check('name: an argument that only starts like it is not a name', workerName(cfg, {}, ['--namespace', 'x', '--names=y']).name === 'cha7');
+{
+  const a = nameArg(['--minify', '--name', 'one', '--dry-run', '--name=two']);
+  check('name: taken out of the arguments in both ways of writing it; the last one counts', a.name === 'two' && a.given && a.rest.join() === '--minify,--dry-run');
+  check('name: no --name: nothing taken', !nameArg(['--minify']).given && nameArg(['--minify']).rest.join() === '--minify' && nameArg().name === '');
+}
+
+// ---------- deploy:live: only what is on GitHub ----------
+{
+  const clean = liveGuard({ status: '', pushed: true });
+  check('live: a clean tree at origin/main goes on, with nothing to say', clean.stop === '' && clean.warn.length === 0);
+  const dirty = liveGuard({ status: ' M web/src/lib/a.ts\nM  worker/src/b.ts\n', pushed: true });
+  check('live: a tracked file with a change that is not committed -> stop, naming it and the way around', dirty.stop.includes('2 tracked files') && dirty.stop.includes('web/src/lib/a.ts') && dirty.stop.includes(LIVE_OVERRIDE));
+  const staged = liveGuard({ status: 'A  new.ts\n', pushed: true });
+  check('live: a staged new file is a change that is not committed -> stop', staged.stop.includes('1 tracked file has'));
+  const unpushed = liveGuard({ status: '', pushed: false });
+  check('live: HEAD not on origin/main -> stop', unpushed.stop.includes('not on origin/main') && unpushed.stop.includes(LIVE_OVERRIDE));
+  const both = liveGuard({ status: ' M a.ts\n', pushed: false });
+  check('live: both -> one stop that says both', both.stop.includes('1 tracked file has') && both.stop.includes('not on origin/main'));
+  const untracked = liveGuard({ status: '?? .claude/\n?? notes.txt\n', pushed: true });
+  check('live: untracked files only warn', untracked.stop === '' && untracked.warn.length === 1 && untracked.warn[0].includes('2 untracked files') && untracked.warn[0].includes('notes.txt'));
+  const mixed = liveGuard({ status: '?? x.txt\n M a.ts\n', pushed: true });
+  check('live: untracked next to a changed file: the stop is for the changed one, the warning stays', mixed.stop.includes('1 tracked file has') && !mixed.stop.includes('x.txt') && mixed.warn.length === 1);
+  const forced = liveGuard({ status: ' M a.ts\n', pushed: false, allow: true });
+  check(`live: ${LIVE_OVERRIDE} goes on, and says what it deploys`, forced.stop === '' && forced.warn.some((w: string) => w.includes('not on GitHub') && w.includes('a.ts')));
+  check('live: git gives no answer -> stop (the override goes on)', liveGuard({ status: null, pushed: false }).stop.includes('git could not be asked') && liveGuard({ status: null, pushed: false, allow: true }).stop === '');
+  const behind = liveGuard({ status: '', pushed: true, atTip: false });
+  check('live: an older commit that is on origin/main goes on, with a warning', behind.stop === '' && behind.warn.some((w: string) => w.includes('older commit')));
+  check('live: the override changes nothing on a clean, pushed tree', liveGuard({ status: '', pushed: true, allow: true }).warn.length === 0);
+  // The script itself, dry: asks git about this folder, builds and sends nothing.
+  const live = (args: string[] = []) => {
+    const r = spawnSync(process.execPath, [join(root, 'scripts', 'deploy-live.mjs'), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, CHA7_DEPLOY_DRY: '1' } });
+    return { code: r.status, out: `${r.stdout}\n${r.stderr}` };
+  };
+  const git = (...a: string[]) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' });
+  const st = git('status', '--porcelain');
+  if (st.status !== 0) console.log('SKIP  the dry runs of scripts/deploy-live.mjs (no git here)');
+  else {
+    const changed = st.stdout.split('\n').some((l) => l.trim() && !l.startsWith('??'));
+    const isPushed = git('merge-base', '--is-ancestor', 'HEAD', 'refs/remotes/origin/main').status === 0;
+    const plain = live();
+    if (changed || !isPushed) check('live, dry: this folder has changes that are not on GitHub -> stops before the build, exit 1', plain.code === 1 && plain.out.includes('STOP:') && plain.out.includes('Nothing was built or deployed') && !plain.out.includes('would run'), plain.out);
+    else check('live, dry: this folder is what is on GitHub -> would build and deploy', plain.code === 0 && plain.out.includes('would run npm run build, then wrangler deploy'), plain.out);
+    const over = live([LIVE_OVERRIDE, '--minify']);
+    check(`live, dry: with ${LIVE_OVERRIDE} it goes on; the override is not passed to wrangler, other arguments are`, over.code === 0 && over.out.includes('would run npm run build, then wrangler deploy --minify in worker/') && !(over.out.split(String.fromCharCode(10)).find((l) => l.includes('would run')) ?? LIVE_OVERRIDE).includes(LIVE_OVERRIDE), over.out);
+  }
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
+  check('live: `npm run deploy:live` goes through the check; `npm run deploy` (the button) does not', pkg.scripts['deploy:live'] === 'node scripts/deploy-live.mjs' && pkg.scripts.deploy === 'node scripts/deploy-worker.mjs' && !readFileSync(join(root, 'scripts', 'deploy-worker.mjs'), 'utf8').includes('liveGuard'));
+}
 
 // ---------- the list of secrets ----------
 const ok = (names: string[]) => ({ status: 0, stdout: JSON.stringify(names.map((name) => ({ name, type: 'secret_text' }))), stderr: '' });
@@ -136,6 +189,10 @@ if (!built) {
   check('dry: half a push pair -> stops', half.code === 1 && half.out.includes('STOP: Only one half'));
   const extra = run({ CHA7_DRY_SECRETS: 'ADMIN_BOOTSTRAP' }, ['--name', 'other', '--minify']);
   check('dry: extra arguments go to wrangler deploy, --name once', extra.code === 0 && extra.out.includes('--name other --var WORKER_NAME:other --keep-vars --minify') && (extra.out.split('would run')[1]?.match(/--name/g) ?? []).length === 1, extra.out);
+  const eq = run({ CHA7_DRY_SECRETS: 'ADMIN_BOOTSTRAP' }, ['--name=other', '--minify']);
+  check('dry: --name=other deploys to that Worker, and is not passed on a second time', eq.code === 0 && eq.out.includes('Worker: other (from --name)') && eq.out.includes('--name other --var WORKER_NAME:other --keep-vars --minify') && !eq.out.includes('--name=other'), eq.out);
+  const noValue = run({ CHA7_DRY_SECRETS: 'ADMIN_BOOTSTRAP' }, ['--name']);
+  check('dry: --name without a value -> stops, nothing deployed', noValue.code === 1 && noValue.out.includes('STOP: --name needs a value') && !noValue.out.includes('would run'), noValue.out);
   check('dry: no temp file with secrets is left behind', temps() === before, `${before} -> ${temps()}`);
 
   // The "Update cha7" workflow: a copy that came without it is told how to add it.

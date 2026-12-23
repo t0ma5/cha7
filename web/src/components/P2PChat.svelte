@@ -481,13 +481,20 @@
   let recTimer: ReturnType<typeof setInterval> | null = null;
 
   async function startRecording() {
+    // One recording at a time: a second tap while the microphone is still opening starts nothing.
+    if (rec) return;
     error = '';
-    rec = new VoiceRecorder();
-    rec.onAutoStop = () => void stopRecording(true);
+    const r = new VoiceRecorder();
+    rec = r;
+    r.onAutoStop = () => void stopRecording(true);
     try {
-      await rec.start();
+      // false: cancelled while the browser was still asking (the panel was left); nothing runs.
+      if (!(await r.start())) {
+        if (rec === r) rec = null;
+        return;
+      }
     } catch (err) {
-      rec = null;
+      if (rec === r) rec = null;
       fail(err, 'Recording failed.');
       return;
     }

@@ -65,7 +65,7 @@ import {
 import { MISSING_QUOTE, ONCE_PREVIEW, missingQuote, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { EXP_PREVIEW, expQuote, expiryOf } from './expire.ts';
 import { receiptTimes } from './receipts.ts';
-import { LATER_KEY, REMINDERS_KEY, applyLater, applyRemind, cleanLater, cleanReminders, reminderFired } from './held.ts';
+import { LATER_KEY, REMINDERS_KEY, applyLater, applyRemind, cleanLater, cleanReminders, remKey, reminderFired } from './held.ts';
 
 /** Outgoing statuses in order: a receipt only ever moves a message forward. */
 export const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
@@ -358,6 +358,8 @@ export type Effect =
   | { t: 'devnames'; names: DeviceNames }
   /** My reminders or scheduled messages changed (another device of mine, or a reminder arrived): the lists are read again. */
   | { t: 'held' }
+  /** A message with a reminder was deleted by whoever sent it: the reminders of it that arrived already (rows of my notes) lose its words. */
+  | { t: 'unquote'; peer: string; id: string }
   /** Someone joined a group I own: tell them its disappearing-messages timer. */
   | { t: 'gtimer'; g: string; who: string }
   /** A chat with this contact began on this device (they joined with my invite): it gets my default timer, if I set one. */
@@ -444,6 +446,8 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       if (p.op === 'reminder') {
         rem = true;
         row(ctx.me, m.id);
+        // The message it is about: one that was deleted meanwhile is not quoted.
+        row(p.peer, p.id);
         continue;
       }
       if (p.op === 'msg') {
@@ -463,11 +467,16 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       else if (p.op !== 'contact' && p.op !== 'gignore' && p.op !== 'verify' && p.op !== 'chat' && p.op !== 'unread') row(p.peer, p.id);
       if (p.op === 'edit' || p.op === 'delete') last.add(p.peer);
       if (p.op === 'delete' || p.op === 'remove' || p.op === 'opened') media = true;
+      // A deleted message's words leave the reminder set for it.
+      if (p.op === 'delete') rem = true;
     } else if (m.from === ctx.me) continue;
     else if (p.t === 'edit' || p.t === 'delete') {
       row(p.g ?? m.from, p.id);
       last.add(p.g ?? m.from);
-      if (p.t === 'delete') media = true;
+      if (p.t === 'delete') {
+        media = true;
+        rem = true; // its words leave the reminder set for it
+      }
     } else if (p.t === 'react') row(p.g ?? m.from, p.id);
     else if (p.t === 'hello') hello = true;
     else if (p.t === 'timer') row(p.g ?? m.from, m.id);
@@ -1128,8 +1137,26 @@ class Planner {
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
     const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, once: _o, al: _al, card: _cd, loc: _lc, ...rest } = m;
-    this.store({ ...rest, text: '', deleted: true });
+    const gone: Message = { ...rest, text: '', deleted: true };
+    this.store(gone);
     this.unpinIf(m.peer, m.id);
+    this.unquote(gone);
+  }
+
+  /**
+   * A message was deleted by whoever sent it: a reminder I set for it stays,
+   * without the message's words. The quote kept with the reminder becomes
+   * the one of the deleted row; one that arrived already is put right after
+   * the commit (its row in my notes); one still held is put right when it
+   * arrives (see `reminder`).
+   */
+  private unquote(gone: Message): void {
+    const all = cleanReminders(this.s.kv.get(REMINDERS_KEY));
+    const key = remKey(gone.peer, gone.id);
+    const cur = all[key];
+    if (!cur) return;
+    if (cur.q) this.held(REMINDERS_KEY, { ...all, [key]: { ...cur, q: quoteOfRow(gone, this.ctx.me) } });
+    this.effects.push({ t: 'unquote', peer: gone.peer, id: gone.id });
   }
 
   /**
@@ -1525,9 +1552,12 @@ class Planner {
     const c = { ...(this.s.contacts.get(me) ?? blankContact(me, 'Notes', 'accepted', now)) };
     const viewing = this.active === me && !hidden;
     const arrived = Math.min(m.at, now);
+    // The envelope was sealed when the reminder was set. A message deleted since then is not quoted with its words.
+    const orig = this.row(p.peer, p.id);
+    const q = orig?.deleted ? quoteOfRow(orig, me) : p.q;
     const msg: Message = {
       peer: me, id: m.id, out: false, kind: 'text', text: '', ts: arrived, sts: m.ts, rcv: now,
-      status: viewing ? 'seen' : 'received', reply: p.q, rmd: { peer: p.peer, id: p.id },
+      status: viewing ? 'seen' : 'received', reply: q, rmd: { peer: p.peer, id: p.id },
     };
     c.lastTs = Math.max(c.lastTs, arrived);
     Object.assign(c, lastLine(c, msg));
@@ -1536,7 +1566,7 @@ class Planner {
     this.store(msg);
     this.save(c);
     this.held(REMINDERS_KEY, reminderFired(cleanReminders(this.s.kv.get(REMINDERS_KEY)), p.peer, p.id, m.id, m.ts));
-    if (hidden && !c.muted) this.effects.push({ t: 'notify', title: REMINDER_TITLE, body: quoteLine(p.q).slice(0, 140) || REMINDER_TITLE, pub: me });
+    if (hidden && !c.muted) this.effects.push({ t: 'notify', title: REMINDER_TITLE, body: quoteLine(q).slice(0, 140) || REMINDER_TITLE, pub: me });
   }
 
   /**

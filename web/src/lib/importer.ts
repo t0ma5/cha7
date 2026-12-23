@@ -45,6 +45,26 @@ export interface ParsedChat {
   msgs: RawMsg[];
 }
 
+/** Most milliseconds `fileOrderTimes` adds: an imported message never leaves the second its export gave it. */
+export const IMPORT_ORDER_SPAN = 999;
+
+/**
+ * The times imported messages are kept under, from the times the export
+ * gave (in file order). An export often names only the minute, so several
+ * messages share one time; the chat sorts by time, and they would come out
+ * in any order. Each later message with a time already seen gets one more
+ * millisecond (at most IMPORT_ORDER_SPAN), so the chat shows them in the
+ * order of the file. The first one keeps its time exactly.
+ */
+export function fileOrderTimes(ts: readonly number[]): number[] {
+  const seen = new Map<number, number>();
+  return ts.map((t) => {
+    const n = seen.get(t) ?? 0;
+    seen.set(t, n + 1);
+    return t + Math.min(n, IMPORT_ORDER_SPAN);
+  });
+}
+
 // ---------- Zip (stored or deflated entries, no zip64) ----------
 
 export interface ZipEntry {
