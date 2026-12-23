@@ -4126,26 +4126,6 @@ local one costs)
   updated. Messages wait in the outbox meanwhile (503).
 - A button server updates when its owner runs the "Update cha7" workflow.
 
-**Two servers on one Cloudflare account, and error 1042**
-
-- Cloudflare's docs: a Worker's `fetch()` to another Worker **on the same
-  zone** fails with error 1042 unless the compatibility flag
-  `global_fetch_strictly_public` is set. Two `workers.dev` Workers of one
-  account share one zone (`<account>.workers.dev`), and so do two custom
-  domains under one domain name.
-- Both wrangler configs set the flag, so this works without the admin doing
-  anything. It makes every `fetch()` of the Worker go through the public
-  internet, which is what cha7's fetches (push services, the Cloudflare
-  API) do anyway.
-- **Not tested on Cloudflare** (the flag does nothing in local
-  development). Test it with the first real pair of servers.
-- 1042 also comes back when the other Worker has its `workers.dev` address
-  switched off: add it by the address it really answers at.
-- Two servers on different accounts, or on different domains: no flag
-  needed.
-- A service binding would also work on one account but ties two servers
-  together in the config. Not used.
-
 **Local development and tests**
 
 - `http://` and a loopback address (`127.0.0.1:8802`) are taken as a server
@@ -7467,9 +7447,6 @@ Federation step 1 (1:1 text between two servers, the Federation card;
   1 Worker request, 1 registry request, 1 row read. Changing the list: 1
   row written. With a server on the list: see
   [the cost of one message](#federation).
-- Config: both wrangler files get the compatibility flag
-  `global_fetch_strictly_public` ([why](#federation)). Button servers get it
-  with their next update.
 - Rollback is possible: the old Worker ignores the stored list and old apps
   ignore a contact's `home`. Contacts on other servers would then send to
   nobody (their messages are dropped by my own server as "no such inbox").

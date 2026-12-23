@@ -13,7 +13,7 @@
   "compatibility_date": "2026-11-01",
   // Federation: lets this Worker fetch another cha7 Worker on the same zone
   // (two servers under one domain, or two workers.dev Workers of one account).
-  // Without it Cloudflare answers such a fetch with error 1042. See DOCS.md, "Federation".
+  // Without it Cloudflare answers such a fetch with error 1042.
   "compatibility_flags": ["global_fetch_strictly_public"],
   // No workers.dev address and no preview addresses: the app has one address.
   "workers_dev": false,

@@ -282,9 +282,8 @@ In order:
   hours.
 - **Real servers: what is left to test.** Three real servers are linked and
   used every day. Not confirmed yet on real ones: a server that moves to a new
-  address, a group call between servers, two servers on one Cloudflare
-  account (error 1042 and `global_fetch_strictly_public`), and the Deploy
-  button's retry keeping the keys. About an hour of clicking, then fixes.
+  address, a group call between servers, and the Deploy button's retry
+  keeping the keys. Under an hour of clicking, then fixes.
   Plans: [docs/plans/deploy-button.md](docs/plans/deploy-button.md),
   [DOCS.md › Federation](DOCS.md#federation).
 - **`cha7 send` to someone on another server.** The command line writes only
