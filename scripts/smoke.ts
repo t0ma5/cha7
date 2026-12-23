@@ -863,9 +863,14 @@ async function main() {
       check('stranger file budget: 1.5 MB ok, 3 MB refused', first === 202 && second === 429, `${first}/${second}`);
     }
     const bw = await open(wsUrl(b));
+    bw.ws.send(JSON.stringify({ t: 'blobdone', id: blobId, by: admin.pub }));
+    bw.ws.send(JSON.stringify({ t: 'blobdone', id: blobId, by: b.pub }));
     bw.ws.send(JSON.stringify({ t: 'blobdone', id: blobId }));
     await new Promise((r) => setTimeout(r, 300));
-    check('blobdone deletes the file', (await get(b, b, blobId, 0)).status === 404);
+    check('blobdone that names another uploader, or none (an app from before), lets nothing go', (await get(b, b, blobId, 0)).status === 200);
+    bw.ws.send(JSON.stringify({ t: 'blobdone', id: blobId, by: a.pub }));
+    await new Promise((r) => setTimeout(r, 300));
+    check('blobdone deletes the file (the socket stayed open after the one without an uploader)', (await get(b, b, blobId, 0)).status === 404);
     bw.ws.send(JSON.stringify({ t: 'contact', pub: a.pub, state: 'blocked' }));
     await new Promise((r) => setTimeout(r, 300));
     const blocked = toB64url(randomBytes(16));
@@ -1653,12 +1658,12 @@ async function main() {
         await res.arrayBuffer();
         return res.status;
       };
-      one.ws.send(JSON.stringify({ t: 'blobdone', id }));
-      one.ws.send(JSON.stringify({ t: 'blobdone', id }));
+      one.ws.send(JSON.stringify({ t: 'blobdone', id, by: a.pub }));
+      one.ws.send(JSON.stringify({ t: 'blobdone', id, by: a.pub }));
       await wait(300);
       const afterOne = await has();
       const two = await open(wsUrl(x, ORIGIN, d2));
-      two.ws.send(JSON.stringify({ t: 'blobdone', id }));
+      two.ws.send(JSON.stringify({ t: 'blobdone', id, by: a.pub }));
       await wait(300);
       const afterTwo = await has();
       check('file with two devices: kept after the first has it (even said twice), deleted after the second', put.status === 202 && afterOne === 200 && afterTwo === 404, `${put.status}/${afterOne}/${afterTwo}`);

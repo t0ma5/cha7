@@ -136,7 +136,7 @@ import { certInit, certIntoIdentity } from './cert.ts';
 import { Inbox, SendError, heldError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
 import { passkeyStale } from './passkey.ts';
-import { RANK, batchNeeds, blankContact, chatLine, displayName, lastLine, pinnable, planBatch, preview, quoteOfRow, type BatchCtx, type BatchPlan } from './batch.ts';
+import { RANK, batchNeeds, blankContact, chatLine, displayName, fileDone, fileDoneBy, lastLine, pinnable, planBatch, preview, quoteOfRow, type BatchCtx, type BatchPlan } from './batch.ts';
 import { diag } from './diag.ts';
 import { serverKeyHint } from './serverkey.ts';
 import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, sweepDump, sweepNow, sweepRestore, syncClock } from './clock.ts';
@@ -1229,7 +1229,7 @@ export class Chats {
         const { note: _n, ...rest } = cur;
         return text === null ? { ...rest, note: { ...ref, error: 'This note could not be read.' } } : { ...rest, text };
       });
-      this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+      this.inbox.sendFrame({ t: 'blobdone', id: ref.id, by: this.me.pub });
       if (now) {
         this.mirror(now);
         this.noteUp(now);
@@ -1586,7 +1586,7 @@ export class Chats {
     this.stopUpload(m.peer, m.id);
     if (m.media) {
       await deleteMedia(m.media.id);
-      if (!m.out && !m.media.have) this.inbox.sendFrame({ t: 'blobdone', id: blobKey(m.media) });
+      if (!m.out && !m.media.have) this.fileDone(m);
       this.dropUrl(m.media.id);
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
@@ -1834,6 +1834,11 @@ export class Chats {
     await kvSet(AUTO_DOWNLOAD_KEY, v);
   }
 
+  /** Tells my inbox that this device has a message's file, or won't ask for it any more (batch.ts `fileDone`). */
+  private fileDone(m: Message): void {
+    for (const f of fileDone(m, this.me.pub)) this.inbox.sendFrame(f);
+  }
+
   /** Downloads, decrypts and stores a received photo, audio or file, then frees the server copy. */
   async fetchMedia(msg: Message): Promise<void> {
     const ref = msg.media;
@@ -1864,7 +1869,7 @@ export class Chats {
       }
       // Only my own inbox counts my devices (a file in someone else's is let go by its reader list).
       const done = () => {
-        if (own) this.inbox.sendFrame({ t: 'blobdone', id: blobKey(ref) });
+        if (own) this.fileDone(msg);
       };
       // A file is stored without a type the browser could act on: it is only ever saved.
       await putMedia(ref.id, new Blob([bytes as Uint8Array<ArrayBuffer>], { type: ref.kind === 'file' ? FILE_MIME : ref.mime }));
@@ -1928,7 +1933,7 @@ export class Chats {
       return; // server full or busy: the asking device can ask again
     }
     // This device has it: only the devices without it hold the server copy.
-    this.inbox.sendFrame({ t: 'blobdone', id: blobKey(m.media) });
+    this.inbox.sendFrame({ t: 'blobdone', id: blobKey(m.media), by: this.me.pub });
     await this.syncOut({ t: 'sync', op: 'ready', peer, id });
   }
 
@@ -2247,7 +2252,7 @@ export class Chats {
       if (r.peer === this.active) shown.add(r.id);
       if (!r.media) continue;
       // Never loaded here: this device won't ask for it any more.
-      if (r.media.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: r.media.blob });
+      if (r.media.unloaded) for (const f of fileDoneBy(r.media.blob, r.media, this.me.pub)) this.inbox.sendFrame(f);
       this.dropUrl(r.media.id);
     }
     if (shown.size) this.messages = this.messages.filter((m) => !shown.has(m.id));
@@ -2810,7 +2815,7 @@ export class Chats {
   async clearHistory(pub: string): Promise<void> {
     for (const f of await listMediaRefs(pub)) {
       await deleteMedia(f.id);
-      if (f.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: f.blob });
+      if (f.unloaded) for (const x of fileDoneBy(f.blob, f, this.me.pub)) this.inbox.sendFrame(x);
       this.dropUrl(f.id);
     }
     await deleteMessages(pub);
@@ -2854,7 +2859,7 @@ export class Chats {
     this.dropP2p(pub);
     for (const f of await listMediaRefs(pub)) {
       await deleteMedia(f.id);
-      if (f.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: f.blob });
+      if (f.unloaded) for (const x of fileDoneBy(f.blob, f, this.me.pub)) this.inbox.sendFrame(x);
     }
     await deleteMessages(pub);
     this.dropReminders(pub);
@@ -3484,7 +3489,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const at = Math.max(clockNow(), (cur.edited ?? 0) + 1);
     // (A long note this device was still waiting for: what was typed here is the note now.)
     const { note: waited, ...row } = cur;
-    if (waited) this.inbox.sendFrame({ t: 'blobdone', id: waited.id });
+    if (waited) this.inbox.sendFrame({ t: 'blobdone', id: waited.id, by: this.me.pub });
     // One transaction: the row as it was at that moment says who may have the old text
     // (a request with it may have been started just now: `tried`), and that mark is not written over.
     let was = cur;
@@ -3748,7 +3753,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     this.stopUpload(m.peer, m.id);
     if (m.media) {
       await deleteMedia(m.media.id);
-      if (!m.out && !m.media.have) this.inbox.sendFrame({ t: 'blobdone', id: blobKey(m.media) });
+      if (!m.out && !m.media.have) this.fileDone(m);
       this.dropUrl(m.media.id);
     }
     await deleteMessage(m.peer, m.id);
@@ -4259,7 +4264,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       // (Not there: uploaded by an earlier try of this send.)
       if (!data || this.inbox.ended) return;
       await upload(this.me, this.me.pub, note, encryptChunks(note, new Uint8Array(await data.arrayBuffer())));
-      this.inbox.sendFrame({ t: 'blobdone', id: note.id });
+      this.inbox.sendFrame({ t: 'blobdone', id: note.id, by: this.me.pub });
       await deleteMedia(note.id);
       return;
     }
@@ -4272,7 +4277,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     await upload(this.me, this.me.pub, ref, encryptChunks(ref, new Uint8Array(await data.arrayBuffer())));
     // This device already has the file: count it as done, or the copy would wait
     // 30 days for an ack this device never sends (it doesn't receive its own sync).
-    this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+    this.inbox.sendFrame({ t: 'blobdone', id: ref.id, by: this.me.pub });
   }
 
   /** Makes sure the contact is accepted (replying accepts a request). */
@@ -4664,7 +4669,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (!media) return;
     await deleteMedia(media.id);
     // Never loaded here: this device won't ask for it any more.
-    if (!media.have) this.inbox.sendFrame({ t: 'blobdone', id: blobKey(media) });
+    if (!media.have) this.fileDone(cur);
     this.dropUrl(media.id);
   }
 
@@ -4912,7 +4917,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           // who lives on my server. (A member on another server gets a copy of their own: `uploadForMember`.)
           await upload(this.me, this.me.pub, ref, chunks, (m.rd ?? (msg.mem ? Object.keys(msg.mem) : [msg.peer])).filter((p) => !this.isFar(p)), null, signal);
           // This device has the file: only my other devices and the readers hold the server copy.
-          this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+          this.inbox.sendFrame({ t: 'blobdone', id: ref.id, by: this.me.pub });
           if (m.src) await this.noteSharedUpload(m.src);
         } else await upload(this.me, msg.peer, ref, chunks, undefined, this.routeOf(msg.peer), signal);
       });

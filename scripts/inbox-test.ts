@@ -248,7 +248,7 @@ check('network failure is retryable', r6[0]?.retryable === true);
 // ---------- frames made while offline wait for the next connect ----------
 inbox.stop();
 inbox.sendFrame({ t: 'contact', pub: peer, state: null });
-inbox.sendFrame({ t: 'blobdone', id: 'b'.repeat(22) });
+inbox.sendFrame({ t: 'blobdone', id: 'b'.repeat(22), by: peer });
 inbox.start();
 const ws2 = FakeWS.last!;
 ws2.open();

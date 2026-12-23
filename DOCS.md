@@ -4258,6 +4258,15 @@ local one costs)
   (signed `GET`); the key travels only inside the encrypted `media` message.
   Chunks are deleted once every device has the file, on block, or after 30
   days.
+  <a id="file-done"></a>A device says so with `{t: 'blobdone', id, by}`:
+  the file's id and the key that uploaded it. The inbox counts it only if
+  that key did upload the file (`blobs.sender`), so what a message says
+  about a file concerns its sender's own files only. `by` is the message's
+  sender; for a file of mine (group media, copies for my devices) my own
+  key; and both when I asked my other devices for a file, because one of
+  them may have uploaded it again (`fileDone` in `web/src/lib/batch.ts`).
+  A frame without `by` (a tab from before 23.12.26, until it is reloaded)
+  is ignored: such a file goes with the 30 days.
 - <a id="file-per-row"></a>**On the device a file belongs to one message.**
   The id in a `media` message names the file on the server only (the
   download, the chunks' AD, `blobdone`). On the device a received file is

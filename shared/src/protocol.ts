@@ -367,7 +367,12 @@ export type ClientFrame =
   /** The app went to the background / came back: hidden devices are pushed, and waited for only a short time. */
   | { t: 'away' }
   | { t: 'here' }
-  | { t: 'blobdone'; id: string }
+  /**
+   * This device has the file `id` in its inbox (or will never fetch it). `by`:
+   * the key that uploaded it. The inbox counts it only for a file that key
+   * uploaded: an id alone, as a message names it, says nothing about whose file it is.
+   */
+  | { t: 'blobdone'; id: string; by: string }
   /**
    * This device's Web Push subscription, or (endpoint null) stop pushes.
    * `p256dh`, `auth`: the subscription's public key and auth secret, which
@@ -547,7 +552,8 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   }
   if (o.t === 'blobdone') {
     if (typeof o.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(o.id)) return null;
-    return { t: 'blobdone', id: o.id };
+    if (typeof o.by !== 'string' || !PUBKEY_RE.test(o.by)) return null;
+    return { t: 'blobdone', id: o.id, by: o.by };
   }
   if (o.t === 'contacts') {
     const accepted = pubList(o.accepted, MAX_CONTACTS);

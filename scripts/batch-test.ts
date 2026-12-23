@@ -3,13 +3,13 @@
 // exactly what `batchNeeds` asks for (like `batchTx` in db.ts).
 // Run: node scripts/batch-test.ts
 
-import { batchNeeds, emptyState, fileAtSender, fileStep, metaFrom, ownFile, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
+import { batchNeeds, emptyState, fileAtSender, fileDone, fileStep, metaFrom, ownFile, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
 import { localFileId } from '../web/src/lib/blobcrypt.ts';
 import { receiptOut } from '../web/src/lib/receipts.ts';
 import { LATER_KEY, REMINDERS_KEY, cleanLater, cleanReminders, remKey } from '../web/src/lib/held.ts';
-import { BLOB_ID_RE, DELETE_WINDOW_MS, DEVICE_NAMES_KEY, EDIT_WINDOW_MS, RETENTION_MS, blobKey, decodePayload, deviceLabel, encodePayload, type DeviceNames, type Payload } from '../shared/src/index.ts';
+import { BLOB_ID_RE, DELETE_WINDOW_MS, DEVICE_NAMES_KEY, EDIT_WINDOW_MS, RETENTION_MS, blobKey, decodePayload, deviceLabel, encodePayload, parseClientFrame, type DeviceNames, type Payload } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -1283,6 +1283,26 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   const kept = parseQuote(JSON.parse(JSON.stringify(stored(ANN, r4))));
   check('a "not on this device" quote survives a backup as it is', !!kept && kept.miss === true && kept.snippet === '');
   check('...and can carry no words', parseQuote({ id: id22('z'), author: ME, kind: 'text', snippet: 'x', miss: true }) === null && parseQuote({ id: id22('z'), author: ME, kind: 'image', snippet: '', miss: true }) === null && parseQuote({ id: id22('z'), author: ME, kind: 'text', snippet: '', miss: 1 }) === null);
+}
+
+// ---------- "I have this file" names who uploaded it ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const m = photo(ANN, 'blob1');
+  d.run([m]);
+  const row = d.messages.get(rowKey(ANN, m.id))!;
+  const by = (r: typeof row) => fileDone(r, ME).map((f) => (f.t === 'blobdone' ? `${f.id} ${f.by}` : f.t)).join();
+  check('file done: a received file, its sender', by(row) === `blob1 ${ANN}`, by(row));
+  check('file done: in a group, the member who sent it', by({ ...row, peer: 'g', from: 'member' }) === 'blob1 member');
+  check('file done: my own message, me', by({ ...row, out: true }) === `blob1 ${ME}`);
+  check('file done: asked from my other devices, its sender and me', by({ ...row, media: { ...row.media!, asked: 1 } }) === `blob1 ${ANN},blob1 ${ME}`);
+  check('file done: a message without a file, nothing', by({ ...row, media: undefined }) === '');
+  const p = d.run([env(ANN, { t: 'delete', id: m.id })]);
+  check('a deleted message lets go of its sender\'s file only', eff(p, 'frame').filter((e) => e.frame.t === 'blobdone').every((e) => e.frame.t === 'blobdone' && e.frame.by === ANN) && eff(p, 'frame').some((e) => e.frame.t === 'blobdone'));
+  const id = 'A'.repeat(22);
+  const key = 'B'.repeat(42) + 'A';
+  const parsed = (x: object) => parseClientFrame(JSON.stringify({ t: 'blobdone', ...x }));
+  check('the frame needs the uploader\'s key', parsed({ id, by: key }) !== null && parsed({ id }) === null && parsed({ id, by: 'x' }) === null);
 }
 
 console.log(failures === 0 ? '\nAll batch checks passed.'

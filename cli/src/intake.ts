@@ -38,7 +38,7 @@ export interface Effects {
   /** Owner messages that arrived: a `delivered` receipt goes back. */
   delivered: string[];
   /** Files in my own inbox that the bot will never fetch: the server may let them go. */
-  blobdone: string[];
+  blobdone: { id: string; by: string }[];
   /** A group's members changed: my inbox must hear who is no stranger. */
   members: boolean;
   /** Something for `cha7 read` / `cha7 listen` arrived. */
@@ -77,7 +77,7 @@ export function applyIncoming(d: BotState, me: string, m: Item, now: number, fx:
 
   if (p.t === 'text' || p.t === 'media' || p.t === 'contact' || p.t === 'loc') {
     // A file sent to my own inbox is never fetched: let the server delete it.
-    if (p.t === 'media' && (!p.blob.at || p.blob.at === me)) fx.blobdone.push(blobKey(p.blob));
+    if (p.t === 'media' && (!p.blob.at || p.blob.at === me)) fx.blobdone.push({ id: blobKey(p.blob), by: m.from });
     if (p.g !== undefined) {
       // Group messages are not read. A message from someone still "invited" counts as their yes, as in the app.
       const row = d.groups[p.g];

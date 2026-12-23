@@ -278,7 +278,7 @@ async function main() {
   if (m3?.payload.t === 'media') {
     const back = await download(owner, owner.pub, m3.payload.blob).catch((e: Error) => e);
     check("the file downloads from the owner's inbox and decrypts", back instanceof Uint8Array && Buffer.compare(Buffer.from(back), Buffer.from(bytes)) === 0, back instanceof Error ? back.message : '');
-    oc.send({ t: 'blobdone', id: m3.payload.blob.id });
+    oc.send({ t: 'blobdone', id: m3.payload.blob.id, by: m3.env.from });
   }
 
   // ---------- read ----------

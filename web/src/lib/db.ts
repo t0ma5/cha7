@@ -748,16 +748,30 @@ export async function firstMessageFrom(peer: string, ts: number): Promise<Messag
   return hit;
 }
 
+/** Who uploaded a received message's file: its sender; also a device of mine, if I asked my devices for it (`asked`). */
+export interface FileBy {
+  from: string;
+  asked: boolean;
+}
+const fileBy = (m: Message): FileBy => ({ from: m.from ?? m.peer, asked: !!m.media?.asked });
+
+/** A stored file: its id here, the id the server knows it by, and whether it is an incoming one never loaded here. */
+export interface MediaRef extends FileBy {
+  id: string;
+  blob: string;
+  unloaded: boolean;
+}
+
 /**
  * The stored files of one chat (clearing or removing it): the file's id here,
  * the id the server knows it by (`blob`), and whether it is an incoming one
- * never loaded here. Cursor walk: the chat's messages are not all held in memory at once.
+ * never loaded here, with who uploaded it (see `FileBy`). Cursor walk: the chat's messages are not all held in memory at once.
  */
-export async function listMediaRefs(peer: string): Promise<{ id: string; blob: string; unloaded: boolean }[]> {
-  const out: { id: string; blob: string; unloaded: boolean }[] = [];
+export async function listMediaRefs(peer: string): Promise<MediaRef[]> {
+  const out: MediaRef[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'next', (v) => {
     const m = mOut(v);
-    if (m.media) out.push({ id: m.media.id, blob: blobKey(m.media), unloaded: !m.out && !m.media.have });
+    if (m.media) out.push({ id: m.media.id, blob: blobKey(m.media), unloaded: !m.out && !m.media.have, ...fileBy(m) });
     return true;
   });
   return out;
@@ -919,7 +933,7 @@ export interface ExpiredRow {
   /** It was still unread (it counted in the chat's badge). */
   unread: boolean;
   /** Its file: the id here, the id the server knows it by, and whether it is an incoming one never loaded here. */
-  media?: { id: string; blob: string; unloaded: boolean };
+  media?: MediaRef;
 }
 
 /**
@@ -948,7 +962,7 @@ export function takeExpired(now: number, limit = 500): Promise<{ rows: ExpiredRo
             const m = mOut(cur.value);
             rows.push({
               peer: m.peer, id: m.id, out: m.out, unread: !m.out && m.status === 'received',
-              ...(m.media ? { media: { id: m.media.id, blob: blobKey(m.media), unloaded: !m.out && !m.media.have && !m.media.removed } } : {}),
+              ...(m.media ? { media: { id: m.media.id, blob: blobKey(m.media), unloaded: !m.out && !m.media.have && !m.media.removed, ...fileBy(m) } } : {}),
             });
             if (m.media) media.delete(m.media.id);
             cur.delete();

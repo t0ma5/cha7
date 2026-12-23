@@ -488,7 +488,7 @@ async function main() {
     const takes = async (ws: WebSocket) => {
       for (let i = 0; i < FILE; i++) down.push(await blobGet(b, id, i));
       wsFrames++;
-      ws.send(JSON.stringify({ t: 'blobdone', id }));
+      ws.send(JSON.stringify({ t: 'blobdone', id, by: a.pub }));
       await sleep(500);
     };
     if (MODE !== 'none') await takes(B1.ws);

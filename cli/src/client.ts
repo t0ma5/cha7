@@ -646,7 +646,7 @@ export class Bot {
 
   private async after(fx: Effects): Promise<void> {
     for (const n of fx.notes) warn(n);
-    for (const id of fx.blobdone) this.frame({ t: 'blobdone', id });
+    for (const f of fx.blobdone) this.frame({ t: 'blobdone', ...f });
     if (fx.members) this.frame(this.contactsFrame());
     if (fx.delivered.length) await this.receipt('delivered', fx.delivered);
     if (fx.outbox) await this.flushOutbox().catch(() => {});
@@ -811,7 +811,7 @@ export class Bot {
     // A group's file is uploaded once, to my own inbox, and every member reads it there.
     const shared = t.kind === 'group';
     await this.upload(shared ? this.pub : to[0], ref.id, chunks, shared ? to : undefined);
-    if (shared) this.frame({ t: 'blobdone', id: ref.id }); // this device needs no copy from the server
+    if (shared) this.frame({ t: 'blobdone', id: ref.id, by: this.pub }); // this device needs no copy from the server
     const img = asFile ? null : sniffImage(bytes);
     const chat = t.kind === 'group' ? t.id : t.pub;
     const common = {

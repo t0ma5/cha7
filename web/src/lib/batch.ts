@@ -55,7 +55,7 @@ import {
   type ReceiptKind,
   type SyncPayload,
 } from '@cha7/shared';
-import type { Contact, GroupInfo, GroupInvite, MediaMeta, Message, SysLine } from './db.ts';
+import type { Contact, FileBy, GroupInfo, GroupInvite, MediaMeta, Message, SysLine } from './db.ts';
 import type { Incoming } from './inbox.ts';
 import { BOX_DONE, plainText, taskSummary } from './markdown.ts';
 import {
@@ -125,6 +125,25 @@ export const pinnable = (m: Pick<Message, 'deleted' | 'sys' | 'once'>): boolean 
 
 /** What a reminder that arrived is called: in the pop-up, and above its quote. */
 export const REMINDER_TITLE = 'Reminder';
+
+/**
+ * What my inbox is told when this device has a message's file, or will never
+ * fetch it. The frame names who uploaded the file, and my inbox lets a file go
+ * only for the key that did: so what a message says about a file concerns
+ * its sender's own file, never another one that has the same id. A file of a
+ * message of mine: me. One I asked my other devices for (`asked`) may have
+ * been uploaded again by one of them, under my key: said for both.
+ */
+export function fileDone(m: Pick<Message, 'out' | 'from' | 'peer' | 'media'>, me: string): ClientFrame[] {
+  if (!m.media) return [];
+  const id = blobKey(m.media);
+  return m.out ? [{ t: 'blobdone', id, by: me }] : fileDoneBy(id, { from: m.from ?? m.peer, asked: !!m.media.asked }, me);
+}
+
+/** The same for a received file whose row is gone already (db.ts `FileBy`). */
+export function fileDoneBy(id: string, by: FileBy, me: string): ClientFrame[] {
+  return [...new Set([by.from, ...(by.asked ? [me] : [])])].map((k) => ({ t: 'blobdone', id, by: k }));
+}
 
 /** What a quote says in one line: its text, or what kind of message it was. Nothing of a view-once or a disappearing one. */
 export function quoteLine(q: Quote | undefined): string {
@@ -705,7 +724,7 @@ class Planner {
     // A disappearing message counts from when it was sent. One that is past
     // its time already (it waited too long on the way) is never shown.
     const exp = expiryOf(m.ts, p.ttl, now);
-    if (exp !== undefined && exp <= now) return this.late(p);
+    if (exp !== undefined && exp <= now) return this.late(p, m.from);
     const msg: Message = {
       peer: m.from, id: m.id, out: false, ts: arrived, sts: m.ts, rcv: now,
       ...(exp !== undefined ? { ttl: p.ttl, exp } : {}),
@@ -737,8 +756,8 @@ class Planner {
    * shown. Its file, if it lies in my own inbox, is let go (this device will
    * never fetch it).
    */
-  private late(p: MsgPayload): void {
-    if (p.t === 'media' && (!p.blob.at || p.blob.at === this.ctx.me)) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(p.blob) } });
+  private late(p: MsgPayload, from: string): void {
+    if (p.t === 'media' && (!p.blob.at || p.blob.at === this.ctx.me)) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(p.blob), by: from } });
   }
 
   /** The `once` part of a received message's row (only a text, photo, audio or file can be view once). */
@@ -855,7 +874,7 @@ class Planner {
     const viewing = this.active === gid && !hidden;
     const arrived = Math.min(m.at, now);
     const exp = expiryOf(m.ts, p.ttl, now);
-    if (exp !== undefined && exp <= now) return this.late(p); // a disappearing message past its time (see `message`)
+    if (exp !== undefined && exp <= now) return this.late(p, m.from); // a disappearing message past its time (see `message`)
     // Their "yes" didn't get here (or comes later): a message says the same.
     const known = hit.g.pending?.includes(m.from) ? this.joined(hit.c, m.from, arrived - 1) : hit.c;
     const g = known.group!;
@@ -1127,12 +1146,17 @@ class Planner {
     this.refreshLast(peer);
   }
 
+  /** This device has the message's file, or won't ask for it any more. */
+  private done(m: Message): void {
+    for (const frame of fileDone(m, this.ctx.me)) this.effects.push({ t: 'frame', frame });
+  }
+
   /** Turns a message into a "deleted" placeholder and drops its file. */
   private wipe(m: Message): void {
     if (m.media) {
       this.files.add(m.media.id);
       // (The server knows the file by the id it is stored under there, not by this row's own.)
-      if (!m.out && !m.media.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(m.media) } });
+      if (!m.out && !m.media.have) this.done(m);
       this.effects.push({ t: 'dropUrl', id: m.media.id });
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
@@ -1167,7 +1191,7 @@ class Planner {
     if (m.media) {
       this.files.add(m.media.id);
       // Never loaded here: this device won't ask for it any more.
-      if (!m.media.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(m.media) } });
+      if (!m.media.have) this.done(m);
       this.effects.push({ t: 'dropUrl', id: m.media.id });
     }
     this.store(onceScrub(m, 'opened', this.ctx.now));
@@ -1452,14 +1476,14 @@ class Planner {
       const existing = this.row(peer, p.msg.id);
       if (existing) {
         // My own copy: tell my inbox this device has the file.
-        if (existing.media?.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(existing.media) } });
+        if (existing.media?.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(existing.media), by: me } });
         return;
       }
       // A disappearing message of mine that is past its time already: not kept here either.
       const exp = expiryOf(p.msg.ts, p.msg.ttl, now);
       if (exp !== undefined && exp <= now) {
-        if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob } });
-        else if (p.msg.media) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(p.msg.media.blob) } });
+        if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob, by: me } });
+        else if (p.msg.media) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(p.msg.media.blob), by: me } });
         return;
       }
       const c = { ...(this.s.contacts.get(peer) ?? blankContact(peer, '', 'accepted', now)) };
@@ -1489,7 +1513,7 @@ class Planner {
         ...(p.msg.note ? { note: p.msg.note } : {}),
       };
       // Its file lies in my own inbox for the group's readers: this device will never fetch it.
-      if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob } });
+      if (p.msg.blob) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.msg.blob, by: me } });
       this.store(msg);
       this.save({ ...c, lastTs: Math.max(c.lastTs, msg.ts), ...lastLine(c, msg), lastOut: true });
       if (msg.media && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
@@ -1514,11 +1538,11 @@ class Planner {
       const newer = when > had || (when === had && !p.note && p.text > orig.text);
       if (!newer) {
         // The file of a long note's edit that lost: this device will never fetch it.
-        if (p.note) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.note.id } });
+        if (p.note) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: p.note.id, by: me } });
         return;
       }
       // A file this row still waited for is not needed any more.
-      if (orig.note && orig.note.id !== p.note?.id) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: orig.note.id } });
+      if (orig.note && orig.note.id !== p.note?.id) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: orig.note.id, by: me } });
       const { note: _n, ...rest } = orig;
       if (p.note) {
         // A long note: the text from before stays (or the caption, if this device never had more)
@@ -1580,7 +1604,7 @@ class Planner {
       this.effects.push({ t: 'dropUrl', id: m.media.id });
     }
     // A long note whose text never got here: its file is let go.
-    if (m.note) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: m.note.id } });
+    if (m.note) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: m.note.id, by: this.ctx.me } });
     const k = rowKey(m.peer, m.id);
     this.s.messages.delete(k);
     this.rows.delete(k);

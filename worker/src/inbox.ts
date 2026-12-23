@@ -398,6 +398,16 @@ function stalePush(message: string): boolean {
   }
 }
 
+/** A `blobdone` frame from an app that doesn't say yet who uploaded the file (it does after a reload)? */
+function staleDone(message: string): boolean {
+  try {
+    const o = JSON.parse(message) as { t?: unknown; id?: unknown; by?: unknown } | null;
+    return o?.t === 'blobdone' && typeof o.id === 'string' && o.by === undefined;
+  } catch {
+    return false;
+  }
+}
+
 /** An `rkeys` frame from an app that publishes keys without an ML-KEM key (a build from before hybrid sealing)? */
 function staleRkeys(message: string): boolean {
   try {
@@ -2184,8 +2194,9 @@ export class InboxDO extends DurableObject<Env> {
       // The same for the keys it publishes without an ML-KEM key (on every connect, once the
       // account's updated device has published): refused, and it publishes nothing more on that answer.
       else if (staleRkeys(message)) ws.send(JSON.stringify({ t: 'rkeys', s: 400, rk: this.rkState(Date.now()) } satisfies ServerFrame));
-      // The same for its push frame (sent on every connect): not taken, and not worth a reconnect loop.
-      else if (!stalePush(message)) ws.close(1008, 'bad frame');
+      // The same for its push frame (sent on every connect), and for "I have this file" without the
+      // uploader (sent again after a reconnect): not taken, and not worth a reconnect loop.
+      else if (!stalePush(message) && !staleDone(message)) ws.close(1008, 'bad frame');
       return;
     }
     if (frame.t === 'auth') {
@@ -2212,7 +2223,9 @@ export class InboxDO extends DurableObject<Env> {
       return;
     }
     if (frame.t === 'blobdone') {
-      if (this.sql.exec('SELECT 1 FROM blobs WHERE id = ? LIMIT 1', frame.id).toArray().length) await this.blobDoneOne(device, frame.id);
+      // Only for a file the named key uploaded: a message that names someone else's file lets nothing go.
+      const file = this.sql.exec<{ sender: string }>('SELECT sender FROM blobs WHERE id = ? LIMIT 1', frame.id).toArray()[0];
+      if (file?.sender === frame.by) await this.blobDoneOne(device, frame.id);
       return;
     }
     if (frame.t === 'push') {
