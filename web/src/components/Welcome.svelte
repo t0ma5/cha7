@@ -1,15 +1,11 @@
 <script lang="ts">
-  import { BOOTSTRAP_RE, BOOTSTRAP_RULE, BOOTSTRAP_WHERE, DEVICE_NAMES_KEY, cleanName, parseFragment, type FragmentAction } from '@cha7/shared';
+  import { BOOTSTRAP_RE, BOOTSTRAP_RULE, BOOTSTRAP_WHERE, cleanName, parseFragment, type FragmentAction } from '@cha7/shared';
   import { isInstalled, isIOS } from '../lib/pwa.ts';
   import { join } from '../lib/api.ts';
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
   import { restoreBackup } from '../lib/backup.ts';
-  import { FILES_OWNED_KEY, kvDel, kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
-  import { restoreHeld } from '../lib/heldstore.ts';
   import { fetchLink, forgetLink } from '../lib/link.ts';
-  import { saveChain } from '../lib/keys.ts';
-  import { cleanContacts, cleanGroups, cleanMessages, unsentFailed } from '../lib/backup.ts';
-  import { applyRestored } from '../lib/restore.ts';
+  import { applyLinked, applyRestored } from '../lib/restore.ts';
   import { passkeyRestored, passkeySupported, pkRestore } from '../lib/passkey.ts';
 
   import Icon from './Icon.svelte';
@@ -139,27 +135,8 @@
     busy = true;
     error = '';
     try {
-      const r = await fetchLink(deviceLink.id, deviceLink.key, linkCode);
-      // The rows' file ids are the other device's: at its first start this one gives each row its own (db.ts `ownFiles`).
-      await kvDel(FILES_OWNED_KEY);
-      for (const c of cleanContacts(r.contacts)) await putContact(c);
-      // Group chats, checked like the contacts; their messages come only with them.
-      const groups = cleanGroups(r.groups);
-      for (const g of groups) await putContact(g);
-      for (const m of cleanMessages(r.messages, groups)) {
-        await putMessage(unsentFailed(m));
-        // A group message is remembered under its sender, like when it was received.
-        await markSeen(m.from ?? m.peer, m.id);
-      }
-      // The names of my other devices (this one names itself at its first start).
-      if (Object.keys(r.devices).length) await kvSet(DEVICE_NAMES_KEY, r.devices);
-      // My reminders and scheduled messages (the inbox is asked once what it still holds).
-      await restoreHeld(r.held);
-      await kvSet('askForgetDevices', true);
-      await saveChain(r.chain); // before the account: it is never here without its rotating keys
-      const id = await saveIdentity(r.identity);
-      // My own "Notes" entry is not a contact the server knows.
-      if (r.contacts.some((c) => c.status !== 'request' && c.pub !== id.pub)) await kvSet('contactsEverSet', true);
+      // Checked, cleaned and stored by the same step the command line's `cha7 tui link` uses.
+      const id = await applyLinked(await fetchLink(deviceLink.id, deviceLink.key, linkCode));
       onReady(id);
     } catch (err) {
       error = err instanceof Error ? err.message : 'Linking failed.';

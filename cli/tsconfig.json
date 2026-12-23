@@ -11,5 +11,5 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "../scripts/cli-smoke.ts"]
+  "include": ["src", "test", "../scripts/cli-smoke.ts", "../scripts/tui-smoke.ts"]
 }

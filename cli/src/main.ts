@@ -564,6 +564,37 @@ async function cmdBot(p: Parsed): Promise<number> {
   });
 }
 
+/** The oldest Node whose built-in SQLite (the terminal client's storage) works without a flag. */
+const TUI_NODE = [22, 13] as const;
+
+/**
+ * `cha7 tui`: the account in a terminal. It is its own file beside this one
+ * (cha7-tui.mjs: the app's chat code and a database), loaded for this
+ * command only, so the bot's commands start as fast and need as little as before.
+ */
+async function cmdTui(p: Parsed): Promise<number> {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < TUI_NODE[0] || (major === TUI_NODE[0] && minor < TUI_NODE[1]))
+    throw new CliError(`cha7 tui needs Node ${TUI_NODE.join('.')} or newer (this is ${process.versions.node}). The other commands work here.`, 2);
+  // Node 22 and 23 call their SQLite "experimental" on stderr at first use: not this program's news.
+  const emit = process.emitWarning;
+  process.emitWarning = ((warning: string | Error, ...more: unknown[]) => {
+    const text = typeof warning === 'string' ? warning : warning.message;
+    const type = typeof more[0] === 'string' ? more[0] : typeof warning === 'string' ? ((more[0] as { type?: string } | undefined)?.type ?? '') : warning.name;
+    if (type === 'ExperimentalWarning' && /SQLite/i.test(text)) return;
+    (emit as (...args: unknown[]) => void).call(process, warning, ...more);
+  }) as typeof process.emitWarning;
+  let mod: { tui(a: { rest: string[]; profile?: string; json: boolean; waitMs: number }): Promise<number> };
+  try {
+    // (The address is worked out here, so the bundler leaves this import for run time.)
+    mod = await import(new URL('./cha7-tui.mjs', import.meta.url).href);
+  } catch (e) {
+    throw new CliError(`cha7 tui could not be loaded (cha7-tui.mjs belongs beside cha7.mjs)${process.env.CHA7_DEBUG === '1' && e instanceof Error ? `: ${e.message}` : '.'}`, 1);
+  }
+  // When it returns, the client has closed its database and its sockets and cleared its timers: the process ends by itself.
+  return mod.tui({ rest: p.rest, profile: p.values.profile, json, waitMs: duration(p, 'wait', 0) });
+}
+
 export async function main(argv: string[]): Promise<number> {
   const p = parseArgs(argv);
   json = !!p.flags.json;
@@ -578,7 +609,7 @@ export async function main(argv: string[]): Promise<number> {
   // `cha7 <invite link>`: the word "join" left out.
   if (!p.command && looksLikeInvite(p.rest[0])) p.command = 'join';
   if (!p.command) throw new CliError(`Unknown command "${p.rest[0]}". See: cha7 --help`, 2);
-  if (p.command !== 'send' && p.command !== 'join' && p.rest.length) throw new CliError(`cha7 ${p.command} takes no "${p.rest[0]}". See: cha7 --help`, 2);
+  if (p.command !== 'send' && p.command !== 'join' && p.command !== 'tui' && p.rest.length) throw new CliError(`cha7 ${p.command} takes no "${p.rest[0]}". See: cha7 --help`, 2);
   switch (p.command) {
     case 'join': return cmdJoin(p);
     case 'send': return cmdSend(p);
@@ -588,6 +619,7 @@ export async function main(argv: string[]): Promise<number> {
     case 'contacts': return cmdContacts(p);
     case 'groups': return cmdGroups(p);
     case 'bot': return cmdBot(p);
+    case 'tui': return cmdTui(p);
   }
 }
 

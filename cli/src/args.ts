@@ -2,7 +2,7 @@
 
 import { CliError } from './errors.ts';
 
-export const COMMANDS = ['bot', 'join', 'send', 'read', 'listen', 'whoami', 'contacts', 'groups'] as const;
+export const COMMANDS = ['bot', 'join', 'send', 'read', 'listen', 'whoami', 'contacts', 'groups', 'tui'] as const;
 export type Command = (typeof COMMANDS)[number];
 
 /** Options that take a value, and switches. */
@@ -21,6 +21,7 @@ const ALLOWED: Record<Command, readonly (ValueOpt | FlagOpt)[]> = {
   whoami: [],
   contacts: [],
   groups: [],
+  tui: ['wait'],
 };
 
 export interface Parsed {
@@ -66,9 +67,20 @@ Usage:
       Who the bot is, its owner and server; exit 0 if set up and reachable.
   cha7 contacts
   cha7 groups
+  cha7 tui
+  cha7 tui link ["<link>"]
+  cha7 tui status [--wait <time>]
+  cha7 tui unlink
+      The account itself in a terminal, as one more linked device (needs Node
+      22.13+). Plain "cha7 tui" opens the chat screen (text chats; ? or /help
+      lists its keys). link: asks for the link (or takes it in double quotes),
+      the 8-character code from the other device and a new passphrase. status:
+      connects, prints server, device name, chats and online or not; marks
+      nothing read. unlink: deletes the account's data on this computer.
 
 Options for every command:
   --profile <name>   Another bot account (state file <name>.json). Default: default.
+                     For cha7 tui: another account (folder tui-<name>).
   --json             Machine-readable output.
   --help, --version
 

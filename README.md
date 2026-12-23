@@ -57,6 +57,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Passkey backup](DOCS.md#passkey-backup): save the account to a passkey in iCloud Keychain, Google Password Manager or 1Password with one tap; on a new device, "Restore with passkey" brings back the account, contacts and groups (no messages). Opt-in; the server keeps only ciphertext.
 
 **AI agents & Scripts**
+- [`cha7 tui`](DOCS.md#tui): your own account in a terminal, as one more linked device: chats, groups, files and search, stored encrypted. Built from source, so the website can't change it.
 - [`cha7 send`](DOCS.md#cli): a command-line program with its own account (a bot, invited like a person), so a script or an agent can message you, end-to-end encrypted, that a job is done or failed: `cha7 send --to me "Backup OK"`, also `--file` and groups.
 - [Replies as orders](DOCS.md#cli-listen): `cha7 listen` starts a command (an agent) for each message from the bot's owner, and only for those; the result comes back as a message. The bot says when it starts and stops listening.
 - [`cli/SKILL.md`](cli/SKILL.md) tells AI agents how to use it.
@@ -238,8 +239,9 @@ npm run check    # type-checks everything
 ```
 
 Unit tests are in `scripts/*-test.ts` (`npm run test:*`; the command line's
-are in `cli/test/`, `npm run test:cli`); the end-to-end smoke tests are
-`npm run smoke` and `npm run smoke:cli` against local dev servers. How to run it all
+are in `cli/test/`, `npm run test:cli` and `npm run test:tui`); the end-to-end smoke tests are
+`npm run smoke` and `npm run smoke:cli` against local dev servers, and
+`npm run smoke:tui`, which starts its own. How to run it all
 locally: [Development](DOCS.md#development). File map:
 [Repository](DOCS.md#repository).
 
@@ -323,20 +325,5 @@ In order:
   opt-in public list of servers that want to be found (on GitHub, with a
   daily online check), when about five admins ask:
   [docs/plans/federation-directory.md](docs/plans/federation-directory.md).
-- **`cha7 tui`: chat from the terminal.** A full chat client for people, in
-  the spirit of whatscli, built on the `cha7 send` CLI's core (crypto,
-  inbox login, sending, groups, keyring). Unlike the bot it is a **linked
-  device of your own account**: linked with the QR / link and short code,
-  in step with your other devices (sent messages, read state, edits,
-  deletes), all contacts and message requests, history on disk with
-  search, received files saved to a folder. The app's `batch.ts` on a file
-  store instead of IndexedDB, so the logic is shared, not copied. The
-  linked-device part is also the base for any later desktop client.
-  **Live only, so it costs the server nothing while closed:** the inbox
-  never stores envelopes for it. On start it catches up from rows still
-  stored for my other devices and from an online device of mine; until
-  then a chat shows a "messages may be missing" line. About 165–240 hours
-  (100–135 for a text-only first version). Planned in detail:
-  [docs/plans/tui.md](docs/plans/tui.md).
 
 What is built is described in [DOCS.md](DOCS.md#features).

@@ -5,6 +5,10 @@ end-to-end encrypted, and can take your replies as orders. Node 22 or newer.
 Everything else (protocol, security, limits) is in
 [DOCS.md › Command line](../DOCS.md#cli); for AI agents: [SKILL.md](SKILL.md).
 
+The same program also opens **your own** account in a terminal, as a linked
+device: `cha7 tui link`, then `cha7 tui` (Node 22.13 or newer). See
+[DOCS.md › The account in a terminal](../DOCS.md#tui).
+
 ## The easy way: `cha7 bot`
 
 One command sets everything up and then waits for your orders. Windows
@@ -61,7 +65,8 @@ Claude Code must be signed in from a terminal once: run `claude` and type
 
 ```bash
 npm install          # in the repo's root
-npm run build:cli    # -> cli/dist/cha7.mjs (one file, nothing else needed)
+npm run build:cli    # -> cli/dist/cha7.mjs (the bot needs only this file)
+                     #    and cha7-tui.mjs beside it, for `cha7 tui`
 ```
 
 Run it as `node cli/dist/cha7.mjs …`. For a plain `cha7` command:
@@ -132,4 +137,6 @@ cha7 listen --run "claude -p {text}" --prefix /do
 ```bash
 npm run test:cli     # unit tests + the built program against a stand-in server
 npm run smoke:cli    # against local dev servers (see DOCS.md › Development)
+npm run test:tui     # the same two for `cha7 tui` (DOCS.md › The account in a terminal)
+npm run smoke:tui
 ```

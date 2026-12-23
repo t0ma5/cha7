@@ -52,9 +52,16 @@ export async function askLine(question: string): Promise<string> {
  * `fresh`: a new state file is being made, so a typed passphrase is asked for
  * twice. Order: CHA7_PASSPHRASE, then the one `cha7 bot` remembered for
  * `stateFile` (see vault.ts), then a terminal prompt. Throws CliError (code 2)
- * when there is none of them.
+ * when there is none of them. `words`: the question for a new passphrase and
+ * the line when there is nowhere to get one from, for a command other than
+ * the bot's.
  */
-export async function passphrase(fresh: boolean, env: Record<string, string | undefined> = process.env, stateFile?: string): Promise<string> {
+export async function passphrase(
+  fresh: boolean,
+  env: Record<string, string | undefined> = process.env,
+  stateFile?: string,
+  words: { fresh?: string; none?: string } = {},
+): Promise<string> {
   const fromEnv = env.CHA7_PASSPHRASE;
   if (fromEnv !== undefined) {
     if (fromEnv.length === 0) throw new CliError('CHA7_PASSPHRASE is empty.', 2);
@@ -66,8 +73,8 @@ export async function passphrase(fresh: boolean, env: Record<string, string | un
     if (kept) return kept;
   }
   if (!process.stdin.isTTY || !process.stderr.isTTY)
-    throw new CliError('No passphrase: run `cha7 bot` once to remember it, or set CHA7_PASSPHRASE (there is no terminal to ask on).', 2);
-  const one = await hidden(fresh ? 'New passphrase for the bot key: ' : 'Passphrase: ');
+    throw new CliError(words.none ?? 'No passphrase: run `cha7 bot` once to remember it, or set CHA7_PASSPHRASE (there is no terminal to ask on).', 2);
+  const one = await hidden(fresh ? (words.fresh ?? 'New passphrase for the bot key: ') : 'Passphrase: ');
   if (one.length === 0) throw new CliError('The passphrase is empty.', 2);
   if (fresh) {
     if (one.length < 8) throw new CliError('Use at least 8 characters.', 2);

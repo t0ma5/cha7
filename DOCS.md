@@ -32,6 +32,7 @@ signed envelopes along and deletes them once they're delivered.
 - [The white paper on the site](#whitepaper-page)
 - [Client storage and reliability](#client-storage-and-reliability)
 - [Command line (cha7 send)](#cli)
+- [The account in a terminal (cha7 tui)](#tui)
 - [Staying within the Cloudflare Free plan](#staying-within-the-cloudflare-free-plan)
 - [Known limits](#known-limits)
 - [Repository](#repository)
@@ -5349,6 +5350,202 @@ job's process group gets SIGTERM, then SIGKILL after 5 s).
   crypto); `npm run smoke:cli` against local dev servers
   (see [Development](#development)).
 
+## <a id="tui"></a>The account in a terminal (cha7 tui)
+
+`cha7 tui` makes a computer's terminal one more **linked device** of your own
+account, like a second browser. (The bot of [`cha7 send`](#cli) is the other
+way round: an account of its own.) Chats, groups, files and search work in it.
+Since you build it from source, nobody can change it from the website.
+
+Needs Node 22.13 or newer (its built-in SQLite). Build it with
+`npm install && npm run build:cli`: that makes `cli/dist/cha7.mjs` and, beside
+it, `cli/dist/cha7-tui.mjs`. The two files belong together; the bot's commands
+never load the second one.
+
+```bash
+node cli/dist/cha7.mjs tui link      # once
+node cli/dist/cha7.mjs tui           # the chat screen
+node cli/dist/cha7.mjs tui status
+node cli/dist/cha7.mjs tui unlink
+```
+
+### Commands
+
+- **`cha7 tui link ["<link>"]`.** On another device: Settings › Devices ›
+  Link a new device. The command asks for the link (paste it; or give it in
+  double quotes), a new passphrase (at least 8 characters, twice) and the
+  8-character code. Everything that can fail on this computer (Node version,
+  folder, passphrase, profile already in use) is checked before the link is
+  used, because a link works once. After a mistyped code the download is
+  kept: the same command with the same link and passphrase carries on. A link
+  that is cut short never leaves a profile that starts.
+- **`cha7 tui status [--wait <time>]`.** Connects, prints profile, server,
+  device name, number of chats and online yes or no. Exit 0 online, 1 not.
+  It leaves at once, so messages that wait on the server may stay there;
+  `--wait 10s` stays connected that long first and takes them in. `--json`
+  for scripts.
+- **`cha7 tui unlink`.** Asks for a "yes", then deletes this device's copy of
+  the account and the remembered passphrase. The account still lists the
+  device: the server takes "forget this device" only from *another* device, so
+  forget it there too. Until then the server keeps storing messages for it.
+- `--profile <name>` is another account. Without a terminal the passphrase
+  comes from `CHA7_PASSPHRASE`, and the link and the code from standard input,
+  one per line.
+
+### <a id="tui-screen"></a>The chat screen
+
+`cha7 tui` alone opens it. It needs a real terminal (else exit 2 with a
+sentence) of at least 30 x 9 characters. From 80 columns the chat list stands
+beside the chat; below that, one of them is shown at a time. `F1`, or `?` in
+the list and on a message, shows all keys. `NO_COLOR` is respected; nothing is
+told by colour alone, and "sent", "delivered", "read" are words.
+
+- **Chat list.** Up/Down, Enter opens. Letters find a chat by its name or its
+  last line, `/words` and Enter searches the messages of all chats.
+- **Writing.** Enter sends, Ctrl+J is a new line. Pasted text lands in the box
+  and is never sent by itself, whatever line breaks it holds. What you typed is
+  kept as a draft. Esc goes back to the list, Ctrl+C twice quits.
+- **Messages.** Up from the box chooses one: `r` reply, `e` edit, `x` react,
+  `d` delete, `t` try again, `s` star, `p` pin, `q` go to the quoted message;
+  with a file also `w` save, `o` open, `g` load it. Deleting, pinning, saving
+  and opening ask first and only Enter, half a second later at the earliest,
+  says yes: any other key cancels and what is typed right behind it is
+  dropped. So a word typed there by mistake ("delivery") changes nothing.
+- **Commands** in the box: `/info` (safety number), `/members`, `/timer`,
+  `/mute`, `/pin`, `/archive` (and their `un` forms), `/unread`, `/receipts`,
+  `/file`, `/save`, `/find`, `/pinned`, `/accept`, `/block`, `/decline`,
+  `/join`, `/ignore`, `/leave`, `/quit`. `//` starts a message with a slash.
+- **Message requests** can't be answered before `/accept` (the app lets you
+  write, which accepts them).
+- **Text from other people can't steer the terminal.** Control characters,
+  escape codes and marks that turn the reading direction around are taken out
+  or shown as a sign, in messages, names, group names and file names. Right-to-left
+  text is kept in its own place in the line. No window title, no links and no
+  mouse capture: select and copy with the mouse as in any terminal.
+
+**Read state.** A chat counts as looked at only while it is open *and* a key
+was pressed in it within the last 60 seconds; not while the window is in the
+background (where the terminal says so). So a terminal left open marks nothing
+as read. Read receipts are off at first, as on every new device:
+`/receipts on`, and for groups `/receipts groups on`.
+
+### <a id="tui-files"></a>Files
+
+- **Receiving** follows the app's auto-download default: everything is loaded
+  by itself and kept in the encrypted storage. A file that failed, is gone from
+  the server or was removed here says so, and `g` tries again or asks your
+  other devices.
+- **Saving** (`w`, or `/save <folder or path>`) writes a plain, **no longer
+  encrypted** copy into the Downloads folder (as Windows or XDG name it, also
+  when it was moved; `CHA7_DOWNLOADS` overrides it). It never replaces a file
+  ("name (2).pdf"). The sender's name is cleaned: no path parts, no invisible or
+  direction characters, no names or signs Windows treats specially, and its real
+  ending stays visible. The copy is marked as downloaded on Windows and macOS.
+- **Opening** (`o`) only takes photos, videos and sound, told by the file's
+  first bytes, never by its name: a program named `holiday.jpg` is refused. The
+  system's own viewer gets a readable copy named by cha7 (`photo-1.jpg`) in the
+  profile's `open/` folder, and no shell is involved. The copy goes when cha7
+  ends, when its message is deleted or disappears, and, after a crash, at the
+  next `cha7 tui`, `status` or `unlink`. A viewer may keep traces of its own.
+- **View once** is never shown, saved or opened here, so it can still be opened
+  on a phone.
+- **Sending:** `/file <path>` (typed, pasted or dragged into the window) shows
+  what goes, takes a caption, and Enter sends. One file at a time. Deleting the
+  message stops a running upload. After quitting, an upload starts again from
+  its beginning at the next start.
+
+**Hidden data in photos.** The app redraws a photo before it sends it, which
+drops where, when and with what it was taken. A terminal can't redraw, so
+`cli/src/tui/strip.ts` takes JPEG, PNG, WebP and GIF files apart and builds them
+again from only the parts needed to show them: EXIF (place, camera, time), XMP,
+comments, small previews and anything behind the picture's end go. What stays is
+the picture itself, unchanged, its colour profile, and for a JPEG that is stored
+turned a 26-byte note saying so. **It fails closed:** a picture that isn't
+understood to its last byte is not sent as a photo, only as a plain file after a
+clear warning and a `y`. The same goes for HEIC, TIFF, raw photos, all videos and all
+sound but MP3 (which goes without its tags). Photos keep their full size and have
+no small preview, so they use more of the server's space than the app's.
+
+### <a id="tui-search"></a>Search
+
+`/find words` in a chat, `/words` in the list for all chats: the app's own
+search and rules (at least two letters, 500 results at most, `#tag` finds tags,
+never view once or deleted messages). The hit stands in [brackets]. Enter opens
+the chat at that message, Esc goes back to the results and then to where you
+were. Looking at results marks nothing as read.
+
+### How it behaves
+
+- **An ordinary device, no server change.** Like any linked device that is
+  closed, it makes the server keep messages and files for it until it connects
+  or is forgotten. It calls itself "cha7 TUI on Windows" (or Mac, Linux).
+- **Your phone still gets its notifications** while nobody presses a key here.
+- **Calls are left alone:** it does not ring, answer, decline or say "busy", so
+  your other devices ring as if it were not there.
+- **Forgotten on another device:** it checks the statement signed by your
+  account, as the app does, and then deletes its data. Turned away without
+  that statement, it stops and deletes nothing. If the account was removed
+  from the server, it says so and keeps the data.
+- **One program per profile.** A second one is refused ("in use by another
+  cha7 tui"): two would share one device id and take messages from each other.
+  The lock goes with the process, also when it is killed.
+
+### <a id="tui-storage"></a>What is on the disk
+
+The folder is `~/.cha7/tui-<profile>/` (or in `CHA7_HOME`):
+
+- `account.json`: a random database key and the server's address, encrypted
+  with the passphrase (scrypt N = 2^17, r = 8, p = 1 → XChaCha20-Poly1305, the
+  header as associated data; as the bot's state file). Unless it came from
+  `CHA7_PASSPHRASE`, the passphrase is remembered in the system's keyring, the
+  way `cha7 bot` does it, with [the same trust](#cli): programs of the same
+  system user can read it.
+- `db.sqlite` (and `db.sqlite-wal` while it runs): everything else, including
+  the account key and received files. Every record is sealed whole
+  (XChaCha20-Poly1305) under a key made from the database key, and bound to
+  its table and its place, so a record that was moved or changed is refused.
+
+**Readable without the passphrase:** the names of the tables, how many records
+there are and how big, the times of messages, and which messages belong to the
+same chat (a keyed hash stands for the chat). **Not readable:** who, any name,
+text, file, message id, setting, key or address. Deleted and overwritten
+records are removed from the files too, within seconds or at the next clean
+start and stop; until then they lie there encrypted.
+
+**The app's own code runs on it.** `web/src/lib/db.ts` is not copied or
+changed: `cli/src/tui/idb.ts` offers the part of IndexedDB that it uses, on
+SQLite. So the queries, their order and the all-or-nothing writes are the
+app's. The chat code (`chats.svelte.ts` and what it imports) is the app's as
+well, given the few browser globals it needs by `cli/src/tui/shims.ts`; push,
+app updates, passkeys, the microphone, ringing and calls are swapped for
+stand-ins that do nothing (`cli/src/tui/stubs`).
+
+### Known limits of the terminal client
+
+- Not in it: calls, P2P chats, voice recording, view once, albums, Send later,
+  reminders, contacts to add, groups to make, settings. Do those on another
+  device. A long note shows only its start.
+- Tried on Windows only so far, with Node 24. macOS, Linux and Node 22 are not
+  tested.
+- The Windows console draws an emoji made of several parts (a family, a flag) as
+  its first part only.
+- If the program is killed hard, the terminal may stay in its full-screen state
+  (open a new one). No message is lost.
+- It does not update itself: `git pull`, then build again.
+- A contact who joined in the moment between making the link and the first start
+  can show as a message request here; `/accept` settles it.
+- Going back to an older Node may leave stored records unreadable (they are in
+  Node's own format, which only newer versions are sure to read).
+
+Tests: `npm run test:tui` (the app's `db.ts` on this storage against the same
+on IndexedDB, result by result; what is readable in the files; killed
+processes; the lock; the screen on a virtual terminal, keys, hostile text and
+file names; the photo cleaner, with random damage), `npm run smoke:tui` (the built
+program as real processes against a local server it starts itself: link, restart,
+killed while messages arrive, forgotten with and without proof, a call, a lost
+connection, chatting and files with a peer; about seven minutes. `PART=screen` or
+`PART=files` runs one part). `cli/test/tui-bench.ts` measures the time per key.
+
 ## Staying within the Cloudflare Free plan
 
 Per day: 100,000 Workers requests (shared by every Worker and Pages Function of the account), 100,000 Durable
@@ -6659,7 +6856,9 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `scripts/instance-config.mjs` | Turns `worker/wrangler.jsonc` (the live config) into the config of someone else's Pages-plus-Worker instance: their address and push key in, the live address and the app files out. Used by `setup-instance.mjs`, tested in `config-test.ts`. |
 | `docs/plans/live-move.md` | The runbook of the live move: the switch of `cha7.boxtaiwan.com` to the Worker minute by minute, the way back, the message to members, and phase B. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (app lock and unlock token, per-sender read budget and the call push included). |
-| `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (one file: `dist/cha7.mjs`), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
+| `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (`dist/cha7.mjs`, and `dist/cha7-tui.mjs` for [`cha7 tui`](#tui)), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
+| `cli/src/tui/` | [`cha7 tui`](#tui), the account in a terminal: `tui.ts` (the commands, a running session), `idb.ts` (the encrypted SQLite storage under the app's `db.ts`), `profile.ts` (folder, passphrase, lock), `shims.ts` (the browser globals the app's code needs), `core.svelte.ts` (what is taken from the app), `stubs/`; the screen: `screen.ts` (what keys do), `view.ts` (the layout), `paint.ts` (draws only what changed), `keys.ts`, `edit.ts` (the typing box), `text.ts` (cleaning and measuring text), `read.ts` (the read rule); `files.ts` (saving, opening), `strip.ts` (photos without hidden data). Tests: `cli/test/tui-*.ts` (`npm run test:tui`). |
+| `scripts/tui-smoke.ts` | End-to-end test of `cha7 tui`; starts and stops its own local server (`npm run smoke:tui`). |
 | `scripts/cli-smoke.ts` | End-to-end test of the command line against local dev servers (`npm run smoke:cli`). |
 | `scripts/fed-smoke.ts` | Federation end to end: starts two local servers and a made-up third, and stops them (`npm run smoke:fed`). |
 | `scripts/fed-test.ts` | Unit test of federation: addresses, links, the trusted list, the signed request, limits (`npm run test:fed`). |
@@ -7066,6 +7265,7 @@ npm run build                                   # the app into web/dist (the Wor
 npm run dev:worker                              # the Worker on 8787: the app and the server
 npm run smoke
 npm run build:cli && npm run smoke:cli          # the command line, end to end
+npm run build:cli && npm run smoke:tui          # cha7 tui, end to end (starts its own server, ports 8803 to 8806)
 ```
 
 - Admin: open `http://127.0.0.1:8787/#admin=local-dev-bootstrap-secret-0001`.
@@ -7116,7 +7316,8 @@ npm run build:cli && npm run smoke:cli          # the command line, end to end
   `test:group`, `test:groups`, `test:once`, `test:swipe`, `test:export`, `test:link`, `test:import`, `test:lock`,
   `test:webpush` (the encrypted call push against the RFC 8291 example, the per-sender read budget),
   `test:share`, `test:safety` (safety number and its QR code), `test:photoedit` (the photo editor's geometry and pixelation), `test:video` (the video plan, the `video` kind),
-  `test:cli` (the command line: builds it, then unit tests and a run against a stand-in server on 127.0.0.1).
+  `test:cli` (the command line: builds it, then unit tests and a run against a stand-in server on 127.0.0.1),
+  `test:tui` (the terminal client: builds it, then its storage against IndexedDB, the files on the disk, the lock, the screen, the photo cleaner).
 
 ## Deploy
 
