@@ -1,12 +1,12 @@
 // Unit test for web/src/lib/text.ts (links), markdown.ts (formatting) and paste.ts (pasted HTML as Markdown).
 // Run: node scripts/text-test.ts
 
-import { LINK_MAX, bigEmoji, cleanLinks, cutLink, linkify, shortLink, shortLinks, shownLink, siteLabel, stripBidi, trimUrl } from '../web/src/lib/text.ts';
+import { LINK_MAX, bigEmoji, cleanLinks, cutLink, joinLines, linkify, shortLink, shortLinks, shownLink, siteLabel, stripBidi, trimUrl } from '../web/src/lib/text.ts';
 import {
-  MAX_FORMAT_LINE, SPOILER_MASK, boxesOf, formatText, linksOf, plainText, shownBlocks, spansOf, taskSummary, tidyBlocks, todoText, toggleTask, type Block, type Span,
+  MAX_FORMAT_LINE, MAX_FORMAT_NOTE, SPOILER_MASK, boxesOf, formatText, linksOf, plainText, shownBlocks, spansOf, taskSummary, tidyBlocks, todoText, toggleTask, type Block, type Span,
 } from '../web/src/lib/markdown.ts';
 import { mdFromNode, type HNode } from '../web/src/lib/paste.ts';
-import { NOTE_FILE_NAME, NOTE_FILE_TYPE, longText, noteFile } from '../web/src/lib/longtext.ts';
+import { NOTE_FILE_NAME, NOTE_FILE_TYPE, longCaption, longText, noteFile } from '../web/src/lib/longtext.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -676,11 +676,63 @@ check('taskSummary: other text is no checklist', taskSummary('hello') === null &
   check('longText: counted as it would be sent (a text that fits once its links are cleaned is not asked about)', cleanLinks(tracked).length <= LIMIT && tracked.length > LIMIT && longText(tracked) === null);
   const big = `${'a'.repeat(LIMIT)} https://a.example/x?utm_source=news`;
   check('longText: the file gets the cleaned text', longText(big)?.text === cleanLinks(big) && !longText(big)!.text.includes('utm_source'));
+  // A caption: asked before the composer clears anything, with the measure the send uses.
+  check('longCaption: 2 KB fits', longCaption('a'.repeat(2048)) === '' && longCaption('') === '');
+  check('longCaption: one byte more does not', longCaption('a'.repeat(2049)) === 'Caption is over 2 KB.');
+  check('longCaption: counted in bytes, not characters', longCaption('ñ'.repeat(1024)) === '' && longCaption('ñ'.repeat(1025)) !== '' && longCaption('😀'.repeat(513)) !== '');
+  const cap = `${'a'.repeat(2048 - 20)} https://a.example/x?utm_source=news`;
+  check('longCaption: counted as it would be sent (links cleaned first)', cap.length > 2048 && longCaption(cap) === '');
   const f = noteFile('año 😀\nline two');
   check('noteFile: note.txt, text/plain', f.name === 'note.txt' && f.name === NOTE_FILE_NAME && f.type === 'text/plain' && f.type === NOTE_FILE_TYPE);
   const bytes = new Uint8Array(await f.arrayBuffer());
   check('noteFile: the text as UTF-8, nothing added (no BOM)', new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) === 'año 😀\nline two' && bytes.length === 18 && f.size === 18);
   check('noteFile: a long text keeps every byte', noteFile(over!.text).size === LIMIT + 1);
+}
+
+// ---------- One long odd text never takes long ----------
+// Reading a text takes time in step with its length, whatever is in it: a
+// note is up to 1 MB. Each of these is 100,000 characters and read in a few
+// milliseconds; the bound is far above that, for a slow machine.
+{
+  const N = 100_000;
+  const BOUND_MS = 1500;
+  const quick = (name: string, fn: () => unknown, ok: (r: any) => boolean = () => true) => {
+    const t = performance.now();
+    const r = fn();
+    const ms = performance.now() - t;
+    check(`quick: ${name} (${ms.toFixed(0)} ms)`, ms < BOUND_MS && ok(r));
+  };
+  const hrefs = (s: string) => linkify(s).filter((p) => p.kind === 'link').map((p) => p.text);
+  quick('a link and many closing parentheses', () => hrefs(`https://a.example/${')'.repeat(N)}`), (r) => r.length === 1 && r[0] === 'https://a.example/');
+  quick('a link, many dots, a letter', () => hrefs(`https://a.example/${'.'.repeat(N)}x`), (r) => r.length === 1 && r[0].length === N + 19);
+  quick('a link and many dots', () => hrefs(`https://a.example/x${'.'.repeat(N)}`), (r) => r.join() === 'https://a.example/x');
+  quick('many labels and no ending', () => hrefs('a.'.repeat(N / 2)), (r) => r.length === 0);
+  quick('many labels, then an ending', () => hrefs(`${'a.'.repeat(N / 2)}com/x`), (r) => r.length === 1 && r[0].length === N + 5);
+  quick('many labels with hyphens', () => hrefs('a-a.'.repeat(N / 4)), (r) => r.length === 0);
+  quick('cleanLinks on the same', () => cleanLinks('a.'.repeat(N / 2)), (r) => r.length === N);
+  const note = (s: string) => formatText(s, MAX_FORMAT_NOTE);
+  quick('# and many spaces', () => note(`#${' '.repeat(N)}`), (r) => r.length === 1 && r[0].kind === 'p');
+  quick('a heading, many spaces, a word', () => note(`# a${' '.repeat(N)}b`), (r) => r[0].kind === 'h' && r[0].spans[0].text.length === N + 2);
+  quick('a heading, many spaces, closing #s', () => note(`# a${' '.repeat(N)}##`), (r) => r[0].kind === 'h' && r[0].spans[0].text === 'a');
+  quick('plainText of the same', () => plainText(`# a${' '.repeat(N)}b`));
+  quick('a row of dashes and many spaces under a row with |', () => note(`a|b\n-${' '.repeat(N)}x`), (r) => r.length === 2 && r[1].kind === 'list');
+  quick('a fence line of many backticks with a line separator', () => note(`${'`'.repeat(N)}\u2028`), (r) => r[0].kind === 'p');
+  quick('a fence line of many spaces with a line separator', () => note(`\`\`\`${' '.repeat(N)}\u2028x\ncode`), (r) => r[0].kind === 'p');
+  quick('backtick runs of every length', () => note(Array.from({ length: 1400 }, (_, i) => '`'.repeat(i + 1)).join(' ')), (r) => r.length === 1);
+  quick('joinLines: many spaces, no line break', () => joinLines(`${' '.repeat(N)}x`), (r) => r.length === N + 1);
+  quick('todoText: a line of spaces with a line separator', () => todoText(`${' '.repeat(N)}\u2028x`), (r) => r.startsWith('- [ ] ') || r.includes('- [ ] '));
+
+  // And what they read is what it was.
+  eq('closing #s: only after a space', '# a #\n# b#\n# c ## #\n#  d  ##  ', '<h1 :a> ⏎ <h1 :b#> ⏎ <h1 :c ##> ⏎ <h1 :d>');
+  eq('a title of #s only is no heading', '# ##\n# #', ':# ##\n# #');
+  eq('a heading ends on something that shows', '# a\u00a0\n#\ta\t', ':# a\u00a0 ⏎ <h1 :a>');
+  eq('a table whose row of dashes has spaces everywhere', ' a | b \n | :- |  -: | \n1|2', '<tl,r :a¦:b / :1¦:2>');
+  eq('a code span closes at the next run of its length', '`a `` b` and ``c ` d`` and ```e', '{a `` b}|: and |{c ` d}|: and ```e');
+  eq('an escaped backtick opens nothing, the next one does', '\\`a` b`', ':`a|{ b}');
+  check('joinLines: a line break and the space around it is one space', joinLines('a \n\t b\n\nc  d\n') === 'a b c  d ');
+  check('trimUrl: sentence punctuation and unpaired parentheses go', trimUrl('https://a.example/x_(y)).,') === 'https://a.example/x_(y)' && trimUrl('a.example/(x') === 'a.example/(x' && trimUrl('a.example/x))') === 'a.example/x');
+  check('todoText: a line with a line separator is a task too', todoText('milk\u2028eggs') === '- [ ] milk\u2028eggs');
+  check('bare addresses: the last ending wins, a label is at most 63 long', hrefs('a.com.b.io.xx x.co y.comx -ab.com.').join() === 'a.com.b.io,x.co' && hrefs(`${'a'.repeat(63)}.com ${'a'.repeat(64)}.com`).length === 1);
 }
 
 console.log(failures === 0 ? '\nAll text checks passed.' : `\n${failures} failed.`);

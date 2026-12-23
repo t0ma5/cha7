@@ -113,7 +113,7 @@ class Db {
   messages = new Map<string, Message>();
   seen = new Set<string>();
   media = new Set<string>();
-  ctx: BatchCtx = { me: ME, now: NOW, active: null, hidden: false, autoOk: () => true, invitesKey: 'inv', groupSigOk: () => true };
+  ctx: BatchCtx = { me: ME, now: NOW, active: null, hidden: false, autoOk: () => true, fileId: (peer, id) => `file ${peer} ${id}`, invitesKey: 'inv', groupSigOk: () => true };
   of(peer: string): Message[] {
     return [...this.messages.values()].filter((m) => m.peer === peer).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
   }
@@ -191,15 +191,15 @@ const device = () => {
   const m = env(ANN, { t: 'media', kind: 'image', name: 'Ann', blob, mime: 'image/webp', w: 800, h: 600, caption: 'our secret', once: true });
   const p = d.run([m]);
   const r = d.messages.get(rowKey(ANN, m.id))!;
-  check('a view-once photo arrives closed, with no thumbnail', r.once?.k === 'image' && r.media?.id === blob.id && r.media.thumb === undefined);
+  check('a view-once photo arrives closed, with no thumbnail', r.once?.k === 'image' && r.media?.src === blob.id && r.media.id === d.ctx.fileId(ANN, m.id) && r.media.thumb === undefined);
   check('it loads like any photo (the auto-download setting applies)', eff(p, 'fetch').length === 1);
   check('search does not find its caption', !searchHit(r, 'secret'));
   // This device loaded it; then it was opened elsewhere.
   d.messages.set(rowKey(ANN, m.id), { ...r, media: { ...r.media!, have: true } });
-  d.media.add(blob.id);
+  d.media.add(r.media!.id);
   const p2 = d.run([env(ME, { t: 'sync', op: 'opened', peer: ANN, id: m.id })]);
   const o = d.messages.get(rowKey(ANN, m.id))!;
-  check('opened elsewhere: the file is deleted from this device, and its URL let go', !d.media.has(blob.id) && o.media === undefined && o.text === '' && eff(p2, 'dropUrl')[0]?.id === blob.id);
+  check('opened elsewhere: the file is deleted from this device, and its URL let go', !d.media.has(r.media!.id) && o.media === undefined && o.text === '' && eff(p2, 'dropUrl')[0]?.id === r.media!.id);
   check('...and no "file done" is needed: this device had it', eff(p2, 'frame').length === 0);
 
   // A device that never loaded it tells the server it won't.

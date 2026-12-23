@@ -110,9 +110,11 @@ export function memberCopy(
   const cur = row?.mem?.[member];
   if (!row?.mem || !cur) return undefined;
   const mem = { ...row.mem };
+  // (Answered for good, either way: `tried`, "a request was started", says nothing more.)
+  const { tried: _tried, ...kept } = cur;
   if (st === null) delete mem[member];
   // A receipt proves it arrived, whatever the answer to the request was.
-  else mem[member] = { ...cur, st: st === 'failed' && (cur.d || cur.r) ? 'sent' : st };
+  else mem[member] = { ...kept, st: st === 'failed' && (cur.d || cur.r) ? 'sent' : st };
   return { ...row, mem, status: statusOf(mem) };
 }
 

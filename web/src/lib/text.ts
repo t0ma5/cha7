@@ -16,34 +16,113 @@ export type TextPart = { kind: 'text'; text: string } | { kind: 'link'; text: st
 const TLDS =
   'com|net|org|dev|app|io|ai|co|me|fi|es|de|uk|eu|us|ca|fr|it|nl|se|no|dk|ch|at|be|pl|pt|ie|ee|lv|lt|cz|gr|ru|ua|tr|jp|cn|kr|in|br|mx|ar|cl|au|nz|za|info|biz|edu|gov|tv|xyz|page|site|online|store|shop|tech|blog|news|cloud|link|ly|gg|to|so|sh|is|im|fm|work|art|design|studio|wiki';
 
+const TLD_SET = new Set(TLDS.split('|'));
+
+// What linkify looks for: an http(s) URL, or a bare address (labels joined by
+// dots, ending in one of TLDS, then an optional path). Both start at a word's
+// start, so `xhttps://…` stays text. Found by one walk over the text
+// (urlsIn) and not by one pattern with both in it: a pattern that tries every
+// number of labels from every label's start takes time with the square of the
+// text's length (`a.a.a.a.…`), and one message must never take that long.
+const HTTP_AT = new RegExp(String.raw`https?:\/\/[^\s<>"'` + '`' + ']+', 'iy');
+const PATH_AT = new RegExp(String.raw`[/?#][^\s<>"'` + '`' + ']*', 'y');
+/** The longest a label between two dots may be. */
+const LABEL_MAX = 63;
+
+const isAlnum = (c: number) => (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
+const isWord = (c: number) => isAlnum(c) || c === 95;
+const isLabel = (c: number) => isAlnum(c) || c === 45;
+
 /**
- * An http(s) URL, or a bare address: labels joined by dots, ending in one of
- * TLDS, then an optional path. `\b` keeps `xhttps://…` as text.
+ * A bare address that starts at `s` (a letter or digit at a word's start):
+ * where its last ending in TLDS ends, the path not counted. No address: a
+ * negative number, -1 minus the next place one could start at. Every label
+ * walked over here could only lead to the same end, so none is tried again.
  */
-const URL_RE = new RegExp(
-  String.raw`\bhttps?:\/\/[^\s<>"'` + '`' + String.raw`]+|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:` +
-    TLDS +
-    String.raw`)(?![a-z0-9-])(?:[/?#][^\s<>"'` + '`' + String.raw`]*)?`,
-  'gi',
-);
+function bareEnd(text: string, s: number): number {
+  const n = text.length;
+  let at = s;
+  let end = -1;
+  for (;;) {
+    let e = at;
+    while (e < n && e - at <= LABEL_MAX && isLabel(text.charCodeAt(e))) e++;
+    const len = e - at;
+    const whole = len <= LABEL_MAX && (e >= n || !isLabel(text.charCodeAt(e)));
+    if (at > s && whole && TLD_SET.has(text.slice(at, e).toLowerCase())) end = e;
+    // A label and its dot: the address may go on.
+    if (!whole || len === 0 || text[e] !== '.' || !isAlnum(text.charCodeAt(at)) || !isAlnum(text.charCodeAt(e - 1))) break;
+    at = e + 1;
+  }
+  if (end >= 0) return end;
+  return -1 - (at > s ? at : s + 1);
+}
+
+/** Every URL and bare address in the text, in order, none overlapping: [start, end). */
+function urlsIn(text: string): [number, number][] {
+  const out: [number, number][] = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (!isAlnum(c) || (i > 0 && isWord(text.charCodeAt(i - 1)))) {
+      i++;
+      continue;
+    }
+    if (c === 104 || c === 72) {
+      HTTP_AT.lastIndex = i;
+      const m = HTTP_AT.exec(text);
+      if (m) {
+        out.push([i, i + m[0].length]);
+        i += m[0].length;
+        continue;
+      }
+    }
+    let end = bareEnd(text, i);
+    if (end < 0) {
+      i = -1 - end;
+      continue;
+    }
+    PATH_AT.lastIndex = end;
+    const path = PATH_AT.exec(text);
+    if (path) end += path[0].length;
+    out.push([i, end]);
+    i = end;
+  }
+  return out;
+}
 
 /**
  * Punctuation that ends a sentence far more often than it ends a URL. `*` and
  * `~` too: after a link they close Markdown (`**https://a.example**`).
  */
-const TRAILING = /[.,;:!?'"»”’\]}*~]+$/u;
+const TRAILING = `.,;:!?'"»”’]}*~`;
 
-/** Trims punctuation that belongs to the sentence, keeping balanced brackets. */
+/** Trims punctuation that belongs to the sentence, keeping balanced brackets. (One walk from the end: never a pattern tried from every character.) */
 export function trimUrl(raw: string): string {
-  let url = raw.replace(TRAILING, '');
-  while (url.endsWith(')')) {
-    const open = (url.match(/\(/g) ?? []).length;
-    const close = (url.match(/\)/g) ?? []).length;
-    if (open >= close) break; // the parenthesis belongs to the URL
-    url = url.slice(0, -1);
+  let end = raw.length;
+  while (end > 0 && TRAILING.includes(raw[end - 1])) end--;
+  if (end > 0 && raw[end - 1] === ')') {
+    let open = 0;
+    let close = 0;
+    for (let i = 0; i < end; i++) {
+      const c = raw.charCodeAt(i);
+      if (c === 40) open++;
+      else if (c === 41) close++;
+    }
+    // A closing parenthesis with its opening one belongs to the URL.
+    while (end > 0 && raw[end - 1] === ')' && open < close) {
+      end--;
+      close--;
+    }
   }
-  return url;
+  return end === raw.length ? raw : raw.slice(0, end);
 }
+
+/**
+ * Line breaks, with the white space around them, as one space each (a text
+ * of several lines as one line). White space with no line break in it stays.
+ */
+export const joinLines = (text: string): string => text.replace(/\s+/g, (w) => (w.includes('\n') ? ' ' : w));
 
 /**
  * Invisible characters that change the direction text is drawn in (embeddings,
@@ -61,9 +140,8 @@ export function linkify(raw: string): TextPart[] {
   const text = stripBidi(raw);
   const parts: TextPart[] = [];
   let at = 0;
-  for (const m of text.matchAll(URL_RE)) {
-    const shown = trimUrl(m[0]);
-    const start = m.index ?? 0;
+  for (const [start, end] of urlsIn(text)) {
+    const shown = trimUrl(text.slice(start, end));
     const bare = !/^https?:\/\//i.test(shown);
     if (bare) {
       // Part of an email, a path or a longer word (no lookbehind: old iOS can't parse it).

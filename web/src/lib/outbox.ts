@@ -182,10 +182,38 @@ export interface SendFailure {
   until?: number;
 }
 
+// ---------- A message that is deleted or edited while it is on its way ----------
+// Making a message ready can take minutes (a video is uploaded first), and
+// several wait in one request's batch. So its row is looked at three times:
+// when the entry is taken up, again when its file is uploaded, and once more
+// right before the request (`leaving`), where the row is also marked `tried`
+// in the same transaction. A message deleted before that mark is never sent.
+// One deleted (for everyone) or edited after it may be at the other side, so
+// they get the `delete` or the `edit` behind it. The mark is taken back when
+// an answer says for good that nothing arrived.
+
+/** May this 1:1 message of mine be at the other side: sent, or a request with it was started? */
+export const mayHaveLeft = (m: { status: string; tried?: true }): boolean => (m.status !== 'sending' && m.status !== 'failed') || !!m.tried;
+
+/** The members a group message of mine is with, or may be with (the same, per member). */
+export const mayHaveCopy = (mem: Record<string, { st: string; tried?: true }> | undefined): string[] =>
+  Object.entries(mem ?? {})
+    .filter(([, s]) => s.st === 'sent' || !!s.tried)
+    .map(([p]) => p);
+
 /** One outbox entry made ready: what goes to which inbox, and what to do after. */
 export interface OutboxJob<O, E> {
   peer: string;
   out: O;
+  /**
+   * Asked right before the request: what goes now (the row may have changed
+   * since `out` was made: an edited caption), or null: it must not go any
+   * more (deleted meanwhile; the entry has left the outbox). Without this,
+   * `out` goes as it is.
+   */
+  leaving?: () => Promise<O | null>;
+  /** The request never carried it (no keys to seal to, or the server asked to wait): whatever `leaving` noted is taken back. It stays queued. */
+  unsent?: () => Promise<void>;
   done: () => Promise<void>;
   failed: (err: E) => Promise<void>;
   /** Their inbox has no keys to seal to. Without this the entry simply stays queued until it has. */
@@ -232,13 +260,33 @@ export async function flushPass<O, E extends SendFailure>(d: FlushDeps<O, E>): P
   let run: OutboxJob<O, E>[] = [];
   /** false = no network: stop, try again when back online. */
   const send = async (): Promise<boolean> => {
-    const items = run;
+    const ready = run;
     run = [];
+    if (!ready.length) return true;
+    const peer = ready[0].peer;
+    // Each entry once more, now: made ready a while ago (uploads of the ones behind it), it may be deleted or edited since.
+    const items: OutboxJob<O, E>[] = [];
+    const outs: O[] = [];
+    for (const it of ready) {
+      let out: O | null = it.out;
+      if (it.leaving) {
+        try {
+          out = await it.leaving();
+        } catch (e) {
+          const err = d.toError(e);
+          if (err.retryable) failed = true;
+          else await it.failed(err);
+          continue;
+        }
+      }
+      if (out === null) continue;
+      items.push(it);
+      outs.push(out);
+    }
     if (!items.length) return true;
-    const peer = items[0].peer;
     let res: (E | null)[];
     try {
-      res = await d.sendMany(peer, items.map((x) => x.out));
+      res = await d.sendMany(peer, outs);
     } catch (e) {
       const err = d.toError(e);
       res = items.map(() => err);
@@ -256,6 +304,7 @@ export async function flushPass<O, E extends SendFailure>(d: FlushDeps<O, E>): P
           // Nothing failed: they have no keys yet. It waits (or, a profile photo, leaves the outbox).
           // Or the server asked to leave their inbox alone until a time: it waits too, and nothing was sent.
           busy.add(peer);
+          await items[k].unsent?.();
           if (!err.until) await items[k].waiting?.();
           continue;
         }

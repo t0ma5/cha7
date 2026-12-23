@@ -5,13 +5,15 @@
 import { DEVICE_NAMES_KEY } from '@cha7/shared';
 import { MEMBER_LABELS_KEY, unsentFailed, type Restored } from './backup.ts';
 import { MY_INVITES_KEY } from './api.ts';
-import { kvSet, markSeen, putContact, putMessage } from './db.ts';
+import { FILES_OWNED_KEY, kvDel, kvSet, markSeen, putContact, putMessage } from './db.ts';
 import { saveIdentity, type Identity } from './identity.ts';
 import { saveChain } from './keys.ts';
 import { forgetLink } from './link.ts';
 import { restoreHeld } from './heldstore.ts';
 
 export async function applyRestored(r: Restored): Promise<Identity> {
+  // The rows' file ids are another device's: at its first start this one gives each row its own (db.ts `ownFiles`).
+  await kvDel(FILES_OWNED_KEY);
   for (const c of r.contacts) await putContact(c);
   for (const g of r.groups) await putContact(g);
   for (const m of r.messages) {

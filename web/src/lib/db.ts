@@ -6,12 +6,12 @@
 // stays readable: the keys the database orders by (see lockcrypto.ts). With
 // the lock off nothing is sealed and the rows are exactly as before.
 
-import type { BlobRef, CardInfo, GroupState, LocInfo, MediaKind, OnceKind, Quote } from '@cha7/shared';
+import { blobKey, type BlobRef, type CardInfo, type GroupState, type LocInfo, type MediaKind, type OnceKind, type Quote } from '@cha7/shared';
 import { MAX_FORMAT_TEXT, linksOf, plainText } from './markdown.ts';
 import { hasTag, tagQuery } from './tags.ts';
 import { diag, diagClear } from './diag.ts';
 import { AUTO_BACKUP_DIR_KEY } from './autobackup.ts';
-import { emptyState, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
+import { emptyState, fileStep, ownFile, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
 import {
   isSealedRow,
   isSealedValue,
@@ -31,8 +31,11 @@ const DB_NAME = 'cha7';
 /**
  * 6: the `byMedia` index on messages (rows whose file is stored here: the old-media clean-up, the storage page).
  * 7: the `byTs` index on messages (every row by time: the search across all chats).
+ * 8: nothing new in the stores. A received file is now stored under an id of its row's own
+ *    (`MediaMeta.id`; `ownFiles` puts the older rows right). The new number closes the database
+ *    for a tab that still runs the older app, which would go on writing rows the old way.
  */
-const VERSION = 7;
+const VERSION = 8;
 
 export type ContactStatus = 'accepted' | 'blocked' | 'request';
 
@@ -100,6 +103,8 @@ export interface MemberState {
   o?: number;
   /** A member on another server: their own copy of this message's file is uploaded (into their inbox there). */
   up?: true;
+  /** A request with their copy was started and has not been answered for good: it may be with them (see `tried` on the message). */
+  tried?: true;
 }
 
 /**
@@ -207,6 +212,13 @@ export interface Contact {
  */
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed' | 'received' | 'seen';
 
+/**
+ * A message's file. `id` is what the file is stored under on THIS device (the
+ * `media` store), and belongs to this row alone: for a message of mine made
+ * here it is the id I gave the file; for a received one (also my own from
+ * another device) it is the row's own (`BatchCtx.fileId`), never the sender's.
+ * What the server knows the file by is `blobKey()`: `src`, or `id` without one.
+ */
 export interface MediaMeta extends BlobRef {
   kind: MediaKind;
   /** Always application/octet-stream for a file. */
@@ -264,6 +276,14 @@ export interface Message {
   edited?: number;
   /** Deleted for everyone: no text, no media, a placeholder in the chat. */
   deleted?: boolean;
+  /**
+   * 1:1 chat, my message, still `sending`: a request with it was started, so it
+   * may be at the other side although no answer said so (set in the same
+   * transaction that looks at the row for the last time before the request).
+   * A delete for everyone or an edit then goes to them too. Gone once it is
+   * sent or refused for good. In a group: per member, in `mem`.
+   */
+  tried?: true;
   /** Kept in the chat's starred list on this device only (never synced). */
   starred?: boolean;
   /** Forwarded from another chat. */
@@ -721,15 +741,15 @@ export async function firstMessageFrom(peer: string, ts: number): Promise<Messag
 }
 
 /**
- * The stored files of one chat (clearing or removing it): the file's id, and
- * whether it is an incoming one never loaded here. Cursor walk: the chat's
- * messages are not all held in memory at once.
+ * The stored files of one chat (clearing or removing it): the file's id here,
+ * the id the server knows it by (`blob`), and whether it is an incoming one
+ * never loaded here. Cursor walk: the chat's messages are not all held in memory at once.
  */
-export async function listMediaRefs(peer: string): Promise<{ id: string; unloaded: boolean }[]> {
-  const out: { id: string; unloaded: boolean }[] = [];
+export async function listMediaRefs(peer: string): Promise<{ id: string; blob: string; unloaded: boolean }[]> {
+  const out: { id: string; blob: string; unloaded: boolean }[] = [];
   await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'next', (v) => {
     const m = mOut(v);
-    if (m.media) out.push({ id: m.media.id, unloaded: !m.out && !m.media.have });
+    if (m.media) out.push({ id: m.media.id, blob: blobKey(m.media), unloaded: !m.out && !m.media.have });
     return true;
   });
   return out;
@@ -890,8 +910,8 @@ export interface ExpiredRow {
   out: boolean;
   /** It was still unread (it counted in the chat's badge). */
   unread: boolean;
-  /** Its file: the id, and whether it is an incoming one never loaded here. */
-  media?: { id: string; unloaded: boolean };
+  /** Its file: the id here, the id the server knows it by, and whether it is an incoming one never loaded here. */
+  media?: { id: string; blob: string; unloaded: boolean };
 }
 
 /**
@@ -920,7 +940,7 @@ export function takeExpired(now: number, limit = 500): Promise<{ rows: ExpiredRo
             const m = mOut(cur.value);
             rows.push({
               peer: m.peer, id: m.id, out: m.out, unread: !m.out && m.status === 'received',
-              ...(m.media ? { media: { id: m.media.id, unloaded: !m.out && !m.media.have && !m.media.removed } } : {}),
+              ...(m.media ? { media: { id: m.media.id, blob: blobKey(m.media), unloaded: !m.out && !m.media.have && !m.media.removed } } : {}),
             });
             if (m.media) media.delete(m.media.id);
             cur.delete();
@@ -1073,6 +1093,86 @@ export async function mediaUsage(): Promise<{ bytes: number; files: number; chat
     return true;
   });
   return out;
+}
+
+/** kv: true once `ownFiles` has run through. Rows put here from a backup or another device (their file ids are not this device's) take it back. */
+export const FILES_OWNED_KEY = 'filesOwned';
+
+/**
+ * Makes every stored file belong to one row. Rows from before a received file
+ * got an id of its row's own (`MediaMeta.id`) are still stored under the id
+ * their sender chose, and two of them may name one file. Over the whole
+ * message store, in small transactions:
+ *  - a row whose file is not here gets its own id now (`fileId`), with the
+ *    id it had kept as `src` (what the server knows the file by);
+ *  - of the rows whose file is here, the first to name a file keeps it as it
+ *    is; every further row that names the same one gets a copy under its own
+ *    id. So both still show their file, and deleting one leaves the other's.
+ * Nothing is deleted. What is held in memory is one id per stored file, never
+ * a file (a copy is made one at a time). Run once per device (the caller
+ * keeps a flag); safe to stop anywhere and to run again, also in two tabs at
+ * once: the same row always gets the same id, so a second run writes the same.
+ */
+export async function ownFiles(fileId: (peer: string, id: string) => string): Promise<void> {
+  const held = new Set<string>();
+  let after: IDBValidKey | undefined;
+  for (;;) {
+    const from = after;
+    /** Rows of this page that name a file another row holds: [peer, id]. */
+    const shared: [string, string][] = [];
+    /** The files the rows of this page keep (counted as held once the page is written). */
+    const kept = new Set<string>();
+    const both = { has: (id: string) => held.has(id) || kept.has(id) };
+    after = await withDb(
+      (d) =>
+        new Promise<IDBValidKey | undefined>((resolve, reject) => {
+          // A retry after a lost connection starts the page over.
+          shared.length = 0;
+          kept.clear();
+          const tx = d.transaction('messages', 'readwrite');
+          const req = tx.objectStore('messages').openCursor(from === undefined ? undefined : IDBKeyRange.lowerBound(from, true));
+          let seen = 0;
+          let last: IDBValidKey | undefined;
+          let more = false;
+          let failure: unknown;
+          req.onsuccess = () => {
+            const cur = req.result;
+            if (!cur) return;
+            try {
+              const m = mOut(cur.value);
+              const step = fileStep(m, fileId(m.peer, m.id), both);
+              if (step === 'rekey') cur.update(mIn(ownFile(m, fileId(m.peer, m.id))));
+              else if (step === 'copy') shared.push([m.peer, m.id]);
+              else if (step === 'keep') kept.add(m.media!.id);
+            } catch (e) {
+              failure = e;
+              tx.abort();
+              return;
+            }
+            last = cur.primaryKey;
+            if (++seen < RECRYPT_PAGE) cur.continue();
+            else more = true;
+          };
+          tx.oncomplete = () => resolve(more ? last : undefined);
+          tx.onerror = () => reject(failure ?? tx.error);
+          tx.onabort = () => reject(failure ?? tx.error);
+        }),
+    );
+    for (const f of kept) held.add(f);
+    for (const [peer, id] of shared) {
+      const m = await getMessage(peer, id);
+      const want = fileId(peer, id);
+      if (!m?.media || m.media.id === want) continue;
+      const was = m.media.id;
+      // The copy first, the row after: stopped in between, the next run does the same again.
+      const data = await getMedia(was);
+      if (data) await putMedia(want, data);
+      await updateMessage(peer, id, (cur) => (cur?.media?.id === was ? ownFile(cur, want) : undefined));
+      // The row went meanwhile (deleted in another tab): its copy is not left behind.
+      if ((await getMessage(peer, id))?.media?.id !== want) await deleteMedia(want);
+    }
+    if (after === undefined) return;
+  }
 }
 
 /**

@@ -26,7 +26,7 @@ import { LOCK_DROP_KEY, LOCK_KEY, kvDel, kvGet, kvSet, kvUpdate, recryptAll, set
 import type { Identity } from './identity.ts';
 import { HeldError, heldFetch, signedFetch } from './clock.ts';
 import { bioError, bytesOf, forgetPasskey, prfInput, prfMissing, prfOf } from './webauthn.ts';
-import { bioWrapKey, newDbKey, panicLocalHash, pinProof, pinStretch, pinWrapKey, sameBytes, unwrapDbKey, wrapDbKey } from './lockcrypto.ts';
+import { bioWrapKey, droppable, newDbKey, panicLocalHash, pinProof, pinStretch, pinWrapKey, sameBytes, unwrapDbKey, wrapDbKey } from './lockcrypto.ts';
 
 /** The lock's record in kv "lock". Never sealed: it is what the lock screen reads. Nothing in it opens the data by itself. */
 export interface LockRecord {
@@ -212,9 +212,22 @@ async function registerLock(me: Identity, device: string, id: string, proof: str
  * Lock records this device no longer uses (a changed PIN, a removed lock) are
  * deleted at the inbox. Asked again on every start until the inbox said yes:
  * the first try may have been made offline.
+ *
+ * The record this device uses now is never deleted, whatever the list says:
+ * without it the PIN opens nothing. It is read from storage (another tab may
+ * have changed the PIN since this one loaded), and such an id leaves the list.
  */
 export async function dropOldLocks(me: Identity): Promise<void> {
-  const ids = (await kvGet<string[]>(LOCK_DROP_KEY)) ?? [];
+  const queued = (await kvGet<string[]>(LOCK_DROP_KEY)) ?? [];
+  if (!queued.length) return;
+  let stored: LockRecord | null;
+  try {
+    stored = await readLock();
+  } catch {
+    return; // not known which record is in use: nothing is deleted now
+  }
+  const ids = droppable(queued, [stored?.id, cur?.id]);
+  if (ids.length < queued.length) await kvUpdate<string[]>(LOCK_DROP_KEY, (l) => (l ?? []).filter((x) => ids.includes(x) || !queued.includes(x)));
   for (const id of ids) {
     try {
       await signedPost(me, { op: 'del', id });
@@ -237,11 +250,34 @@ export function followOtherTabs(): void {
   if (channel) channel.onmessage = () => location.reload();
 }
 
+// What must be on the disk before this tab locks: text that is being typed
+// and kept as a draft (a note's page). Locking is a reload, and a reload does
+// not wait for a write that has only just been asked for.
+const beforeLockFns = new Set<() => unknown>();
+/** `fn` (it may return a promise) runs right before this tab locks; the lock waits a moment for it, never long. Returns how to take it back. */
+export function beforeLock(fn: () => unknown): () => void {
+  beforeLockFns.add(fn);
+  return () => void beforeLockFns.delete(fn);
+}
+const LOCK_WAIT_MS = 400;
+let leaving = false;
+/** Reloads into the lock screen (`all`: every tab). Nothing to save first: at once, as always. */
+function lockTab(all: boolean): void {
+  const go = () => {
+    if (all) reloadOthers();
+    location.reload();
+  };
+  if (!beforeLockFns.size) return go();
+  if (leaving) return;
+  leaving = true;
+  const saved = Promise.allSettled([...beforeLockFns].map((fn) => Promise.resolve().then(fn)));
+  void Promise.race([saved, new Promise((r) => setTimeout(r, LOCK_WAIT_MS))]).then(go);
+}
+
 /** Locks every tab now. */
 export function lockNow(): void {
   if (!cur) return;
-  reloadOthers();
-  location.reload();
+  lockTab(true);
 }
 
 // ---------- Unlocking ----------
@@ -506,9 +542,19 @@ export async function lockChangePin(me: Identity, device: string, pin: string): 
   const p = await pinStretch(pin, rec.salt);
   const id = toB64url(randomBytes(16));
   const { s, tok } = await registerLock(me, device, id, pinProof(p), rec.id);
-  await queueDrop(rec.id);
-  // The new record's id, wrap and token in one write: no moment in which they don't belong together.
-  await saveLock({ ...rec, id, pinWrap: wrapDbKey(pinWrapKey(p, s), 'pin', id, key), tok }, tok);
+  try {
+    // The new record's id, wrap and token in one write: no moment in which they don't belong together.
+    await saveLock({ ...rec, id, pinWrap: wrapDbKey(pinWrapKey(p, s), 'pin', id, key), tok }, tok);
+  } catch (e) {
+    // Not saved: the old record stays the one in use. The new one leaves the inbox,
+    // but only once storage itself says that it is not the one stored.
+    const now = await readLock().catch(() => undefined);
+    if (now !== undefined && now?.id !== id) void signedPost(me, { op: 'del', id }).catch(() => {});
+    throw e;
+  }
+  // Only now, with the new record on the disk, is the old one listed to be deleted:
+  // listed first, a failed save would leave this device's only record waiting for its deletion.
+  await queueDrop(rec.id).catch(() => {});
   reloadOthers(); // their copy of the record is old
   void dropOldLocks(me);
 }
@@ -542,8 +588,9 @@ async function openEverything(rec: LockRecord, onProgress?: (part: number) => vo
   if (!key) throw new Error('The lock is not open.');
   setDbKey(key, false);
   await recryptAll('plain', onProgress);
-  await queueDrop(rec.id);
+  // The record goes here first and is listed for the inbox after: while it is stored, it is needed.
   await kvDel(LOCK_KEY);
+  await queueDrop(rec.id).catch(() => {});
   setCur(null);
   key = null;
   setDbKey(null);
@@ -602,7 +649,7 @@ function due(): boolean {
  * forgotten background tab must not lock the one in use); the others do the
  * same on their own time. "Lock now" is what locks them all at once.
  */
-const lockThisTab = () => location.reload();
+const lockThisTab = () => lockTab(false);
 function tick(): void {
   timer = null;
   if (!hiddenAt) return;

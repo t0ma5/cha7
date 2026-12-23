@@ -17,6 +17,7 @@ import { imageMime, isZip, readZip } from './importer.ts';
 import { noteTitle } from './notes.ts';
 import { fileBase } from './notesexport.ts';
 import { tagFromLabel, tagsOf } from './tags.ts';
+import { joinLines } from './text.ts';
 
 /** A file the person picked: its path (as in the folder or the zip) and how to read it. */
 export interface PickedFile {
@@ -65,6 +66,19 @@ const unquote = (v: string) => {
 };
 
 /**
+ * A line that starts as `head` says: its groups, and the rest of the line as
+ * one more (what `(.*)$` at the pattern's end would give, also in that a rest
+ * with a line separator in it is no match). The rest is cut off here: looked
+ * for by the pattern, a line of many spaces would be walked once per space.
+ */
+function lineRest(head: RegExp, line: string): string[] | null {
+  const m = head.exec(line);
+  if (!m) return null;
+  const rest = line.slice(m[0].length);
+  return /[\n\r\u2028\u2029]/.test(rest) ? null : [...m, rest];
+}
+
+/**
  * A text's front-matter block (the small part of YAML notes apps write):
  * `key: value`, `key: [a, b]`, and a list under a key (`- a`). Keys are
  * lower case. `body`: the text without the block.
@@ -80,13 +94,13 @@ export function parseFrontMatter(input: string): { meta: Record<string, string |
   if (tail.trim()) return { meta, body: text }; // a line that only starts with ---: not the end of a block
   let key = '';
   for (const line of text.slice(4, end).split('\n')) {
-    const item = /^\s*-\s+(.*)$/.exec(line);
+    const item = lineRest(/^\s*-\s+/, line);
     if (item && key) {
       const cur = meta[key];
       meta[key] = [...(Array.isArray(cur) ? cur : cur ? [cur] : []), unquote(item[1])];
       continue;
     }
-    const kv = /^([A-Za-z_][\w -]*):\s*(.*)$/.exec(line);
+    const kv = lineRest(/^([A-Za-z_][\w -]*):\s*/, line);
     if (!kv) continue;
     key = kv[1].trim().toLowerCase();
     const v = kv[2].trim();
@@ -124,14 +138,103 @@ function withTags(text: string, labels: string[]): string {
     add.push(`#${t}`);
   }
   if (!add.length) return text;
-  return text ? `${text.replace(/\s+$/, '')}\n\n${add.join(' ')}` : add.join(' ');
+  return text ? `${text.trimEnd()}\n\n${add.join(' ')}` : add.join(' ');
 }
 
 // ---------- Markdown files ----------
 
 /** `![alt](path)` (not a web address) and Obsidian's `![[file]]`, each on whatever line it stands. */
-const IMG_MD_RE = /!\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"\n]*")?\s*\)/g;
-const IMG_WIKI_RE = /!\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
+// As patterns they would be
+//   !\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"\n]*")?\s*\)   and   !\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]
+// but a file of many `![` with no end would be walked to its end from every
+// one of them. So they are read by hand, and a stretch that was walked once
+// (an alt text, a link, a name) is not walked again from a later start.
+
+/** Where the run of characters `re` (sticky) takes from `p` ends. Asked for rising `p`: a run found once is not walked again. */
+function runs(text: string, re: RegExp): (p: number) => number {
+  let from = 0;
+  let stop = -1;
+  return (p) => {
+    if (p >= from && p <= stop) return stop;
+    re.lastIndex = p;
+    re.exec(text);
+    from = p;
+    stop = Math.max(p, re.lastIndex);
+    return stop;
+  };
+}
+
+type Take = (all: string, link: string) => string;
+
+/** Every `![alt](link)` or `![alt](link "title")` of the text, handed to `take`; what it returns stands in its place. */
+function eachMdImage(text: string, take: Take): string {
+  const n = text.length;
+  const altEnd = runs(text, /[^\]\n]*/y);
+  const linkEnd = runs(text, /[^)\s>]*/y);
+  const space = runs(text, /\s*/y);
+  const titleEnd = runs(text, /[^"\n]*/y);
+  // What follows a link that ends at `stop`: the place after the closing `)`, or -1. (The same for every link that ends there.)
+  let tailOf = -1;
+  let tailEnd = -1;
+  const tail = (stop: number): number => {
+    if (stop === tailOf) return tailEnd;
+    tailOf = stop;
+    const k = text[stop] === '>' ? stop + 1 : stop;
+    const w = space(k);
+    tailEnd = -1;
+    if (w > k && text[w] === '"') {
+      const q = titleEnd(w + 1);
+      if (text[q] === '"') {
+        const c = space(q + 1);
+        if (text[c] === ')') tailEnd = c + 1;
+      }
+    } else if (text[w] === ')') tailEnd = w + 1;
+    return tailEnd;
+  };
+  let out = '';
+  let done = 0;
+  let at = 0;
+  while (at < n) {
+    const s = text.indexOf('![', at);
+    if (s < 0) break;
+    const j = altEnd(s + 2);
+    // No `](` after the alt text: nor for any `![` inside it.
+    at = j;
+    if (text[j] !== ']' || text[j + 1] !== '(') continue;
+    const p = space(j + 2);
+    // `<link>`: the `<` is not part of the link, unless nothing else is.
+    const lt = text[p] === '<' && linkEnd(p + 1) > p + 1 ? 1 : 0;
+    const stop = linkEnd(p + lt);
+    if (stop === p + lt) continue;
+    const end = tail(stop);
+    if (end < 0) continue;
+    out += text.slice(done, s) + take(text.slice(s, end), text.slice(p + lt, stop));
+    done = at = end;
+  }
+  return done ? out + text.slice(done) : text;
+}
+
+/** The same for Obsidian's `![[file]]` and `![[file|size]]`. */
+function eachWikiImage(text: string, take: Take): string {
+  const n = text.length;
+  const nameEnd = runs(text, /[^\]|\n]*/y);
+  const restEnd = runs(text, /[^\]\n]*/y);
+  let out = '';
+  let done = 0;
+  let at = 0;
+  while (at < n) {
+    const s = text.indexOf('![[', at);
+    if (s < 0) break;
+    const j = nameEnd(s + 3);
+    at = Math.max(j, s + 3);
+    if (j === s + 3) continue;
+    const k = text[j] === '|' ? restEnd(j + 1) : j;
+    if (text[k] !== ']' || text[k + 1] !== ']') continue;
+    out += text.slice(done, s) + take(text.slice(s, k + 2), text.slice(s + 3, j));
+    done = at = k + 2;
+  }
+  return done ? out + text.slice(done) : text;
+}
 
 export interface ParsedMdNote {
   text: string;
@@ -166,7 +269,7 @@ export function parseMarkdownNote(path: string, input: string, has: (link: strin
     links.push(l);
     return '';
   };
-  let text = body.replace(IMG_MD_RE, take).replace(IMG_WIKI_RE, take);
+  let text = eachWikiImage(eachMdImage(body, take), take);
   // Lines that only held a picture leave no hole.
   if (links.length) text = text.replace(/\n{3,}/g, '\n\n');
   text = text.trim();
@@ -222,7 +325,7 @@ export function parseKeepNote(o: Record<string, unknown>): ParsedKeepNote | null
   if (Array.isArray(o.listContent)) {
     const items = (o.listContent as { text?: unknown; isChecked?: unknown }[])
       .filter((i) => typeof i?.text === 'string' && (i.text as string).trim())
-      .map((i) => `- [${i.isChecked === true ? 'x' : ' '}] ${(i.text as string).replace(/\s*\n\s*/g, ' ').trim()}`);
+      .map((i) => `- [${i.isChecked === true ? 'x' : ' '}] ${joinLines(i.text as string).trim()}`);
     if (items.length) parts.push(items.join('\n'));
   }
   const labels = Array.isArray(o.labels) ? (o.labels as { name?: unknown }[]).map((l) => (typeof l?.name === 'string' ? l.name : '')).filter(Boolean) : [];

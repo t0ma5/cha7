@@ -26,6 +26,7 @@ import {
   cleanName,
   randomBytes,
   toB64url,
+  fromB64url,
   isTtl,
   groupSigningBytes,
   validMentions,
@@ -108,6 +109,8 @@ import {
   indexMedia,
   mediaUsage,
   kvUpdate,
+  ownFiles,
+  FILES_OWNED_KEY,
   mediaStats,
   pruneSeen,
   takeExpired,
@@ -135,6 +138,7 @@ import { RANK, batchNeeds, blankContact, chatLine, displayName, lastLine, pinnab
 import { diag } from './diag.ts';
 import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, syncClock } from './clock.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
+import { localFileId } from './blobcrypt.ts';
 import {
   acceptInvite, activeMembers, applyState, countedMem, groupStatus, isGroupId, joinTag, listedMembers, memberColour, memberCopy, memberHome, memberName, otherMembers, ownName, sysPreview, sysRow,
 } from './groups.ts';
@@ -144,13 +148,13 @@ import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub } from '.
 import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import {
-  LANES, RETRY_MIN_MS, countQueued, countQueuedBy, ctrlKey, flushLane, groupKey, groupKeyPrefix, laneKeys, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast,
+  LANES, RETRY_MIN_MS, countQueued, countQueuedBy, ctrlKey, flushLane, groupKey, groupKeyPrefix, laneKeys, mayHaveCopy, mayHaveLeft, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast,
   type Lane, type LaneState, type OutboxJob,
 } from './outbox.ts';
 import { plainText } from './markdown.ts';
 import { cleanLinks } from './text.ts';
-import { isLongNote, noteCaption, noteCard, trashDue, type NoteCard } from './notes.ts';
-import { NOTE_FILE_TYPE } from './longtext.ts';
+import { isLongNote, noteCaption, noteCard, noteDraftKey, trashDue, type NoteCard } from './notes.ts';
+import { NOTE_FILE_TYPE, longCaption } from './longtext.ts';
 import type { NoteDraft } from './notesimport.ts';
 import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
@@ -228,6 +232,8 @@ const HIDE_PREVIEWS_KEY = 'hidePreviews';
 const HIDE_SWITCHER_KEY = 'hideSwitcher';
 /** Rows written before the `byMedia` index have their key (db.ts `indexMedia` ran through). */
 const MEDIA_INDEXED_KEY = 'mediaIndexed';
+/** kv: 32 random bytes only this device has; a received file's id on this device is made with them (`localFileId`). */
+const FILE_SALT_KEY = 'fileSalt';
 /** The choices for "Remove local copies … older than" (days; 0: never). */
 export const AUTO_CLEAN_DAYS: readonly { days: number; label: string }[] = [
   { days: 0, label: 'Never' },
@@ -407,7 +413,7 @@ export class Chats {
   /** Chats being marked as read right now (`readAll`): a second call for the same chat joins the first, which then goes round once more. */
   private reading = new Map<string, { again: boolean; run: Promise<void> }>();
   private downloading = new Set<string>();
-  /** Files stored under another id than their row's (`media.src`): the row that loads each one, and its id once the file is on this device (null: it failed). */
+  /** Files the server knows by another id than their row's (`media.src`), by upload (see `fetchMedia`): the row that loads each one, and its id once the file is on this device (null: it failed). */
   private srcLoads = new Map<string, Promise<string | null>>();
   /** Shared uploads of forwarded files that are done (see `sharedUploaded`); null: not read from the database yet. */
   private sharedUp: string[] | null = null;
@@ -622,6 +628,7 @@ export class Chats {
     this.hidePreviews = (await kvGet<boolean>(HIDE_PREVIEWS_KEY)) === true;
     const hs = await kvGet<boolean>(HIDE_SWITCHER_KEY);
     this.hideSwitcher = typeof hs === 'boolean' ? hs : null;
+    await this.ownFilesOnce();
     this.indexed = this.indexOnce();
     this.p2p.relayOnly = (await kvGet<boolean>(P2P_RELAY_ONLY_KEY)) === true;
     const ad = await kvGet<AutoDownload>(AUTO_DOWNLOAD_KEY);
@@ -1284,6 +1291,7 @@ export class Chats {
       active: this.active,
       hidden: document.hidden,
       autoOk: (media) => this.autoOk(media),
+      fileId: (peer, id) => this.fileId(peer, id),
       invitesKey: MY_INVITES_KEY,
       groupSigOk: (signer, s) => verify(signer, s.sig, groupSigningBytes(s)),
       selfHost: location.host,
@@ -1549,17 +1557,39 @@ export class Chats {
   }
 
   /** Turns a message into a "deleted" placeholder and drops its media. */
-  private async wipeMessage(m: Message): Promise<void> {
+  private async wipeMessage(m: Message): Promise<Message> {
+    // Its file is going up right now: that stops.
+    this.stopUpload(m.peer, m.id);
     if (m.media) {
       await deleteMedia(m.media.id);
-      if (!m.out && !m.media.have) this.inbox.sendFrame({ t: 'blobdone', id: m.media.id });
+      if (!m.out && !m.media.have) this.inbox.sendFrame({ t: 'blobdone', id: blobKey(m.media) });
       this.dropUrl(m.media.id);
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
-    const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, once: _o, al: _al, card: _cd, loc: _lc, ...rest } = m;
-    await this.store({ ...rest, text: '', deleted: true });
+    const wiped = (row: Message): Message => {
+      const { media: _m, reply: _r, edited: _e, reactMe: _rm, reactThem: _rt, reacts: _rs, mentions: _mn, once: _o, al: _al, card: _cd, loc: _lc, ...rest } = row;
+      return { ...rest, text: '', deleted: true };
+    };
+    // One transaction: the row as it was at that moment is what the caller decides by
+    // (was a request with it started just now? see `tried`), and nothing written meanwhile is lost.
+    const seen: { was?: Message } = {};
+    const now = await updateMessage(m.peer, m.id, (cur) => {
+      seen.was = cur;
+      return cur ? wiped(cur) : undefined;
+    });
+    if (now && seen.was) {
+      this.mirror(now);
+      this.noteUp(now);
+    } else await this.store(wiped(m));
     await this.unpinGone(m.peer, [m.id]);
     this.dropReminders(m.peer, [m.id]);
+    return seen.was ?? m;
+  }
+
+  /** Uploads that run now, by their message: deleting the message stops its upload. */
+  private uploads = new Map<string, AbortController>();
+  private stopUpload(peer: string, id: string): void {
+    this.uploads.get(messageKey(peer, id))?.abort();
   }
 
   /** Recomputes the chat-list preview from the newest message. */
@@ -1786,10 +1816,12 @@ export class Chats {
     if (!ref || ref.have || this.downloading.has(ref.id)) return;
     this.downloading.add(ref.id);
     // (Before anything is awaited: two rows of one upload never both start a download.)
-    const prior = ref.src ? this.srcLoads.get(ref.src) : undefined;
+    // (The same upload: the same file on the server AND the same key, so a row can only ever get a copy of the very file it names.)
+    const same = ref.src ? `${ref.at ?? ''} ${ref.src} ${ref.key} ${ref.nb} ${ref.n} ${ref.size}` : '';
+    const prior = same ? this.srcLoads.get(same) : undefined;
     let loaded: (id: string | null) => void = () => {};
     let ok = false;
-    if (ref.src && !prior) this.srcLoads.set(ref.src, new Promise((r) => (loaded = r)));
+    if (same && !prior) this.srcLoads.set(same, new Promise((r) => (loaded = r)));
     try {
       // Group media lives in its sender's inbox (`at`); everything else in mine.
       let own = !ref.at || ref.at === this.me.pub;
@@ -1831,8 +1863,8 @@ export class Chats {
     } finally {
       this.downloading.delete(ref.id);
       // Not loaded (failed, or the row went meanwhile): the next row downloads it itself.
-      if (ref.src && !prior && !ok) {
-        this.srcLoads.delete(ref.src);
+      if (same && !prior && !ok) {
+        this.srcLoads.delete(same);
         loaded(null);
       }
     }
@@ -1920,6 +1952,35 @@ export class Chats {
   }
 
   // ---------- Old media and storage ----------
+
+  /** See FILE_SALT_KEY. Read (or made) at the start, before any message is taken in. */
+  private fileSalt: Uint8Array = randomBytes(32);
+  /** The id a received message's file is stored under here: the row's own (see `localFileId`). */
+  private fileId(peer: string, id: string): string {
+    return localFileId(this.fileSalt, peer, id);
+  }
+
+  /**
+   * Once per device, before anything else touches a message: every stored
+   * file gets one row (db.ts `ownFiles`). Until it has run through, two older
+   * rows may still name one file, so it is waited for.
+   */
+  private async ownFilesOnce(): Promise<void> {
+    // (One transaction: two tabs that start together agree on the value.)
+    const fresh = toB64url(randomBytes(32));
+    const salt = fromB64url(await kvUpdate<string>(FILE_SALT_KEY, (cur) => (typeof cur === 'string' && fromB64url(cur)?.length === 32 ? cur : fresh)));
+    if (salt) this.fileSalt = salt;
+    try {
+      if ((await kvGet<boolean>(FILES_OWNED_KEY)) === true) return;
+      const t0 = performance.now();
+      await ownFiles((peer, id) => this.fileId(peer, id));
+      await kvSet(FILES_OWNED_KEY, true);
+      diag(`stored files: each has its own row now (${Math.round(performance.now() - t0)} ms)`);
+    } catch (e) {
+      // Tried again at the next start. New messages get their own file either way.
+      diag(`stored files: could not go through the older rows (${(e as { name?: string } | null)?.name ?? 'error'})`);
+    }
+  }
 
   /** Resolves once the rows from before the `byMedia` index are in it (db.ts `indexMedia`; once per device). */
   private indexed: Promise<void> = Promise.resolve();
@@ -2154,7 +2215,7 @@ export class Chats {
       if (r.peer === this.active) shown.add(r.id);
       if (!r.media) continue;
       // Never loaded here: this device won't ask for it any more.
-      if (r.media.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: r.media.id });
+      if (r.media.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: r.media.blob });
       this.dropUrl(r.media.id);
     }
     if (shown.size) this.messages = this.messages.filter((m) => !shown.has(m.id));
@@ -2702,7 +2763,7 @@ export class Chats {
   async clearHistory(pub: string): Promise<void> {
     for (const f of await listMediaRefs(pub)) {
       await deleteMedia(f.id);
-      if (f.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: f.id });
+      if (f.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: f.blob });
       this.dropUrl(f.id);
     }
     await deleteMessages(pub);
@@ -2746,7 +2807,7 @@ export class Chats {
     this.dropP2p(pub);
     for (const f of await listMediaRefs(pub)) {
       await deleteMedia(f.id);
-      if (f.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: f.id });
+      if (f.unloaded) this.inbox.sendFrame({ t: 'blobdone', id: f.blob });
     }
     await deleteMessages(pub);
     this.dropReminders(pub);
@@ -3350,15 +3411,26 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // (A long note this device was still waiting for: what was typed here is the note now.)
     const { note: waited, ...row } = cur;
     if (waited) this.inbox.sendFrame({ t: 'blobdone', id: waited.id });
-    const updated = { ...row, text: t, edited: at };
-    await this.store(updated);
+    // One transaction: the row as it was at that moment says who may have the old text
+    // (a request with it may have been started just now: `tried`), and that mark is not written over.
+    let was = cur;
+    const updated = await updateMessage(m.peer, m.id, (now) => {
+      if (!now) return undefined;
+      was = now;
+      const { note: _n, ...rest } = now;
+      return { ...rest, text: t, edited: at };
+    });
+    if (updated) {
+      this.mirror(updated);
+      this.noteUp(updated);
+    } else await this.store({ ...row, text: t, edited: at });
     await this.refreshLast(m.peer);
     // The other side's copy is queued first, then the one for my other devices, then one flush.
     if (isGroupId(m.peer)) {
-      // To every member who has it; the copies still waiting go out with the new text. (Mentions stay as sent.)
-      for (const p of this.reached(cur)) await this.queueControl(p, { t: 'edit', id: m.id, text: t, g: m.peer }, false);
-    } else if (m.status !== 'sending' && m.status !== 'failed' && !this.isNotes(m.peer)) {
-      // (Not sent yet: the queued message simply goes out with the new text.)
+      // To every member who has it or may have it; the copies still waiting go out with the new text. (Mentions stay as sent.)
+      for (const p of mayHaveCopy(was.mem)) await this.queueControl(p, { t: 'edit', id: m.id, text: t, g: m.peer }, false);
+    } else if (!this.isNotes(m.peer) && mayHaveLeft(was)) {
+      // (Not sent yet, and no request with it started: the queued message simply goes out with the new text.)
       await this.queueControl(m.peer, { t: 'edit', id: m.id, text: t }, false);
     }
     if (this.multi) {
@@ -3598,16 +3670,22 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   /** Removes one message's files, row and queued send, leaving the UI list alone. */
   private async removeLocal(m: Message): Promise<void> {
+    // Its file is going up right now: that stops (the queued send below never goes).
+    this.stopUpload(m.peer, m.id);
     if (m.media) {
       await deleteMedia(m.media.id);
-      if (!m.out && !m.media.have) this.inbox.sendFrame({ t: 'blobdone', id: m.media.id });
+      if (!m.out && !m.media.have) this.inbox.sendFrame({ t: 'blobdone', id: blobKey(m.media) });
       this.dropUrl(m.media.id);
     }
     await deleteMessage(m.peer, m.id);
     if (isGroupId(m.peer)) await this.dropGroupJobs(m.peer, m.id);
     else await this.dropFromOutbox(messageKey(m.peer, m.id));
     // (A long note whose text never got here keeps its file on the server: an undo fetches it after all.)
-    if (this.isNotes(m.peer)) this.notesGone([m.id]);
+    if (this.isNotes(m.peer)) {
+      this.notesGone([m.id]);
+      // Text typed on its page and never saved goes with it.
+      void kvDel(noteDraftKey(m.id)).catch(() => {});
+    }
     // Gone for good: a reminder for it goes too. (A note in the trash keeps its reminder.)
     this.dropReminders(m.peer, [m.id]);
   }
@@ -3620,21 +3698,20 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   async deleteForEveryone(m: Message): Promise<void> {
     if (!this.canDeleteForAll(m)) throw new Error('Messages can only be deleted for everyone within 2 days.');
+    // The row as it was when it was wiped (see `wipeMessage`): a copy that was leaving at that moment is known.
+    const was = await this.wipeMessage((await getMessage(m.peer, m.id)) ?? m);
+    await this.refreshLast(m.peer);
     if (isGroupId(m.peer)) {
-      const cur = (await getMessage(m.peer, m.id)) ?? m;
-      await this.wipeMessage(cur);
-      await this.refreshLast(m.peer);
-      // Copies that didn't go out yet never will; whoever has it is asked to remove it.
+      // Copies that didn't go out yet never will; whoever has it, or may have it (a request
+      // with their copy was started), is asked to remove it. The request goes behind the copy.
       await this.dropGroupJobs(m.peer, m.id);
-      for (const p of this.reached(cur)) await this.queueControl(p, { t: 'delete', id: m.id, g: m.peer }, false);
+      for (const p of mayHaveCopy(was.mem)) await this.queueControl(p, { t: 'delete', id: m.id, g: m.peer }, false);
       await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id }, false);
       return this.flushOutbox();
     }
-    const unsent = m.status === 'sending' || m.status === 'failed';
-    await this.wipeMessage(m);
-    await this.refreshLast(m.peer);
-    if (unsent) await this.dropFromOutbox(messageKey(m.peer, m.id));
-    else if (!this.isNotes(m.peer)) await this.queueControl(m.peer, { t: 'delete', id: m.id }, false);
+    // Not sent yet: it never will be. If a request with it was started all the same, the other side is asked to remove it too.
+    if (was.status === 'sending' || was.status === 'failed') await this.dropFromOutbox(messageKey(m.peer, m.id));
+    if (!this.isNotes(m.peer) && mayHaveLeft(was)) await this.queueControl(m.peer, { t: 'delete', id: m.id }, false);
     await this.syncOut({ t: 'sync', op: 'delete', peer: m.peer, id: m.id }, false);
     await this.flushOutbox();
   }
@@ -4192,7 +4269,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
             ...(md
               ? {
                   media: {
-                    kind: md.kind, mime: md.mime, blob: { id: md.id, key: md.key, nb: md.nb, n: md.n, size: md.size, ...(md.at ? { at: md.at } : {}), ...(md.src ? { src: md.src } : {}) },
+                    kind: md.kind, mime: md.mime, blob: this.syncBlob(md),
                     ...(md.w ? { w: md.w } : {}), ...(md.h ? { h: md.h } : {}), ...(md.dur ? { dur: md.dur } : {}), ...(md.wave ? { wave: md.wave } : {}),
                     ...(md.thumb ? { thumb: md.thumb } : {}), ...(md.fname ? { fname: md.fname } : {}),
                   },
@@ -4276,7 +4353,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       a = rest;
     }
     // Checked here: an over-long caption would be refused by the other app after "sent".
-    if (utf8(caption).length > MAX_CAPTION_BYTES) throw new Error('Caption is over 2 KB.');
+    const long = longCaption(caption);
+    if (long) throw new Error(long);
     // Any other file: only a cleaned name and the bytes, typed so that no browser shows or runs it.
     if (a.kind === 'file') a = { kind: 'file', data: new Blob([a.data], { type: FILE_MIME }), mime: FILE_MIME, fname: cleanFileName(a.fname ?? '') };
     const c = await this.ready(pub);
@@ -4318,7 +4396,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     const list = photos.filter((a) => a.kind === 'image').slice(0, MAX_ALBUM);
     if (!list.length) return;
     if (once) this.onceOk(pub, false);
-    if (utf8(cleanLinks(caption)).length > MAX_CAPTION_BYTES) throw new Error('Caption is over 2 KB.');
+    const long = longCaption(caption);
+    if (long) throw new Error(long);
     const al = list.length > 1 && !once ? toB64url(randomBytes(16)) : undefined;
     try {
       for (let i = 0; i < list.length; i++) {
@@ -4436,7 +4515,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (!media) return;
     await deleteMedia(media.id);
     // Never loaded here: this device won't ask for it any more.
-    if (!media.have) this.inbox.sendFrame({ t: 'blobdone', id: media.id });
+    if (!media.have) this.inbox.sendFrame({ t: 'blobdone', id: blobKey(media) });
     this.dropUrl(media.id);
   }
 
@@ -4599,8 +4678,12 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     await this.flushOutbox();
   }
 
-  /** Builds the wire payload for a queued message (uploading media first). */
-  private async payloadFor(msg: Message): Promise<Payload> {
+  /**
+   * The wire payload of a queued message, from its row as it is now. Nothing
+   * is uploaded here (`uploadFor` does that first), so it is made again right
+   * before the request, from the row as it is then.
+   */
+  private payloadOf(msg: Message): Payload {
     const reply = msg.reply ? { reply: msg.reply } : {};
     const fwd = msg.fwd ? { fwd: true as const } : {};
     // A group message says which group it is in; the same payload goes to every member.
@@ -4618,43 +4701,81 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (msg.loc) return { t: 'loc', lat: msg.loc.lat, lon: msg.loc.lon, acc: msg.loc.acc, name: this.me.name, ...reply, ...g, ...ttl };
     if (!msg.media) return { t: 'text', text: msg.text, name: this.me.name, ...reply, ...fwd, ...grp, ...once };
     const m = msg.media;
-    // What everyone else gets: the id the file is stored under (the id of my row is for this device only).
-    const ref: BlobRef = { id: blobKey(m), key: m.key, nb: m.nb, n: m.n, size: m.size, ...(m.at ? { at: m.at } : {}) };
-    if (!m.uploaded) {
-      if (this.inbox.ended) throw new SendError('Account removed, sorry.', false, 403);
-      // A file forwarded to several chats: the first of its messages uploads it, for all of them.
-      if (!m.src || !(await this.sharedUploaded(m.src))) {
-        // The server asked to leave that inbox alone: the upload would not be sent, so nothing is encrypted for it.
-        const held = this.inbox.held(m.at === this.me.pub ? this.me.pub : msg.peer);
-        if (held) throw heldError(held);
-        const data = await getMedia(m.id);
-        if (!data) throw new SendError('The file is no longer on this device.', false);
-        const chunks = encryptChunks(ref, new Uint8Array(await data.arrayBuffer()));
-        if (m.at === this.me.pub) {
-          // Group media, or a forward to several chats: once, to my own inbox, readable by everyone the message(s) go to
-          // who lives on my server. (A member on another server gets a copy of their own: `payloadForMember`.)
-          await upload(this.me, this.me.pub, ref, chunks, (m.rd ?? (msg.mem ? Object.keys(msg.mem) : [msg.peer])).filter((p) => !this.isFar(p)));
-          // This device has the file: only my other devices and the readers hold the server copy.
-          this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
-          if (m.src) await this.noteSharedUpload(m.src);
-        } else await upload(this.me, msg.peer, ref, chunks, undefined, this.routeOf(msg.peer));
-      }
-      // In one transaction: a receipt or reaction that arrives meanwhile is not written over.
-      const now = await updateMessage(msg.peer, msg.id, (cur) => {
-        const row = cur ?? msg;
-        if (!row.media) return undefined;
-        const { rd: _rd, ...media } = row.media;
-        return { ...row, media: { ...media, uploaded: true } };
-      });
-      if (now) this.mirror(now);
-    }
     return {
-      t: 'media', kind: m.kind, name: this.me.name, blob: ref, mime: m.mime,
+      t: 'media', kind: m.kind, name: this.me.name, blob: this.blobOf(m), mime: m.mime,
       ...(m.w ? { w: m.w } : {}), ...(m.h ? { h: m.h } : {}), ...(m.dur ? { dur: m.dur } : {}), ...(m.wave ? { wave: m.wave } : {}),
       ...(m.thumb ? { thumb: m.thumb } : {}), ...(m.fname ? { fname: m.fname } : {}),
       ...(msg.text ? { caption: msg.text } : {}), ...reply, ...fwd, ...grp, ...once,
       ...(msg.al && m.kind === 'image' && !msg.once ? { al: msg.al } : {}),
     };
+  }
+
+  /**
+   * What my other devices get of a file of mine. One uploaded once for several chats (a forward: `src` and `at`)
+   * goes with both ids, as it always did. Any other goes under the id the server knows it by.
+   */
+  private syncBlob(m: MediaMeta): BlobRef {
+    const ref = this.blobOf(m);
+    return m.src && m.at ? { ...ref, id: m.id, src: m.src } : ref;
+  }
+
+  /** What everyone else gets of a file: the id it is stored under (the id of my row is for this device only). */
+  private blobOf(m: MediaMeta): BlobRef {
+    return { id: blobKey(m), key: m.key, nb: m.nb, n: m.n, size: m.size, ...(m.at ? { at: m.at } : {}) };
+  }
+
+  /**
+   * Runs one upload of a message's file so that deleting the message stops it
+   * (`stopUpload`; a StoppedError then). Not for a file forwarded to several
+   * chats (`shared`): the messages for the other chats wait for that upload,
+   * so it goes on.
+   */
+  private async stoppable(msg: Message, shared: boolean, run: (signal?: AbortSignal) => Promise<void>): Promise<void> {
+    if (shared) return run();
+    const key = messageKey(msg.peer, msg.id);
+    const stop = new AbortController();
+    this.uploads.set(key, stop);
+    try {
+      await run(stop.signal);
+    } finally {
+      if (this.uploads.get(key) === stop) this.uploads.delete(key);
+    }
+  }
+
+  /** Uploads a queued message's file, if that is still to do (seconds, or minutes for a video). */
+  private async uploadFor(msg: Message): Promise<void> {
+    if (msg.once && !hasOnceContent(msg)) throw new SendError('This view once message is no longer on this device.', false);
+    const m = msg.media;
+    if (!m || m.uploaded) return;
+    const ref = this.blobOf(m);
+    if (this.inbox.ended) throw new SendError('Account removed, sorry.', false, 403);
+    // A file forwarded to several chats: the first of its messages uploads it, for all of them.
+    if (!m.src || !(await this.sharedUploaded(m.src))) {
+      // The server asked to leave that inbox alone: the upload would not be sent, so nothing is encrypted for it.
+      const held = this.inbox.held(m.at === this.me.pub ? this.me.pub : msg.peer);
+      if (held) throw heldError(held);
+      await this.stoppable(msg, !!m.src, async (signal) => {
+        const data = await getMedia(m.id);
+        if (!data) throw new SendError('The file is no longer on this device.', false);
+        const chunks = encryptChunks(ref, new Uint8Array(await data.arrayBuffer()));
+        if (m.at === this.me.pub) {
+          // Group media, or a forward to several chats: once, to my own inbox, readable by everyone the message(s) go to
+          // who lives on my server. (A member on another server gets a copy of their own: `uploadForMember`.)
+          await upload(this.me, this.me.pub, ref, chunks, (m.rd ?? (msg.mem ? Object.keys(msg.mem) : [msg.peer])).filter((p) => !this.isFar(p)), null, signal);
+          // This device has the file: only my other devices and the readers hold the server copy.
+          this.inbox.sendFrame({ t: 'blobdone', id: ref.id });
+          if (m.src) await this.noteSharedUpload(m.src);
+        } else await upload(this.me, msg.peer, ref, chunks, undefined, this.routeOf(msg.peer), signal);
+      });
+    }
+    // In one transaction: a receipt or reaction that arrives meanwhile is not written over.
+    // (A row deleted during the upload stays gone.)
+    const now = await updateMessage(msg.peer, msg.id, (cur) => {
+      if (!cur?.media) return undefined;
+      const { rd: _rd, ...media } = cur.media;
+      return { ...cur, media: { ...media, uploaded: true } };
+    });
+    if (now) this.mirror(now);
   }
 
   /**
@@ -4666,23 +4787,31 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * that says so (no `at`). The bytes are the same encrypted chunks under
    * the same id; uploaded once per such member (`mem[peer].up`).
    */
-  private async payloadForMember(msg: Message, peer: string): Promise<Payload> {
-    const p = await this.payloadFor(msg);
-    const far = this.routeOf(peer);
-    if (!far || p.t !== 'media' || p.blob.at !== this.me.pub || !msg.media) return p;
+  private payloadOfMember(msg: Message, peer: string): Payload {
+    const p = this.payloadOf(msg);
+    if (!this.routeOf(peer) || p.t !== 'media' || p.blob.at !== this.me.pub) return p;
     const { at: _at, ...blob } = p.blob;
-    const cur = (await getMessage(msg.peer, msg.id)) ?? msg;
-    if (!cur.mem?.[peer]?.up) {
-      if (this.inbox.ended) throw new SendError('Account removed, sorry.', false, 403);
-      const held = this.inbox.held(peer);
-      if (held) throw heldError(held);
-      const data = await getMedia(msg.media.id);
-      if (!data) throw new SendError('The file is no longer on this device.', false);
-      await upload(this.me, peer, blob, encryptChunks(blob, new Uint8Array(await data.arrayBuffer())), undefined, far);
-      const now = await updateMessage(msg.peer, msg.id, (row) => (row?.mem?.[peer] ? { ...row, mem: { ...row.mem, [peer]: { ...row.mem[peer], up: true as const } } } : undefined));
-      if (now) this.mirror(now);
-    }
     return { ...p, blob };
+  }
+
+  /** The upload of that member's own copy of the file (see `payloadOfMember`), if it is still to do. After `uploadFor`. */
+  private async uploadForMember(msg: Message, peer: string): Promise<void> {
+    const far = this.routeOf(peer);
+    const m = msg.media;
+    if (!far || !m || m.at !== this.me.pub) return;
+    const { at: _at, ...blob } = this.blobOf(m);
+    const cur = (await getMessage(msg.peer, msg.id)) ?? msg;
+    if (cur.mem?.[peer]?.up) return;
+    if (this.inbox.ended) throw new SendError('Account removed, sorry.', false, 403);
+    const held = this.inbox.held(peer);
+    if (held) throw heldError(held);
+    await this.stoppable(msg, false, async (signal) => {
+      const data = await getMedia(m.id);
+      if (!data) throw new SendError('The file is no longer on this device.', false);
+      await upload(this.me, peer, blob, encryptChunks(blob, new Uint8Array(await data.arrayBuffer())), undefined, far, signal);
+    });
+    const now = await updateMessage(msg.peer, msg.id, (row) => (row?.mem?.[peer] ? { ...row, mem: { ...row.mem, [peer]: { ...row.mem[peer], up: true as const } } } : undefined));
+    if (now) this.mirror(now);
   }
 
   /** Is this person blocked by me? (From the list on screen, which mirrors the database.) */
@@ -4734,8 +4863,10 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     if (entry.type === 'gmessage') {
       // One member's copy of a group message.
       const { gid, id } = entry;
+      /** Does this member's copy still wait to be sent? */
+      const waits = (m: Message | undefined): m is Message => !!m && !m.deleted && m.mem?.[peer]?.st === 'sending';
       const msg = await getMessage(gid, id);
-      if (!msg || msg.deleted || msg.mem?.[peer]?.st !== 'sending') {
+      if (!waits(msg)) {
         await drop();
         return null;
       }
@@ -4748,9 +4879,50 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         await this.onceLeft(gid, id);
         return null;
       }
+      // The file first. Deleted meanwhile: its upload was stopped, nothing goes, and nothing failed.
+      try {
+        await this.uploadFor(msg);
+        await this.uploadForMember(msg, peer);
+      } catch (e) {
+        if (waits(await getMessage(gid, id))) throw e;
+        await drop();
+        return null;
+      }
+      // The row as it is now, after the upload and again right before the request (`leaving`, which
+      // also notes on the row that a request with this copy is started): deleted meanwhile, it
+      // does not go; edited meanwhile, the new text goes.
+      /** This pass put the note on the row (an earlier request that may have arrived keeps its own). */
+      const noted = { now: false };
+      const copy = async (leaving: boolean): Promise<Outgoing | null> => {
+        const row = leaving
+          ? await updateMessage(gid, id, (cur) => {
+              noted.now = waits(cur) && !!cur.mem && !cur.mem[peer].tried;
+              return noted.now && cur?.mem ? { ...cur, mem: { ...cur.mem, [peer]: { ...cur.mem[peer], tried: true as const } } } : undefined;
+            })
+          : await getMessage(gid, id);
+        if (!waits(row)) {
+          await drop();
+          return null;
+        }
+        if (leaving) this.mirror(row);
+        return { id, ts: row.ts, payload: this.payloadOfMember(row, peer), push: true };
+      };
+      const out = await copy(false);
+      if (!out) return null;
       return {
         peer,
-        out: { id, ts: msg.ts, payload: await this.payloadForMember(msg, peer), push: true },
+        out,
+        leaving: () => copy(true),
+        // Nothing was sent (no keys, or told to wait): the note that a request was started is taken back.
+        unsent: async () => {
+          if (!noted.now) return;
+          await updateMessage(gid, id, (cur) => {
+            const st = cur?.mem?.[peer];
+            if (!cur?.mem || !st?.tried) return undefined;
+            const { tried: _t, ...rest } = st;
+            return { ...cur, mem: { ...cur.mem, [peer]: rest } };
+          });
+        },
         done: async () => {
           const now = await this.setMember(gid, id, peer, 'sent');
           await drop();
@@ -4759,8 +4931,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           if (now?.reactMe && !now.deleted) await this.queueControl(peer, { t: 'react', id, e: now.reactMe as Reaction, g: gid });
         },
         failed: async (err) => {
-          await this.setMember(gid, id, peer, 'failed');
+          const now = await this.setMember(gid, id, peer, 'failed');
           await drop();
+          if (now?.deleted) return; // deleted meanwhile: nothing to say about it
           this.errorPeer = gid;
           this.error = `Not delivered to ${this.memberName(peer, gid)}. ${err.message || 'Send failed.'}`;
         },
@@ -4824,18 +4997,64 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       };
     }
     const id = entry.id;
+    /** Does the message still wait to be sent? */
+    const waits = (m: Message | undefined): m is Message => !!m && !m.deleted && m.status === 'sending';
     const msg = await getMessage(peer, id);
-    if (!msg || msg.status !== 'sending' || msg.deleted) {
+    if (!waits(msg)) {
       await drop();
       return null;
     }
+    // The file first. Deleted meanwhile: its upload was stopped, nothing goes, and nothing failed.
+    try {
+      await this.uploadFor(msg);
+    } catch (e) {
+      if (waits(await getMessage(peer, id))) throw e;
+      await drop();
+      return null;
+    }
+    // The row as it is now, after the upload and again right before the request (`leaving`, which also
+    // notes on the row that a request with it is started, in the same transaction): deleted
+    // meanwhile, it does not go; a caption edited meanwhile goes as edited.
+    /** This pass put the note on the row (an earlier request that may have arrived keeps its own). */
+    const noted = { now: false };
+    const current = async (leaving: boolean): Promise<Outgoing | null> => {
+      const row = leaving
+        ? await updateMessage(peer, id, (cur) => {
+            noted.now = waits(cur) && !cur.tried;
+            return noted.now && cur ? { ...cur, tried: true as const } : undefined;
+          })
+        : await getMessage(peer, id);
+      if (!waits(row)) {
+        await drop();
+        return null;
+      }
+      if (leaving) this.mirror(row);
+      return { id, ts: row.ts, payload: this.payloadOf(row), push: true };
+    };
+    const out = await current(false);
+    if (!out) return null;
     return {
       peer,
-      out: { id, ts: msg.ts, payload: await this.payloadFor(msg), push: true },
+      out,
+      leaving: () => current(true),
+      // Nothing was sent (no keys, or told to wait): the note that a request was started is taken back.
+      unsent: async () => {
+        if (!noted.now) return;
+        await updateMessage(peer, id, (cur) => {
+          if (!cur?.tried) return undefined;
+          const { tried: _t, ...rest } = cur;
+          return rest;
+        });
+      },
       done: async () => {
         // A receipt may already have arrived while the POST was in flight.
         // (One transaction: read, then written back, it took that receipt's tick away again.)
-        const now = await updateMessage(peer, id, (cur) => (cur && RANK[cur.status] < RANK.sent ? { ...cur, status: 'sent' } : undefined));
+        // Deleted for everyone while the request was under way: the placeholder stays as it is (they are asked to remove it).
+        const now = await updateMessage(peer, id, (cur) => {
+          if (!cur || cur.deleted || RANK[cur.status] >= RANK.sent) return undefined;
+          const { tried: _t, ...rest } = cur;
+          return { ...rest, status: 'sent' as const };
+        });
         if (now) this.mirror(now);
         await drop();
         await this.onceLeft(peer, id); // view once: gone from here once it has left
@@ -4844,10 +5063,15 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         if (now?.reactMe && !now.deleted) await this.sendReaction(peer, id, now.reactMe as Reaction);
       },
       failed: async (err) => {
-        const m = await getMessage(peer, id);
-        if (m) await this.setStatus(m, 'failed');
+        // Refused for good: nothing arrived. (A message deleted meanwhile stays as it is, and nothing is said about it.)
+        const now = await updateMessage(peer, id, (cur) => {
+          if (!cur || cur.deleted) return undefined;
+          const { tried: _t, ...rest } = cur;
+          return { ...rest, status: 'failed' as const };
+        });
+        if (now) this.mirror(now);
         await drop();
-        report(err);
+        if (now && !now.deleted) report(err);
       },
     };
   }
@@ -4956,7 +5180,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   private async setStatus(msg: Message, status: Message['status']): Promise<void> {
     // On the stored row, in one transaction: a status change never overwrites a newer edit, upload flag or receipt.
-    const next = await updateMessage(msg.peer, msg.id, (cur) => ({ ...(cur ?? msg), status }));
+    // (A row that is gone meanwhile stays gone.)
+    const next = await updateMessage(msg.peer, msg.id, (cur) => (cur ? { ...cur, status } : undefined));
     if (next) this.mirror(next);
   }
 }

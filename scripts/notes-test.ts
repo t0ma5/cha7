@@ -3,7 +3,7 @@
 // Run: node scripts/notes-test.ts
 
 import { tagsOf, tagParts, tagQuery, tagFromLabel, hasTag, TAG_MAX } from '../web/src/lib/tags.ts';
-import { noteTitle, notePreview, noteCard, mergeAlbums, sortCards, tagCounts, isLongNote, noteCaption, passesFilter, shelfCards, onShelf, rowOnShelf, trashDue, trashDaysLeft, TRASH_DAYS, TRASH_MS, type NoteCard, type NoteFilter, type NotesShelf } from '../web/src/lib/notes.ts';
+import { draftState, noteDraftKey, noteTitle, notePreview, noteCard, mergeAlbums, sortCards, tagCounts, isLongNote, noteCaption, passesFilter, shelfCards, onShelf, rowOnShelf, trashDue, trashDaysLeft, TRASH_DAYS, TRASH_MS, type NoteCard, type NoteFilter, type NotesShelf } from '../web/src/lib/notes.ts';
 import { zipStore, crc32 } from '../web/src/lib/zip.ts';
 import { readZip } from '../web/src/lib/importer.ts';
 import { frontMatter, noteMarkdown, fileBase, freeName, groupNotes } from '../web/src/lib/notesexport.ts';
@@ -166,6 +166,39 @@ check('markdown note: its own heading stays the title', n2.text.startsWith('# Ow
 const exported = noteMarkdown([row('Hello #t', { id: 'z'.repeat(22), ts: 1000 })], [null], false);
 const back = parseMarkdownNote('Hello.md', exported);
 check('a cha7 export reads back with its id and date', back.id === 'z'.repeat(22) && back.ts === 1000 && back.text.includes('Hello #t'));
+{
+  // Pictures linked in a file: taken out when they are among the picked files, in every way they are written.
+  const pic = (s: string) => parseMarkdownNote('n.md', s, (l) => l !== 'missing.png');
+  const p1 = pic('# T\n![a](x.png) and ![b]( <dir/y.jpg> "title" ) and ![[z.webp|200]] and ![[w.png]]\n![c](missing.png) ![d](https://a.example/p.png) ![e](x.png');
+  check('linked pictures are taken out, the rest stays', same(p1.links, ['x.png', 'dir/y.jpg', 'z.webp', 'w.png']) && p1.text === '# T\n and  and  and \n![c](missing.png) ![d](https://a.example/p.png) ![e](x.png');
+  check('an alt text with a bracket, a link in <>, an encoded name', same(pic('![a[b](x.png)![](<y.png>)![](a%20b.png)').links, ['x.png', 'y.png', 'a b.png']));
+  // A file of many unfinished pictures is read in step with its length (bound far above the few ms it takes).
+  const quick = (name: string, input: string) => {
+    const t = performance.now();
+    const r = parseMarkdownNote('n.md', input, () => true);
+    const ms = performance.now() - t;
+    check(`quick: ${name} (${ms.toFixed(0)} ms)`, ms < 1500 && r.links.length === 0);
+  };
+  quick('many ![', '!['.repeat(50_000));
+  quick('many ![[', '![['.repeat(40_000));
+  quick('many ![](', '![]('.repeat(30_000) + ' '.repeat(30_000));
+  quick('many ![[a|', '![[a|'.repeat(30_000));
+  const t0 = performance.now();
+  const fmSlow = parseFrontMatter(`---\ntitle:${' '.repeat(60_000)}x\u2028y\n-${' '.repeat(60_000)}x\u2028y\n---\nbody`);
+  check('quick: front matter lines of many spaces', performance.now() - t0 < 1500 && fmSlow.body === 'body');
+  const kept = parseKeepNote({ title: 'L', listContent: [{ text: `a${' '.repeat(60_000)}b \n c`, isChecked: false }], createdTimestampUsec: 1 });
+  check('quick: a Keep list item of many spaces, its line break one space', !!kept && kept.text.endsWith('b c') && performance.now() - t0 < 3000);
+}
+{
+  // A note's draft (text typed on its page, not saved yet), against the note as it is saved now.
+  const d = (text: string, base: string) => ({ text, base, at: 1 });
+  check('draft: none kept, or nothing in it that is not saved', draftState(undefined, 'a') === 'none' && draftState(null, null) === 'none' && draftState(d('a ', 'x'), 'a') === 'none' && draftState(d('  ', ''), null) === 'none');
+  check('draft: a new note goes on where it stopped', draftState(d('typed', ''), null) === 'resume');
+  check('draft: the note is as it was when the typing started: goes on', draftState(d('a b', 'a'), 'a') === 'resume' && draftState(d('', 'a'), 'a\n') === 'resume');
+  check('draft: the note was saved since: asked, never put in its place', draftState(d('a b', 'a'), 'a c') === 'changed' && draftState(d('mine', ''), 'theirs') === 'changed');
+  check('draft: something that is no draft is none', draftState({ text: 1, base: 'a' } as never, 'a') === 'none' && draftState({} as never, null) === 'none');
+  check('draft: one key per note, one for the new note', noteDraftKey('abc') === 'noteDraft:abc' && noteDraftKey(null) === 'noteDraft:new');
+}
 const keep = { title: 'Groceries', listContent: [{ text: 'milk', isChecked: true }, { text: 'eggs', isChecked: false }], labels: [{ name: 'Home stuff' }], isTrashed: false, isArchived: true, createdTimestampUsec: 2_000_000, userEditedTimestampUsec: 5_000_000 };
 check('Keep note recognised', isKeepNote(keep) && !isKeepNote({ foo: 1 }));
 const k = parseKeepNote(keep)!;

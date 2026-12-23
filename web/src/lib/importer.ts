@@ -438,6 +438,15 @@ export function parseWhatsApp(txt: string | null, md: string | null): ParsedChat
 
 type TgEntity = { type?: string; text?: string };
 
+/** The text without the line breaks at its start and its end. */
+function trimBreaks(t: string): string {
+  let a = 0;
+  let b = t.length;
+  while (a < b && t[a] === '\n') a++;
+  while (b > a && t[b - 1] === '\n') b--;
+  return t.slice(a, b);
+}
+
 /** Telegram's text pieces as Markdown (**bold**, _italic_, ~~strike~~, `code`, code blocks). */
 function tgText(m: { text?: unknown; text_entities?: unknown }): string {
   const ents = Array.isArray(m.text_entities) ? (m.text_entities as TgEntity[]) : null;
@@ -455,7 +464,7 @@ function tgText(m: { text?: unknown; text_entities?: unknown }): string {
           return `~~${t}~~`;
         case 'code':
         case 'pre':
-          return t.includes('\n') ? `\n\`\`\`\n${t.replace(/^\n+|\n+$/g, '')}\n\`\`\`\n` : `\`${t}\``;
+          return t.includes('\n') ? `\n\`\`\`\n${trimBreaks(t)}\n\`\`\`\n` : `\`${t}\``;
         default:
           return t; // plain, link, mention, hashtag…
       }

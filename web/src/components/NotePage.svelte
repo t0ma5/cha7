@@ -6,14 +6,20 @@
   // Checklists can be ticked while not editing. A new note ("New note" in the
   // list view) starts empty; its first save sends it.
   //
+  // What is typed is also kept as a draft while it is typed (kv, sealed by the
+  // app lock), so a reload, the app lock, a closed tab or a crash loses
+  // nothing: the note (or "New note") opens with it again. See DOCS "Notes".
+  //
   // Here a long note (up to 1 MB) is drawn whole; the chat view and the list
   // show only its start.
   import { onDestroy, tick } from 'svelte';
   import { MAX_ALBUM } from '@cha7/shared';
   import type { Chats } from '../lib/chats.svelte.ts';
-  import { getMessage, listMessagesAround, type Message } from '../lib/db.ts';
+  import { getMessage, kvDel, kvGet, kvSet, listMessagesAround, type Message } from '../lib/db.ts';
+  import { beforeLock } from '../lib/lock.svelte.ts';
   import { MAX_FORMAT_NOTE, toggleTask } from '../lib/markdown.ts';
-  import { noteTitle } from '../lib/notes.ts';
+  import { draftState, noteDraftKey, noteTitle, type NoteDraft } from '../lib/notes.ts';
+  import { holdReload } from '../lib/update.svelte.ts';
   import { htmlToMarkdown } from '../lib/paste.ts';
   import { trapFocus } from '../lib/focus.ts';
   import FormattedText from './FormattedText.svelte';
@@ -74,7 +80,10 @@
     if (closed || noteId !== want) return;
     if (!row || row.deleted || row.sys) {
       // Deleted (here, or on another device of mine): nothing to show.
-      if (!editing) onClose();
+      if (!editing) {
+        void kvDel(noteDraftKey(want)).catch(() => {});
+        onClose();
+      }
       return;
     }
     let rows = row.media ? [row] : [];
@@ -86,7 +95,105 @@
     }
     m = row;
     media = rows;
+    if (!draftRead) await readDraft(row);
   }
+
+  // ---------- The draft: what is typed here and not saved yet ----------
+
+  /** The saved text the typing started from: with it the draft can tell later whether the note was saved elsewhere since. */
+  let base = '';
+  /** A draft for this note is in kv (so it is deleted once nothing is unsaved). */
+  let kept = false;
+  /** The draft was looked for: only then is one written or deleted. */
+  let draftRead = false;
+  /** A draft from before the note was changed on another device: the page shows the saved note and asks. */
+  let draftAsk = $state.raw<NoteDraft | null>(null);
+  let draftTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Once, when the page has its note (a new note: at once): a draft left by a reload, the lock or a closed tab comes back. */
+  async function readDraft(row: Message | null) {
+    const key = noteDraftKey(row?.id ?? null);
+    const d = await kvGet<NoteDraft>(key).catch(() => undefined);
+    if (closed || draftRead) return;
+    draftRead = true;
+    if (!d) return;
+    kept = true;
+    const what = draftState(d, row ? row.text : null);
+    if (what === 'none') return forgetDraft(key);
+    // Typing has started meanwhile: that is the newer text.
+    if (row ? editing : text.trim() !== '') return;
+    if (!row) text = d.text;
+    else if (!canEdit) return;
+    else if (what === 'changed') draftAsk = d;
+    else {
+      base = row.text;
+      text = d.text;
+      editing = true;
+      void tick().then(() => box?.focus({ preventScroll: true }));
+    }
+  }
+  // svelte-ignore state_referenced_locally
+  if (id === null) void readDraft(null);
+
+  /** "Edit my text": the draft goes into the text box (nothing is saved before Done or leaving). */
+  function useDraft() {
+    const d = draftAsk;
+    if (!d || !m) return;
+    draftAsk = null;
+    error = '';
+    base = m.text;
+    text = d.text;
+    editing = true;
+    void tick().then(() => box?.focus({ preventScroll: true }));
+  }
+  function dropDraft() {
+    draftAsk = null;
+    forgetDraft();
+  }
+  /** The note's draft leaves kv (saved, deleted, or nothing unsaved any more). */
+  function forgetDraft(key = noteDraftKey(noteId)) {
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = null;
+    if (!kept) return;
+    kept = false;
+    void kvDel(key).catch(() => {});
+  }
+  /** Writes the draft now (or deletes it when nothing is unsaved). */
+  function writeDraft(): Promise<void> {
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = null;
+    if (!draftRead || closed || draftAsk || busy) return Promise.resolve();
+    if (!dirty()) {
+      forgetDraft();
+      return Promise.resolve();
+    }
+    kept = true;
+    return kvSet(noteDraftKey(noteId), { text, base, at: Date.now() } satisfies NoteDraft).catch(() => {});
+  }
+  // A moment after the last key, like the message box's draft.
+  $effect(() => {
+    void text;
+    if (!editing) return;
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => void writeDraft(), 400);
+  });
+  // At once when the app goes to the background (it may be closed or locked there), and before this tab locks.
+  $effect(() => {
+    const now = () => void writeDraft();
+    const hidden = () => document.hidden && now();
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pagehide', now);
+    const off = beforeLock(writeDraft);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      window.removeEventListener('pagehide', now);
+      off();
+    };
+  });
+  // Unsaved text: an automatic update reload waits (lib/update.svelte.ts).
+  $effect(() => {
+    if (editing && text.trim() !== (m?.text ?? '').trim()) return holdReload('note');
+  });
 
   // The note's card changes whenever its row does (an edit, a tick, its text or file arriving,
   // archived on another device): the row is read again. Not while it is being edited here.
@@ -109,12 +216,15 @@
   /** In the trash: it is only read here, taken back or deleted for good. */
   const trashed = $derived(!!m?.trash);
   const canEdit = $derived(!!m && chats.canEdit(m) && !waiting && !trashed);
+  /** The pencil and the double tap: not while a kept draft waits for its answer. */
+  const mayEdit = $derived(canEdit && !draftAsk);
   const isPinned = $derived(!!m && pinned === m.id);
   const when = (ts: number) => new Date(ts).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
   function startEdit() {
-    if (!m || !canEdit || editing) return;
+    if (!m || !mayEdit || editing) return;
     error = '';
+    base = m.text;
     text = m.text;
     editing = true;
     void tick().then(() => box?.focus({ preventScroll: true }));
@@ -125,11 +235,20 @@
 
   /** Saves what is in the text box: a new note is sent, a changed one is an edit. False: it could not be saved (the page says why). */
   async function save(): Promise<boolean> {
-    if (!dirty()) return true;
+    if (!dirty()) {
+      forgetDraft();
+      return true;
+    }
     const t = text.trim();
+    const key = noteDraftKey(noteId);
     busy = true;
     error = '';
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = null;
     try {
+      // The draft is on the disk until the note is: a save that is cut off loses nothing.
+      kept = true;
+      await kvSet(key, { text, base, at: Date.now() } satisfies NoteDraft).catch(() => {});
       if (!m) {
         const row = await chats.addNote(t);
         m = row;
@@ -139,6 +258,7 @@
         await chats.edit(m, t);
         m = (await getMessage(peer, m.id)) ?? m;
       }
+      forgetDraft(key);
       return true;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Could not save the note.';
@@ -169,13 +289,23 @@
 
   // Leaving another way (the chat is closed, another chat opens): what was typed is saved all the same.
   onDestroy(() => {
+    if (draftTimer) clearTimeout(draftTimer);
     if (closed) return;
     closed = true;
-    if (!dirty()) return;
+    // A save is on its way (Done, or the back button): it goes on by itself. Saving again here would store a new note twice.
+    if (busy || !dirty()) return;
     const t = text.trim();
     const row = m;
-    if (!row) void chats.addNote(t).catch(() => {});
-    else if (t || row.media) void chats.edit(row, t).catch(() => {});
+    const key = noteDraftKey(noteId);
+    // The draft stays until the note is saved: if this fails, it is there when the note is opened again.
+    void kvSet(key, { text, base, at: Date.now() } satisfies NoteDraft)
+      .catch(() => {})
+      .then(async () => {
+        if (!row) await chats.addNote(t);
+        else if (t || row.media) await chats.edit(row, t);
+        await kvDel(key);
+      })
+      .catch(() => {});
   });
 
   async function tick1(n: number) {
@@ -213,6 +343,7 @@
   function remove() {
     if (!m) return;
     const rows = media.length > 1 ? media : [m];
+    forgetDraft();
     closed = true;
     if (m.trash) onPurge(rows);
     else onDelete(rows);
@@ -283,7 +414,7 @@
     {#if editing}
       <button type="button" class="donebtn" disabled={busy} onclick={done}><Icon name="check" /> {busy ? 'Saving…' : 'Done'}</button>
     {:else if m}
-      {#if canEdit}
+      {#if mayEdit}
         <button type="button" class="icon-btn" aria-label={m.media ? 'Edit caption' : 'Edit'} title={m.media ? 'Edit caption' : 'Edit'} onclick={startEdit}><Icon name="edit" /></button>
       {/if}
       {#if m.text}<button type="button" class="icon-btn" aria-label="Copy" title="Copy" onclick={copy}><Icon name="copy" /></button>{/if}
@@ -310,6 +441,13 @@
       <span>Delete this note for ever? It goes from all your devices and can't come back.</span>
       <button type="button" class="danger" onclick={remove}>Delete for ever</button>
       <button type="button" class="ghost" onclick={() => (confirmDelete = false)}>Keep</button>
+    </div>
+  {/if}
+  {#if draftAsk && !editing}
+    <div class="note two" role="alertdialog" aria-label="Text you typed here was not saved">
+      <span>Text you typed here was not saved, and the note was changed since, on another device. Below is the note as it is now.</span>
+      <button type="button" onclick={useDraft}>Edit my text</button>
+      <button type="button" class="ghost" onclick={dropDraft}>Discard it</button>
     </div>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}

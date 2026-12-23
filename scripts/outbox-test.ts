@@ -1,7 +1,7 @@
 // Unit test for web/src/lib/outbox.ts. Run: node scripts/outbox-test.ts
 
 import {
-  LANES, RETRY_MAX_MS, RETRY_MIN_MS, WAIT_LOOK_MS, countQueued, countQueuedBy, ctrlKey, flushLane, flushPass, groupKey, laneKeys, laneOf, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
+  LANES, RETRY_MAX_MS, RETRY_MIN_MS, WAIT_LOOK_MS, countQueued, countQueuedBy, ctrlKey, flushLane, flushPass, groupKey, laneKeys, laneOf, mayHaveCopy, mayHaveLeft, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
   type FlushDeps, type Lane, type LaneState, type SendFailure,
 } from '../web/src/lib/outbox.ts';
 
@@ -313,6 +313,83 @@ check('nothing queued: no retry, and the delay is short again', JSON.stringify([
     const yr = await flushPass(y.deps('peers'));
     check('made ready and refused for good: told and dropped, the next goes; an unknown error stops the pass as a failure', x.refused.join() === messageKey(a, 'm1') && x.box.length === 0 && !xr.failed && yr.failed && yr.stopped && y.box.length === 2 && y.sends.length === 0);
   }
+}
+
+// ---------- Deleted or edited while it was on its way ----------
+{
+  const me = 'M'.repeat(43);
+  const a = 'A'.repeat(43);
+  const b = 'B'.repeat(43);
+  type Fail = SendFailure & { message: string };
+  const fail = (retryable: boolean, status: number, until = 0): Fail => ({ retryable, status, until, message: 'no' });
+  /** A small outbox: each entry is made ready, asked once more right before its request (`leaving`), then sent. */
+  const run = async (box: string[], leaving: (key: string) => string | null, answer: (peer: string, out: string) => Fail | null = () => null) => {
+    const w = { box: [...box], log: [] as string[] };
+    const drop = (key: string) => void (w.box = w.box.filter((k) => k !== key));
+    const res = await flushPass<string, Fail>({
+      keys: async () => laneKeys(w.box, 'peers', me),
+      prepare: async (key) => {
+        w.log.push(`ready ${key}`);
+        return {
+          peer: parseOutboxKey(key)!.peer,
+          out: key,
+          leaving: async () => {
+            w.log.push(`leaving ${key}`);
+            const now = leaving(key);
+            if (now === null) drop(key);
+            return now;
+          },
+          unsent: async () => void w.log.push(`unsent ${key}`),
+          done: async () => drop(key),
+          failed: async () => {
+            w.log.push(`failed ${key}`);
+            drop(key);
+          },
+        };
+      },
+      sendMany: async (peer, outs) => {
+        w.log.push(`send ${outs.join(',')}`);
+        return outs.map((o) => answer(peer, o));
+      },
+      toError: (e) => (e && typeof e === 'object' && 'retryable' in e ? (e as Fail) : fail(true, 0)),
+      refused: async (key) => drop(key),
+      maxBatch: 20,
+    });
+    return { ...w, res };
+  };
+  const m1 = messageKey(a, 'm1');
+  const m2 = messageKey(a, 'm2');
+  const m3 = messageKey(b, 'm3');
+
+  // Two photos for one inbox: the first is made ready, then the second uploads for a while. The first is deleted meanwhile.
+  const del = await run([m1, m2, m3], (k) => (k === m1 ? null : k));
+  check('deleted while the batch waited: it is not sent, the rest is', del.log.filter((l) => l.startsWith('send')).join(' / ') === `send ${m2} / send ${m3}` && del.box.length === 0);
+  check('each entry is asked once more after all of its batch are ready, right before the request', del.log.join(' / ') === [`ready ${m1}`, `ready ${m2}`, `leaving ${m1}`, `leaving ${m2}`, `send ${m2}`, `ready ${m3}`, `leaving ${m3}`, `send ${m3}`].join(' / '));
+  const all = await run([m1, m2], () => null);
+  check('all of a batch deleted: no request at all', !all.log.some((l) => l.startsWith('send')) && all.box.length === 0 && !all.res.failed && !all.res.stopped);
+  // A caption edited while the photo behind it uploaded: what goes is what the row says now.
+  const edit = await run([m1, m2], (k) => (k === m1 ? `${m1}*` : k));
+  check('edited while the batch waited: the new text goes', edit.log.includes(`send ${m1}*,${m2}`) && edit.box.length === 0);
+  // The last look failed for good (a view-once message whose content is gone): only that entry fails.
+  const gone = await run([m1, m2], (k) => {
+    if (k === m1) throw fail(false, 0);
+    return k;
+  });
+  check('the last look refuses one entry: it fails, the rest goes', gone.log.includes(`failed ${m1}`) && gone.log.includes(`send ${m2}`) && gone.box.length === 0 && !gone.res.failed);
+  // "A request was started" is taken back when nothing was sent: no keys, or the server asked to wait. Not for a busy inbox or no network.
+  const keys = await run([m1], (k) => k, () => fail(true, 404));
+  const held = await run([m1], (k) => k, () => fail(true, 503, Date.now() + 60_000));
+  const busy = await run([m1], (k) => k, () => fail(true, 503));
+  const off = await run([m1], (k) => k, () => fail(true, 0));
+  const ok = await run([m1], (k) => k);
+  check('no keys, or told to wait: the entry stays and is marked as not sent', keys.log.includes(`unsent ${m1}`) && held.log.includes(`unsent ${m1}`) && keys.box.join() === m1 && held.box.join() === m1);
+  check('a busy inbox, no network, or sent: it may have left, the mark stays', ![busy, off, ok].some((w) => w.log.some((l) => l.startsWith('unsent'))) && busy.box.join() === m1 && off.box.join() === m1 && ok.box.length === 0);
+
+  // Who gets the `delete` (or the `edit`) of a message of mine: whoever has it or may have it.
+  check('1:1: sent, delivered and read have left; sending and failed have not', mayHaveLeft({ status: 'sent' }) && mayHaveLeft({ status: 'delivered' }) && mayHaveLeft({ status: 'read' }) && !mayHaveLeft({ status: 'sending' }) && !mayHaveLeft({ status: 'failed' }));
+  check('1:1: still sending, but a request with it was started: it may have left', mayHaveLeft({ status: 'sending', tried: true }) && mayHaveLeft({ status: 'failed', tried: true }));
+  const mem = { [a]: { st: 'sent' }, [b]: { st: 'sending' }, [me]: { st: 'sending', tried: true as const }, x: { st: 'failed' } };
+  check('group: the members it was sent to, and those a request was started for', mayHaveCopy(mem).join() === [a, me].join() && mayHaveCopy(undefined).length === 0 && mayHaveCopy({ [b]: { st: 'sending' } }).length === 0);
 }
 
 console.log(failures === 0 ? '\nAll outbox checks passed.' : `\n${failures} failed.`);

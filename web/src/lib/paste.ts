@@ -8,6 +8,8 @@
 // Only tags count (strong, em, code, h1…): a style="font-weight" does not,
 // or code copied from an editor would come out full of stars.
 
+import { joinLines } from './text.ts';
+
 /** The part of a DOM node that is read here (so a test can hand in a plain object). */
 export interface HNode {
   nodeType: number;
@@ -88,7 +90,7 @@ function longestRun(s: string, ch: string): number {
 }
 
 function codeSpan(raw: string): string {
-  const t = raw.replace(/\s*\n\s*/g, ' ');
+  const t = joinLines(raw);
   if (!t.trim()) return t;
   const ticks = '`'.repeat(longestRun(t, '`') + 1);
   const pad = t.startsWith('`') || t.endsWith('`') ? ' ' : '';

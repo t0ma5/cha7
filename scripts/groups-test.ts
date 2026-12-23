@@ -307,7 +307,7 @@ class Db {
   seen = new Set<string>();
   ctx: BatchCtx;
   constructor(me: string) {
-    this.ctx = { me, now: NOW, active: null, hidden: false, autoOk: () => true, invitesKey: 'inv', groupSigOk: sigOk };
+    this.ctx = { me, now: NOW, active: null, hidden: false, autoOk: () => true, fileId: (peer, id) => `file ${peer} ${id}`, invitesKey: 'inv', groupSigOk: sigOk };
   }
   of(peer: string): Message[] {
     return [...this.messages.values()].filter((m) => m.peer === peer).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
@@ -743,6 +743,9 @@ const mine = () => {
   check('marking a copy sent on the stored row keeps a receipt that arrived meanwhile', kept.mem?.[A.pub].d === 50 && kept.mem?.[C.pub].st === 'sent' && kept.status === 'sent');
   check('a copy is marked once it left: the status follows', afterA.status === 'sent' && afterA.mem?.[A.pub].st === 'sent' && afterA.mem?.[C.pub].st === 'sending');
   check('a refusal after their receipt does not undo it', memberCopy(fresh, A.pub, 'failed')!.mem?.[A.pub].st === 'sent');
+  // "A request with this copy was started" (`tried`) ends with the answer: sent, or refused for good.
+  const trying: Message = { ...row, mem: { [A.pub]: { st: 'sending', tried: true }, [C.pub]: { st: 'sending', tried: true } } };
+  check('a copy that is sent or refused no longer says "a request was started"', memberCopy(trying, A.pub, 'sent')!.mem?.[A.pub].tried === undefined && memberCopy(trying, A.pub, 'failed')!.mem?.[A.pub].tried === undefined && memberCopy(trying, A.pub, 'sent')!.mem?.[C.pub].tried === true);
   check('a refused copy is failed; with no copy out, so is the message', memberCopy(memberCopy(row, A.pub, 'failed'), C.pub, 'failed')!.status === 'failed');
   const dropped = memberCopy(fresh, C.pub, null)!;
   check('a copy that never goes (they left while it waited): no longer someone it went to', !(C.pub in dropped.mem!) && dropped.status === 'delivered');

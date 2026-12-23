@@ -52,6 +52,36 @@ export interface NoteCard {
   wait?: true;
 }
 
+// ---------- A note's draft: text typed on its page and not saved yet ----------
+// Kept in kv while it is typed (sealed by the app lock like every kv row), so
+// a reload, the app lock, a closed tab or a crash loses nothing. Gone once
+// the note is saved or deleted.
+
+export interface NoteDraft {
+  /** What was in the text box. */
+  text: string;
+  /** The note's saved text when the typing started ('' for a new note). */
+  base: string;
+  at: number;
+}
+
+/** Where a note's draft is kept; `null`: the new note's (one at a time). */
+export const noteDraftKey = (id: string | null): string => `noteDraft:${id ?? 'new'}`;
+
+/**
+ * What a kept draft means for the note as it is saved now (`saved` null: a
+ * new note). `none`: nothing in it that isn't saved. `resume`: the note is as
+ * it was when the draft was typed, so the page goes on where it stopped.
+ * `changed`: the note was saved since (on another device of mine): the page
+ * shows the saved note and asks; the draft never takes its place by itself.
+ */
+export function draftState(draft: NoteDraft | null | undefined, saved: string | null): 'none' | 'resume' | 'changed' {
+  if (!draft || typeof draft.text !== 'string' || typeof draft.base !== 'string') return 'none';
+  if (draft.text.trim() === (saved ?? '').trim()) return 'none';
+  if (saved === null) return 'resume';
+  return draft.base.trim() === saved.trim() ? 'resume' : 'changed';
+}
+
 /** The start of a text: enough for a title and a preview, without parsing a whole long note. */
 const head = (text: string) => (text.length > NOTE_CUT ? text.slice(0, NOTE_CUT) : text);
 

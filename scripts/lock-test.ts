@@ -22,6 +22,7 @@ import {
 import {
   PIN_KDF,
   bioWrapKey,
+  droppable,
   isSealedRow,
   isSealedValue,
   newDbKey,
@@ -184,6 +185,13 @@ const omed = openMedia(dk, 'BLOBID', smed);
 check('media opens with its type', omed.type === 'image/webp' && eq(omed.bytes, file));
 check('media is bound to its id', throws(() => openMedia(dk, 'OTHERID', smed)));
 check('media with no type', openMedia(dk, 'B', sealMedia(dk, 'B', '', file.subarray(0, 10))).type === '');
+
+// ---------- Old records at the inbox ----------
+check('an old record is deleted', droppable(['old'], ['now', 'now']).join() === 'old');
+check('the record in use is never deleted', droppable(['old', 'now', 'older'], ['now']).join() === 'old,older');
+check('nor the one this tab unlocked with, while another tab changed the PIN', droppable(['a', 'b', 'c'], ['c', 'a']).join() === 'b');
+check('listed twice: asked once', droppable(['old', 'old'], [null, undefined]).join() === 'old');
+check('lock off: every listed record goes', droppable(['x', 'y'], [undefined, null]).join() === 'x,y');
 
 // ---------- Requests ----------
 const seedAcc = ed25519.utils.randomSecretKey();

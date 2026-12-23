@@ -2,7 +2,7 @@
 // go as a text file instead: the composer asks, and "Send as file" sends it
 // as `note.txt` the way a picked file goes. Pure, so it can be tested in node.
 
-import { MAX_TEXT_BYTES, utf8 } from '@cha7/shared';
+import { MAX_CAPTION_BYTES, MAX_TEXT_BYTES, utf8 } from '@cha7/shared';
 import { cleanLinks } from './text.ts';
 
 /** The name and type of the file a long text becomes. */
@@ -29,6 +29,15 @@ export function longText(raw: string): LongText | null {
   if (bytes <= MAX_TEXT_BYTES) return null;
   // Rounded up: a text just over the limit never reads "10 KB".
   return { text, bytes, ask: `Too long for one message (${Math.ceil(bytes / 1024)} KB).` };
+}
+
+/**
+ * Why this caption can't go with a file, or '' when it fits. Counted the way
+ * it is sent (links cleaned, UTF-8 bytes), so the composer can ask before it
+ * clears anything and the send says the same.
+ */
+export function longCaption(raw: string): string {
+  return utf8(cleanLinks(raw)).length > MAX_CAPTION_BYTES ? 'Caption is over 2 KB.' : '';
 }
 
 /** The text as a file: UTF-8, `text/plain`, named `note.txt`. */

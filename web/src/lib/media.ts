@@ -428,14 +428,18 @@ export { encryptChunks, newBlobRef } from './blobcrypt.ts';
  * `far`: the server `to` lives on, if it is another one than mine
  * (shared/src/fed.ts; its address and, if known, its key): my server passes
  * each chunk on into their inbox there.
+ * `signal`: stops the upload (between chunks, and the request under way) with a StoppedError.
  */
-export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunks: Uint8Array[], readers?: string[], far: FedRoute | null = null): Promise<void> {
+export async function uploadChunks(
+  me: Identity, to: string, ref: BlobRef, chunks: Uint8Array[], readers?: string[], far: FedRoute | null = null, signal?: AbortSignal,
+): Promise<void> {
   const share = readers?.length ? readers : null;
   if (share && (to !== me.pub || share.length > MAX_BLOB_READERS)) throw new SendError('Too many people for one file.', false);
   // A file shared with several readers stays on my own server.
   if (share || to === me.pub) far = null;
   const id = blobKey(ref);
   for (let i = 0; i < chunks.length; i++) {
+    if (signal?.aborted) throw new StoppedError();
     const body = chunks[i];
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body as Uint8Array<ArrayBuffer>)));
     let res: Response;
@@ -458,11 +462,13 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
               ...routeHeaders(far),
             },
             body: body as Uint8Array<ArrayBuffer>,
+            ...(signal ? { signal } : {}),
           },
         }),
         true,
       );
     } catch (e) {
+      if (signal?.aborted) throw new StoppedError();
       if (e instanceof RefusedError) throw refusedError();
       if (e instanceof HeldError) throw heldError(e.until);
       if (e instanceof CertError) throw new SendError('Checking in with the server. It goes out by itself in a moment.', true, 503);
@@ -481,6 +487,9 @@ export async function uploadChunks(me: Identity, to: string, ref: BlobRef, chunk
     );
   }
 }
+
+/** Thrown by uploadChunks when its `signal` stopped it (the message was deleted while its file went up): nothing failed. */
+export class StoppedError extends Error {}
 
 /** Thrown by downloadFile when the server no longer has the file (404). */
 export class GoneError extends Error {}

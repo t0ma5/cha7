@@ -4,7 +4,7 @@
   import { join } from '../lib/api.ts';
   import { pendingSeed, saveIdentity, type Identity } from '../lib/identity.ts';
   import { restoreBackup } from '../lib/backup.ts';
-  import { kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
+  import { FILES_OWNED_KEY, kvDel, kvSet, markSeen, putContact, putMessage } from '../lib/db.ts';
   import { restoreHeld } from '../lib/heldstore.ts';
   import { fetchLink, forgetLink } from '../lib/link.ts';
   import { saveChain } from '../lib/keys.ts';
@@ -140,6 +140,8 @@
     error = '';
     try {
       const r = await fetchLink(deviceLink.id, deviceLink.key, linkCode);
+      // The rows' file ids are the other device's: at its first start this one gives each row its own (db.ts `ownFiles`).
+      await kvDel(FILES_OWNED_KEY);
       for (const c of cleanContacts(r.contacts)) await putContact(c);
       // Group chats, checked like the contacts; their messages come only with them.
       const groups = cleanGroups(r.groups);

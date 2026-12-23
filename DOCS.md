@@ -246,6 +246,10 @@ signed envelopes along and deletes them once they're delivered.
 
   Limits: a line longer than 2,048 characters keeps `*`, `_` and `~` as
   typed, and a message longer than 32,768 characters gets links only.
+  Reading a text (its links, headings, tables, code, and the pictures and
+  front matter of an imported note) takes time in step with its length,
+  whatever is in it: no pattern is tried again from every character of a long
+  run (`text-test` and `notes-test` time 100,000 characters of each such run).
   Where a message is one plain line (chat list, reply quote, notification,
   pinned bar, editing bar) the same parser takes the marks out
   (`plainText`): headings and list items become their text, task boxes
@@ -356,6 +360,20 @@ signed envelopes along and deletes them once they're delivered.
     into a text box with the formatting bar; it saves on Done and on
     leaving, as an edit (so it goes to my other devices). Checklists stay
     tappable.
+  - *Unsaved text is kept:* what is typed on a note's page is also written
+    to this device as a draft (kv `noteDraft:<note id>`, `noteDraft:new`
+    for a new note; sealed by the app lock like every kv row), 0.4 s after
+    the last key, at once when the app goes to the background, and before
+    the app lock locks this tab (the lock waits up to 0.4 s for it). An
+    automatic update reload waits while there is unsaved text. After a
+    reload, the lock, a closed tab or a crash, opening that note (or **New
+    note**) again shows the text box with what was typed; nothing is saved
+    before Done or leaving. If the note was changed on another device
+    since the draft was typed, the page shows the note as it is now with
+    "Text you typed here was not saved…" and **Edit my text** / **Discard
+    it**: the draft never replaces the newer text by itself. The draft is
+    deleted when the note is saved or deleted. It stays on this device: it
+    is not synced and not in backups.
   - *Newest edit wins:* every Notes edit sent to my other devices carries
     the time it was made (`at`, never later than the receiver's clock). A
     device keeps the newest; an older edit arriving late is dropped. Two
@@ -735,6 +753,26 @@ signed envelopes along and deletes them once they're delivered.
     devices only queue and return at once. A copy of a sent message waits
     for that message to leave (the other lane wakes it). Each lane keeps its
     own retry timer and log line (`outbox (my devices): …`).
+  - <a id="outbox-deleted"></a>*Deleted or edited while it is on its way:* a
+    message's row is read when its entry is taken up, again after its file
+    is uploaded (minutes, for a video), and once more right before the
+    request that carries it (`leaving` in `flushPass`; several entries wait
+    in one request's batch while the ones behind them upload). A message
+    deleted before that last look is not sent, a row that is gone is never
+    written back, and a caption edited meanwhile goes as edited. Deleting a
+    message stops its upload (`StoppedError`, no "Send failed"); the upload
+    of a file forwarded to several chats goes on, because the other chats'
+    messages wait for it. The last look also marks the row `tried` (per
+    member in a group: `mem[member].tried`), in the same transaction. From
+    then on the envelope may be at the other side although no answer said
+    so (the request is under way, or its answer was lost), so **Delete for
+    everyone** and an edit also send their `delete` / `edit` to that
+    person, behind the message (`mayHaveLeft`, `mayHaveCopy`; an app that
+    never got the message ignores them). The mark goes when the message is
+    sent, when the server refuses it for good, and when nothing was sent at
+    all (no keys yet, or the server asked to wait). **Delete for me** sends
+    nothing: before the mark the message never leaves, after it the other
+    person keeps what they got.
 - Enter sends on computers (Shift+Enter for a new line, and never while an
   input method is composing a word); on phones Enter is a new line and the
   send button sends. Tapping Send keeps the keyboard open (the button never
@@ -822,7 +860,9 @@ signed envelopes along and deletes them once they're delivered.
     inbox's file space (200 MB) until every reader has it, or the retention.
     Each of my own rows keeps its own id for the copy on this device; the
     `sync` copy to my other devices names the stored id as `blob.src`
-    (only ever with `at`, and only between my own devices).
+    (only ever with `at`, and only between my own devices). On the device
+    that gets it, each row stores its file under its own id anyway (see
+    [one file, one message](#file-per-row)).
   - *Several messages:* with messages selected, the top bar has **Forward**
     left of Copy and Delete. It opens the same picker and sends every
     selected message, in the order they stand in the chat, to each ticked
@@ -3217,7 +3257,10 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
       answers with `S` and the record's first unlock token. A changed PIN is a new record with a new id, a
       new `S` and a new token (it names the record it replaces, whose panic proof is kept);
       the old record is deleted afterwards, and until the server confirmed
-      that, its id waits in `lockDrop`. So there is no moment in which a
+      that, its id waits in `lockDrop`. The id is listed there only after
+      the new record is saved on the device (when the lock is removed: after
+      the device's record is gone), and the record the device uses now is
+      never deleted, whatever the list says. So there is no moment in which a
       crash leaves a device whose record and server half don't match.
     - `open` is not signed (the account key is sealed on that device): it
       names the lock id (random, 16 bytes, stored on the device) and shows
@@ -3990,6 +4033,34 @@ local one costs)
   (signed `GET`); the key travels only inside the encrypted `media` message.
   Chunks are deleted once every device has the file, on block, or after 30
   days.
+- <a id="file-per-row"></a>**On the device a file belongs to one message.**
+  The id in a `media` message names the file on the server only (the
+  download, the chunks' AD, `blobdone`). On the device a received file is
+  stored under an id of its row's own: `localFileId` (HMAC-SHA-256 over the
+  chat and the message id, keyed with 32 random bytes this device keeps in
+  kv `fileSalt`; `web/src/lib/blobcrypt.ts`), put on the row as `media.id`
+  when the message is taken in (`metaFrom`), with the server's id kept as
+  `media.src` (`blobKey()` reads it). A file of mine made on this device
+  keeps the random id it was given here. So two messages never share a
+  stored file, whatever ids they name: showing, deleting (for me, for
+  everyone, a disappearing or view-once message, clearing a chat, Clean up)
+  and the URL cache all go by the row's own id and touch that row's file
+  only. Two rows of one upload still download it once (the second copies
+  it on the device), but only when both name the same file and the same key.
+  - *Rows from before* were stored under the id their sender chose. At its
+    first start with this version the app goes once over the message store
+    (`ownFiles` in `db.ts`, paged, before anything else reads a message;
+    kv `filesOwned`): a row whose file is not on the device gets its own id;
+    of the rows whose file is here, the first to name a file keeps it, and
+    any other row naming the same file gets a copy under its own id, so
+    both still show it and deleting one leaves the other's. Nothing is
+    deleted, at most one file is in memory at a time, and it may stop
+    anywhere and run again (the same row always gets the same id). A
+    restore from a backup or a device link runs it again at the first
+    start, because those rows carry another device's ids. The database
+    version is 8 for this: a tab still running the older app is closed out
+    of the database (it shows an error until it is reloaded) instead of
+    writing rows the old way.
 - **Group media: one upload for everyone.** A photo, audio or file sent to
   a group is encrypted the same way and uploaded **once**, to the sender's
   **own** inbox, with the list of readers (the other members; at most 9):
@@ -4604,7 +4675,7 @@ that file). The start page's **How it works** opens it.
     next time you leave the app it reloads.
   - **Never during:** a call or P2P chat; a recording or a recorded voice
     note; the photo editor; a draft, reply, edit or picked file in the
-    message box; a file upload, import or forward; the lock screen
+    message box; unsaved text on a note's page; a file upload, import or forward; the lock screen
     mid-unlock; account creation, restore or device link; backup and lock
     settings being changed. Each of these calls `holdReload()`; when the
     last one ends while the app is in the background, it reloads then.
@@ -4686,7 +4757,13 @@ that file). The start page's **How it works** opens it.
 - Signed requests are only accepted within 2 minutes of the server's clock;
   the app compares its clock with the server's and says so if it is off.
 - Sizes are checked before anything is queued (10 KB text, 2 KB caption), so
-  nothing is "sent" that the other app would refuse.
+  nothing is "sent" that the other app would refuse. A caption over 2 KB
+  (counted as it is sent: links cleaned, UTF-8 bytes) is refused before the
+  composer clears anything: the photo, the caption and the quote stay. A send
+  that fails before the message is queued gives back what was typed (the text
+  and its quote, a single file with its caption, a voice message in its
+  small player), in the chat it was written in and only while nothing else
+  was started there.
 - <a id="long-text"></a>**A text over 10 KB becomes a file:** sending it shows "Too long for one
   message (N KB)." with **Send as file** and **Cancel**. **Send as file** sends it as
   `note.txt` the way a picked file goes (within the admin's file size limit,

@@ -3,7 +3,19 @@
 // the very same code as the app. Upload and download are in media.ts.
 
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { CHUNK_BYTES, MAX_MEDIA_BYTES, blobAD, blobKey, chunkNonce, fromB64url, randomBytes, toB64url, type BlobRef } from '@cha7/shared';
+
+/**
+ * The id a received message's file is stored under on this device. A row has
+ * exactly one (its chat and its message id name it), and two rows never share
+ * one. Keyed with a value only this device has (`salt`). Shaped like any
+ * file id.
+ */
+export function localFileId(salt: Uint8Array, peer: string, id: string): string {
+  return toB64url(hmac(sha256, salt, new TextEncoder().encode(`${peer}\n${id}`)).subarray(0, 16));
+}
 
 /** A fresh id, key and nonce prefix for a file of `size` bytes. */
 export function newBlobRef(size: number): BlobRef {

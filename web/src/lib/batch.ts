@@ -82,9 +82,11 @@ export const LOC_PREVIEW = 'Location';
 export type MsgPayload = Extract<Payload, { t: 'text' | 'media' | 'contact' | 'loc' }>;
 
 /** What a message payload says, as the row holds it. `cardHome`: for a shared contact, the server they live on as seen from here (`cardHomeFor`). */
-export function contentOf(p: MsgPayload, cardHome: Pick<NonNullable<Message['card']>, 'h' | 'hk'> = {}): Pick<Message, 'kind' | 'text' | 'media' | 'al' | 'card' | 'loc'> {
+export function contentOf(
+  p: MsgPayload, file: string, cardHome: Pick<NonNullable<Message['card']>, 'h' | 'hk'> = {},
+): Pick<Message, 'kind' | 'text' | 'media' | 'al' | 'card' | 'loc'> {
   if (p.t === 'text') return { kind: 'text', text: p.text };
-  if (p.t === 'media') return { kind: p.kind, text: p.caption ?? '', media: metaFrom(p), ...(p.al ? { al: p.al } : {}) };
+  if (p.t === 'media') return { kind: p.kind, text: p.caption ?? '', media: metaFrom(p, file), ...(p.al ? { al: p.al } : {}) };
   if (p.t === 'contact') return { kind: 'text', text: '', card: { pub: p.pub, name: p.cname, ...cardHome } };
   return { kind: 'text', text: '', loc: { lat: p.lat, lon: p.lon, acc: p.acc } };
 }
@@ -163,9 +165,15 @@ export function blankContact(pub: string, name: string, status: Contact['status'
   return { pub, name: cleanName(name), alias: '', status, added: now, lastTs: 0, lastText: '', lastOut: false, unread: 0 };
 }
 
-export function metaFrom(p: MediaPayload): MediaMeta {
+/**
+ * A received file, as its row holds it. `id` is the row's own (`file`, from
+ * `BatchCtx.fileId`): what the stored file is kept under on this device, so
+ * it belongs to this row and to no other. The id the sender gave names the
+ * file on the server only, and is kept as `src` (`blobKey` reads it).
+ */
+export function metaFrom(p: MediaPayload, file: string): MediaMeta {
   return {
-    ...p.blob, kind: p.kind, mime: p.mime, have: false,
+    ...p.blob, id: file, src: blobKey(p.blob), kind: p.kind, mime: p.mime, have: false,
     ...(p.w !== undefined ? { w: p.w } : {}),
     ...(p.h !== undefined ? { h: p.h } : {}),
     ...(p.dur !== undefined ? { dur: p.dur } : {}),
@@ -173,6 +181,26 @@ export function metaFrom(p: MediaPayload): MediaMeta {
     ...(p.thumb ? { thumb: p.thumb } : {}),
     ...(p.fname ? { fname: p.fname } : {}),
   };
+}
+
+/**
+ * What `ownFiles` (db.ts) does with one row from before a received file had an id of its row's own. `own`: the row's own file id. `held`:
+ * the ids of the stored files rows before it keep.
+ * `rekey`: its file is not here, the row gets its own id; `copy`: another row
+ * holds the file it names, it gets a copy under its own id; `keep`: it is the
+ * (first) row of its file; `none`: nothing to do.
+ */
+export function fileStep(m: Pick<Message, 'media'>, own: string, held: Pick<ReadonlySet<string>, 'has'>): 'none' | 'rekey' | 'copy' | 'keep' {
+  if (!m.media) return 'none';
+  if (!m.media.have) return m.media.id === own ? 'none' : 'rekey';
+  if (!held.has(m.media.id)) return 'keep';
+  return m.media.id === own ? 'none' : 'copy';
+}
+
+/** The row with its file under the row's own id; the id the server knows the file by stays what it was (`src`). */
+export function ownFile<M extends Pick<Message, 'media'>>(m: M, own: string): M {
+  if (!m.media || m.media.id === own) return m;
+  return { ...m, media: { ...m.media, id: own, src: blobKey(m.media) } };
 }
 
 /**
@@ -199,6 +227,12 @@ export interface BatchCtx {
   hidden: boolean;
   /** May this photo/audio download without a tap? */
   autoOk(media: MediaMeta): boolean;
+  /**
+   * The id a received message's file is stored under on this device: one per
+   * row (chat and message id), always the same for the same row (a second run
+   * plans the same), and not something a sender can work out or choose.
+   */
+  fileId(peer: string, id: string): string;
   /** kv key of the invites this device created (a `hello` is checked against them). */
   invitesKey: string;
   /** Is this group state signed by `signer`? (Ed25519 over groupSigningBytes; synchronous.) */
@@ -632,7 +666,7 @@ class Planner {
       ...(exp !== undefined ? { ttl: p.ttl, exp } : {}),
       ...(p.t !== 'loc' && p.fwd ? { fwd: true } : {}),
       status: viewing && accepted ? 'seen' : 'received',
-      ...contentOf(p, this.cardHome(m, p)),
+      ...contentOf(p, this.ctx.fileId(m.from, m.id), this.cardHome(m, p)),
       ...(p.reply ? { reply: this.quote(m.from, p.reply) } : {}),
       // View once: kept closed until it is opened (lib/once.ts).
       ...this.onceOf(p),
@@ -786,7 +820,7 @@ class Planner {
       ...(exp !== undefined ? { ttl: p.ttl, exp } : {}),
       ...(p.t !== 'loc' && p.fwd ? { fwd: true } : {}),
       status: viewing ? 'seen' : 'received',
-      ...contentOf(p, this.cardHome(m, p)),
+      ...contentOf(p, this.ctx.fileId(gid, m.id), this.cardHome(m, p)),
       ...(p.reply ? { reply: this.quote(gid, p.reply) } : {}),
       ...(mentions.length ? { mentions } : {}),
       ...this.onceOf(p),
@@ -1048,7 +1082,8 @@ class Planner {
   private wipe(m: Message): void {
     if (m.media) {
       this.files.add(m.media.id);
-      if (!m.out && !m.media.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: m.media.id } });
+      // (The server knows the file by the id it is stored under there, not by this row's own.)
+      if (!m.out && !m.media.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(m.media) } });
       this.effects.push({ t: 'dropUrl', id: m.media.id });
     }
     // Reactions go with the message: a pill on a placeholder couldn't be taken back.
@@ -1065,7 +1100,7 @@ class Planner {
     if (m.media) {
       this.files.add(m.media.id);
       // Never loaded here: this device won't ask for it any more.
-      if (!m.media.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: m.media.id } });
+      if (!m.media.have) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(m.media) } });
       this.effects.push({ t: 'dropUrl', id: m.media.id });
     }
     this.store(onceScrub(m, 'opened', this.ctx.now));
@@ -1372,7 +1407,7 @@ class Planner {
         ...(p.msg.fwd ? { fwd: true } : {}),
         ...(p.msg.reply ? { reply: this.quote(peer, p.msg.reply) } : {}),
         ...(p.msg.media
-          ? { media: { ...metaFrom({ ...p.msg.media, t: 'media', name: '' } as MediaPayload), uploaded: true } }
+          ? { media: { ...metaFrom({ ...p.msg.media, t: 'media', name: '' } as MediaPayload, this.ctx.fileId(peer, p.msg.id)), uploaded: true } }
           : {}),
         // A view-once message I sent: the copy has no content, only what it was.
         ...(p.msg.once ? { once: { st: 'out' as const, k: p.msg.once } } : {}),

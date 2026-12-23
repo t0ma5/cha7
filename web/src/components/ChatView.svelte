@@ -23,9 +23,9 @@
   import Qr from './Qr.svelte';
   import SafetyScan from './SafetyScan.svelte';
   import type { Message } from '../lib/db.ts';
-  import { firstMessageFrom, getMedia, getMessage, kvDel, kvGet, kvSet, listMessages, searchHit, searchMessages } from '../lib/db.ts';
-  import { bigEmoji, cleanLinks } from '../lib/text.ts';
-  import { longText, noteFile } from '../lib/longtext.ts';
+  import { firstMessageFrom, getMedia, getMessage, kvDel, kvGet, kvSet, kvUpdate, listMessages, searchHit, searchMessages } from '../lib/db.ts';
+  import { bigEmoji, cleanLinks, joinLines } from '../lib/text.ts';
+  import { longCaption, longText, noteFile } from '../lib/longtext.ts';
   import { parseRemind, whenText } from '../lib/remind.ts';
   import type { Reminder } from '../lib/held.ts';
   import TimeSheet from './TimeSheet.svelte';
@@ -918,7 +918,7 @@
     if (nl > NOTE_CUT - 600) cut = cut.slice(0, nl);
     // (Never half of a character that takes two units.)
     else if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-    return `${cut.replace(/\s+$/, '')} …`;
+    return `${cut.trimEnd()} …`;
   }
   const shownText = (m: Message) => (notes ? cutText(m.text) : m.text);
 
@@ -1825,7 +1825,7 @@
       const s = sharedIn;
       sharedIn = null;
       const text = cleanLinks(s.text);
-      if (text) draft = s.files.length ? text.replace(/\s*\n\s*/g, ' ') : text;
+      if (text) draft = s.files.length ? joinLines(text) : text;
       // After this effect: preparing a file reads and sets state of its own.
       if (s.files.length) void tick().then(() => takeFiles(s.files));
     }
@@ -2345,21 +2345,35 @@
       error = 'A note can be at most 1 MB of text.';
       return;
     }
+    const wasTodo = todoOn;
     todoOn = false;
     // My notes, the typed form ("remind me … in 8 days"): the time the chip shows (read before the box is cleared).
     const remindAt = typed && !('far' in typed) ? typedAt || typed.at : 0;
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
     const once = takeOnce();
+    const to = c.pub;
+    const typedText = draft;
     draft = '';
     replyTo = null;
     mq = null;
-    void kvDel('draft:' + c.pub);
+    void kvDel('draft:' + to);
     try {
       if (remindAt) await sendWithReminder(text, remindAt);
-      else await chats.send(c.pub, text, reply, false, namedIn(text), once);
+      else await chats.send(to, text, reply, false, namedIn(text), once);
     } catch (err) {
       fail(err, 'Send failed.');
+      // Not sent: the text and the quote come back, into the chat they were typed in and only while its box is still empty.
+      if (!gone && c?.pub === to) {
+        if (draft || editing) return;
+        draft = typedText;
+        if (!replyTo && reply) replyTo = reply;
+        todoOn = wasTodo;
+        if (once && canOnce) onceOn = true;
+      } else if (chats.contacts.some((x) => x.pub === to)) {
+        // Another chat is open by now: the text waits as that chat's draft, unless one was written since.
+        void kvUpdate<string>('draft:' + to, (saved) => saved || typedText).catch(() => {});
+      }
     }
   }
 
@@ -3304,6 +3318,9 @@
   /** Sends what was picked together: the photos as one album (the caption on its first photo), then the other files. */
   async function sendAlbum() {
     if (!album || !c) return;
+    // Asked before anything is cleared: a caption that can't go leaves the photos, the caption and the quote as they are.
+    error = longCaption(caption);
+    if (error) return;
     const to = c.pub;
     const { photos, files } = album;
     const reply = replyTo ? $state.snapshot(replyTo) : undefined;
@@ -3346,6 +3363,9 @@
 
   async function sendPending() {
     if (!pending || !c) return;
+    // Asked before anything is cleared: a caption that can't go leaves the file, the caption and the quote as they are.
+    error = longCaption(caption);
+    if (error) return;
     const to = c.pub;
     const { a } = pending;
     // Snapshot: a live $state proxy cannot be stored in IndexedDB.
@@ -3359,6 +3379,12 @@
       await chats.sendMedia(to, a, cap, reply, false, namedIn(cap), once);
     } catch (err) {
       fail(err, 'Send failed.');
+      // Not sent: the file waits again with its caption and quote, in the chat it was picked in and only if nothing else waits there by now.
+      if (gone || c?.pub !== to || pending || album || preparing) return;
+      pending = { a, url: URL.createObjectURL(a.data) };
+      caption = cap;
+      if (!replyTo && reply) replyTo = reply;
+      if (once && canOnce) onceOn = true;
     }
   }
 
@@ -3523,6 +3549,13 @@
       await chats.sendMedia(to, { kind: 'audio', data: out.data, mime: out.mime, dur: out.dur, ...(out.wave && !once ? { wave: out.wave } : {}) }, '', reply, false, undefined, once);
     } catch (err) {
       fail(err, 'Send failed.');
+      // Not sent: the recording is kept, in the small player of its chat (as that chat's voice draft when it is not the one open).
+      if (!chats.contacts.some((x) => x.pub === to)) return;
+      if (gone || c?.pub !== to || voice || voiceRec.pub === to) return keepVoiceDraft(to, Promise.resolve(out));
+      voicePos = 0;
+      voice = { ...out, url: URL.createObjectURL(out.data) };
+      if (!replyTo && reply) replyTo = reply;
+      if (once && canOnce) onceOn = true;
     }
   }
 </script>

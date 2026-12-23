@@ -131,7 +131,7 @@ const contact = (pub: string, status: Contact['status'], more: Partial<Contact> 
 });
 let n = 0;
 const env = (from: string, payload: Payload, more: Partial<Incoming> = {}): Incoming => ({ id: `e${++n}`, from, ts: NOW - 60_000, at: NOW - 60_000, payload, ...more });
-const ctx: BatchCtx = { me: ME, now: NOW, active: null, hidden: false, autoOk: () => true, invitesKey: 'myInvites', groupSigOk: () => false };
+const ctx: BatchCtx = { me: ME, now: NOW, active: null, hidden: false, autoOk: () => true, fileId: (peer, id) => `file ${peer} ${id}`, invitesKey: 'myInvites', groupSigOk: () => false };
 /** A small database: contacts and message rows, changed by each batch. */
 class Db {
   contacts = new Map<string, Contact>();

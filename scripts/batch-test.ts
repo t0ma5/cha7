@@ -3,12 +3,13 @@
 // exactly what `batchNeeds` asks for (like `batchTx` in db.ts).
 // Run: node scripts/batch-test.ts
 
-import { batchNeeds, emptyState, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
+import { batchNeeds, emptyState, fileStep, metaFrom, ownFile, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
+import { localFileId } from '../web/src/lib/blobcrypt.ts';
 import { receiptOut } from '../web/src/lib/receipts.ts';
 import { LATER_KEY, REMINDERS_KEY, cleanLater, cleanReminders, remKey } from '../web/src/lib/held.ts';
-import { DELETE_WINDOW_MS, DEVICE_NAMES_KEY, EDIT_WINDOW_MS, RETENTION_MS, decodePayload, deviceLabel, encodePayload, type DeviceNames, type Payload } from '../shared/src/index.ts';
+import { BLOB_ID_RE, DELETE_WINDOW_MS, DEVICE_NAMES_KEY, EDIT_WINDOW_MS, RETENTION_MS, blobKey, decodePayload, deviceLabel, encodePayload, type DeviceNames, type Payload } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -21,6 +22,10 @@ const ANN = 'ann'.padEnd(43, 'A');
 const BOB = 'bob'.padEnd(43, 'B');
 const NOW = 1_800_000_000_000;
 const INVITES = 'myInvites';
+/** What only this device has: a received file's id here is made with it. */
+const SALT = new Uint8Array(32).fill(7);
+/** The id the file of a received message is stored under on this device. */
+const fid = (peer: string, id: string) => localFileId(SALT, peer, id);
 
 /** The database: the five stores a batch touches. */
 class Db {
@@ -29,7 +34,7 @@ class Db {
   seen = new Set<string>();
   media = new Set<string>();
   kv = new Map<string, unknown>();
-  ctx: BatchCtx = { me: ME, now: NOW, active: null, hidden: false, autoOk: () => true, invitesKey: INVITES, groupSigOk: () => false };
+  ctx: BatchCtx = { me: ME, now: NOW, active: null, hidden: false, autoOk: () => true, fileId: fid, invitesKey: INVITES, groupSigOk: () => false };
 
   of(peer: string): Message[] {
     return [...this.messages.values()].filter((m) => m.peer === peer).sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
@@ -181,13 +186,13 @@ const fresh = (...cs: Contact[]) => {
 }
 {
   const d = fresh(contact(ANN, 'accepted'));
-  d.media.add('blob1');
   const m = photo(ANN, 'blob1');
+  d.media.add(fid(ANN, m.id));
   const p = d.run([m, env(ANN, { t: 'react', id: m.id, e: '👍' }), env(ANN, { t: 'delete', id: m.id })]);
   const row = d.messages.get(rowKey(ANN, m.id));
   check('a photo and its delete in one batch: a placeholder without file, caption or reaction', row?.deleted === true && row.text === '' && !row.media && !row.reactThem);
   check('the preview says deleted', d.contacts.get(ANN)!.lastText === 'Message deleted');
-  check('the stored file goes, the server copy is let go, nothing is downloaded', !d.media.has('blob1') && eff(p, 'frame').some((e) => e.frame.t === 'blobdone') && eff(p, 'dropUrl').length === 1 && eff(p, 'fetch').length === 0);
+  check('the stored file goes, the server copy is let go (by the id the server knows), nothing is downloaded', !d.media.has(fid(ANN, m.id)) && eff(p, 'frame').some((e) => e.frame.t === 'blobdone' && e.frame.id === 'blob1') && eff(p, 'dropUrl')[0]?.id === fid(ANN, m.id) && eff(p, 'dropUrl').length === 1 && eff(p, 'fetch').length === 0);
 }
 {
   const d = fresh(contact(ANN, 'accepted'));
@@ -331,10 +336,13 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
 {
   const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'blocked'));
   d.ctx = { ...d.ctx, active: ANN };
-  d.media.add('f1');
-  d.run([photo(ANN, 'f1'), text(ANN, 'bye')]);
+  const f1 = photo(ANN, 'f1');
+  d.media.add(fid(ANN, f1.id));
+  d.media.add('f1'); // some other row's file that happens to have the id this sender gave theirs
+  d.run([f1, text(ANN, 'bye')]);
   const p = d.run([text(ANN, 'one more'), env(ME, { t: 'sync', op: 'remove', peer: ANN }), env(ME, { t: 'sync', op: 'remove', peer: BOB })]);
-  check('chat removed on another device: rows, files and contact go', d.of(ANN).length === 0 && !d.media.has('f1') && !d.contacts.has(ANN) && p.gone.join() === ANN && p.writes.rows.length === 0);
+  check('chat removed on another device: rows, files and contact go', d.of(ANN).length === 0 && !d.media.has(fid(ANN, f1.id)) && !d.contacts.has(ANN) && p.gone.join() === ANN && p.writes.rows.length === 0);
+  check('only the chat\'s own files go', d.media.has('f1'));
   check('the open chat is closed; a blocked contact stays blocked', p.closed === ANN && d.contacts.get(BOB)?.status === 'blocked');
   d.ctx = { ...d.ctx, active: null };
   const q = d.run([text(ANN, 'hello again'), env(ME, { t: 'sync', op: 'remove', peer: ANN }), env(ME, syncMsg(ANN, 'back', 'I wrote back'))]);
@@ -1042,6 +1050,80 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   const beforeSelf = JSON.stringify(d.kv.get(LATER_KEY));
   d.run([env(ME, { t: 'sync', op: 'later', peer: ME, id: id22('self'), at: NOW + 1000, set: NOW, msg: { text: 'to me' } })]);
   check('later: never one to myself', JSON.stringify(d.kv.get(LATER_KEY)) === beforeSelf);
+}
+
+// ---------- A stored file belongs to one row ----------
+{
+  const SAME = 's'.repeat(22);
+  const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'accepted'));
+  // Ann's photo, then Bob's message that names a file by the very same id (and one more from Ann that does).
+  const a = photo(ANN, SAME);
+  const b = photo(BOB, SAME);
+  const a2 = photo(ANN, SAME);
+  d.run([a, b, a2]);
+  const ra = d.messages.get(rowKey(ANN, a.id))!;
+  const rb = d.messages.get(rowKey(BOB, b.id))!;
+  const ra2 = d.messages.get(rowKey(ANN, a2.id))!;
+  const ids = [ra.media!.id, rb.media!.id, ra2.media!.id];
+  check('three messages that name one file id: each row stores its file under an id of its own', new Set(ids).size === 3 && !ids.includes(SAME) && ids.every((x) => BLOB_ID_RE.test(x)));
+  check('the id a row gets is its chat\'s and its message\'s, the same every time', ra.media!.id === fid(ANN, a.id) && rb.media!.id === fid(BOB, b.id) && fid(ANN, a.id) === fid(ANN, a.id));
+  check('nobody without what only this device has can work the id out', localFileId(new Uint8Array(32).fill(8), ANN, a.id) !== fid(ANN, a.id));
+  check('the server still knows the file by the id it was sent with', blobKey(ra.media!) === SAME && blobKey(rb.media!) === SAME && ra.media!.src === SAME);
+  for (const id of ids) d.media.add(id); // all three downloaded
+  for (const r of [ra, rb, ra2]) d.messages.set(rowKey(r.peer, r.id), { ...r, media: { ...r.media!, have: true } });
+  const p = d.run([env(BOB, { t: 'delete', id: b.id })]);
+  check('one of them deleted for everyone: only its own file goes', !d.media.has(rb.media!.id) && d.media.has(ra.media!.id) && d.media.has(ra2.media!.id) && p.writes.files.join() === rb.media!.id);
+  check('the others keep their file', d.messages.get(rowKey(ANN, a.id))?.media?.have === true && d.messages.get(rowKey(ANN, a2.id))?.media?.have === true && d.messages.get(rowKey(BOB, b.id))?.deleted === true);
+
+  // A file of mine (its id is the one I gave it, and the other side knows it): a message that names it gets its own.
+  const MINE = 'm'.repeat(22);
+  const o = fresh(contact(ANN, 'accepted'));
+  o.messages.set(rowKey(ANN, 'out1'), { peer: ANN, id: 'out1', out: true, kind: 'image', text: '', ts: NOW - 5000, status: 'sent', media: { ...blob(MINE), kind: 'image', mime: 'image/jpeg', have: true, uploaded: true } });
+  o.media.add(MINE);
+  const back = photo(ANN, MINE);
+  o.run([back]);
+  o.run([env(ANN, { t: 'delete', id: back.id })]);
+  check('a message that names my own file, then is deleted: my file stays', o.media.has(MINE) && o.messages.get(rowKey(ANN, 'out1'))?.media?.have === true && o.messages.get(rowKey(ANN, back.id))?.deleted === true);
+
+  // A view-once photo opened on another device of mine: its own file goes, and the server is told by the server's id.
+  const v = fresh(contact(ANN, 'accepted'));
+  const once = env(ANN, { t: 'media', kind: 'image', name: 'Ann', blob: blob(SAME), mime: 'image/jpeg', once: 'photo' });
+  v.media.add(SAME);
+  v.run([once]);
+  const q = v.run([env(ME, { t: 'sync', op: 'opened', peer: ANN, id: once.id })]);
+  check('view once, opened elsewhere: the server\'s id in "file done", this row\'s id for the stored file', eff(q, 'frame').some((e) => e.frame.t === 'blobdone' && e.frame.id === SAME) && q.writes.files.join() === fid(ANN, once.id) && v.media.has(SAME));
+
+  // A file one upload serves in several chats (`src`, from another device of mine): the upload's id stays what the server knows.
+  const SRC = 'u'.repeat(22);
+  const two = metaFrom({ t: 'media', kind: 'image', name: '', mime: 'image/jpeg', blob: { ...blob('r'.repeat(22)), at: ME, src: SRC } }, fid(ANN, 'x1'));
+  check('a file uploaded once for several chats keeps the upload\'s id for the server', blobKey(two) === SRC && two.id === fid(ANN, 'x1') && two.at === ME);
+
+  // Rows from before: stored under the id their sender chose, and two of them may name one file.
+  type Row = Pick<Message, 'peer' | 'id' | 'media'>;
+  const old = (peer: string, id: string, file: string, have: boolean): Row => ({ peer, id, media: { ...blob(file), kind: 'image', mime: 'image/jpeg', have } });
+  const rows: Row[] = [old(ANN, 'a1', SAME, true), old(BOB, 'b1', SAME, true), old(BOB, 'b2', SAME, false), old(ANN, 'a2', 'other'.padEnd(22, 'o'), true), { peer: ANN, id: 't1' }];
+  const pass = (list: Row[]) => {
+    const held = new Set<string>();
+    return list.map((r) => {
+      const own = fid(r.peer, r.id);
+      const step = fileStep(r, own, held);
+      if (step === 'keep') held.add(r.media!.id);
+      return { step, row: step === 'rekey' || step === 'copy' ? ownFile(r, own) : r };
+    });
+  };
+  const first = pass(rows);
+  check('older rows: the first row of a file keeps it, a second one gets a copy, one never loaded just gets its own id', first.map((x) => x.step).join() === 'keep,copy,rekey,keep,none');
+  const after = first.map((x) => x.row);
+  const files = after.filter((r) => r.media).map((r) => r.media!.id);
+  check('after that no two rows name one stored file', new Set(files).size === files.length && after[0].media!.id === SAME && after[1].media!.id === fid(BOB, 'b1') && after[2].media!.id === fid(BOB, 'b2'));
+  check('and each still knows what the server calls its file', after.every((r) => !r.media || blobKey(r.media) === blobKey(rows.find((x) => x.peer === r.peer && x.id === r.id)!.media!)));
+  check('nothing of the row but its file ids is touched', JSON.stringify({ ...after[1].media, id: '', src: '' }) === JSON.stringify({ ...rows[1].media, id: '', src: '' }));
+  const second = pass(after);
+  check('run again (stopped half way, or a second tab): nothing more to do, the same rows', second.map((x) => x.step).join() === 'keep,keep,none,keep,none' && JSON.stringify(second.map((x) => x.row)) === JSON.stringify(after));
+  // Stopped after the copy of b1 was stored but before its row was written: the next run makes the same copy again.
+  const half = pass([rows[0], rows[1]]);
+  check('stopped between the copy and the row: the next run gives the row the same id', half[1].step === 'copy' && half[1].row.media!.id === fid(BOB, 'b1'));
+  check('a row that has its own id already is left alone', ownFile(after[1], fid(BOB, 'b1')) === after[1] && fileStep(after[2], fid(BOB, 'b2'), new Set()) === 'none');
 }
 
 console.log(failures === 0 ? '\nAll batch checks passed.'

@@ -57,6 +57,15 @@ export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return d === 0;
 }
 
+/**
+ * Of the lock records listed to be deleted at the inbox: the ones that may
+ * go. A record this device uses (`inUse`: the stored one, and the one this
+ * tab unlocked with) never does, however it got on the list.
+ */
+export function droppable(queued: readonly string[], inUse: readonly (string | null | undefined)[]): string[] {
+  return [...new Set(queued)].filter((id) => !inUse.includes(id));
+}
+
 // ---------- Sealing ----------
 
 /** nonce || ciphertext. */

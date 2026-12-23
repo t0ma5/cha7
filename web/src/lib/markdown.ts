@@ -312,8 +312,12 @@ function tokens(text: string, ctx: Ctx, links: boolean, spoilers: boolean): Tok[
   let from = 0; // start of the plain stretch being collected
   let at = 0; // where the search for the next marker goes on
   let bars = spoilers;
-  /** Run length -> end of the line that has no closing run of that length. */
-  const noTick = new Map<number, number>();
+  // The backtick runs of the line being read, by length: where each starts, and how far that list
+  // was looked through. Read once per line: looking for the closing run from every opening one
+  // takes far longer on a line of many runs of different lengths.
+  let tickLine = -1;
+  const ticks = new Map<number, number[]>();
+  const tickSeen = new Map<number, number>();
   const flush = (to: number) => {
     if (to > from) plain(text, from, to, links, long, toks);
   };
@@ -335,21 +339,27 @@ function tokens(text: string, ctx: Ctx, links: boolean, spoilers: boolean): Tok[
       while (text[i + n] === '`') n++;
       const nl = text.indexOf('\n', i);
       const lineEnd = nl < 0 ? text.length : nl;
-      let end = -1;
-      if (noTick.get(n) !== lineEnd) {
+      if (tickLine !== lineEnd) {
+        tickLine = lineEnd;
+        ticks.clear();
+        tickSeen.clear();
         for (let p = i + n; p < lineEnd; ) {
           const q = text.indexOf('`', p);
           if (q < 0 || q >= lineEnd) break;
           let len = 1;
           while (text[q + len] === '`') len++;
-          if (len === n) {
-            end = q;
-            break;
-          }
+          const list = ticks.get(len);
+          if (list) list.push(q);
+          else ticks.set(len, [q]);
           p = q + len;
         }
-        if (end < 0) noTick.set(n, lineEnd);
       }
+      // The closing run: the next one of the same length on this line.
+      const runs = ticks.get(n) ?? [];
+      let k = tickSeen.get(n) ?? 0;
+      while (k < runs.length && runs[k] < i + n) k++;
+      tickSeen.set(n, k);
+      const end = k < runs.length ? runs[k] : -1;
       if (end < 0) {
         at = i + n; // lone backticks: text
         continue;
@@ -481,8 +491,39 @@ const indentOf = (line: string) => line.length - line.trimStart().length;
 
 const FENCE_RE = /^( {0,3})(`{3,}|~{3,})[ \t]*(.*)$/;
 const FENCE_END_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-/** `# Title` … `###### Title`. The space is needed (#hashtag stays text), and so is a title. */
-const HEAD_RE = /^ {0,3}(#{1,6})[ \t]+(.*\S)[ \t]*$/;
+/** What `.` in a pattern stops at. A line with one in it is no fence and no heading (and is never tried: the pattern would look for an end it can't reach from every place). */
+const LINE_END_RE = /[\n\r\u2028\u2029]/;
+const isGap = (c: string | undefined) => c === ' ' || c === '\t';
+
+/**
+ * `# Title` … `###### Title`: the level and the title, or null. The space is
+ * needed (#hashtag stays text), and so is a title. `## Title ##`: the closing
+ * #s are not part of the title. Read in one walk from each end of the line,
+ * not by a pattern: a line of `#` and many spaces would take a pattern time
+ * with the square of its length.
+ */
+function headOf(line: string): { level: number; title: string } | null {
+  let i = 0;
+  while (i < 3 && line[i] === ' ') i++;
+  let level = 0;
+  while (line[i + level] === '#') level++;
+  if (level < 1 || level > 6) return null;
+  let start = i + level;
+  if (!isGap(line[start])) return null;
+  while (isGap(line[start])) start++;
+  let end = line.length;
+  while (end > start && isGap(line[end - 1])) end--;
+  // The title ends on something that shows.
+  if (end <= start || !/\S/.test(line[end - 1])) return null;
+  let title = line.slice(start, end);
+  if (LINE_END_RE.test(title)) return null;
+  let hashes = title.length;
+  while (hashes > 0 && title[hashes - 1] === '#') hashes--;
+  let cut = hashes;
+  while (cut > 0 && isGap(title[cut - 1])) cut--;
+  if (hashes < title.length && cut < hashes) title = title.slice(0, cut);
+  return { level, title };
+}
 /** `> quote`. The space (or nothing, or another `>`) is needed: ">:(" stays text. */
 const QUOTE_RE = /^ {0,3}>(?:[ \t]|$|(?=>))/;
 const BULLET_RE = /^( *)[-*+]( +)\S/;
@@ -490,7 +531,8 @@ const ORDERED_RE = /^( *)(\d{1,9})[.)]( +)\S/;
 /** A checklist line without a bullet: `[ ] milk`, `[x] bread`. */
 const BOXLINE_RE = /^( *)\[[ xX]\][ \t]+\S/;
 const BOX_RE = /^\[([ xX])\][ \t]+(?=\S)/;
-const DELIM_ROW_RE = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+// (Spaces between two cells are matched in one place only, before the `|`: matched in two, a row of dashes and many spaces takes time with the square of its length.)
+const DELIM_ROW_RE = /^ {0,3}\|?[ \t]*:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)*(?:[ \t]*\|)?[ \t]*$/;
 
 /** `---`, `***`, `___` (three or more, spaces between allowed): a line across. */
 function isRule(line: string): boolean {
@@ -607,7 +649,7 @@ function blocksOf(lines: string[], depth: number, ctx: Ctx): Block[] {
     const line = untab(raw);
 
     // ``` or ~~~: a code block, to the closing fence (or to the end: like CommonMark, and one pass).
-    const f = FENCE_RE.exec(line);
+    const f = LINE_END_RE.test(line) ? null : FENCE_RE.exec(line);
     if (f && !(f[2][0] === '`' && f[3].includes('`'))) {
       const body: string[] = [];
       let j = i + 1;
@@ -629,16 +671,12 @@ function blocksOf(lines: string[], depth: number, ctx: Ctx): Block[] {
       }
     }
 
-    const h = HEAD_RE.exec(line);
-    if (h) {
-      // `## Title ##`: the closing #s are not part of the title.
-      const title = h[2].replace(/[ \t]+#+$/, '');
-      if (!/^#+$/.test(title)) {
-        flush();
-        out.push({ kind: 'h', level: h[1].length, spans: inline(title, ctx) });
-        i++;
-        continue;
-      }
+    const h = headOf(line);
+    if (h && !/^#+$/.test(h.title)) {
+      flush();
+      out.push({ kind: 'h', level: h.level, spans: inline(h.title, ctx) });
+      i++;
+      continue;
     }
 
     if (isRule(line)) {
@@ -969,8 +1007,9 @@ export function todoText(raw: string): string {
       if (TASK_LINE_RE.test(line)) return /^[ \t]*\[/.test(line) ? line.replace(/^([ \t]*)/, '$1- ') : line;
       const num = /^([ \t]*\d{1,9}[.)][ \t]+)(\S.*)$/.exec(line);
       if (num) return `${num[1]}[ ] ${num[2]}`;
-      const m = /^([ \t]*)(?:[-*+•][ \t]+)?(.*)$/.exec(line)!;
-      return `${m[1]}- [ ] ${m[2]}`;
+      // (The rest of the line is whatever follows: a pattern for it would not match a line with a line separator in it.)
+      const m = /^([ \t]*)(?:[-*+•][ \t]+)?/.exec(line)!;
+      return `${m[1]}- [ ] ${line.slice(m[0].length)}`;
     })
     .join('\n');
 }

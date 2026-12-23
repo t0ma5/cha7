@@ -233,9 +233,10 @@ function whenOf(expr: string, now: number): number | null {
 export function parseRemind(text: string, now: number): Typed | null {
   const line = text.split('\n', 1)[0].trim();
   if (line.includes('`')) return null;
-  const m = /^remind me\b[\s,:]*(.*)$/i.exec(line);
-  if (!m) return null;
-  const words = m[1].trim().split(/\s+/).filter(Boolean);
+  const lead = /^remind me\b[\s,:]*/i.exec(line);
+  // (A line separator in the middle of the line: not a reminder, as before.)
+  if (!lead || /[\r\u2028\u2029]/.test(line.slice(lead[0].length))) return null;
+  const words = line.slice(lead[0].length).trim().split(/\s+/).filter(Boolean);
   if (!words.length) return null;
   let found: number | null = null;
   // A number right next to the run belongs to it ("tomorrow 25:00"): then the run was not understood as a whole.
