@@ -59,8 +59,12 @@ function versionFile(): Plugin {
   };
 }
 
-/** Code that loads on first use, but has to be there with no network too: the QR decoder a Nearby chat scans with (lib/qrscan.ts). */
-const OFFLINE_PARTS = ['/node_modules/jsqr/'];
+/**
+ * Code that loads on first use, but has to be there with no network too: the
+ * QR decoder a Nearby chat scans with (lib/qrscan.ts), and the reaction
+ * picker's list of emoji (a reaction can be made offline, it waits in the outbox).
+ */
+const OFFLINE_PARTS = ['/node_modules/jsqr/', '/src/lib/emojilist.ts'];
 
 /**
  * Names the files of those parts in index.html (`<meta name="cha7-offline">`).

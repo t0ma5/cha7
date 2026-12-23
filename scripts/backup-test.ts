@@ -124,13 +124,19 @@ check('open invites restored, expired and malformed dropped', Object.keys(withIn
   check('held: a malformed mark, or one on a row I sent, is dropped (the row stays)', bad !== undefined && bad.rmd === undefined && mine !== undefined && mine.rmd === undefined);
 }
 
-// Reactions in a backup or device link: only the six, else the field is dropped (the message stays).
+// Reactions in a backup or device link: only one emoji each (shared/src/emoji.ts), else the field is dropped (the message stays).
 {
   const row = (over: object) => ({ peer: pub, id: 'E'.repeat(22), out: false, text: 'hi', ts: 5, status: 'seen', ...over }) as unknown as Message;
   const [ok] = cleanMessages([row({ reactMe: '👍', reactThem: '❤️' })]);
   check('known reactions are kept', ok.reactMe === '👍' && ok.reactThem === '❤️');
-  const [odd] = cleanMessages([row({ reactMe: '🔥', reactThem: '<b>x</b>' })]);
-  check('unknown reactions are dropped, the message stays', !!odd && odd.text === 'hi' && !('reactMe' in odd) && !('reactThem' in odd));
+  const [any] = cleanMessages([row({ reactMe: '🔥', reactThem: '👨‍👩‍👧' })]);
+  check('any one emoji is kept, not only the six', any.reactMe === '🔥' && any.reactThem === '👨‍👩‍👧');
+  const [spelled] = cleanMessages([row({ reactMe: String.fromCodePoint(0x2764), reactThem: String.fromCodePoint(0x1f44d, 0xfe0f) })]);
+  check('another spelling of an emoji comes back as its one spelling', spelled.reactMe === '❤️' && spelled.reactThem === '👍');
+  const [odd] = cleanMessages([row({ reactMe: '🔥🔥', reactThem: '<b>x</b>' })]);
+  check('what is not one emoji is dropped, the message stays', !!odd && odd.text === 'hi' && !('reactMe' in odd) && !('reactThem' in odd));
+  const [sly] = cleanMessages([row({ reactMe: '👍' + String.fromCodePoint(0x202e), reactThem: 'ok' })]);
+  check('an emoji with a hidden character, and a word, are dropped', !!sly && !('reactMe' in sly) && !('reactThem' in sly));
   const [typed] = cleanMessages([row({ reactMe: 7, reactThem: { e: '👍' } })]);
   check('reactions of the wrong type are dropped', !!typed && !('reactMe' in typed) && !('reactThem' in typed));
   const [empty] = cleanMessages([row({ reactMe: '' })]);
@@ -139,6 +145,15 @@ check('open invites restored, expired and malformed dropped', Object.keys(withIn
   check('one good, one bad: only the good one stays', one.reactMe === '🙏' && !('reactThem' in one));
   const [gone] = cleanMessages([row({ deleted: true, text: '', reactThem: '👍' })]);
   check('a deleted message carries no reaction', gone.deleted === true && !('reactThem' in gone));
+  // A star and the time of the choice come back, checked; the time alone too (unstarred: an older star must not return).
+  const [st] = cleanMessages([row({ starred: true, starAt: 1234 })]);
+  const [un] = cleanMessages([row({ starAt: 99 })]);
+  const [old] = cleanMessages([row({ starred: true })]);
+  check('a star comes back with its time, an unstarred row with the time alone, an old star without', st.starred === true && st.starAt === 1234 && un.starred === undefined && un.starAt === 99 && old.starred === true && !('starAt' in old));
+  const [junk] = cleanMessages([row({ starred: 'yes', starAt: 'now' })]);
+  const [ahead] = cleanMessages([row({ starred: true, starAt: Date.now() + 86_400_000 })]);
+  const [frac] = cleanMessages([row({ starred: 1, starAt: -4.5 })]);
+  check('a star that is none and a time that is none are dropped; a time ahead of now is now', !('starred' in junk) && !('starAt' in junk) && !('starred' in frac) && !('starAt' in frac) && ahead.starAt! <= Date.now() && ahead.starAt! > Date.now() - 60_000);
   // A shared file in a backup or device link stays a file to save: no other type, a clean name, nothing to show.
   const fileMeta = { id: 'F'.repeat(22), key: 'k'.repeat(43), nb: 'n'.repeat(22), n: 1, size: 9, have: false };
   const [file] = cleanMessages([row({ kind: 'file', media: { ...fileMeta, kind: 'file', mime: 'text/html', fname: '../x\u202Egpj.html', w: 5, thumb: 'AAAA' } })]);

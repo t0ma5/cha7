@@ -64,6 +64,7 @@ import {
 } from './groups.ts';
 import { MISSING_QUOTE, ONCE_PREVIEW, missingQuote, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { EXP_PREVIEW, expQuote, expiryOf } from './expire.ts';
+import { applyStar } from './star.ts';
 import { receiptTimes } from './receipts.ts';
 import { LATER_KEY, REMINDERS_KEY, applyLater, applyRemind, cleanLater, cleanReminders, remKey, reminderFired } from './held.ts';
 
@@ -445,6 +446,11 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
     seen.set(rowKey(m.from, m.id), [m.from, m.id]);
     if ((p.t === 'p2p' && m.from !== ctx.me) || p.t === 'gcall') continue; // signaling writes nothing
     write = true;
+    if (p.t === 'star') {
+      // Stars set or taken on another device of mine: the rows they are about, of whatever chat.
+      if (m.from === ctx.me) for (const x of p.stars) row(x.p, x.id);
+      continue;
+    }
     if (p.t === 'sync') {
       if (m.from !== ctx.me) continue;
       // A device's name: only the names kept on this device are read (and written).
@@ -662,6 +668,20 @@ class Planner {
       const late = !fresh && (p.kind === 'ring' || p.kind === 'end');
       if ((fresh || late) && (m.from === me ? !!this.s.contacts.get(p.g)?.group : !!this.member(p.g, m.from)))
         this.effects.push({ t: 'gcall', from: m.from, payload: p, age, late });
+      return false;
+    }
+    if (p.t === 'star') {
+      // Messages starred or unstarred on another device of mine (only my own key has a say): per
+      // message the newest choice wins (lib/star.ts). One this device doesn't hold (deleted here,
+      // gone with its timer, never arrived) is passed over: a star is a mark on a row.
+      if (m.from === me) {
+        for (const x of p.stars) {
+          const row = this.row(x.p, x.id);
+          const next = row && applyStar(row, x.on, x.at, now);
+          if (next) this.store(next);
+        }
+      }
+      this.markSeen(m);
       return false;
     }
     if (p.t === 'avatar') {

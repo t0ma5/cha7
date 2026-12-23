@@ -25,7 +25,7 @@
   aria-label={`Reactions: ${items.map((r) => (r.n > 1 ? `${r.e} ${r.n}` : r.e)).join(' ')}${mine ? '. Tap to remove yours' : ''}`}
   disabled={!mine || frozen}
   onclick={() => mine && onRemove()}>
-  {#each items as r (r.e)}{r.e}{#if r.n > 1}<span class="rn">{r.n}</span>{/if}{/each}
+  {#each items as r (r.e)}<span class="r">{r.e}{#if r.n > 1}<span class="rn">{r.n}</span>{/if}</span>{/each}
 </button>
 
 <style>
@@ -36,20 +36,29 @@
     position: relative;
     z-index: 2;
     display: inline-flex;
+    /* A group may put many different emoji under one message: they go on to the next line, never past the bubble's column. */
+    flex-wrap: wrap;
+    max-width: calc(100% - 8px);
     align-items: center;
-    gap: 2px;
+    gap: 2px 4px;
     padding: 1px 6px;
     font-size: 0.85rem;
     line-height: 1.3;
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 999px;
+    /* (Round as a pill on one line, and still right on three.) */
+    border-radius: 0.8rem;
     color: var(--text);
+    text-align: left;
   }
   /* (Under my messages too it sits at the bubble's left corner: the time and ticks are at the right.) */
   .reacts:disabled {
     opacity: 1;
     cursor: default;
+  }
+  /* An emoji and its count stay together. */
+  .reacts .r {
+    white-space: nowrap;
   }
   .reacts .rn {
     font-size: 0.7rem;

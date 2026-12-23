@@ -83,7 +83,7 @@ const tg = {
   messages: [
     { id: 1, type: 'message', date: '2026-11-17T01:26:20', date_unixtime: '1794871580', from: 'Jo', from_id: 'user111', text: 'hi', text_entities: [{ type: 'plain', text: 'hi' }] },
     { id: 2, type: 'message', date_unixtime: '1794871600', from: 'Me', from_id: 'user222', text: ['so ', { type: 'bold', text: 'big' }], text_entities: [{ type: 'plain', text: 'so ' }, { type: 'bold', text: 'big' }], reply_to_message_id: 1, edited: '2026-11-17T01:30:00' },
-    { id: 3, type: 'message', date_unixtime: '1794871700', from: 'Jo', from_id: 'user111', photo: 'photos/photo_1.jpg', width: 800, height: 600, text: '', text_entities: [], reactions: [{ type: 'emoji', count: 2, emoji: '❤', recent: [{ from_id: 'user222' }] }, { type: 'emoji', count: 1, emoji: '🔥', recent: [{ from_id: 'user111' }] }] },
+    { id: 3, type: 'message', date_unixtime: '1794871700', from: 'Jo', from_id: 'user111', photo: 'photos/photo_1.jpg', width: 800, height: 600, text: '', text_entities: [], reactions: [{ type: 'emoji', count: 2, emoji: '❤', recent: [{ from_id: 'user222' }] }, { type: 'emoji', count: 1, emoji: '🔥', recent: [{ from_id: 'user111' }] }, { type: 'custom_emoji', count: 1, document_id: 'stickers/x.webp', recent: [{ from_id: 'user111' }] }, { type: 'emoji', count: 1, emoji: 'lol', recent: [{ from_id: 'user222' }] }] },
     { id: 4, type: 'service', date_unixtime: '1794871800', action: 'phone_call' },
     { id: 5, type: 'message', date_unixtime: '1794871900', from: 'Jo', from_id: 'user111', photo: '(File not included. Change data exporting settings to download.)', text: '' },
     { id: 6, type: 'message', date_unixtime: '1794872000', from: 'Jo', from_id: 'user111', file: 'voice_messages/audio_1@17-11-2026_01-33-20.ogg', media_type: 'voice_message', mime_type: 'audio/ogg', duration_seconds: 7, text: '' },
@@ -95,7 +95,11 @@ check('Telegram: I am the id that is not the chat', g.me === 'user222');
 check('Telegram: formatting kept as Markdown', g.msgs[1].text === 'so **big**');
 check('Telegram: reply and edit kept', g.msgs[1].replyTo === 0 && g.msgs[1].edited === true);
 check('Telegram: photo path and size', g.msgs[2].media?.file === 'photos/photo_1.jpg' && g.msgs[2].media?.w === 800);
-check('Telegram: only the six reactions, heart without its variation mark', g.msgs[2].reactions?.length === 1 && g.msgs[2].reactions[0].e === '❤️' && g.msgs[2].reactions[0].sender === 'user222');
+check(
+  'Telegram: any emoji is a reaction, in its one spelling (the heart gets its variation mark); a custom sticker emoji and a text are none',
+  g.msgs[2].reactions?.length === 2 && g.msgs[2].reactions[0].e === '❤️' && g.msgs[2].reactions[0].sender === 'user222' && g.msgs[2].reactions[1].e === '🔥' && g.msgs[2].reactions[1].sender === 'user111',
+  JSON.stringify(g.msgs[2].reactions),
+);
 check('Telegram: a photo not included is a placeholder', g.msgs[3].media?.kind === 'image' && !g.msgs[3].media?.file);
 check('Telegram: voice note with its length', g.msgs[4].media?.kind === 'audio' && g.msgs[4].media?.file?.endsWith('.ogg') === true && g.msgs[4].media?.dur === 7);
 let threw = false;

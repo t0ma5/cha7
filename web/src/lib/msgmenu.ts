@@ -25,16 +25,24 @@ export function eatClick(): void {
   addEventListener('pointercancel', done, true);
 }
 
+/** The keyboard is in a text field of the open menu (its emoji picker's "type one"). */
+export function typingInMenu(): boolean {
+  const el = document.activeElement;
+  return el instanceof HTMLInputElement && !!el.closest('.menu');
+}
+
 /**
  * Watches for what closes the open menu and calls `close` then. `why`:
  * 'away' a press outside it, 'esc' the Esc key, 'focus' the message box got
  * the focus. `box`: the message box now (asked each time; it may come and go).
+ * `sel`: what the menu is (a press inside it is the menu's own; the chat
+ * list's menu has another class, so a press in one menu closes the other).
  * Returns what stops the watching (the menu closed).
  */
-export function watchMenu(close: (why: 'away' | 'esc' | 'focus') => void, box: () => Element | undefined): () => void {
+export function watchMenu(close: (why: 'away' | 'esc' | 'focus') => void, box: () => Element | undefined, sel = '.menu'): () => void {
   const away = (e: PointerEvent) => {
     const t = e.target as Element | null;
-    if (t?.closest('.menu')) return;
+    if (t?.closest(sel)) return;
     close('away');
     // The message box: the press goes through, so the cursor lands in it.
     if (t === box()) return;

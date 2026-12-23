@@ -10,6 +10,7 @@ import { FILE_MIME, cleanFileName } from './filename.ts';
 import { isAvatar } from './avatar.ts';
 import { DEVICE_RE, MAX_DEVICE_NAME_CHARS, cleanDeviceName } from './devices.ts';
 import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_GROUP_VER, MAX_MENTIONS, parseGroupState, type GroupState } from './groups.ts';
+import { reactionOf } from './emoji.ts';
 
 /**
  * A quoted message (reply). What a reply carries only says WHICH message is
@@ -260,11 +261,12 @@ export interface EditPayload {
   g?: string;
 }
 
-/** The six reactions, in the order the menu shows them. */
-export const REACTIONS = ['👍', '❤️', '😅', '🙏', '👀', '🥲'] as const;
-export type Reaction = (typeof REACTIONS)[number];
+/** The six reactions of the menu's row, in its order. Any other single emoji is a reaction too (emoji.ts). */
+export const REACTIONS: readonly string[] = ['👍', '❤️', '😅', '🙏', '👀', '🥲'];
+/** A reaction: exactly one emoji, in its one spelling (emoji.ts `reactionOf`). */
+export type Reaction = string;
 
-/** My reaction to a message in this chat (either side's); '' takes it back. */
+/** My reaction to a message in this chat (either side's): one per person and message; '' takes it back. */
 export interface ReactPayload {
   t: 'react';
   id: string;
@@ -272,7 +274,12 @@ export interface ReactPayload {
   g?: string;
 }
 
-const isReaction = (x: unknown): x is Reaction | '' => x === '' || (REACTIONS as readonly unknown[]).includes(x);
+/**
+ * A reaction as it arrived: '' (taken back), or the one emoji in its one
+ * spelling, however the sender's app spelled it. null: not exactly one emoji
+ * (text, two emoji, junk): the payload is refused.
+ */
+const parseReaction = (x: unknown): Reaction | '' | null => (x === '' ? '' : reactionOf(x));
 
 /** Ask the other side to remove one of my earlier messages. */
 export interface DeletePayload {
@@ -429,6 +436,36 @@ export type SyncPayload =
    */
   | { t: 'sync'; op: 'later'; peer: string; id: string; at: number; set: number; msg?: LaterMsg };
 
+/**
+ * I starred messages, or took their stars away: from one of my devices to my
+ * own inbox, for my other devices. Never sent to anyone else: the other side
+ * of a chat and the members of a group don't learn of a star. A type of its
+ * own, not a `sync` item, because of the days it came out: a device of mine
+ * still running an app from before it keeps a type it doesn't know on the
+ * server until it has updated (a `sync` item it can't read is dropped), so
+ * the stars it had before reach every device even then.
+ */
+export interface StarPayload {
+  t: 'star';
+  stars: StarItem[];
+}
+
+/**
+ * One star set (`on`) or taken away. `p`: the chat (a contact's key, my own
+ * for a note, or a group id), `id`: the message. `at`: when I chose; per
+ * message the newest choice wins, so an envelope that arrives late never
+ * undoes a newer one.
+ */
+export interface StarItem {
+  p: string;
+  id: string;
+  at: number;
+  on: boolean;
+}
+
+/** One `star` envelope carries at most this many (a hundred fit a payload with room to spare). */
+export const MAX_STARS = 100;
+
 /** What a scheduled message says: a text, maybe a reply quote and the chat's disappearing timer. */
 export interface LaterMsg {
   text: string;
@@ -524,10 +561,10 @@ export interface AvatarPayload {
 export type Payload =
   | TextPayload | MediaPayload | EditPayload | DeletePayload | ReactPayload | ReceiptPayload | SyncPayload | HelloPayload | P2pPayload
   | KeysPayload | GroupStatePayload | GroupLeavePayload | GroupJoinPayload | TimerPayload | ContactCardPayload | LocationPayload | PinPayload
-  | AvatarPayload | GroupCallPayload;
+  | AvatarPayload | GroupCallPayload | StarPayload;
 
 /** Every payload type this app knows (anything else decrypts as "from a newer cha7"). */
-export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin', 'timer', 'contact', 'loc', 'pin', 'avatar', 'gcall'];
+export const PAYLOAD_TYPES: readonly string[] = ['text', 'media', 'edit', 'delete', 'react', 'receipt', 'sync', 'hello', 'p2p', 'keys', 'gstate', 'gleave', 'gjoin', 'timer', 'contact', 'loc', 'pin', 'avatar', 'gcall', 'star'];
 
 /** A data-channel SDP with a dozen candidates is about 2 KB, a call's (Opus only) about 3 KB; this leaves room and still fits one envelope. */
 export const MAX_SDP_CHARS = 8000;
@@ -851,9 +888,10 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     return g && { t: 'delete', id: o.id, ...g };
   }
   if (o.t === 'react') {
-    if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || !isReaction(o.e)) return null;
+    const e = parseReaction(o.e);
+    if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || e === null) return null;
     const g = parseG(o.g);
-    return g && { t: 'react', id: o.id, e: o.e, ...g };
+    return g && { t: 'react', id: o.id, e, ...g };
   }
   if (o.t === 'gstate') {
     const state = parseGroupState(o.state);
@@ -911,6 +949,24 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (typeof o.e !== 'number' || !Number.isSafeInteger(o.e) || o.e <= HANDOFF_EPOCH) return null;
     if (typeof o.ck !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(o.ck)) return null;
     return { t: 'keys', op: 'give', e: o.e, ck: o.ck };
+  }
+  if (o.t === 'star') {
+    if (!Array.isArray(o.stars) || o.stars.length === 0 || o.stars.length > MAX_STARS) return null;
+    const stars: StarItem[] = [];
+    const seen = new Set<string>();
+    for (const x of o.stars as unknown[]) {
+      if (typeof x !== 'object' || x === null || Array.isArray(x)) return null;
+      const i = x as Record<string, unknown>;
+      if (typeof i.p !== 'string' || !(PUBKEY_RE.test(i.p) || GROUP_ID_RE.test(i.p))) return null;
+      if (typeof i.id !== 'string' || !MSG_ID_RE.test(i.id)) return null;
+      if (typeof i.at !== 'number' || !Number.isSafeInteger(i.at) || i.at <= 0 || typeof i.on !== 'boolean') return null;
+      // One choice per message in an envelope: two would leave the order to guess.
+      const key = `${i.p} ${i.id}`;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      stars.push({ p: i.p, id: i.id, at: i.at, on: i.on });
+    }
+    return { t: 'star', stars };
   }
   if (o.t === 'hello') {
     if (typeof o.name !== 'string' || o.name.length > MAX_NAME_CHARS * 4) return null;
@@ -1004,9 +1060,11 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
     case 'delete':
       if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
       return { t: 'sync', op: 'delete', peer, id: o.id };
-    case 'react':
-      if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || !isReaction(o.e)) return null;
-      return { t: 'sync', op: 'react', peer, id: o.id, e: o.e };
+    case 'react': {
+      const e = parseReaction(o.e);
+      if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id) || e === null) return null;
+      return { t: 'sync', op: 'react', peer, id: o.id, e };
+    }
     case 'read':
       return { t: 'sync', op: 'read', peer };
     case 'unread':

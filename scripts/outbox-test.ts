@@ -1,9 +1,10 @@
 // Unit test for web/src/lib/outbox.ts. Run: node scripts/outbox-test.ts
 
 import {
-  LANES, RETRY_MAX_MS, RETRY_MIN_MS, WAIT_LOOK_MS, countQueued, countQueuedBy, ctrlKey, flushLane, flushPass, groupKey, laneKeys, laneOf, mayHaveCopy, mayHaveLeft, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
+  LANES, RETRY_MAX_MS, RETRY_MIN_MS, WAIT_LOOK_MS, countQueued, countQueuedBy, ctrlKey, flushLane, flushPass, groupKey, laneKeys, laneOf, mayHaveCopy, mayHaveLeft, mayReplaceQueued, mergeQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast, waitsForKeys,
   type FlushDeps, type Lane, type LaneState, type SendFailure,
 } from '../web/src/lib/outbox.ts';
+import { MAX_STARS, type Payload } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -67,6 +68,21 @@ check('react never replaces an edit or delete', !replacesQueued({ t: 'react', id
 check('sync react replaces sync react for the same chat and message', replacesQueued({ t: 'sync', op: 'react', peer, id, e: '' }, { t: 'sync', op: 'react', peer, id, e: '👀' }));
 check('sync react for another chat is kept', !replacesQueued({ t: 'sync', op: 'react', peer, id, e: '👍' }, { t: 'sync', op: 'react', peer: 'someone-else', id, e: '👍' }));
 check('sync react and react do not replace each other', !replacesQueued({ t: 'sync', op: 'react', peer, id, e: '👍' }, { t: 'react', id, e: '👍' }) && !replacesQueued({ t: 'react', id, e: '👍' }, { t: 'sync', op: 'react', peer, id, e: '👍' }));
+// Stars: a newly queued list takes in the one that still waits (starring many messages offline leaves one envelope).
+{
+  const st = (id: string, at: number, on = true, p = peer) => ({ p, id, at, on });
+  const list = (...stars: ReturnType<typeof st>[]): Payload => ({ t: 'star', stars });
+  const got = (x: Payload | null) => (x?.t === 'star' ? x.stars.map((i) => `${i.id}:${i.at}:${i.on ? 1 : 0}`).join(' ') : null);
+  check('stars may replace what is queued', mayReplaceQueued(list(st('a', 1))));
+  check('two stars for two messages: one list with both, the older first', got(mergeQueued(list(st('b', 2)), list(st('a', 1)))) === 'a:1:1 b:2:1');
+  check('a star on and off again: one item, the last choice', got(mergeQueued(list(st('a', 2, false)), list(st('a', 1)))) === 'a:2:0');
+  check('the same message in another chat is another message', got(mergeQueued(list(st('a', 2, false, other)), list(st('a', 1)))) === 'a:1:1 a:2:0');
+  check('the waiting list has the newer choice (another clock): it stays', got(mergeQueued(list(st('a', 2)), list(st('a', 5, false)))) === 'a:5:0');
+  const many = (n: number, from = 0) => list(...Array.from({ length: n }, (_, i) => st(`m${from + i}`, 1)));
+  check('up to a full envelope they merge', mergeQueued(many(1, 500), many(MAX_STARS - 1))?.t === 'star' && (mergeQueued(many(1, 500), many(MAX_STARS - 1)) as { stars: unknown[] }).stars.length === MAX_STARS);
+  check('more than one envelope holds: not merged, the older goes as queued', mergeQueued(many(1, 500), many(MAX_STARS)) === null && mergeQueued(many(MAX_STARS, 500), many(MAX_STARS)) === null);
+  check('a list never merges with anything else, nor replaces it', mergeQueued(list(st('a', 1)), { t: 'react', id, e: '👍' }) === null && mergeQueued({ t: 'react', id, e: '👍' }, list(st('a', 1))) === null && mergeQueued(list(st('a', 1)), undefined) === null && !replacesQueued(list(st('a', 2)), list(st('a', 1))));
+}
 check('only reactions replace: an edit never does', !replacesQueued({ t: 'edit', id, text: 'b' }, { t: 'edit', id, text: 'a' }));
 check('a missing older payload is not replaced', !replacesQueued({ t: 'react', id, e: '👍' }, undefined));
 

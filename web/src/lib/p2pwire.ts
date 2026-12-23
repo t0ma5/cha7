@@ -5,12 +5,12 @@
 //                                                        follow as binary frames. `wave`: a recorded voice note's waveform
 //   <binary, up to 16 KB>                                the next bytes of that file
 //   {t:'ack', id}                                        that message arrived (a file: all of it)
-//   {t:'react', id, e}                                   my reaction to that message (one of REACTIONS); '' takes it back
+//   {t:'react', id, e}                                   my reaction to that message (one emoji, shared/src/emoji.ts); '' takes it back
 //   {t:'end'}                                            the other side closed the chat
 // One file at a time per side, so binary frames always belong to the last
 // `file` frame. Pure functions, so the checks can be unit-tested without WebRTC.
 
-import { AUDIO_MIMES, FILE_MIME, IMAGE_MIMES, MAX_FILE_NAME_CHARS, MAX_TEXT_BYTES, MAX_VIDEO_SIDE, MSG_ID_RE, REACTIONS, VIDEO_MIMES, cleanFileName, isWave, utf8, type Reaction } from '@cha7/shared';
+import { AUDIO_MIMES, FILE_MIME, IMAGE_MIMES, MAX_FILE_NAME_CHARS, MAX_TEXT_BYTES, MAX_VIDEO_SIDE, MSG_ID_RE, VIDEO_MIMES, cleanFileName, isReaction, isWave, reactionOf, utf8, type Reaction } from '@cha7/shared';
 
 export type P2pFileKind = 'image' | 'audio' | 'video' | 'file';
 
@@ -53,8 +53,8 @@ export { cleanFileName };
 
 const isInt = (x: unknown, min: number, max: number): x is number => typeof x === 'number' && Number.isInteger(x) && x >= min && x <= max;
 const isId = (x: unknown): x is string => typeof x === 'string' && MSG_ID_RE.test(x);
-/** One of the six reactions of the normal chat, or '' (taken back). */
-const isReaction = (x: unknown): x is Reaction | '' => x === '' || (REACTIONS as readonly unknown[]).includes(x);
+/** A reaction as it arrived: '' (taken back), or the one emoji in its one spelling; null if it is not exactly one emoji (as in the normal chat). */
+const parseReaction = (x: unknown): Reaction | '' | null => (x === '' ? '' : reactionOf(x));
 
 /** Strict check of a file header (sent or received); the name comes back cleaned. null if anything is off. */
 export function fileHead(o: Record<string, unknown>): P2pFileHead | null {
@@ -116,7 +116,10 @@ export function parseFrame(data: unknown): P2pFrame | null {
   if (o.t === 'end') return { t: 'end' };
   if (o.t === 'file') return fileHead(o);
   if (o.t === 'ack') return isId(o.id) ? { t: 'ack', id: o.id } : null;
-  if (o.t === 'react') return isId(o.id) && isReaction(o.e) ? { t: 'react', id: o.id, e: o.e } : null;
+  if (o.t === 'react') {
+    const e = parseReaction(o.e);
+    return isId(o.id) && e !== null ? { t: 'react', id: o.id, e } : null;
+  }
   if (o.t !== 'msg') return null;
   if (typeof o.id !== 'string' || !MSG_ID_RE.test(o.id)) return null;
   if (typeof o.text !== 'string' || o.text.length === 0 || utf8(o.text).length > MAX_TEXT_BYTES) return null;

@@ -34,6 +34,7 @@ import {
   rkeySigningBytes,
   decodePayload,
   encodePayload,
+  type Payload,
   fromB64url,
   envelopeSigningBytes,
   lockSigningBytes,
@@ -197,7 +198,7 @@ function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
 }
 
 /** `k`: the epoch of the recipient's rotating key the envelope says it is sealed to (the server checks only that it is usable). */
-function envelope(from: User, to: string, text: string, k = epochOf(Date.now())): Envelope {
+function envelope(from: User, to: string, text: string, k = epochOf(Date.now()), payload: Payload = { t: 'text', text, name: 'smoke' }): Envelope {
   const unsigned = {
     v: PROTOCOL_VERSION,
     id: toB64url(randomBytes(16)),
@@ -212,9 +213,17 @@ function envelope(from: User, to: string, text: string, k = epochOf(Date.now()))
     kc: toB64url(randomBytes(1088)),
     re: epochOf(Date.now()),
     rk: toB64url(randomBytes(32)),
-    ct: toB64url(concat([padPlain(encodePayload({ t: 'text', text, name: 'smoke' })), new Uint8Array(AEAD_TAG_BYTES)])),
+    ct: toB64url(concat([padPlain(encodePayload(payload)), new Uint8Array(AEAD_TAG_BYTES)])),
   };
   return { ...unsigned, sig: from.sign(envelopeSigningBytes(unsigned)) };
+}
+
+/** What an envelope of this test carries (it is not encrypted here: the bytes under the padding). */
+function payloadOf(env: Envelope | undefined): Payload | null {
+  if (!env) return null;
+  const padded = fromB64url(env.ct);
+  const plain = unpadPlain(padded.subarray(0, padded.length - AEAD_TAG_BYTES));
+  return plain && decodePayload(plain);
 }
 
 /** Waits for the next frame of type `t` on a connection. */
@@ -951,6 +960,35 @@ async function main() {
       await new Promise((r) => setTimeout(r, 300));
       check('self copy not echoed to the sending device', !A.c.received.slice(seenA).some((e) => e.id === selfEnv.id));
       B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [{ from: selfEnv.from, id: selfEnv.id }] }));
+      // A star (payload "star"): the same way, to my other device only, as long as a short text.
+      const starId = toB64url(randomBytes(16));
+      const star: Payload = { t: 'star', stars: [{ p: a.pub, id: starId, at: Date.now(), on: true }] };
+      const starEnv = envelope(m, m.pub, '', undefined, star);
+      A.c.ws.send(JSON.stringify({ t: 'self', env: starEnv }));
+      const until = Date.now() + 2000;
+      while (Date.now() < until && !B2.c.received.some((e) => e.id === starEnv.id)) await new Promise((r) => setTimeout(r, 50));
+      const starGot = payloadOf(B2.c.received.find((e) => e.id === starEnv.id));
+      check('a star reaches my other device, and reads there as it was set', starGot?.t === 'star' && starGot.stars.length === 1 && starGot.stars[0].id === starId && starGot.stars[0].on === true, JSON.stringify(starGot));
+      check('a star is as long as a short text: its size tells nothing', starEnv.ct.length === selfEnv.ct.length);
+      check('the star is not echoed to the device that set it', !A.c.received.some((e) => e.id === starEnv.id));
+      B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [{ from: starEnv.from, id: starEnv.id }] }));
+      // Any emoji as a reaction: for a 1:1 chat and for a group (`g`), through the server and read back; what is not one emoji is refused when read.
+      // (Sent as this account's own copies: the server reads no payload, and nobody's count of messages from a stranger grows.)
+      const family = String.fromCodePoint(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467);
+      const toned = String.fromCodePoint(0x1f9d1, 0x1f3fd, 0x200d, 0x1f680);
+      const r1 = envelope(m, m.pub, '', undefined, { t: 'react', id: starId, e: family });
+      const r2 = envelope(m, m.pub, '', undefined, { t: 'react', id: starId, e: toned, g: toB64url(randomBytes(16)) });
+      const r3 = envelope(m, m.pub, '', undefined, { t: 'react', id: starId, e: 'ok' });
+      for (const e of [r1, r2, r3]) A.c.ws.send(JSON.stringify({ t: 'self', env: e }));
+      const until2 = Date.now() + 2000;
+      while (Date.now() < until2 && !B2.c.received.some((e) => e.id === r3.id)) await new Promise((r) => setTimeout(r, 50));
+      const p1 = payloadOf(B2.c.received.find((e) => e.id === r1.id));
+      const p2 = payloadOf(B2.c.received.find((e) => e.id === r2.id));
+      check('a reaction with an emoji that is not one of the six arrives (1:1)', p1?.t === 'react' && p1.e === family, JSON.stringify(p1));
+      check('...and in a group', p2?.t === 'react' && p2.e === toned && typeof p2.g === 'string', JSON.stringify(p2));
+      check('a "reaction" that is a word arrives and is refused by the app that reads it', B2.c.received.some((e) => e.id === r3.id) && payloadOf(B2.c.received.find((e) => e.id === r3.id)) === null);
+      B2.c.ws.send(JSON.stringify({ t: 'ack', keys: [r1, r2, r3].map((e) => ({ from: e.from, id: e.id })) }));
+      await new Promise((r) => setTimeout(r, 300));
       const forged = envelope(a, a.pub, 'not mine');
       A.c.ws.send(JSON.stringify({ t: 'self', env: forged }));
       await new Promise((r) => setTimeout(r, 300));

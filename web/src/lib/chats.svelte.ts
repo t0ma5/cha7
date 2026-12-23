@@ -17,6 +17,7 @@ import {
   cleanFileName,
   type MediaKind,
   MAX_RECEIPT_IDS,
+  MAX_STARS,
   MAX_TEXT_BYTES,
   MAX_NOTE_BYTES,
   utf8,
@@ -72,6 +73,7 @@ import {
   type P2pPayload,
   type Payload,
   type Reaction,
+  reactionOf,
   type ReceiptKind,
   type OnceKind,
   type Quote,
@@ -104,6 +106,7 @@ import {
   listMessagesBefore,
   listOnceClosed,
   listStarred,
+  listStarredAll,
   markAllSeen,
   batchTx,
   cleanMedia,
@@ -137,7 +140,7 @@ import { Inbox, SendError, heldError, type Incoming, type Outgoing, type Status,
 import { KeyRing, kvKeys } from './keys.ts';
 import { passkeyStale } from './passkey.ts';
 import { RANK, batchNeeds, blankContact, chatLine, displayName, fileDone, fileDoneBy, lastLine, pinnable, planBatch, preview, quoteOfRow, type BatchCtx, type BatchPlan } from './batch.ts';
-import { canStar } from './star.ts';
+import { OLD_STAR_AT, STARS_TOLD_KEY, applyStar } from './star.ts';
 import { diag } from './diag.ts';
 import { serverKeyHint } from './serverkey.ts';
 import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, sweepDump, sweepNow, sweepRestore, syncClock } from './clock.ts';
@@ -153,7 +156,7 @@ import { hasOnceContent, onceExpired, onceKindOf, onceQuote, onceScrub, onceTake
 import { expQuote, expiryOf, isExpired } from './expire.ts';
 import { audioMime, fileOrderTimes, imageMime, missingLabel, type PickedChat } from './importer.ts';
 import {
-  LANES, RETRY_MIN_MS, countQueued, countQueuedBy, ctrlKey, flushLane, groupKey, groupKeyPrefix, laneKeys, mayHaveCopy, mayHaveLeft, mayReplaceQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast,
+  LANES, RETRY_MIN_MS, countQueued, countQueuedBy, ctrlKey, flushLane, groupKey, groupKeyPrefix, laneKeys, mayHaveCopy, mayHaveLeft, mayReplaceQueued, mergeQueued, messageKey, nextRetry, parseOutboxKey, receiptKey, replacesQueued, waitingLast,
   type Lane, type LaneState, type OutboxJob,
 } from './outbox.ts';
 import { plainText } from './markdown.ts';
@@ -1543,6 +1546,7 @@ export class Chats {
       this.deviceNames = cut;
     }
     await this.tellDeviceName();
+    await this.tellOldStars();
   }
 
   /**
@@ -2806,6 +2810,15 @@ export class Chats {
     await this.syncOut(on ? { t: 'sync', op: 'unread', peer: pub } : { t: 'sync', op: 'read', peer: pub });
   }
 
+  /**
+   * "Mark as read" in the chat list's menu: what opening the chat does to its
+   * unread messages (the count, the dot, the read receipts, my other
+   * devices), without opening it.
+   */
+  async markChatRead(pub: string): Promise<void> {
+    await this.readAll(pub);
+  }
+
   /** Mutes a chat: no notifications, and it stops counting in the badge (this device only). */
   async setMuted(pub: string, muted: boolean): Promise<void> {
     const c = await getContact(pub);
@@ -3638,11 +3651,14 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   /**
-   * Reacts to a message (mine or theirs) with one of the six reactions;
-   * the same one again takes it back. Goes to the other side and my devices.
+   * Reacts to a message (mine or theirs) with one emoji (the six of the
+   * menu's row, or any other: shared/src/emoji.ts); the same one again takes
+   * it back. Goes to the other side and my devices, in its one spelling.
    */
-  async react(m: Message, e: Reaction): Promise<void> {
+  async react(m: Message, emoji: Reaction): Promise<void> {
     if (m.deleted || m.imported) return; // an imported message exists only here
+    const e = reactionOf(emoji);
+    if (!e) throw new Error('A reaction is one emoji.');
     const cur = (await getMessage(m.peer, m.id)) ?? m;
     const next: Reaction | '' = cur.reactMe === e ? '' : e;
     await this.setReaction(m.peer, m.id, 'reactMe', next);
@@ -3693,21 +3709,56 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   }
 
   /**
-   * Stars or unstars a message. Local only: nothing is sent, so the other side
-   * and my other devices never learn about it.
+   * Stars or unstars a message. My other devices follow (a `star` payload
+   * to my own inbox, only when I have other devices); the other side of the
+   * chat, a group's members and the server never learn of it.
    */
   async setStarred(m: Message, on: boolean): Promise<void> {
+    const at = clockNow();
     // One transaction on the row as it is now: a receipt or an edit that arrives meanwhile is kept,
     // and a row deleted meanwhile is not put back. What can't be starred (lib/star.ts) gets no star.
+    // The choice made here is the newest there is: its time is never behind the one the row has
+    // (from another device whose clock runs ahead), or it would lose against it everywhere else.
     const now = await updateMessage(m.peer, m.id, (cur) => {
-      if (!cur || !!cur.starred === on || (on && !canStar(cur))) return undefined;
-      if (on) return { ...cur, starred: true };
-      const { starred: _s, ...rest } = cur;
-      return rest;
+      if (!cur || !!cur.starred === on) return undefined;
+      const when = Math.max(at, (cur.starAt ?? 0) + 1);
+      return applyStar(cur, on, when, when);
     });
-    if (!now) return;
+    if (!now?.starAt) return;
     this.mirror(now);
     this.noteUp(now);
+    // (A message only this device has, like an imported one, is passed over by the others.)
+    if (this.multi) await this.queueControl(this.me.pub, { t: 'star', stars: [{ p: now.peer, id: now.id, at: now.starAt, on }] });
+  }
+
+  /** This device told its stars from before stars were synced (or has none to tell); kv STARS_TOLD_KEY. */
+  private starsTold = false;
+
+  /**
+   * Once per device: the messages starred here before stars were synced go
+   * to my other devices, a hundred to an envelope, so every device ends with
+   * the stars of all. They go as the oldest choice there is (OLD_STAR_AT):
+   * a star set or taken since, here or there, stays as it is. Stopped half
+   * way, it runs again from the start (the same list twice changes nothing).
+   * With one device there is nobody to tell: a device linked later gets the
+   * stars with its copy.
+   */
+  private async tellOldStars(): Promise<void> {
+    if (this.starsTold) return;
+    if ((await kvGet<boolean>(STARS_TOLD_KEY).catch(() => undefined)) !== true) {
+      if (this.devices.some((d) => d.id !== this.deviceId)) {
+        await this.indexed; // the stars from before the index are in it
+        const me = this.me.pub;
+        const old = (await listStarredAll(Infinity)).filter((m) => m.starAt === undefined);
+        for (let i = 0; i < old.length; i += MAX_STARS) {
+          const stars = old.slice(i, i + MAX_STARS).map((m) => ({ p: m.peer, id: m.id, at: OLD_STAR_AT, on: true }));
+          await this.queueControl(me, { t: 'star', stars }, false);
+        }
+        if (old.length) this.kickOwn();
+      }
+      await kvSet(STARS_TOLD_KEY, true);
+    }
+    this.starsTold = true;
   }
 
   /** Starred messages with this peer, newest first, over the whole history. */
@@ -4236,13 +4287,16 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
     // (tapping through the row offline, or on and off again): one message goes
     // out, with the last choice. Same for the sync copy to my own inbox, and
     // for my profile photo: only the newest waits for an inbox.
+    // Stars: the list that waits is taken into the new one (outbox.ts `mergeQueued`).
     const stale: { key: string; id: string }[] = [];
     if (mayReplaceQueued(payload)) {
       for (const key of await this.outbox()) {
         const e = parseOutboxKey(key);
         if (e?.type !== 'ctrl' || e.peer !== peer) continue;
         const old = await kvGet<{ payload: Payload }>(`ctrl:${e.id}`);
-        if (replacesQueued(payload, old?.payload)) stale.push({ key, id: e.id });
+        const merged = mergeQueued(payload, old?.payload);
+        if (merged) payload = merged;
+        if (merged || replacesQueued(payload, old?.payload)) stale.push({ key, id: e.id });
       }
     }
     // Plain copy: payload parts may come from Svelte state (proxies cannot be cloned into IndexedDB).

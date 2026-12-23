@@ -11,6 +11,7 @@ import { saveIdentity, type Identity } from './identity.ts';
 import { saveChain } from './keys.ts';
 import { forgetLink, type LinkResult } from './link.ts';
 import { restoreHeld } from './heldstore.ts';
+import { STARS_TOLD_KEY } from './star.ts';
 
 export async function applyRestored(r: Restored): Promise<Identity> {
   // The rows' file ids are another device's: at its first start this one gives each row its own (db.ts `ownFiles`).
@@ -58,6 +59,8 @@ export async function applyLinked(r: LinkResult): Promise<Identity> {
   }
   // The names of my other devices (this one names itself at its first start).
   if (Object.keys(r.devices).length) await kvSet(DEVICE_NAMES_KEY, r.devices);
+  // The stars came with the copy, from a device that tells the others its own: this one has none of its own to tell.
+  await kvSet(STARS_TOLD_KEY, true);
   // My reminders and scheduled messages (the inbox is asked once what it still holds).
   await restoreHeld(r.held);
   await kvSet('askForgetDevices', true);

@@ -271,7 +271,7 @@ export interface Message {
   mem?: Record<string, MemberState>;
   /** 1:1 chat, my message: when their receipts came (`d` delivered, `r` read; the server's stamp, like `mem` in a group). */
   rc?: { d?: number; r?: number };
-  /** Group chat: the other members' reactions (key -> one of REACTIONS). */
+  /** Group chat: the other members' reactions (key -> one emoji, shared/src/emoji.ts). */
   reacts?: Record<string, string>;
   /** Group chat: a line about the group itself, not a message. */
   sys?: SysLine;
@@ -294,8 +294,14 @@ export interface Message {
    * sent or refused for good. In a group: per member, in `mem`.
    */
   tried?: true;
-  /** Starred on this device only (never synced): it is in the chat list's "Starred" tab, and keeps its file when old files are cleaned up. */
+  /** Starred (on all my devices; nobody else learns of it): it is in the chat list's "Starred" tab, and keeps its file when old files are cleaned up. */
   starred?: boolean;
+  /**
+   * When I last starred or unstarred it (the changer's clock): an older choice
+   * that arrives late from another device of mine is ignored (lib/star.ts
+   * `applyStar`). It stays when the star goes. Not readable on a sealed row.
+   */
+  starAt?: number;
   /** Forwarded from another chat. */
   fwd?: boolean;
   /** A view-once message: shown closed, opened one time, then only this is left. */
@@ -347,7 +353,7 @@ export interface Message {
    * not a card in the list view, not counted, not exported.
    */
   rmd?: { peer: string; id: string };
-  /** My reaction (one of REACTIONS), synced to my devices and sent to the other side. */
+  /** My reaction (one emoji, shared/src/emoji.ts), synced to my devices and sent to the other side. */
   reactMe?: string;
   /** Their reaction. */
   reactThem?: string;
@@ -940,7 +946,7 @@ export const STARRED_MAX = 500;
 /**
  * The starred messages of every chat, newest first, at most `limit`. Reads
  * only those rows (the `byStar` index): what it costs goes by how many are
- * starred, not by how long the history is. Stars are local to this device.
+ * starred, not by how long the history is.
  * What can't be starred is not in the index (lib/star.ts). `inChat`: only
  * rows of the chats it says yes to (asked before a row is opened).
  */

@@ -7,6 +7,7 @@
   import { displayName, type Chats } from '../lib/chats.svelte.ts';
   import { SEARCH_ALL_MAX, STARRED_MAX, anyStarred, kvGet, kvSet, listStarredAll, onMessagesChanged, searchAll, searchHit, type Contact, type Message } from '../lib/db.ts';
   import { inTab, isChatTab, isUnreadChat, tabsWanted, type ChatTab } from '../lib/chatfilter.ts';
+  import { chatActs, type ChatAct } from '../lib/chatmenu.ts';
   import { preview } from '../lib/batch.ts';
   import { shortLinks } from '../lib/text.ts';
   import { plainText } from '../lib/markdown.ts';
@@ -14,14 +15,18 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import Avatar from './Avatar.svelte';
+  import ChatMenu from './ChatMenu.svelte';
 
   let {
     chats,
     onOpen,
     onOpenAt,
+    onLeave,
   }: {
     chats: Chats;
     onOpen: (pub: string) => void;
+    /** Close the open chat (back to the list): "Mark as unread" on the chat that is open. */
+    onLeave: () => void;
     /** Open a chat at one of its messages (a hit of the search across all chats). */
     onOpenAt: (pub: string, id: string) => void;
   } = $props();
@@ -250,10 +255,139 @@
   const starHits = $derived(
     tab === 'starred' ? stars.filter((m) => byPub.has(m.peer) && !byPub.get(m.peer)!.group?.invite && (!q || searchHit(m, q))).map((m) => toHit(m, q)) : [],
   );
+
+  // ---------- The menu of a chat's row (ChatMenu.svelte, lib/chatmenu.ts) ----------
+  // A right-click, a long press, or the menu key / Shift+F10 on a focused row:
+  // Mute, Pin to top, Archive, Mark as unread, as the chat info page has them.
+  // On the chats and the archived chats only: not on a request, a group that
+  // waits for my Join, a found message or a starred one.
+  /** A finger held this long on a row opens its menu (as on a message, ChatView). */
+  const HOLD_MS = 450;
+  let menu = $state.raw<{ pub: string; name: string; acts: ChatAct[]; x: number; y: number; row: HTMLElement } | null>(null);
+  let hold: { pid: number; x0: number; y0: number; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** When a long press last opened the menu: Android sends a contextmenu for the same press. */
+  let holdFiredAt = 0;
+  /** The release after a long press is no tap: it must not open the chat. */
+  let suppressClick = false;
+  /** What the last press on a row was made with (a contextmenu doesn't say). */
+  let lastPointer = '';
+  /** A line when an entry could not be done (a sixth pinned chat), gone after a few seconds. */
+  let menuError = $state('');
+  let menuErrorTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearHold() {
+    if (hold) clearTimeout(hold.timer);
+    hold = null;
+  }
+  function openMenu(c: Contact, row: HTMLElement, x: number, y: number) {
+    const acts = chatActs(c, chats.isNotes(c.pub), true);
+    if (!acts.length) return;
+    menu = { pub: c.pub, name: displayName(c), acts, x, y, row };
+  }
+  /** `back`: the focus returns to the row (the keyboard closed the menu, or an entry was picked). */
+  function closeMenu(back: boolean) {
+    const m = menu;
+    if (!m) return;
+    menu = null;
+    if (back && m.row.isConnected) m.row.focus();
+  }
+  function rowDown(e: PointerEvent, c: Contact) {
+    lastPointer = e.pointerType;
+    suppressClick = false;
+    clearHold();
+    // A mouse has its right button. (A pen is held like a finger.)
+    if (e.pointerType === 'mouse') return;
+    const row = e.currentTarget as HTMLElement;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    const timer = setTimeout(() => {
+      hold = null;
+      suppressClick = true;
+      holdFiredAt = Date.now();
+      navigator.vibrate?.(8);
+      openMenu(c, row, x0, y0);
+    }, HOLD_MS);
+    hold = { pid: e.pointerId, x0, y0, timer };
+  }
+  /** The finger moved: it scrolls the list, it does not hold a row. */
+  function rowMove(e: PointerEvent) {
+    if (hold && e.pointerId === hold.pid && (Math.abs(e.clientX - hold.x0) > 10 || Math.abs(e.clientY - hold.y0) > 10)) clearHold();
+  }
+  /** Lifted, or the browser took the touch over (it scrolls). */
+  function rowUp(e: PointerEvent) {
+    if (hold && e.pointerId === hold.pid) clearHold();
+  }
+  function rowClick(c: Contact) {
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
+    onOpen(c.pub);
+  }
+  function rowContext(e: MouseEvent, c: Contact) {
+    e.preventDefault();
+    clearHold();
+    // Android fires contextmenu for the same long press that just opened the menu.
+    if (Date.now() - holdFiredAt < 800) return;
+    // A long press that the browser reported first: its release is no tap either.
+    if (lastPointer === 'touch' || lastPointer === 'pen') suppressClick = true;
+    const row = e.currentTarget as HTMLElement;
+    const r = row.getBoundingClientRect();
+    // At the pointer. The keyboard (menu key, Shift+F10) has none, or one somewhere else: then at the row.
+    const inRow = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    openMenu(c, row, inRow ? e.clientX : r.left + 56, inRow ? e.clientY : r.bottom - 8);
+  }
+  // The row went away (archived or deleted from another device, a search that no longer finds it, another tab): its menu goes too.
+  const menuRowShown = $derived(!!menu && tab !== 'starred' && (chatsShown.some((c) => c.pub === menu!.pub) || (archOpen && archivedShown.some((c) => c.pub === menu!.pub))));
+  $effect(() => {
+    if (menu && !menuRowShown) closeMenu(false);
+  });
+  function listScrolled() {
+    clearHold();
+    closeMenu(false);
+  }
+  async function pickAct(a: ChatAct) {
+    const m = menu;
+    if (!m) return;
+    closeMenu(true);
+    menuError = '';
+    clearTimeout(menuErrorTimer);
+    try {
+      if (a.id === 'mute') await chats.setMuted(m.pub, !a.on);
+      else if (a.id === 'pin') await chats.setPinned(m.pub, !a.on);
+      else if (a.id === 'archive') await chats.setArchived(m.pub, !a.on);
+      else if (a.id === 'read') await chats.markChatRead(m.pub);
+      else {
+        // An open chat counts as read: it closes first, as "Mark as unread" on its info page does.
+        if (chats.active === m.pub) onLeave();
+        await chats.setMarked(m.pub, true);
+      }
+    } catch (err) {
+      menuError = err instanceof Error && err.message ? err.message : 'That did not work.';
+      menuErrorTimer = setTimeout(() => (menuError = ''), 6000);
+    }
+  }
+  onDestroy(() => {
+    clearHold();
+    clearTimeout(menuErrorTimer);
+  });
 </script>
 
 {#snippet chatRow(c: Contact)}
-        <button type="button" class="row" class:active={chats.active === c.pub} aria-current={chats.active === c.pub ? 'true' : undefined} onclick={() => onOpen(c.pub)}>
+        <!-- Its menu (Mute, Pin, Archive, Mark as unread): a right-click, a long press, the menu key. -->
+        <button
+          type="button"
+          class="row chat"
+          class:active={chats.active === c.pub}
+          class:held={menu?.pub === c.pub}
+          aria-current={chats.active === c.pub ? 'true' : undefined}
+          aria-haspopup="menu"
+          onclick={() => rowClick(c)}
+          onpointerdown={(e) => rowDown(e, c)}
+          onpointermove={rowMove}
+          onpointerup={rowUp}
+          onpointercancel={rowUp}
+          oncontextmenu={(e) => rowContext(e, c)}>
           <!-- A group chat shows the group icon, a contact their profile photo or their initial (my notes chat: its initial). -->
           <Avatar {chats} pub={c.pub} name={displayName(c)} icon={c.group ? 'group' : undefined} photo={!chats.isNotes(c.pub)} blocked={c.status === 'blocked'} />
           <span class="mid">
@@ -336,8 +470,10 @@
   </div>
 {/if}
 
+{#if menuError}<p class="error menuerr" role="alert">{menuError}</p>{/if}
+
 <!-- Only the chats scroll: the search and the tabs above stay put, and so does the scroll bar. -->
-<div class="lists">
+<div class="lists" onscroll={listScrolled}>
   {#if tab === 'starred'}
     <!-- Starred messages of every chat, newest first. No requests and no "Archived" entry here: this tab lists messages, not chats
          (a starred message of an archived chat is in it like any other). -->
@@ -446,6 +582,10 @@
   {/if}
   {/if}
 </div>
+
+{#if menu}
+  <ChatMenu name={menu.name} acts={menu.acts} x={menu.x} y={menu.y} onPick={pickAct} onClose={closeMenu} />
+{/if}
 
 <style>
   .filter,
@@ -571,6 +711,25 @@
   .row.active {
     background: var(--panel-2);
     box-shadow: inset 3px 0 0 var(--green);
+  }
+  /* The row whose menu is open. */
+  .row.held {
+    background: var(--panel);
+  }
+  @media (pointer: coarse) {
+    /* A long press opens the row's menu. iPhone and iPad have no contextmenu event to cancel,
+       so without this Safari's own long press runs next to it (a callout, a selection). */
+    .row.chat {
+      -webkit-touch-callout: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+  }
+  /* An entry of a row's menu that could not be done. */
+  .menuerr {
+    flex-shrink: 0;
+    margin: 0 8px 6px;
+    font-size: 0.85rem;
   }
   /* The focus ring inside the row: outside it, the list's edge would cut it off on the right. */
   .row:focus-visible {

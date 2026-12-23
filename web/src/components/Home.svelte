@@ -1028,7 +1028,7 @@
       </div>
     {/if}
     <div class="listcol">
-      <ChatList {chats} onOpen={openChat} onOpenAt={openChatAt} />
+      <ChatList {chats} onOpen={openChat} onOpenAt={openChatAt} onLeave={back} />
     </div>
   </aside>
 

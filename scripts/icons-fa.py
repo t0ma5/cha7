@@ -86,6 +86,7 @@ ICONS = {
     'text-size': ('solid', 'text-height'),
     'storage': ('solid', 'hard-drive'),
     'unread': ('solid', 'envelope'),
+    'read': ('solid', 'envelope-open'),
     'location': ('solid', 'location-dot'),
     'contact': ('solid', 'address-card'),
     'left': ('solid', 'chevron-left'),

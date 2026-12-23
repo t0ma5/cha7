@@ -165,20 +165,42 @@ signed envelopes along and deletes them once they're delivered.
   - Search, the media gallery, the calendar, export (.txt / .json with each
     sender's name), backups and device links cover group chats. WhatsApp /
     Telegram import stays for 1:1 chats (Telegram groups are refused).
-- <a id="reactions"></a>**Reactions:** 👍 ❤️ 😅 🙏 👀 🥲 (only these, in this order), from the top
-  row of the message menu; double-tap a bubble on a touch screen for ❤️. One
-  reaction per person per message; the same one again takes it back. Shown as
-  a small pill under the bubble. Sent as an encrypted `react` message (`id`,
-  `e`; `e: ""` removes) only to accepted contacts, and synced to my devices
-  (`sync` op `react`). Any other emoji is refused by the receiving app, and
-  dropped from a message when a backup or device link is read. A message
-  deleted for everyone loses its reactions (no pill on the placeholder). A
-  reaction on my own message that hasn't gone out yet (sending, or failed)
-  stays on this device and is sent right behind the message once it leaves,
-  also after a retry. Reactions still waiting in the outbox are merged: the
-  newest one for a message replaces the unsent older one (also the copy for
-  my devices), so tapping through the row offline sends one message, not six.
-  In the menu, Left / Right move along the reaction row and Up / Down leave it.
+- <a id="reactions"></a>**Reactions:** 👍 ❤️ 😅 🙏 👀 🥲 in the top row of the message
+  menu, and **any other emoji** behind the **+** at its end; double-tap a
+  bubble on a touch screen for ❤️. One reaction per person per message; the
+  same one again takes it back. Shown as a small pill under the bubble (in a
+  group each emoji once, with a count). While my reaction is not one of the
+  six, it stands in the row in place of the last one, to take it back with a tap.
+  - *The picker* (`EmojiPick.svelte`): a field that takes the first emoji
+    typed or pasted (a phone's emoji keyboard, Win + . on Windows), the 12
+    used last on this device (not synced, not in a backup), and about 700
+    common ones by group (`emojilist.ts`, loaded when first opened, there
+    offline too). It uses the system's own emoji, no pictures or font.
+  - *What counts as one emoji* (`shared/src/emoji.ts`, `reactionOf`): a
+    single emoji, with a skin tone where it takes one; a keycap; a flag that
+    exists; a joined one that Unicode lists (families, professions). Never
+    text, two emoji, or invisible characters, and at most 40 bytes. The
+    tables come from Unicode 17 (`scripts/emoji-tables.mjs` builds them), so
+    every browser and the terminal client answer alike. A newer single emoji
+    passes; a newer joined one or flag needs the tables built again. Each has
+    one spelling, so ❤ and ❤️ are the same reaction.
+  - *Sent* as an encrypted `react` message (`id`, `e`; `e: ""` removes) only
+    to accepted contacts, and synced to my devices (`sync` op `react`).
+    Anything that is not one emoji is refused by the receiving app, and
+    dropped from a message when a backup or device link is read.
+  - *An app from before this* (a linked server that hasn't updated yet) knows
+    only the six: it drops another emoji quietly and keeps showing the
+    reaction from before.
+  - A message deleted for everyone loses its reactions (no pill on the
+    placeholder). A reaction on my own message that hasn't gone out yet
+    (sending, or failed) stays on this device and is sent right behind the
+    message once it leaves, also after a retry. Reactions still waiting in
+    the outbox are merged: the newest one for a message replaces the unsent
+    older one (also the copy for my devices), so tapping through the row
+    offline sends one message, not six.
+  - In the menu, Left / Right move along the reaction row and Up / Down leave
+    it. In the picker Tab goes from the field to the emoji, the arrow keys,
+    Home and End move among them, Esc closes the menu.
 - <a id="view-once"></a>**View once:** a text, photo, video, voice note, audio or file that the other
   side can open **one time** (a video plays once, without the browser's
   controls: nothing to save it with or wind it back). In 1:1 chats and group chats; not in Saved
@@ -556,7 +578,7 @@ signed envelopes along and deletes them once they're delivered.
   - *Like the normal chat:* the same message bar (+ opens the file picker
     directly, the photo icon inside the empty box opens photos and videos
     only, mic / Send). The same message menu (right-click, long-press,
-    the ⋮ button): the six reactions, **Reply** and **Copy**;
+    the ⋮ button): the reactions (the six and **+**), **Reply** and **Copy**;
     double-click on a message or its row, or swipe right on any message,
     replies; double-tap gives ❤️. Replies show the same quote, reactions
     the same pill (one each, tap again to take it back). My messages get
@@ -933,7 +955,7 @@ signed envelopes along and deletes them once they're delivered.
   - *Telegram*: `result.json` of a 1:1 chat (groups are refused), or the
     export folder zipped so the photos come along. Exact times, replies,
     edits, formatting (bold, italic, strike, code, as Markdown) and the reactions that are
-    among cha7's six.
+    an emoji (not Telegram's own sticker emoji).
   - *cha7's own `.txt` export* (Export .txt of a 1:1 chat), picked with
     Import WhatsApp: recognised by its first two lines ("cha7 chat with
     Name", "Exported …") and read as itself (`parseCha7Txt`), shown as
@@ -1324,14 +1346,29 @@ signed envelopes along and deletes them once they're delivered.
   The **Starred** tab above the chat list lists the starred messages of all
   chats, archived ones too, newest first (at most 500); a tap opens the chat
   at that message, and the search field looks only at starred messages there.
-  - *Only on this device:* nothing is sent, nobody learns of it, and my other
-    devices don't get it. A backup with history and a newly linked device take
-    along the stars that are there at that moment; a chat export doesn't.
+  - *On all my devices:* a star set or taken on one follows to the others, as
+    an encrypted `star` message to my own inbox, sent only when I have more
+    than one device. The other side, a group's members and the server don't
+    learn of it. Per message the newest choice wins (`starAt`), also when both
+    devices were offline. Stars that wait in the outbox go out as one message.
+    A device that doesn't have the message passes the star over.
+  - *Stars from before they were synced* are shared once by each device, so
+    all end with the stars of all. A device still running an older app says
+    "A message came from a newer cha7" until it is updated.
+  - A backup with history and a newly linked device take the stars along; a
+    chat export doesn't.
   - *Not to be starred:* view-once and deleted messages, lines about the chat,
     notes in the trash, reminders that arrived.
   - A star doesn't keep a message that disappears or is deleted for everyone.
     It does keep its file when [old files are cleaned up](#media).
-- <a id="pin-archive"></a>**Pinned and archived chats** (chat info page): **Pin to top** keeps a chat
+- <a id="chat-menu"></a>**Menu on a chat in the list:** right-click, a long press
+  on a touch screen, or the menu key / Shift+F10 opens **Mute**, **Pin to top**,
+  **Archive** and **Mark as unread** (on an unread chat **Mark as read**,
+  which does what opening it does, read receipts too). The same entries and
+  rules as on the chat info page (`web/src/lib/chatmenu.ts`), so Notes has
+  only Pin. Chats in **Archived** have it too; requests, invitations, search
+  hits and starred messages don't. Esc, a tap elsewhere or scrolling closes it.
+- <a id="pin-archive"></a>**Pinned and archived chats** ([menu in the chat list](#chat-menu) or chat info page): **Pin to top** keeps a chat
   above the rest of the list (at most 5; Notes is pinned the first
   time and counts). **Archive** moves a chat out of the list into
   **Archived**, one entry at the end of the list with the number of chats
@@ -1341,14 +1378,13 @@ signed envelopes along and deletes them once they're delivered.
   for any chat (to silence it, mute it; archive and mute are separate).
   Archiving unpins, pinning unarchives. Both follow to my other devices
   (mute stays per device).
-- <a id="mark-unread"></a>**Mark as unread** (chat info page, next to Mute, Pin and Archive; in
+- <a id="mark-unread"></a>**Mark as unread** ([menu in the chat list](#chat-menu) or chat info page; in
   1:1 chats and groups, not in Notes): closes the chat and puts a
   yellow dot where the unread count would be, and one more on the app
   badge, until the chat is opened again. It follows to my other devices,
   and opening the chat on any of them takes it away everywhere. It is a
   note to myself: nothing is sent to the other side, and a read receipt
-  that already went out stays out. (The chat list has no long-press menu,
-  so the button is on the chat info page only.)
+  that already went out stays out.
 - <a id="reply-privately"></a>**Reply privately** (message menu, on another member's message in a
   group): opens the 1:1 chat with that member with the message quoted in
   the message box, ready to answer. Shown only for a member who is one of
@@ -2486,7 +2522,9 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     same rules (a `gjoin` from my own key accepts the invitation that
     device holds; one that holds none stays out and shows the card the next
     time a state lists me). Sent messages, reads, edits, deletes and
-    reactions use `sync` with the group id as `peer`. The `sync` copy of a
+    reactions use `sync` with the group id as `peer`. Stars have a payload of
+    their own, `{ t: 'star', stars: [{ p: <chat>, id, at, on }] }` (at most 100),
+    accepted only from my own key. The `sync` copy of a
     group message is queued right behind the **first** member's copy, not
     behind the last: a receipt for a message a device doesn't hold yet is
     dropped there, so the copy must be at my other devices before the
@@ -2760,8 +2798,8 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     message without a quote.
   - `{t: 'ack', id}`: that message arrived (a file: its last byte). It
     only marks one of my own messages.
-  - `{t: 'react', id, e}`: `e` is one of the six reactions of the normal
-    chat, or `''` to take mine back. One per person per message; an id
+  - `{t: 'react', id, e}`: `e` is one emoji, by the rule of the normal
+    chat ([Reactions](#reactions)), or `''` to take mine back. One per person per message; an id
     no longer in the list is ignored.
   - `{t: 'end'}`: the other side closed the chat.
 - **P2P files.** A file is a header frame `{t: 'file', id, kind: 'image' |
@@ -3395,7 +3433,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
       key of the old-media index), and on a starred message `star` (its `ts`
       again: the key of the starred index). Sealed: the
       text or caption, the quoted message, who wrote it in a group, mentions,
-      reactions, the file's key, name, size, type and preview, edit and
+      reactions, when it was starred or unstarred, the file's key, name, size, type and preview, edit and
       delete marks, view-once state, the lines about a group or a
       timer, the message's timer, "removed from this device", the sender's
       clock.
@@ -4584,7 +4622,7 @@ reload: everything starts over).
   message, a location, a contact card, an unread divider and a view-once
   photo. *Ilke* has disappearing messages on (1 day), *Tom* is new with
   two unread messages, *Maya* is archived, *Saturday hike* is a group with
-  @mentions, per-member ticks and a reaction. Notes has #tags (#trip,
+  @mentions, per-member ticks and reactions. Notes has #tags (#trip,
   #ideas, #shopping), a checklist with a reminder waiting for tomorrow 9:00,
   a link, one archived note and one in the trash; about 20 seconds after
   the demo opens, a reminder arrives there as an unread message. Taika's
@@ -4812,7 +4850,8 @@ that file). The start page's **How it works** opens it.
   (429, 503 daily limit, any 5xx) only pauses that peer for this flush;
   sending to everyone else goes on. Only "no network" stops the whole flush.
   A queued reaction is replaced by a newer one for the same message, so a
-  backlog never holds two (see Reactions).
+  backlog never holds two (see Reactions). Queued stars are merged into one
+  message of up to 100.
 - **A group message is one outbox job per member** (`g <group> <id>
   <member>`), each sealed for that member when it leaves and retried by
   itself under the rules above (429 / 503 / 5xx pause that member's inbox,
@@ -5426,7 +5465,7 @@ told by colour alone, and "sent", "delivered", "read" are words.
 - **Writing.** Enter sends, Ctrl+J is a new line. Pasted text lands in the box
   and is never sent by itself, whatever line breaks it holds. What you typed is
   kept as a draft. Esc goes back to the list, Ctrl+C twice quits.
-- **Messages.** Up from the box chooses one: `r` reply, `e` edit, `x` react,
+- **Messages.** Up from the box chooses one: `r` reply, `e` edit, `x` react (one of the six),
   `d` delete, `t` try again, `s` star, `p` pin, `q` go to the quoted message;
   with a file also `w` save, `o` open, `g` load it. Deleting, pinning, saving
   and opening ask first and only Enter, half a second later at the earliest,
@@ -5434,7 +5473,8 @@ told by colour alone, and "sent", "delivered", "read" are words.
   dropped. So a word typed there by mistake ("delivery") changes nothing.
 - **Commands** in the box: `/info` (safety number), `/members`, `/timer`,
   `/mute`, `/pin`, `/archive` (and their `un` forms), `/unread`, `/receipts`,
-  `/file`, `/save`, `/find`, `/pinned`, `/accept`, `/block`, `/decline`,
+  `/file`, `/save`, `/react` and any emoji for the chosen message (alone: takes
+  yours back), `/find`, `/pinned`, `/accept`, `/block`, `/decline`,
   `/join`, `/ignore`, `/leave`, `/quit`. `//` starts a message with a slash.
 - **Message requests** can't be answered before `/accept` (the app lets you
   write, which accepts them).
@@ -6898,7 +6938,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `web/src/lib/lockcrypto.ts`, `lock.svelte.ts`, `shared/src/lock.ts`, `web/src/components/LockScreen.svelte`, `LockSettings.svelte` | App lock: the crypto and sealed rows, the lock's record and unlocking, its requests, the lock screen, its settings. Unit test: `scripts/lock-test.ts` (also: the unlock token, every case of `lockOpenStep`). |
 | `web/src/lib/cover.ts`, `textsize.ts` | The app-switcher cover; the text size (applied before the first paint). |
 | `web/src/lib/markdown.ts`, `web/src/lib/text.ts`, `web/src/lib/paste.ts`, `web/src/components/FormattedText.svelte` | Markdown formatting as blocks and spans (`markdown.ts`), links and link cleaning (`text.ts`), pasted HTML as Markdown (`paste.ts`); the one component that draws them (text nodes only). Test: `scripts/text-test.ts`. |
-| `web/src/lib/location.ts`, `chatfilter.ts` | A shared place: rounding, the text of a bubble, the maps link per platform, the one position reading. The chat list's All / Unread / Groups / Starred tabs (`star.ts`: which messages can be starred). Test: `scripts/share-test.ts` (also: the `contact`, `loc`, `pin` and album payloads, album rows of the log, export lines, backup rows). Received cards, places, albums and pins: `scripts/batch-test.ts`. |
+| `web/src/lib/location.ts`, `chatfilter.ts` | A shared place: rounding, the text of a bubble, the maps link per platform, the one position reading. The chat list's All / Unread / Groups / Starred tabs (`star.ts`: which messages can be starred, which choice wins). `chatmenu.ts`: the entries of the chat list's menu. Reactions: `shared/src/emoji.ts` (what one emoji is; test: `scripts/emoji-test.ts`), `emojilist.ts`, `reactpick.ts`. Test: `scripts/share-test.ts` (also: the `contact`, `loc`, `pin` and album payloads, album rows of the log, export lines, backup rows). Received cards, places, albums and pins: `scripts/batch-test.ts`. |
 
 | `web/src/lib/videoplan.ts`, `transcode.ts`, `transcode-video.ts`, `transcode-opus.ts` | Video: the plan that makes a clip fit the size limit (pure), the light entry points, and the two halves that load Mediabunny on demand (video, audio). Test: `scripts/video-test.ts` (the plan, the `video` kind in payloads, P2P headers, previews, view once, export). |
 | `web/src/lib/photoedit.ts`, `web/src/components/PhotoEditor.svelte` | The photo editor: steps, rectangles, pixelation, applying a step to a canvas; the full-screen editor. Test: `scripts/photoedit-test.ts`. |

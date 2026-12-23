@@ -43,7 +43,7 @@ export { accText, coordsText } from '../../../web/src/lib/location.ts';
 export { clockNow } from '../../../web/src/lib/clock.ts';
 export { safetyNumber } from '../../../web/src/lib/safety.ts';
 export { NOTE_CUT } from '../../../web/src/lib/notes.ts';
-export { REACTIONS } from '@cha7/shared';
+export { REACTIONS, reactionOf } from '@cha7/shared';
 export type { Quote, Reaction } from '@cha7/shared';
 
 /**

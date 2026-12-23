@@ -1305,6 +1305,129 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   check('the frame needs the uploader\'s key', parsed({ id, by: key }) !== null && parsed({ id }) === null && parsed({ id, by: 'x' }) === null);
 }
 
+// ---------- stars from another device of mine (lib/star.ts, the `star` payload) ----------
+{
+  const GID = 'g'.repeat(22);
+  const mid = (c: string) => c.repeat(22);
+  const star = (p: string, id: string, at: number, on = true) => ({ p, id, at, on });
+  const stars = (from: string, ...list: ReturnType<typeof star>[]) => env(from, { t: 'star', stars: list });
+  const base = (peer: string, id: string, more: Partial<Message> = {}): Message => ({ peer, id, out: false, text: 'hi', ts: NOW - 100_000, status: 'seen', ...more });
+  const setup = () => {
+    const d = fresh(contact(ANN, 'accepted'), contact(ME, 'accepted'), contact(GID, 'accepted'));
+    for (const m of [base(ANN, mid('a')), base(ME, mid('n'), { out: true, status: 'sent' }), base(GID, mid('q'), { from: ANN })]) d.messages.set(rowKey(m.peer, m.id), m);
+    return d;
+  };
+  const at = (d: Db, peer: string, id: string) => d.messages.get(rowKey(peer, id));
+  const T = NOW - 50_000;
+
+  let d = setup();
+  let p = d.run([stars(ME, star(ANN, mid('a'), T), star(ME, mid('n'), T + 1), star(GID, mid('q'), T + 2))]);
+  check('a star set on another device: here too, in a chat, my notes and a group, with its time', at(d, ANN, mid('a'))?.starred === true && at(d, ANN, mid('a'))?.starAt === T && at(d, ME, mid('n'))?.starred === true && at(d, GID, mid('q'))?.starAt === T + 2);
+  check('nothing else happens: no receipt, no pop-up, no frame, the chat list untouched', p.effects.length === 0 && p.writes.contacts.length === 0 && p.writes.rows.length === 3 && p.unknown[0] === false);
+  check('the row is otherwise as it was', at(d, ANN, mid('a'))?.text === 'hi' && at(d, ANN, mid('a'))?.status === 'seen');
+  p = d.run([stars(ME, star(ANN, mid('a'), T))]);
+  check('the same star twice changes nothing', p.writes.rows.length === 0 && at(d, ANN, mid('a'))?.starred === true && at(d, ANN, mid('a'))?.starAt === T);
+  d.run([stars(ME, star(ANN, mid('a'), T + 10, false))]);
+  check('a star taken away: gone, and the time of that choice stays', at(d, ANN, mid('a'))?.starred === undefined && at(d, ANN, mid('a'))?.starAt === T + 10);
+  p = d.run([stars(ME, star(ANN, mid('a'), T + 5))]);
+  check('an older star that arrives late does not bring it back', p.writes.rows.length === 0 && at(d, ANN, mid('a'))?.starred === undefined && at(d, ANN, mid('a'))?.starAt === T + 10);
+  d.run([stars(ME, star(ANN, mid('a'), T + 20))]);
+  check('a newer star does', at(d, ANN, mid('a'))?.starred === true && at(d, ANN, mid('a'))?.starAt === T + 20);
+  d.run([stars(ME, star(ANN, mid('a'), T + 30))]);
+  check('the same choice with a newer time: only the time moves, so an unstar in between still loses', at(d, ANN, mid('a'))?.starred === true && at(d, ANN, mid('a'))?.starAt === T + 30);
+  d.run([stars(ME, star(ANN, mid('a'), T + 25, false))]);
+  check('(it does lose)', at(d, ANN, mid('a'))?.starred === true);
+
+  // Both devices were offline: whatever order the two envelopes come in, the newer choice stands.
+  const one = setup();
+  const two = setup();
+  one.run([stars(ME, star(ANN, mid('a'), T + 1, true)), stars(ME, star(ANN, mid('a'), T + 2, false))]);
+  two.run([stars(ME, star(ANN, mid('a'), T + 2, false))]);
+  two.run([stars(ME, star(ANN, mid('a'), T + 1, true))]);
+  check('two choices, either order: the newer one stands on both', at(one, ANN, mid('a'))?.starred === undefined && at(two, ANN, mid('a'))?.starred === undefined && at(one, ANN, mid('a'))?.starAt === T + 2 && at(two, ANN, mid('a'))?.starAt === T + 2);
+  const tie1 = setup();
+  const tie2 = setup();
+  tie1.run([stars(ME, star(ANN, mid('a'), T, true)), stars(ME, star(ANN, mid('a'), T, false))]);
+  tie2.run([stars(ME, star(ANN, mid('a'), T, false)), stars(ME, star(ANN, mid('a'), T, true))]);
+  check('the same millisecond: the star stands, on every device alike', at(tie1, ANN, mid('a'))?.starred === true && at(tie2, ANN, mid('a'))?.starred === true);
+
+  d = setup();
+  d.run([stars(ME, star(ANN, mid('a'), NOW + 3_600_000))]);
+  check('a time from this device future is taken as now', at(d, ANN, mid('a'))?.starred === true && at(d, ANN, mid('a'))?.starAt === NOW);
+
+  // The stars from before stars were synced: the oldest choice there is.
+  d = setup();
+  d.messages.set(rowKey(ANN, mid('b')), base(ANN, mid('b'), { starred: true }));
+  d.messages.set(rowKey(ANN, mid('c')), base(ANN, mid('c'), { starAt: T }));
+  d.run([stars(ME, star(ANN, mid('a'), 1), star(ANN, mid('b'), 1), star(ANN, mid('c'), 1))]);
+  check('old stars: one this device did not have is starred (the union)', at(d, ANN, mid('a'))?.starred === true && at(d, ANN, mid('a'))?.starAt === 1);
+  check('old stars: one starred here already stays starred', at(d, ANN, mid('b'))?.starred === true);
+  check('old stars: never over a choice made since (unstarred here)', at(d, ANN, mid('c'))?.starred === undefined && at(d, ANN, mid('c'))?.starAt === T);
+  d.run([stars(ME, star(ANN, mid('a'), T, false))]);
+  check('old stars: any later choice wins over them', at(d, ANN, mid('a'))?.starred === undefined);
+
+  // What can't be starred, and what isn't here.
+  d = setup();
+  d.messages.set(rowKey(ANN, mid('x')), base(ANN, mid('x'), { deleted: true, text: '' }));
+  d.messages.set(rowKey(ANN, mid('o')), base(ANN, mid('o'), { once: { st: 'closed', k: 'text' } as Message['once'] }));
+  p = d.run([stars(ME, star(ANN, mid('x'), T), star(ANN, mid('o'), T), star(ANN, mid('z'), T), star(BOB, mid('a'), T))]);
+  check('a deleted or view-once message gets no star; a message or chat that is not here is passed over', p.writes.rows.length === 0 && !d.messages.has(rowKey(ANN, mid('z'))) && !d.contacts.has(BOB) && at(d, ANN, mid('x'))?.starred === undefined);
+  check('and the envelope is done with (seen, not waiting)', p.unknown[0] === false && p.writes.seen.length === 1);
+
+  // Only my own key has a say.
+  d = setup();
+  p = d.run([stars(ANN, star(ANN, mid('a'), T))]);
+  check('a star list from someone else does nothing', at(d, ANN, mid('a'))?.starred === undefined && p.writes.rows.length === 0 && p.effects.length === 0);
+
+  // A message and its star in one batch (the copy of my own message first, as the outbox sends them).
+  d = setup();
+  d.run([
+    env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: mid('s'), ts: T, kind: 'text', text: 'mine' } }),
+    stars(ME, star(ANN, mid('s'), T + 1)),
+    text(ANN, 'theirs', { id: mid('t') }),
+    stars(ME, star(ANN, mid('t'), T + 2)),
+  ]);
+  check('my own message from another device and its star, one batch', at(d, ANN, mid('s'))?.starred === true && at(d, ANN, mid('s'))?.out === true);
+  check('a received message and its star, one batch', at(d, ANN, mid('t'))?.starred === true && at(d, ANN, mid('t'))?.text === 'theirs');
+  d = setup();
+  d.run([stars(ME, star(ANN, mid('s'), T + 1)), env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: mid('s'), ts: T, kind: 'text', text: 'mine' } })]);
+  check('the star first, the message after it: the message comes without a star (the outbox never sends them so)', at(d, ANN, mid('s'))?.out === true && at(d, ANN, mid('s'))?.starred === undefined);
+
+  // The payload: as strict as its neighbours.
+  const A = 'A'.repeat(43);
+  const I = 'i'.repeat(22);
+  const parse = (x: unknown) => decodePayload(new TextEncoder().encode(JSON.stringify(x)));
+  const okItem = { p: A, id: I, at: 5, on: true };
+  check('payload: a star list round-trips', JSON.stringify(decodePayload(encodePayload({ t: 'star', stars: [okItem, { p: GID, id: I, at: NOW, on: false }] }))) === JSON.stringify({ t: 'star', stars: [okItem, { p: GID, id: I, at: NOW, on: false }] }));
+  check('payload: extra fields are not carried', JSON.stringify(parse({ t: 'star', x: 1, stars: [{ ...okItem, text: 'hi' }] })) === JSON.stringify({ t: 'star', stars: [okItem] }));
+  const bad: [string, unknown][] = [
+    ['no list', { t: 'star' }],
+    ['an empty list', { t: 'star', stars: [] }],
+    ['a list that is no list', { t: 'star', stars: { 0: okItem, length: 1 } }],
+    ['101 items', { t: 'star', stars: Array.from({ length: 101 }, (_, i) => ({ ...okItem, id: String(i).padStart(22, 'x') })) }],
+    ['an item that is no object', { t: 'star', stars: [okItem, 'x'] }],
+    ['an item that is a list', { t: 'star', stars: [[A, I, 5, true]] }],
+    ['null as an item', { t: 'star', stars: [null] }],
+    ['a chat that is no key or group id', { t: 'star', stars: [{ ...okItem, p: 'bob' }] }],
+    ['a message id that is none', { t: 'star', stars: [{ ...okItem, id: 'short' }] }],
+    ['a time of 0', { t: 'star', stars: [{ ...okItem, at: 0 }] }],
+    ['a negative time', { t: 'star', stars: [{ ...okItem, at: -5 }] }],
+    ['a time with a fraction', { t: 'star', stars: [{ ...okItem, at: 5.5 }] }],
+    ['a time too large to be exact', { t: 'star', stars: [{ ...okItem, at: 2 ** 60 }] }],
+    ['a time as text', { t: 'star', stars: [{ ...okItem, at: '5' }] }],
+    ['on as a number', { t: 'star', stars: [{ ...okItem, on: 1 }] }],
+    ['on missing', { t: 'star', stars: [{ p: A, id: I, at: 5 }] }],
+    ['the same message twice', { t: 'star', stars: [okItem, { ...okItem, at: 6, on: false }] }],
+    ['one bad item among good ones', { t: 'star', stars: [okItem, { ...okItem, id: 'j'.repeat(22), at: null }] }],
+  ];
+  for (const [name, x] of bad) check(`payload: refused: ${name}`, parse(x) === null);
+  check('payload: 100 items are taken and fit one envelope', (() => {
+    const full = { t: 'star' as const, stars: Array.from({ length: 100 }, (_, i) => ({ p: A, id: String(i).padStart(22, 'x'), at: NOW, on: false })) };
+    return decodePayload(encodePayload(full))?.t === 'star';
+  })());
+  check('payload: a star as a sync item is not a thing', parse({ t: 'sync', op: 'star', peer: A, stars: [okItem] }) === null);
+}
+
 console.log(failures === 0 ? '\nAll batch checks passed.'
  : `\n${failures} failed.`);
 process.exit(failures ? 1 : 0);

@@ -14,7 +14,7 @@
 // - cha7's own .txt export (lib/export.ts), picked with the WhatsApp button:
 //   its header names the other person, so "me" is known, not guessed.
 
-import { REACTIONS, type Reaction } from '@cha7/shared';
+import { reactionOf, type Reaction } from '@cha7/shared';
 
 export type ImportSource = 'whatsapp' | 'telegram' | 'cha7';
 
@@ -32,7 +32,7 @@ export interface RawMsg {
   edited?: boolean;
   /** Index (in `msgs`) of the message this one replies to. */
   replyTo?: number;
-  /** Reactions by sender, only the six cha7 knows. */
+  /** Reactions by sender: each one emoji (shared/src/emoji.ts); anything else the export had is left out. */
   reactions?: { sender: string; e: Reaction }[];
 }
 
@@ -528,8 +528,8 @@ export function parseTelegram(json: unknown): ParsedChat {
     const reactions: RawMsg['reactions'] = [];
     if (Array.isArray(m.reactions)) {
       for (const r of m.reactions as { emoji?: string; recent?: { from_id?: string }[] }[]) {
-        const e = (r.emoji ?? '').replace(/️/g, '');
-        const known = REACTIONS.find((x) => x.replace(/️/g, '') === e);
+        // Any single emoji (a custom sticker emoji has none; text is none): in its one spelling, as a reaction made here.
+        const known = reactionOf(r.emoji);
         if (!known) continue;
         for (const who of r.recent ?? []) if (who.from_id) reactions.push({ sender: who.from_id, e: known });
       }

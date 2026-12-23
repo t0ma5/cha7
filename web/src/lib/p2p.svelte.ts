@@ -15,7 +15,7 @@
 // camera (lib/nearwire.ts), with no STUN and no TURN, and nothing is sent to
 // the cha7 server at any point.
 
-import { MAX_SDP_CHARS, MAX_SNIPPET_CHARS, MSG_ID_RE, P2P_SIGNAL_TTL_MS, randomBytes, toB64url, type P2pPayload, type Reaction } from '@cha7/shared';
+import { MAX_SDP_CHARS, MAX_SNIPPET_CHARS, MSG_ID_RE, P2P_SIGNAL_TTL_MS, randomBytes, reactionOf, toB64url, type P2pPayload, type Reaction } from '@cha7/shared';
 import {
   FileAssembler,
   P2P_CHUNK_BYTES,
@@ -652,12 +652,14 @@ export class P2p {
     this.push(m);
   }
 
-  /** My reaction to a message, mine or theirs: one per message; the same one again takes it back. */
-  react(id: string, e: Reaction): void {
+  /** My reaction to a message, mine or theirs: one emoji per message (sent in its one spelling); the same one again takes it back. */
+  react(id: string, emoji: Reaction): void {
     const s = this.cur;
     const m = this.byId(id);
     if (!m) return;
     if (!s || s.dc?.readyState !== 'open') throw new Error('Not connected.');
+    const e = reactionOf(emoji);
+    if (!e) throw new Error('A reaction is one emoji.');
     const next: Reaction | '' = m.reactMe === e ? '' : e;
     const frame = encodeFrame({ t: 'react', id, e: next });
     if (!frame) return;

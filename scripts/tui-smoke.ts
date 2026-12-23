@@ -609,6 +609,52 @@ async function screenPart(A: Peer, B: Peer, a1In: Conn, bcIn: Conn, idA: ReturnT
   const react = await bc.take((p) => p.t === 'react');
   check('a number sends it', react?.payload?.t === 'react' && react.payload.id === m2 && react.payload.e === REACTIONS[1], JSON.stringify(react?.payload));
   check('after the reaction the keyboard is back in the box', await t.see('Enter send'), t.screen);
+
+  // -- A star: my other device follows, nobody else learns of it; one set or taken there shows here --
+  {
+    const starsOf = (c: Conn) => c.all((p) => p.t === 'star').flatMap((g) => (g.payload?.t === 'star' ? g.payload.stars : []));
+    await t.key(K.up, K.up, K.up, 's');
+    check('s stars the chosen message: the row says "starred"', await t.see(/second, while nobody looks[^\n]*(\n[^\n]*){0,2}starred/), t.screen);
+    const told = await a1.take((p) => p.t === 'star', 8000);
+    const item = told?.payload?.t === 'star' ? told.payload.stars : [];
+    check("the account's other device is told: this chat, this message, on, with the time of the choice", item.length === 1 && item[0].p === B.pub && item[0].id === m2 && item[0].on === true && Math.abs(item[0].at - Date.now()) < 60_000, JSON.stringify(told?.payload));
+    await sleep(600);
+    check('the contact is told nothing of it', starsOf(bc).length === 0);
+    // The other device takes the star away, later by its clock: it goes here too.
+    await peerSend(A, A.pub, { t: 'star', stars: [{ p: B.pub, id: m2, at: Date.now() + 5, on: false }] });
+    check('unstarred on the other device: the star goes here', await t.gone(/second, while nobody looks[^\n]*(\n[^\n]*){0,2}starred/, 8000), t.screen);
+    // An older choice that arrives late changes nothing; a star for a message that is not here is passed over.
+    await peerSend(A, A.pub, { t: 'star', stars: [{ p: B.pub, id: m2, at: Date.now() - 60_000, on: true }, { p: B.pub, id: toB64url(randomBytes(16)), at: Date.now(), on: true }] });
+    await sleep(1200);
+    check('an older star that arrives late does not bring it back', !/second, while nobody looks[^\n]*(\n[^\n]*){0,2}starred/.test(t.screen), t.screen);
+    // Starred on the other device (a message this one received): shown here, and "s" takes it off again for both.
+    await peerSend(A, A.pub, { t: 'star', stars: [{ p: B.pub, id: m1, at: Date.now() + 10, on: true }] });
+    check('starred on the other device: shown here', await t.see(/first for the screen[^\n]*(\n[^\n]*)?starred/, 8000), t.screen);
+    check('still nothing of it at the contact', starsOf(bc).length === 0);
+  }
+
+  // -- Any emoji as a reaction: /react for the chosen message; one from the contact that is not of the six shows --
+  {
+    const PARTY = String.fromCodePoint(0x1f389);
+    const UNICORN = String.fromCodePoint(0x1f984);
+    await t.key(K.up, K.up, K.up);
+    await t.see(/> +\d\d.\d\d +second, while nobody looks/);
+    await t.line('/react ' + PARTY);
+    const other = await bc.take((p) => p.t === 'react' && p.e !== REACTIONS[1]);
+    check('/react and an emoji: the contact gets it as my reaction to the chosen message', other?.payload?.t === 'react' && other.payload.id === m2 && other.payload.e === PARTY, JSON.stringify(other?.payload));
+    const mine = await a1.take((p) => p.t === 'sync' && p.op === 'react' && p.e === PARTY, 8000);
+    check('and my other device', mine?.payload?.t === 'sync' && mine.payload.op === 'react' && mine.payload.id === m2, JSON.stringify(mine?.payload));
+    check('it shows under the message, in place of the one before', await t.see(new RegExp('second, while nobody looks[^\\n]*\\n[^\\n]*' + PARTY)), t.screen);
+    // The contact reacts with an emoji that is not one of the six, in a spelling of its own; then with what is no emoji.
+    await peerSend(B, A.pub, { t: 'react', id: m1, e: UNICORN });
+    check('a reaction from the contact with any emoji shows', await t.see(new RegExp('first for the screen[^\\n]*\\n[^\\n]*' + UNICORN), 8000), t.screen);
+    await peerSend(B, A.pub, { t: 'react', id: m1, e: 'lol' });
+    await sleep(1200);
+    check('a "reaction" that is a word is dropped: the emoji stays, the word is nowhere', new RegExp('first for the screen[^\\n]*\\n[^\\n]*' + UNICORN).test(t.screen) && !t.screen.includes('lol'), t.screen);
+    await t.line('/react');
+    const back = await bc.take((p) => p.t === 'react' && p.e === '');
+    check('/react alone takes mine back', back?.payload?.t === 'react' && back.payload.id === m2, JSON.stringify(back?.payload));
+  }
   await t.key(K.up, K.up, 'd');
   check('d on my own message asks: for me or for everyone', await t.see(/m: for me +e: for everyone/), t.screen);
   await t.key('e');

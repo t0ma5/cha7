@@ -16,6 +16,7 @@ import {
   type SwipeAllowed,
 } from '../web/src/lib/swipe.ts';
 import { menuMove } from '../web/src/lib/focus.ts';
+import { MENU_EDGE, chatActs, placeMenu, type ActChat } from '../web/src/lib/chatmenu.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean) => {
@@ -143,6 +144,34 @@ check('spoilers (role=button) and media controls never reply', ['[role="button"]
   const old: CaretDoc = { createRange: range };
   const selected = { isCollapsed: false, rangeCount: 1, getRangeAt: () => ({ getClientRects: () => [box(100, 0, 50)] }) };
   check('neither API: the word the double-click selected, if the point is in it', textAtPoint(old, 120, 10, bubble, undefined, selected) && !textAtPoint(old, 180, 10, bubble, undefined, selected) && !textAtPoint(old, 120, 10, bubble, undefined, { ...selected, isCollapsed: true }) && !textAtPoint(old, 120, 10, bubble));
+}
+
+// ---------- The menu on the rows of the chat list (lib/chatmenu.ts) ----------
+{
+  const chat = (patch: Partial<ActChat> = {}): ActChat => ({ pub: 'p', status: 'accepted', unread: 0, ...patch });
+  const ids = (c: ActChat, notes = false, read = false) => chatActs(c, notes, read).map((a) => a.id).join(' ');
+  const labels = (c: ActChat, notes = false, read = false) => chatActs(c, notes, read).map((a) => a.label).join(' | ');
+  check('a chat: Mute, Pin to top, Archive, Mark as unread', labels(chat()) === 'Mute | Pin to top | Archive | Mark as unread');
+  check('what is on says how to take it off', labels(chat({ muted: true, pinned: true, archived: true })) === 'Unmute | Unpin | Unarchive | Mark as unread');
+  check('on: the switches that are set, never the mark', chatActs(chat({ muted: true, pinned: true }), false).map((a) => a.on).join() === 'true,true,false,false');
+  check('the icons: a bell to mute, the crossed bell to unmute', chatActs(chat(), false)[0].icon === 'bell' && chatActs(chat({ muted: true }), false)[0].icon === 'mute');
+  check('a group is like a chat, also one I left', ids(chat({ group: { mentions: 0 } })) === 'mute pin archive unread');
+  check('a blocked contact: no "Mark as unread"', ids(chat({ status: 'blocked' })) === 'mute pin archive' && ids(chat({ status: 'blocked', unread: 3 }), false, true) === 'mute pin archive');
+  check('my notes: Pin only', ids(chat(), true) === 'pin' && ids(chat(), true, true) === 'pin');
+  check('my notes muted or archived before: the way back', labels(chat({ muted: true, archived: true }), true) === 'Unmute | Pin to top | Unarchive');
+  check('the info page never offers "Mark as read"', ids(chat({ unread: 2 })) === 'mute pin archive unread');
+  check('the list: an unread chat can be marked as read', ids(chat({ unread: 2 }), false, true) === 'mute pin archive read');
+  check('the list: so can a marked one and a group that mentions me', ids(chat({ marked: true }), false, true).endsWith(' read') && ids(chat({ group: { mentions: 1 } }), false, true).endsWith(' read'));
+  check('the list: a read chat can be marked as unread', ids(chat(), false, true) === 'mute pin archive unread');
+  check('the list: my notes with a reminder that arrived can be marked as read', ids(chat({ unread: 1 }), true, true) === 'pin read');
+
+  const at = (x: number, y: number, vw = 320, vh = 568) => placeMenu(x, y, 180, 160, vw, vh);
+  check('the menu opens at the press', at(40, 100).left === 40 && at(40, 100).top === 100);
+  check('at the right edge it moves left, whole on the screen', at(310, 100).left === 320 - 180 - MENU_EDGE);
+  check('at the last row it opens upwards', at(40, 540).top === 540 - 160);
+  check('never past the left or the top', at(-5, 100).left === MENU_EDGE && placeMenu(40, 100, 180, 400, 320, 420).top === 420 - 400 - MENU_EDGE);
+  check('a menu taller than the screen starts at the top', placeMenu(40, 100, 180, 600, 320, 420).top === MENU_EDGE);
+  check('a menu wider than the screen starts at the left', placeMenu(40, 100, 400, 100, 320, 568).left === MENU_EDGE);
 }
 
 console.log(failures === 0 ? '\nAll swipe checks passed.' : `\n${failures} failed.`);

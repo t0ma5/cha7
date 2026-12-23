@@ -8,6 +8,7 @@
 import { ChatScreen } from '../src/tui/screen.ts';
 import { QUIET_MS } from '../src/tui/read.ts';
 import { canStar } from '../../web/src/lib/star.ts';
+import { reactionOf } from '../../shared/src/emoji.ts';
 import { VTerm, notAllowed } from './vterm.ts';
 
 let failures = 0;
@@ -192,6 +193,7 @@ function world() {
     ttlLabel: (t: number) => `${t} s`,
     TTL_CHOICES: [{ ttl: 0, label: 'Off' }, { ttl: 3600, label: '1 hour' }, { ttl: 86400, label: '1 day' }, { ttl: 604800, label: '1 week' }],
     REACTIONS: ['A', 'B', 'C', 'D', 'E', 'F'],
+    reactionOf,
     NOTE_CUT: 4000,
     safetyNumber: async () => '11111 22222 33333 44444 55555 66666 77777 88888 99999 00000 11111 22222',
   };
@@ -379,6 +381,59 @@ const TAB = '\t';
   await onMine();
   await w.key('x', '3');
   check('x, then a number: the reaction', took() === 'react:a2:C' && inBox());
+
+  // Any other emoji: /react, typed in the box for the chosen message (the app's own check says what one emoji is).
+  /** My reaction on a2, as if it had been set (a new row: the screen draws a row again only when it is another object). */
+  const setMine = (e?: string) => {
+    w.rows.ann = w.rows.ann.map((m) => (m.id === 'a2' ? { ...m, reactMe: e } : m));
+    w.chats.messages = w.rows.ann;
+  };
+  const PARTY = String.fromCodePoint(0x1f389);
+  const FAMILY = String.fromCodePoint(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467);
+  await onMine();
+  await w.key('x');
+  check('x says how to use another emoji', took() === '' && w.term.dump().includes('another emoji: /react'), w.term.dump());
+  await w.key(ESC);
+  await w.type('/react ' + PARTY, 90);
+  await w.key(ENTER);
+  check('/react and an emoji: the reaction to the chosen message', took() === `react:a2:${PARTY}` && inBox(), log.join(' '));
+  await onMine();
+  await w.type('/react ' + FAMILY, 90);
+  await w.key(ENTER);
+  check('a joined emoji is one emoji', took() === `react:a2:${FAMILY}`, log.join(' '));
+  await onMine();
+  await w.type('/react ' + String.fromCodePoint(0x2764), 90);
+  await w.key(ENTER);
+  check('it is sent in its one spelling (the heart gets its U+FE0F)', took() === `react:a2:${String.fromCodePoint(0x2764, 0xfe0f)}`, log.join(' '));
+  for (const [what, junk] of [['a word', 'ok'], ['two emoji', PARTY + PARTY], ['an emoji and text', PARTY + ' yes'], ['a digit', '7']]) {
+    await onMine();
+    await w.type('/react ' + junk, 90);
+    await w.key(ENTER);
+    check(`/react ${what}: refused, nothing is sent`, took() === '' && w.term.dump().includes('A reaction is one emoji'), log.join(' ') + w.term.dump());
+    await w.key('\x15');
+  }
+  await onMine();
+  await w.type('/react', 90);
+  await w.key(ENTER);
+  check('/react alone, with no reaction of mine: says so', took() === '' && w.term.dump().includes('You have no reaction on this message'), w.term.dump());
+  await w.key('\x15');
+  setMine(PARTY);
+  await onMine();
+  check('a reaction that is not one of the six is shown', new RegExp('my own words[^\\n]*\\n[^\\n]*' + PARTY).test(w.term.dump()), w.term.dump());
+  await w.type('/react ' + PARTY, 90);
+  await w.key(ENTER);
+  check('/react with the emoji I have already: nothing is sent (it would take it back)', took() === '' && w.term.dump().includes('That is your reaction already'), w.term.dump());
+  await w.key('\x15');
+  await onMine();
+  await w.type('/react', 90);
+  await w.key(ENTER);
+  check('/react alone takes mine back', took() === `react:a2:${PARTY}` && inBox(), log.join(' '));
+  await onMine();
+  await w.key('x');
+  check('x with a reaction of mine that is not one of the six: 0 takes it back', took() === '' && w.term.dump().includes(`yours: ${PARTY}, 0 takes it back`), w.term.dump());
+  await w.key('0');
+  check('0: taken back', took() === `react:a2:${PARTY}` && inBox());
+  setMine();
 
   // Someone starts typing while the keyboard is still on the messages.
   for (const word of ['delivery', 'dey', 'please', 'xylophone1', 'den', 'dm', 'dye', 'pyjamas', 'deep', 'dmy', 'de', 'demo', 'delete everything']) {

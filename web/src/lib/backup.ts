@@ -11,7 +11,7 @@
 
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { FILE_MIME, HOST_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, REACTIONS, canonB64url, canonical, cleanDeviceNames, cleanFileName, cleanName, type DeviceNames, fromB64url, fromUtf8, isAvatar, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, toB64url, utf8 } from '@cha7/shared';
+import { FILE_MIME, HOST_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, canonB64url, canonical, cleanDeviceNames, cleanFileName, cleanName, type DeviceNames, fromB64url, fromUtf8, isAvatar, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, reactionOf, toB64url, utf8 } from '@cha7/shared';
 import type { StoredIdentity } from './identity.ts';
 import type { Contact, GroupInfo, GroupInvite, MemberState, Message, SysLine } from './db.ts';
 import type { Chain } from './e2e.ts';
@@ -391,7 +391,8 @@ function chatFlags(c: Contact): Pick<Contact, 'pinned' | 'archived' | 'ttl' | 't
   };
 }
 
-const isReaction = (x: unknown): boolean => (REACTIONS as readonly unknown[]).includes(x);
+/** A reaction of a row as it comes back: the one emoji in its one spelling, or nothing (shared/src/emoji.ts). */
+const reactOf = (x: unknown): string | undefined => reactionOf(x) ?? undefined;
 
 /**
  * Group chats from a backup or a device link: only rows whose state is
@@ -520,7 +521,10 @@ function cleanGroupParts(m: Message): Pick<Message, 'from' | 'mentions' | 'mem' 
   }
   if (typeof m.reacts === 'object' && m.reacts !== null && !m.deleted) {
     const reacts: Record<string, string> = {};
-    for (const [k, v] of Object.entries(m.reacts).slice(0, MAX_GROUP_MEMBERS)) if (KEY_RE.test(k) && isReaction(v)) reacts[k] = v;
+    for (const [k, v] of Object.entries(m.reacts).slice(0, MAX_GROUP_MEMBERS)) {
+      const e = reactOf(v);
+      if (KEY_RE.test(k) && e) reacts[k] = e;
+    }
     if (Object.keys(reacts).length) out.reacts = reacts;
   }
   const sys = cleanSys(m.sys);
@@ -568,8 +572,14 @@ function cleanFileMeta(media: NonNullable<Message['media']>): NonNullable<Messag
   return { ...rest, mime: FILE_MIME, fname: cleanFileName(typeof media.fname === 'string' ? media.fname.slice(0, 1000) : '') };
 }
 
+/** A row's star as it comes back: the star only if it is one, the time of the choice only if it is a time (never one ahead of now). */
+function starOf(m: Message, now: number): Pick<Message, 'starred' | 'starAt'> {
+  const at = typeof m.starAt === 'number' && Number.isSafeInteger(m.starAt) && m.starAt > 0 ? Math.min(m.starAt, now) : undefined;
+  return { ...(m.starred === true ? { starred: true } : {}), ...(at !== undefined ? { starAt: at } : {}) };
+}
+
 /** Messages from a backup or a device link: valid ones only, canonical peer
- *  keys, reactions only if they are one of the six (anything else is
+ *  keys, reactions only if they are one emoji (anything else is
  *  dropped from the message, as is a reaction on a deleted one), and shared
  *  files only as files to save. `groups`: the group chats that came along;
  *  a message of a group chat is kept only if its group did (and only there
@@ -583,7 +593,7 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
   const now = Date.now();
   for (const m of (list as Message[]).filter((x) => validMessage(x) && (KEY_RE.test(x.peer) || gids.has(x.peer)))) {
     // `rcv` (when this device got it) is the other device's own clock: not carried over.
-    const { reactMe, reactThem, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, al: _al, card: _cd, loc: _lc, rc: _rc, rmd: _rd, ...rest } = m;
+    const { reactMe, reactThem, starred: _st, starAt: _sa, rcv: _rcv, from: _f, mentions: _mn, mem: _me, reacts: _rs, sys: _sy, once: _o, ttl: _tl, exp: _ex, al: _al, card: _cd, loc: _lc, rc: _rc, rmd: _rd, ...rest } = m;
     // A reminder that arrived (my notes): which message it is about, if that is well-formed. Only on a received row.
     const rd = m.rmd as { peer?: unknown; id?: unknown } | undefined;
     const rmd =
@@ -609,13 +619,14 @@ export function cleanMessages(list: unknown, groups: Contact[] = []): Message[] 
       ...(gids.has(m.peer) ? cleanGroupParts(m) : line ? { sys: line } : {}),
       ...(media ? { media: media.kind === 'file' ? cleanFileMeta(media) : media } : {}),
       peer: canonB64url(m.peer, 32) ?? m.peer,
-      ...(isReaction(reactMe) && !m.deleted ? { reactMe } : {}),
-      ...(isReaction(reactThem) && !m.deleted ? { reactThem } : {}),
+      ...(reactOf(reactMe) && !m.deleted ? { reactMe: reactOf(reactMe) } : {}),
+      ...(reactOf(reactThem) && !m.deleted ? { reactThem: reactOf(reactThem) } : {}),
       ...(once ? { once } : {}),
       ...(al ? { al } : {}),
       ...(card ? { card } : {}),
       ...(loc ? { loc } : {}),
       ...(rmd ? { rmd } : {}),
+      ...starOf(m, now),
       ...receiptTimesOf(m),
     };
     out.push(carryOnce(row));

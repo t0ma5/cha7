@@ -14,7 +14,7 @@
   import type { EditStep } from '../lib/photoedit.ts';
   import { VoiceRecorder, recordingSupported, waveOf } from '../lib/recorder.ts';
   import { DBL_NO_REPLY, SWIPE_NO_START, dblReply, swipeAction, swipeArmed, swipeAxis, swipeClamp, textAtPoint } from '../lib/swipe.ts';
-  import { watchMenu } from '../lib/msgmenu.ts';
+  import { typingInMenu, watchMenu } from '../lib/msgmenu.ts';
   import { bigEmoji } from '../lib/text.ts';
   import AudioPlayer from './AudioPlayer.svelte';
   import FormattedText from './FormattedText.svelte';
@@ -68,7 +68,8 @@
     const gap = log.scrollHeight - log.scrollTop - log.clientHeight;
     // Scrolling the list closes the message menu. Not the list moving by itself:
     // right after the menu opened, or staying at the bottom while something grows.
-    if (menuFor && Date.now() - menuOpenedAt > 300 && Math.abs(log.scrollTop - lastTop) > 4 && Math.abs(gap - bottomGap) > 4) menuFor = null;
+    // Nor while an emoji is being typed into the menu's picker: a phone's keyboard coming up moves the list.
+    if (menuFor && Date.now() - menuOpenedAt > 300 && Math.abs(log.scrollTop - lastTop) > 4 && Math.abs(gap - bottomGap) > 4 && !typingInMenu()) menuFor = null;
     lastTop = log.scrollTop;
     bottomGap = gap;
   }
@@ -155,6 +156,12 @@
       () => box,
     );
   });
+
+  /** The open menu got taller (its emoji picker opened): all of it into view, and that scroll is not the person's. */
+  function menuGrew() {
+    menuOpenedAt = Date.now();
+    void tick().then(() => log?.querySelector('.menu')?.scrollIntoView({ block: 'nearest' }));
+  }
 
   function reactTo(m: P2pMessage, e: Reaction) {
     menuFor = null;
@@ -671,7 +678,7 @@
             <Reacts items={reactSummary(m)} mine={!!m.reactMe} frozen={st !== 'connected'} onRemove={() => m.reactMe && reactTo(m, m.reactMe)} />
           {/if}
           {#if menuFor === m.id}
-            <MsgMenu reactions={st === 'connected'} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
+            <MsgMenu reactions={st === 'connected'} mine={m.reactMe} onReact={(e) => reactTo(m, e)} onGrow={menuGrew}>
               {#if st === 'connected'}
                 <button type="button" role="menuitem" onclick={() => startReply(m)}><Icon name="reply" /> Reply</button>
               {/if}

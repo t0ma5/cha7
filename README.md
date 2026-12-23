@@ -91,14 +91,14 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - 1:1 chats with delivered / read ticks ([with the time](DOCS.md#tick-times) on hover), quote replies, edit (1 hour) and delete.
 - [Profile photos](DOCS.md#avatars), sent end-to-end encrypted to accepted contacts only.
 - [Share into cha7](DOCS.md#share-in) from other apps (Android, desktop Chrome / Edge).
-- [Reactions](DOCS.md#reactions), [Markdown formatting](DOCS.md#formatting) (headings, lists, tables, code blocks, links; a pasted AI reply keeps its look), `||spoilers||` and `- [ ]` / `- [x]` [checklists](DOCS.md#checklists); clickable links.
+- [Reactions](DOCS.md#reactions) with any emoji, [Markdown formatting](DOCS.md#formatting) (headings, lists, tables, code blocks, links; a pasted AI reply keeps its look), `||spoilers||` and `- [ ]` / `- [x]` [checklists](DOCS.md#checklists); clickable links.
 - [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
 - Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).
 - [Notes](DOCS.md#notes), the best notes in any messenger: on all your devices, #tags, a list of cards with filters and a note page, archive, a trash that keeps deleted notes 30 days, a "New note" shortcut on the app icon, long notes up to 1 MB, export to Markdown, import from Obsidian, Keep and Markdown files; edit for ever, tappable todo lists.
 - [Remind me](DOCS.md#remind-me) on any message or note, up to 4 weeks ahead (arrives in Notes, unread; or type `remind me … tomorrow`), and [Send later](DOCS.md#send-later), up to 7 days: the server holds the sealed message and learns when, never what.
 - [#tags](DOCS.md#tags) in every chat, [search across all chats](DOCS.md#search-all) (words or a #tag), and [Forward](DOCS.md#forward).
 - [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
-- [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices; [All / Unread / Groups / Starred tabs](DOCS.md#chat-filters) above the chat list.
+- [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), from a [menu in the chat list](DOCS.md#chat-menu); [starred messages](DOCS.md#starred); all in step on your devices; [All / Unread / Groups / Starred tabs](DOCS.md#chat-filters) above the chat list.
 - [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, and a [text size](DOCS.md#text-size) setting.
 - Offline queue: messages wait on the device and go out when the connection is back.
 - Message requests: a stranger can send up to 10 messages until you accept.
@@ -280,16 +280,12 @@ In order:
   of `sw.js`, a Windows build vs a Linux build). Self-hosted instances at
   the same commit serve the same files, so it works for them too. About 3–4
   hours.
-- **The first real servers.** Federation (steps 0 to 4) and the Deploy
-  button are live but tested only with local servers and one friend's
-  button run. A second server on a fresh Cloudflare account, made with the
-  button, checks it all at once: the retry keeps the keys, the app on
-  `workers.dev`, the daily "Update cha7" workflow (and that its push
-  deploys), the fork way, two real servers trusting each other (also on
-  one account: error 1042 and `global_fetch_strictly_public`), text, files,
-  a call and a group call between them, a server that moves. About an
-  hour of clicking, then fixes. Plans:
-  [docs/plans/deploy-button.md](docs/plans/deploy-button.md),
+- **Real servers: what is left to test.** Three real servers are linked and
+  used every day. Not confirmed yet on real ones: a server that moves to a new
+  address, a group call between servers, two servers on one Cloudflare
+  account (error 1042 and `global_fetch_strictly_public`), and the Deploy
+  button's retry keeping the keys. About an hour of clicking, then fixes.
+  Plans: [docs/plans/deploy-button.md](docs/plans/deploy-button.md),
   [DOCS.md › Federation](DOCS.md#federation).
 - **`cha7 send` to someone on another server.** The command line writes only
   inside its own server today. With federation it could send to a contact

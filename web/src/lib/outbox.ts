@@ -9,7 +9,7 @@
 //
 // Kept pure so the encoding can be unit-tested without IndexedDB.
 
-import type { Payload, ReceiptKind } from '@cha7/shared';
+import { MAX_STARS, type Payload, type ReceiptKind } from '@cha7/shared';
 
 export type OutboxEntry =
   | { type: 'message'; peer: string; id: string }
@@ -93,9 +93,31 @@ export function replacesQueued(newer: Payload, older: Payload | undefined | null
   return false;
 }
 
-/** Can a newly queued payload replace an older one at all (is `replacesQueued` worth asking)? */
+/** Can a newly queued payload replace an older one at all (is `replacesQueued` or `mergeQueued` worth asking)? */
 export const mayReplaceQueued = (p: Payload): boolean =>
-  p.t === 'react' || p.t === 'avatar' || (p.t === 'sync' && (p.op === 'react' || p.op === 'devname'));
+  p.t === 'react' || p.t === 'avatar' || p.t === 'star' || (p.t === 'sync' && (p.op === 'react' || p.op === 'devname'));
+
+/**
+ * Stars: a newly queued list takes in one that still waits for my own inbox,
+ * so starring many messages while offline (or one on and off again) leaves
+ * one envelope, not one per tap. Returns the list that goes out in place of
+ * both (per message the newer choice; `newer` wins a tie), or null when
+ * these two don't merge: not two star lists, or more than one envelope holds.
+ * The older one is then sent as queued.
+ */
+export function mergeQueued(newer: Payload, older: Payload | undefined | null): Payload | null {
+  if (!older || newer.t !== 'star' || older.t !== 'star') return null;
+  const by = new Map(newer.stars.map((x) => [`${x.p} ${x.id}`, x]));
+  const kept = older.stars.filter((x) => {
+    const n = by.get(`${x.p} ${x.id}`);
+    if (!n) return true;
+    // The older list has the newer choice (another clock, or a list put together again): it stays.
+    if (x.at > n.at) by.set(`${x.p} ${x.id}`, x);
+    return false;
+  });
+  const stars = [...kept, ...by.values()];
+  return stars.length > MAX_STARS ? null : { ...newer, stars };
+}
 
 // ---------- Trying again ----------
 

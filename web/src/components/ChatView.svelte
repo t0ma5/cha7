@@ -73,7 +73,8 @@
   import P2PInfo from './P2PInfo.svelte';
   import P2PNear from './P2PNear.svelte';
   import { menuKeys, trapFocus } from '../lib/focus.ts';
-  import { watchMenu } from '../lib/msgmenu.ts';
+  import { typingInMenu, watchMenu } from '../lib/msgmenu.ts';
+  import { chatActs, type ChatAct } from '../lib/chatmenu.ts';
   import { imageMime, readExport, sourceName, type ImportSource, type PickedChat } from '../lib/importer.ts';
   import type { Quote } from '@cha7/shared';
 
@@ -929,7 +930,7 @@
     if (selecting) endSelect();
     notePage = { id };
   }
-  /** The star in a message's menu: on or off, on this device only. Nothing is sent. */
+  /** The star in a message's menu: on or off. My other devices follow; nobody else learns of it. */
   async function toggleStar(m: Message) {
     menuFor = null;
     error = '';
@@ -1732,7 +1733,8 @@
     const gap = log.scrollHeight - log.scrollTop - log.clientHeight;
     // Scrolling the list closes the message menu. Not the list moving by itself:
     // right after the menu opened, or staying at the bottom while something grows.
-    if (menuFor && Date.now() - menuOpenedAt > 300 && Math.abs(log.scrollTop - lastTop) > 4 && Math.abs(gap - bottomGap) > 4) menuFor = null;
+    // Nor while an emoji is being typed into the menu's picker: a phone's keyboard coming up moves the list.
+    if (menuFor && Date.now() - menuOpenedAt > 300 && Math.abs(log.scrollTop - lastTop) > 4 && Math.abs(gap - bottomGap) > 4 && !typingInMenu()) menuFor = null;
     lastTop = log.scrollTop;
     bottomGap = gap;
     // The end of a window that stops before the newest message is not "the bottom".
@@ -2550,6 +2552,12 @@
     );
   });
 
+  /** The open menu got taller (its emoji picker opened): all of it into view, and that scroll is not the person's. */
+  function menuGrew() {
+    menuOpenedAt = Date.now();
+    void tick().then(() => log?.querySelector('.menu')?.scrollIntoView({ block: 'nearest' }));
+  }
+
   function startReply(m: Message) {
     menuFor = null;
     if (m.trash) return; // (the trash: nothing is written there)
@@ -2581,6 +2589,16 @@
     } catch {
       // not saved: the chat just stays read
     }
+  }
+
+  /** A button of the chat info page's first row (lib/chatmenu.ts `chatActs`). */
+  function doAct(a: ChatAct) {
+    if (!c) return;
+    const pub = c.pub;
+    if (a.id === 'mute') void chats.setMuted(pub, !a.on);
+    else if (a.id === 'pin') void gDo(() => chats.setPinned(pub, !a.on));
+    else if (a.id === 'archive') void gDo(() => chats.setArchived(pub, !a.on));
+    else if (a.id === 'unread') void markUnread();
   }
 
   /** What was typed before an edit started; it comes back after the edit. */
@@ -3777,6 +3795,11 @@
       </p>
     {/if}
 
+    <!-- Mute, Pin to top, Archive, Mark as unread on the chat info page: which of them, their words and icons are
+         lib/chatmenu.ts, shared with the menu on the rows of the chat list. -->
+    {#snippet actBtn(a: ChatAct)}
+      <button type="button" aria-pressed={a.id === 'unread' ? undefined : a.on} onclick={() => doAct(a)}><Icon name={a.icon} /> {a.label}</button>
+    {/snippet}
     {#if menu}
       <!-- Chat info: a full page over the chat, like "Shared in this chat". -->
       <div class="page" id="chat-menu" role="dialog" aria-modal="true" aria-label="Chat info" use:trapFocus>
@@ -3793,18 +3816,7 @@
       <div class="panel chatmenu">
         <div class="sect">
           <div class="seg">
-            <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
-              <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
-            </button>
-            <button type="button" aria-pressed={!!c.pinned} onclick={() => gDo(() => chats.setPinned(c.pub, !c.pinned))}>
-              <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
-            </button>
-            <button type="button" aria-pressed={!!c.archived} onclick={() => gDo(() => chats.setArchived(c.pub, !c.archived))}>
-              <Icon name="archive" /> {c.archived ? 'Unarchive' : 'Archive'}
-            </button>
-            {#if !notes && c.status === 'accepted'}
-              <button type="button" onclick={markUnread}><Icon name="unread" /> Mark as unread</button>
-            {/if}
+            {#each chatActs(c, notes) as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           <p class="muted small">
             A muted group sends no pop-ups or badge count, except for messages that mention you with @. An archived chat
@@ -3947,26 +3959,14 @@
         {#if notes && (c.muted || c.archived)}
         <div class="sect">
           <div class="seg">
-            {#if c.muted}<button type="button" aria-pressed="true" onclick={() => chats.setMuted(c.pub, false)}><Icon name="mute" /> Unmute</button>{/if}
-            {#if c.archived}<button type="button" aria-pressed="true" onclick={() => gDo(() => chats.setArchived(c.pub, false))}><Icon name="archive" /> Unarchive</button>{/if}
+            {#each chatActs(c, notes).filter((a) => a.id !== 'pin') as a (a.id)}{@render actBtn(a)}{/each}
           </div>
         </div>
         {/if}
         {#if !notes}
         <div class="sect">
           <div class="seg">
-            <button type="button" aria-pressed={!!c.muted} onclick={() => chats.setMuted(c.pub, !c.muted)}>
-              <Icon name={c.muted ? 'mute' : 'bell'} /> {c.muted ? 'Unmute' : 'Mute'}
-            </button>
-            <button type="button" aria-pressed={!!c.pinned} onclick={() => gDo(() => chats.setPinned(c.pub, !c.pinned))}>
-              <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
-            </button>
-            <button type="button" aria-pressed={!!c.archived} onclick={() => gDo(() => chats.setArchived(c.pub, !c.archived))}>
-              <Icon name="archive" /> {c.archived ? 'Unarchive' : 'Archive'}
-            </button>
-            {#if c.status === 'accepted'}
-              <button type="button" onclick={markUnread}><Icon name="unread" /> Mark as unread</button>
-            {/if}
+            {#each chatActs(c, notes) as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           <p class="muted small">
             Muted chats send no pop-ups or badge count. If cha7 is closed, a general “New message” alert can still
@@ -4002,9 +4002,7 @@
           <span class="label"><Icon name="note" /> Notes</span>
           <div class="row">
             <button type="button" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes'}</button>
-            <button type="button" aria-pressed={!!c.pinned} onclick={() => gDo(() => chats.setPinned(c.pub, !c.pinned))}>
-              <Icon name="pin" /> {c.pinned ? 'Unpin' : 'Pin to top'}
-            </button>
+            {#each chatActs(c, notes).filter((a) => a.id === 'pin') as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           <p class="muted small">
             One Markdown file per note, named after its title, with date and tags; photos and files in a “media” folder.
@@ -4251,7 +4249,7 @@
 
     <!-- A message's menu (under its bubble; for a photo of an album, under the album). -->
     {#snippet msgMenu(m: Message)}
-              <MsgMenu reactions={!m.deleted && !m.imported && !frozen && !m.trash && !m.rmd} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
+              <MsgMenu reactions={!m.deleted && !m.imported && !frozen && !m.trash && !m.rmd} mine={m.reactMe} onReact={(e) => reactTo(m, e)} onGrow={menuGrew}>
                 {#if notes && m.rmd}
                   <!-- A reminder that arrived: set it again, copy what it is about, or delete it. Nothing to edit, reply to, forward or archive. -->
                   <button type="button" role="menuitem" onclick={() => openRemind(m)}><Icon name="bell" /> Remind me again</button>

@@ -182,6 +182,10 @@ const kinds: [string, Payload, number][] = [
   ['profile photo', { t: 'avatar', at: NOW, img: webp }, 8192],
   ['small profile photo', { t: 'avatar', at: NOW, img: webp.slice(0, 2000) }, 2048],
   ['profile photo removed', { t: 'avatar', at: NOW, img: '' }, 512],
+  ['a star, for my other devices', { t: 'star', stars: [{ p: b.pub, id: id('m'), at: NOW, on: true }] }, 512],
+  ['a star taken away, in a group', { t: 'star', stars: [{ p: G, id: id('m'), at: NOW, on: false }] }, 512],
+  ['the stars a device had before, a hundred at once', { t: 'star', stars: Array.from({ length: 100 }, () => ({ p: b.pub, id: toB64url(randomBytes(16)), at: NOW, on: true })) }, 14340],
+  ['a reaction with a long emoji', { t: 'react', id: id('m'), e: String.fromCodePoint(0x1f469, 0x1f3fd, 0x200d, 0x2764, 0xfe0f, 0x200d, 0x1f48b, 0x200d, 0x1f468, 0x1f3ff) }, 512],
 ];
 const seen = new Set<string>();
 for (const [name, p, want] of kinds) {

@@ -242,7 +242,8 @@ export async function seed(me: Identity, hero = false): Promise<void> {
     mentions: [M, J],
     mem: { [M]: { st: 'sent', d: t + 500, r: t + 900 }, [J]: { st: 'sent', d: t + 500, r: t + 2000 }, [T]: { st: 'sent', d: t + 700 } },
     status: 'delivered',
-    reacts: { [M]: '🙏' },
+    // (Any emoji is a reaction, not only the six of the menu's row.)
+    reacts: { [M]: '🙏', [J]: '🎉', [T]: '🙌' },
   });
   theirs(gid, (t += 3 * MIN), 'Perfect. Bringing the map 🗺️', { from: M });
 

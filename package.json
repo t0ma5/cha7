@@ -80,7 +80,8 @@
     "test:wait": "node scripts/wait-test.ts",
     "test:avatar": "node scripts/avatar-test.ts",
     "test:idle": "node scripts/idle-test.ts",
-    "test:devname": "node scripts/devname-test.ts"
+    "test:devname": "node scripts/devname-test.ts",
+    "test:emoji": "node scripts/emoji-test.ts"
   },
   "devDependencies": {
     "@noble/curves": "^2.4.0",

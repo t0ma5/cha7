@@ -146,7 +146,7 @@ const HELP: readonly string[] = [
   '  PageUp, PageDown, Home, End   further; older messages load by themselves',
   '  r or Enter     reply',
   '  e              edit your message (for an hour)',
-  '  x              react, or take your reaction back',
+  '  x              react with one of six, or take your reaction back. Any other emoji: /react',
   '  d              delete: for you or, your own for two days, for everyone (asks; Enter confirms)',
   '  t              try again to send a message that failed',
   '  s              star or unstar',
@@ -171,6 +171,7 @@ const HELP: readonly string[] = [
   '  /file <path>   send a file: a photo goes without its hidden data (place, camera, time)',
   '                 the path may be typed, pasted or dragged into the window; then Enter sends, Esc cancels',
   '  /save <path>   save the chosen message\'s file in that folder, or under that name',
+  '  /react <emoji> react to the chosen message with any one emoji; /react alone takes yours back',
   '  /find <words>  search this chat. Enter opens a result at its message, Esc comes back',
   '  /pinned        go to the pinned message',
   '  /accept  /block  /decline    a message request   (/unblock)',
@@ -1104,6 +1105,26 @@ export class ChatScreen {
         done();
         return this.saveAsk(m as Message, target);
       }
+      case 'react': {
+        // Any emoji as a reaction to the chosen message; without one, mine is taken back.
+        // (Typed and sent with Enter like every command: no letter on the messages does this.)
+        const m = this.msgs().find((y) => y.id === this.sel);
+        if (!need(!!m, 'Choose the message first (Up from the box), then type /react and an emoji.')) return;
+        const msg = m as Message;
+        if (!need(!(msg.deleted || msg.imported || this.frozen(x) || msg.trash || msg.rmd), 'No reactions on this message.')) return;
+        const mine = msg.reactMe;
+        if (!rest) {
+          if (!need(!!mine, 'You have no reaction on this message. /react and an emoji sets one.')) return;
+          done();
+          return this.acted(() => ch.react(msg, mine as Reaction), 'Could not react.');
+        }
+        // The app's own check (shared/src/emoji.ts): exactly one emoji, in its one spelling.
+        const e = this.core.reactionOf(rest);
+        if (!need(!!e, 'A reaction is one emoji: type /react and one emoji, nothing else.')) return;
+        if (!need(e !== mine, 'That is your reaction already. /react alone takes it back.')) return;
+        done();
+        return this.acted(() => ch.react(msg, e as Reaction), 'Could not react.');
+      }
       case 'find':
         if (!need([...rest].length >= FIND_MIN, 'Type /find and the words to search this chat for (two letters at least).')) return;
         done();
@@ -1455,7 +1476,12 @@ export class ChatScreen {
         const R = this.core.REACTIONS;
         const keys: Record<string, () => void> = {};
         R.forEach((e, i) => (keys[String(i + 1)] = () => this.acted(() => ch.react(m, e as Reaction), 'Could not react.')));
-        return this.ask(`React:  ${R.map((e, i) => `${i + 1} ${e}`).join('   ')}${m.reactMe ? `   (yours: ${c(m.reactMe)}, the same number takes it back)` : ''}   any other key: cancel`, keys);
+        // My reaction is another emoji (set with /react, or on another device): 0 takes it back.
+        const mine = m.reactMe;
+        const other = !!mine && !R.includes(mine);
+        if (mine && other) keys['0'] = () => this.acted(() => ch.react(m, mine), 'Could not react.');
+        const yours = mine ? `   (yours: ${c(mine)}, ${other ? '0' : 'the same number'} takes it back)` : '';
+        return this.ask(`React:  ${R.map((e, i) => `${i + 1} ${e}`).join('   ')}${yours}   another emoji: /react and the emoji   any other key: cancel`, keys);
       }
       case 's':
         // The app's own rule (lib/star.ts): not a deleted or view-once message, a line about the chat, a note in the trash, a reminder.
