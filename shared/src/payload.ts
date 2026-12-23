@@ -11,7 +11,13 @@ import { isAvatar } from './avatar.ts';
 import { DEVICE_RE, MAX_DEVICE_NAME_CHARS, cleanDeviceName } from './devices.ts';
 import { GROUP_ID_RE, MAX_GROUP_MEMBERS, MAX_GROUP_VER, MAX_MENTIONS, parseGroupState, type GroupState } from './groups.ts';
 
-/** A quoted message (reply). The snippet travels along, so it shows even if the original is gone. */
+/**
+ * A quoted message (reply). What a reply carries only says WHICH message is
+ * meant: the device that receives it builds the quote it keeps from its own
+ * stored copy of that message (web/src/lib/batch.ts `quote`), so author, kind
+ * and snippet are never the sender's word. The kept snippet shows even after
+ * the original is gone.
+ */
 export interface Quote {
   id: string;
   /** Public key of whoever wrote the quoted message. */
@@ -29,6 +35,12 @@ export interface Quote {
    * either (`snippet` is ''), so nothing outlives the message. Shown as "Disappearing message".
    */
   exp?: true;
+  /**
+   * Kept on a device that has no message with this id in the chat: nothing
+   * of what the reply claimed about it is kept (`snippet` is '', `kind` is
+   * 'text'), and no author is shown. Shown as "Message not on this device".
+   */
+  miss?: true;
 }
 
 /**
@@ -592,7 +604,9 @@ export function parseQuote(x: unknown): Quote | undefined | null {
   if (q.once !== undefined && (q.once !== true || q.snippet !== '')) return null;
   // Nor does a quote of a disappearing message.
   if (q.exp !== undefined && (q.exp !== true || q.snippet !== '')) return null;
-  return { id: q.id, author: q.author, kind: q.kind, snippet: q.snippet, ...(q.once ? { once: true as const } : {}), ...(q.exp ? { exp: true as const } : {}) };
+  // Nor does one of a message the device does not have (as a backup carries it).
+  if (q.miss !== undefined && (q.miss !== true || q.snippet !== '' || q.kind !== 'text' || q.once !== undefined || q.exp !== undefined)) return null;
+  return { id: q.id, author: q.author, kind: q.kind, snippet: q.snippet, ...(q.once ? { once: true as const } : {}), ...(q.exp ? { exp: true as const } : {}), ...(q.miss ? { miss: true as const } : {}) };
 }
 
 function parseBlob(x: unknown): BlobRef | null {

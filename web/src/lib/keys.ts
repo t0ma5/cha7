@@ -53,6 +53,12 @@ export const kvKeys: KeyStore = { get: kvGet, set: kvSet, del: kvDel };
 
 const CHAIN = 'fs';
 const ASK = 'fsAsk';
+/** When (device clock) the chain last moved on. */
+const PRUNED = 'fsPruned';
+/** One prune deletes the keys of at most this many days... */
+export const PRUNE_STEP_EPOCHS = 3;
+/** ...and the chain moves on at most this often. */
+export const PRUNE_EVERY_MS = 3600_000;
 const peerSlot = (pub: string) => `rk:${pub}`;
 /** An unanswered ask is repeated after this long (the first one waits on the server for my other devices anyway). */
 const ASK_AGAIN_MS = 24 * 3600_000;
@@ -384,22 +390,42 @@ export class KeyRing {
 
   /**
    * Deletes the keys of epochs no message can still arrive for: the chain
-   * moves on to the oldest epoch still needed and the old chain key is
+   * moves on towards the oldest epoch still needed and the old chain key is
    * overwritten. `keepMs`: how long the server holds undelivered messages.
-   * Call only when the clock is known to be right (just after the inbox
-   * accepted a connect signed with that same clock): a clock far in the
-   * future would delete keys that are still needed.
+   * `now`: the time for deleting (clock.ts `sweepNow`: the earlier of the
+   * device clock and the server's), and only just after the inbox accepted a
+   * connect signed with the app's clock.
+   *
+   * One call moves the chain on by at most PRUNE_STEP_EPOCHS days, and it
+   * moves at most once in PRUNE_EVERY_MS (`device`: the device clock, only
+   * for that wait). Day by day that is all there is to delete. After a long
+   * time away the chain catches up over some hours of use; until then old
+   * keys are simply kept longer. So one wrong reading of the time can never
+   * delete more than those few days of the oldest keys.
    */
-  async prune(now: number, keepMs: number): Promise<void> {
+  async prune(now: number, keepMs: number, device: number = now): Promise<void> {
     if (!this.chain) return;
-    const oldest = oldestNeeded(now, keepMs);
-    if (oldest <= this.chain.e) return;
+    const want = oldestNeeded(now, keepMs);
+    if (want <= this.chain.e) return;
+    let last: number | undefined;
+    try {
+      last = await this.store.get<number>(PRUNED);
+    } catch {
+      // not readable: as if the chain never moved
+    }
+    if (typeof last === 'number' && device >= last && device - last < PRUNE_EVERY_MS) return;
+    const oldest = Math.min(want, this.chain.e + PRUNE_STEP_EPOCHS);
     const next = chainAt(this.chain, oldest);
     if (!next) return;
     this.chain.ck.fill(0);
     this.chain = next;
     this.forgetDays(oldest);
     await this.store.set(CHAIN, { ...next, ok: true } satisfies StoredChain);
+    try {
+      await this.store.set(PRUNED, device);
+    } catch {
+      // the chain moved; only the wait until the next step is not remembered
+    }
   }
 
   // ---------- Other people's rotating keys ----------

@@ -84,6 +84,65 @@ export class ClockEstimate {
   }
 }
 
+// ---------- The time for deleting ----------
+
+/** The mark is saved again once it moved this far (not on every sweep). */
+export const SAFE_SAVE_STEP_MS = 10 * 60_000;
+
+/**
+ * The time by which this device deletes things for good (a disappearing
+ * message that is due, a view-once message nobody opened, a note out of the
+ * trash, old rotating keys, old seen-ids). Signing needs the server's time,
+ * whatever it says. Deleting can't be taken back, so it goes by the EARLIER
+ * of the two clocks: the device's own and the one corrected by the server.
+ * Nothing is deleted before both say its time has come. So neither a server
+ * that names a time far ahead nor a device clock set ahead deletes anything
+ * early by itself.
+ *
+ * And it never runs back: the highest time handed out so far is remembered
+ * (`mark`, kept over restarts by the app). A clock that is set back, or a
+ * server that names a time long past, does not keep anything alive that was
+ * due. The mark only rises from a time the server's clock stood behind too
+ * (`known`: an answer was read since the app started). It is taken back in
+ * one case: both clocks agree with each other (within a minute) on an
+ * earlier time, so it was the mark that was wrong.
+ *
+ * The price: on a device whose own clock is behind, things go that much
+ * later than on the other side (they are hidden in time, by the corrected
+ * clock; only the deleting waits).
+ */
+export class SafeTime {
+  /** The highest time handed out (0: none yet). */
+  mark = 0;
+  private saved = 0;
+
+  /** The mark remembered from last time. */
+  restore(mark: unknown): void {
+    if (typeof mark !== 'number' || !Number.isFinite(mark) || mark <= 0) return;
+    this.mark = Math.max(this.mark, Math.floor(mark));
+    this.saved = this.mark;
+  }
+
+  /** `device`: the device clock. `corrected`: with the server's correction. `known`: the server's time was read since the app started. */
+  now(device: number, corrected: number, known: boolean): number {
+    const lo = Math.min(device, corrected);
+    if (!Number.isFinite(lo)) return this.mark;
+    if (lo >= this.mark) {
+      if (known) this.mark = lo;
+      return lo;
+    }
+    if (known && Math.abs(device - corrected) < CLOCK_TELL_MS) this.mark = lo;
+    return this.mark;
+  }
+
+  /** The mark, if it is worth saving again (it moved ten minutes on, or was taken back); else null. */
+  dump(): number | null {
+    if (this.mark === this.saved || (this.mark > this.saved && this.mark - this.saved < SAFE_SAVE_STEP_MS)) return null;
+    this.saved = this.mark;
+    return this.mark;
+  }
+}
+
 /** "about 1 hour", "12 min": how far off, for the notice. */
 export function clockOffText(offset: number): string {
   const min = Math.round(Math.abs(offset) / 60_000);

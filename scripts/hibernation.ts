@@ -23,6 +23,8 @@ import {
 import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
 
 const BASE = process.env.BASE ?? 'https://cha7.pages.dev';
+/** The server's public key (GET /api/instance): every signed registry action, and the request for a certificate, names it. */
+const SK: string = ((await (await fetch(`${BASE}/api/instance?n=`)).json()) as { key: string }).key;
 const INVITE = process.env.INVITE ?? '';
 const IDLE_S = Number(process.env.IDLE_S ?? 150);
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a);
@@ -35,7 +37,7 @@ let ts = Date.now();
 const join = await fetch(`${BASE}/api/join`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ kind: 'invite', secret: INVITE, pub, ts, sig: sign(joinSigningBytes('invite', INVITE, pub, ts)) }),
+  body: JSON.stringify({ kind: 'invite', secret: INVITE, pub, ts, sig: sign(joinSigningBytes(SK, 'invite', INVITE, pub, ts)) }),
 });
 if (join.status !== 200) {
   log('join failed', join.status, await join.text());

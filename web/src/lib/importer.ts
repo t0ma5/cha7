@@ -236,9 +236,13 @@ export function parseWhatsAppTxt(input: string): RawMsg[] {
 // "cha7 chat with <name>", "Exported …", then `[YYYY-MM-DD HH:MM] Name: text`,
 // "Name (edited): text" for an edited one, "  ↳ quote" under a reply,
 // "  (reactions: …)" and "[…] * …" lines about the chat (lib/export.ts).
+// A message's further lines are indented by four spaces (an export from
+// before 23.12.26 has them at the left edge: read as before).
 // Times are the exporting device's local time, to the minute.
 
 const CHA7_HEAD = /^cha7 chat with (.+)$/;
+/** What a message's further lines start with (lib/export.ts EXPORT_INDENT). */
+const CHA7_INDENT = '    ';
 const CHA7_LINE = /^\[(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})\] (.*)$/;
 const CHA7_SENDER = /^(.+?)( \(edited\))?: ([\s\S]*)$/;
 const CHA7_MEDIA: [RegExp, NonNullable<RawMsg['media']>['kind']][] = [
@@ -290,7 +294,9 @@ export function parseCha7Txt(input: string): ParsedChat {
     const m = CHA7_LINE.exec(line);
     if (!m) {
       if (skip || !cur) continue;
-      if (line.startsWith('  ↳ ')) cur.quote = line.slice(4).trim();
+      // An indented line belongs to the message above it, whatever it looks like.
+      if (line.startsWith(CHA7_INDENT)) cur.body += '\n' + line.slice(CHA7_INDENT.length);
+      else if (line.startsWith('  ↳ ')) cur.quote = line.slice(4).trim();
       else if (!line.startsWith('  (reactions: ')) cur.body += '\n' + line;
       continue;
     }

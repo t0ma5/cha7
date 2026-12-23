@@ -21,6 +21,8 @@ import {
 import { newChain, rotatingPub, seal, verifyRkey } from '../web/src/lib/e2e.ts';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
+/** The server's public key (GET /api/instance): every signed registry action, and the request for a certificate, names it. */
+const SK: string = ((await (await fetch(`${BASE}/api/instance?n=`)).json()) as { key: string }).key;
 const to = process.argv[2];
 const name = process.argv[3] ?? 'Aino';
 if (!to) throw new Error('recipient pub needed');
@@ -32,7 +34,7 @@ const secret = 'local-dev-bootstrap-secret-0001';
 const r = await fetch(`${BASE}/api/bootstrap`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ kind: 'bootstrap', secret, pub, ts, sig: toB64url(ed25519.sign(joinSigningBytes('bootstrap', secret, pub, ts), seed)) }),
+  body: JSON.stringify({ kind: 'bootstrap', secret, pub, ts, sig: toB64url(ed25519.sign(joinSigningBytes(SK, 'bootstrap', secret, pub, ts), seed)) }),
 });
 const cert = (await r.json()).cert as string;
 

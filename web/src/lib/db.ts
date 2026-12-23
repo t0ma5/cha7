@@ -197,11 +197,17 @@ export interface Contact {
   /** The `at` of my profile photo this contact was last sent (none: never). */
   avSent?: number;
   /**
-   * I added them and they may not know me yet (their app drops a photo from a
-   * stranger): my profile photo goes right behind my first message to them,
-   * or once they show they know me.
+   * My profile photo waits for this contact. I added them and they may not
+   * have accepted me yet (their app takes a photo only from an accepted
+   * contact): it goes once they show they know me (anything of theirs
+   * arrives here).
    */
   avWait?: boolean;
+  /**
+   * With `avWait`: it waits only because their inbox had no keys to seal to
+   * (they know me). Then it also goes right behind my next message to them.
+   */
+  avKeys?: boolean;
   /** Set on a group chat. */
   group?: GroupInfo;
 }
@@ -274,6 +280,8 @@ export interface Message {
   reply?: Quote;
   /** Time of the last edit. */
   edited?: number;
+  /** A received message its writer edited: their stamp on the edit this row shows (their newest edit wins, in whatever order edits arrive). */
+  ets?: number;
   /** Deleted for everyone: no text, no media, a placeholder in the chat. */
   deleted?: boolean;
   /**
@@ -1420,9 +1428,12 @@ export async function markAllSeen(peer: string): Promise<{ id: string; from?: st
 export const markSeen = (peer: string, id: string) =>
   run('seen', 'readwrite', (s) => s.put({ peer, id, at: Date.now() })).then(() => {});
 
-/** Drops seen-ids older than `maxAgeMs` (the server refuses envelopes that old anyway). */
-export async function pruneSeen(maxAgeMs: number): Promise<void> {
-  const cutoff = Date.now() - maxAgeMs;
+/**
+ * Drops seen-ids older than `maxAgeMs` at `now` (the time for deleting, clock.ts `sweepNow`).
+ * The caller keeps them longer than any key that opens their message exists.
+ */
+export async function pruneSeen(now: number, maxAgeMs: number): Promise<void> {
+  const cutoff = now - maxAgeMs;
   await withDb((d) => new Promise<void>((resolve, reject) => {
     const tx = d.transaction('seen', 'readwrite');
     const req = tx.objectStore('seen').openCursor();

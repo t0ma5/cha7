@@ -5,7 +5,7 @@
 // the device clock are stand-ins. Run: node scripts/clock-test.ts
 
 import {
-  AUTH_SKEW_MS, CLOCK_HEADER, CLOCK_STEP_MS, ClockEstimate, GIVE_UP_MS, POKE_MIN_MS, Pace, REFUSALS_MAX, RESUME_AFTER_MS, Refusals, clockOffText, prefilterInbox, refuse,
+  AUTH_SKEW_MS, CLOCK_HEADER, CLOCK_STEP_MS, ClockEstimate, GIVE_UP_MS, POKE_MIN_MS, Pace, REFUSALS_MAX, RESUME_AFTER_MS, Refusals, SAFE_SAVE_STEP_MS, SafeTime, clockOffText, prefilterInbox, refuse,
   serverTime,
 } from '../shared/src/index.ts';
 
@@ -78,6 +78,33 @@ check('time: junk Cha7-Now falls back to Date', serverTime(headers({ [CLOCK_HEAD
   check('estimate: 6 s off is corrected', e.add(T0 + 6000, T0, T0) && e.offset === 6000);
   check('estimate: back to 4 s: no change (less than the step)', !e.add(T0 + 4000, T0, T0) && !e.add(T0 + 4000, T0, T0) && e.offset === 6000);
   check('estimate: step constant', CLOCK_STEP_MS === 5000);
+}
+{
+  // The time for deleting: the earlier of the two clocks, never running back.
+  const DAY = 24 * HOUR;
+  const t = new SafeTime();
+  check('delete time: both clocks agree -> that time', t.now(T0, T0, true) === T0 && t.mark === T0);
+  check('delete time: the server names a time a year ahead -> the device clock counts', t.now(T0 + 1000, T0 + 365 * DAY, true) === T0 + 1000);
+  check('delete time: the device clock is set a year ahead -> the server time counts', t.now(T0 + 365 * DAY, T0 + 2000, true) === T0 + 2000);
+  check('delete time: the device clock is set back a week -> it does not run back', t.now(T0 - 7 * DAY, T0 + 3000, true) === T0 + 2000);
+  check('delete time: the server names a time a week back -> it does not run back', t.now(T0 + 4000, T0 - 7 * DAY, true) === T0 + 2000);
+  check('delete time: and goes on once the clocks do', t.now(T0 + HOUR, T0 + HOUR + 500, true) === T0 + HOUR);
+  const u = new SafeTime();
+  check('delete time: before the server was heard the mark does not rise', u.now(T0 + 30 * DAY, T0 + 30 * DAY, false) === T0 + 30 * DAY && u.mark === 0);
+  check('delete time: it rises with an answer read', u.now(T0, T0 + 200, true) === T0 && u.mark === T0);
+  u.restore(T0 + 90 * DAY);
+  check('delete time: a remembered mark holds while the clocks disagree', u.now(T0, T0 + 2 * HOUR, true) === T0 + 90 * DAY && u.now(T0, T0, false) === T0 + 90 * DAY);
+  check('delete time: both clocks agree on an earlier time -> the mark was wrong, taken back', u.now(T0 + 5000, T0 + 5200, true) === T0 + 5000 && u.mark === T0 + 5000);
+  u.restore('soon');
+  u.restore(-5);
+  check('delete time: a junk remembered mark is not used', u.mark === T0 + 5000);
+  const v = new SafeTime();
+  v.now(T0, T0, true);
+  check('delete time: saved once', v.dump() === T0 && v.dump() === null);
+  v.now(T0 + SAFE_SAVE_STEP_MS - 1, T0 + SAFE_SAVE_STEP_MS - 1, true);
+  check('delete time: not saved again for a few minutes', v.dump() === null);
+  v.now(T0 + SAFE_SAVE_STEP_MS, T0 + SAFE_SAVE_STEP_MS, true);
+  check('delete time: saved again ten minutes on', v.dump() === T0 + SAFE_SAVE_STEP_MS);
 }
 check('text: an hour', clockOffText(-HOUR) === '60 min' && clockOffText(HOUR + 20_000) === '60 min');
 check('text: minutes, hours, days', clockOffText(90_000) === '2 min' && clockOffText(3 * HOUR) === '3 hours' && clockOffText(72 * HOUR) === '3 days' && clockOffText(20_000) === '1 min');

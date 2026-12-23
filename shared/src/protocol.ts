@@ -413,6 +413,23 @@ export const MAX_CONTACTS = 1000;
 export const MAX_STRANGER_MESSAGES = 10;
 /** Distinct strangers an inbox tracks; beyond that new strangers are dropped. */
 export const MAX_STRANGERS = 500;
+/** ...of which at most this many may have come through any one friend server, so one server can't use up the whole list. */
+export const MAX_STRANGERS_PER_SERVER = 100;
+/**
+ * A stranger's count is forgotten this long after the last message of theirs
+ * that was kept: the list does not fill up for good, and someone who wrote
+ * long ago may ask again (their count starts over).
+ */
+export const STRANGER_KEEP_DAYS = 90;
+/**
+ * Is there room to start counting one more stranger? `total`: strangers the
+ * inbox tracks now. `sameServer`: how many of them came through the friend
+ * server this one comes through (null: this one is from this server).
+ */
+export function strangerRoom(total: number, sameServer: number | null): boolean {
+  if (total >= MAX_STRANGERS) return false;
+  return sameServer === null || sameServer < MAX_STRANGERS_PER_SERVER;
+}
 /** Per sender, per recipient inbox: messages per minute (also receipts). */
 export const RATE_PER_MINUTE = 60;
 /** Undelivered messages an inbox holds, per sender and in total. Beyond: 429. */

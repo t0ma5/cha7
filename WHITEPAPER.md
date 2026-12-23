@@ -393,11 +393,17 @@ verification. The passkey belongs to the instance's address.
 - **What is stored, all of it on the server and all of it ciphertext**
   (XChaCha20-Poly1305): per passkey, the 32-byte account seed sealed under
   `HKDF(PRF)` (73 bytes, kept under a 128-bit id that is itself derived
-  from the PRF secret); per account, contacts, groups, the key chain and
-  open invites, sealed under `HKDF(seed)` and uploaded again by any
-  unlocked device at most once a day. No messages, no files.
+  from the PRF secret); per account, contacts, groups and open invites,
+  sealed under `HKDF(seed)`, and inside that the key chain, once per
+  saved passkey: each copy sealed to an X25519 and ML-KEM-768 key pair
+  derived from that passkey's PRF secret. The seed alone opens the
+  contact data, not the chain. Uploaded again by any unlocked device at
+  most once a day. No messages, no files. (A passkey saved before
+  23.12.26 keeps one copy of the chain under `HKDF(seed)` until it is
+  next used.)
 - **Restoring** needs the passkey and nothing else: the PRF secret gives
-  the id and opens the seed; the seed opens the rest. The fetch is
+  the id and opens the seed and that passkey's copy of the chain; the
+  seed opens the rest. The fetch is
   unauthenticated (a blank device has no account), so the server learns
   the IP address of a restore.
 - **Trust moves to the password manager account.** Whoever gets into it

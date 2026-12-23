@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // @ts-expect-error plain .mjs module, no types
-import { MARKER, UPSTREAM_REPO, WORKFLOW_PATH, WORKFLOW_SOURCE, addWorkflowLink, keepWorkerName, planUpdate, pullRequestBody, readMarker, repoOf, untouched } from './update-logic.mjs';
+import { ACTIVITY_PAGE, ACTIVITY_PATH, MARKER, UPDATE_DELAY_MS, UPSTREAM_REPO, WORKFLOW_PATH, WORKFLOW_SOURCE, addWorkflowLink, keepWorkerName, planUpdate, pullRequestBody, pushedBefore, readMarker, repoOf, untouched } from './update-logic.mjs';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -24,6 +24,25 @@ const B = 'b'.repeat(40);
 // ---------- the marker ----------
 check('marker: a commit id is read', readMarker(`${A}\n`) === A && readMarker(`  ${A}  some words\n`) === A);
 check('marker: no file, an empty one, or other text -> none', readMarker(undefined) === '' && readMarker('') === '' && readMarker('main') === '' && readMarker(A.slice(1)) === '' && readMarker(A.toUpperCase()) === '');
+
+// ---------- which version: by the time GitHub received the push ----------
+{
+  const DAY = 24 * 3600_000;
+  const now = Date.UTC(2026, 11, 23, 12);
+  const cutoff = now - UPDATE_DELAY_MS;
+  const C = 'c'.repeat(40);
+  const push = (after: string, at: number, more: Record<string, unknown> = {}) => ({ id: 1, before: A, after, ref: 'refs/heads/main', timestamp: new Date(at).toISOString(), activity_type: 'push', ...more });
+  check('when: the wait is 2 days, and the question goes to cha7\'s main branch', UPDATE_DELAY_MS === 2 * DAY && ACTIVITY_PATH === `repos/${UPSTREAM_REPO}/activity?ref=refs/heads/main&per_page=100` && ACTIVITY_PAGE === 100);
+  check('when: a push received 2 days ago or earlier may be taken, a later one not', JSON.stringify(pushedBefore([push(C, now - DAY), push(B, now - 3 * DAY), push(A, now - 9 * DAY)], cutoff)) === JSON.stringify([B, A]));
+  check('when: exactly 2 days counts', JSON.stringify(pushedBefore([push(B, cutoff)], cutoff)) === JSON.stringify([B]) && JSON.stringify(pushedBefore([push(B, cutoff + 1)], cutoff)) === '[]');
+  check('when: the order of the answer does not matter, newest push first', JSON.stringify(pushedBefore([push(A, now - 9 * DAY), push(B, now - 3 * DAY)], cutoff)) === JSON.stringify([B, A]));
+  check('when: nothing old enough -> nothing to take (not an error)', JSON.stringify(pushedBefore([push(C, now - DAY)], cutoff)) === '[]' && JSON.stringify(pushedBefore([], cutoff)) === '[]');
+  check('when: a commit named twice is listed once; a deleted branch is no commit', JSON.stringify(pushedBefore([push(B, now - 3 * DAY), push('0'.repeat(40), now - 4 * DAY), push(B, now - 5 * DAY)], cutoff)) === JSON.stringify([B]));
+  const bad = [null, 'x', {}, { message: 'API rate limit exceeded' }, [push(B, now - 3 * DAY), null], [{ ...push(B, now - 3 * DAY), timestamp: 'soon' }], [{ ...push(B, now - 3 * DAY), timestamp: 5 }], [push('main', now - 3 * DAY)], [push(B.toUpperCase(), now - 3 * DAY)], [push(B, now - 3 * DAY, { ref: 'refs/heads/other' })]];
+  check('when: an answer that is no list of pushes to main -> no update', bad.every((a) => pushedBefore(a, cutoff) === null));
+  check('when: a full page with nothing old enough in it -> no update (older pushes may exist)', pushedBefore(Array.from({ length: ACTIVITY_PAGE }, (_, i) => push(C, now - i * 60_000)), cutoff) === null && pushedBefore(Array.from({ length: ACTIVITY_PAGE }, (_, i) => push(i ? C : B, i ? now - i * 60_000 : now - 3 * DAY)), cutoff)?.join() === B);
+  check('when: no time at all -> no update', pushedBefore([push(B, now - 3 * DAY)], NaN) === null);
+}
 
 // ---------- what is taken, what is removed ----------
 check('never touched: workflow files and the marker', untouched('.github/workflows/update-cha7.yml') && untouched('.github/workflows/other.yml') && untouched(MARKER) && !untouched('.github/ISSUE_TEMPLATE/config.yml') && !untouched('wrangler.jsonc'));
@@ -77,6 +96,12 @@ check("workflow: runs the copy's own update script, never the one just fetched",
 check('workflow: may write the copy\'s files, nothing more (no pull requests, so no GitHub setting to change)', /permissions:\n  contents: write\nconcurrency:/.test(yaml) && !/(actions|workflows|id-token|packages|deployments|pull-requests): write/.test(yaml));
 check('workflow: daily and by hand, never on push', /schedule:\n    - cron: '17 5 \* \* \*'/.test(yaml) && yaml.includes('workflow_dispatch:') && !/\n  push:/.test(yaml) && !/pull_request/.test(yaml.split('jobs:')[0]));
 check('workflow: takes only what has been on cha7 for 2 days (time to take back a bad commit)', yaml.includes('rev-list -1 --before="2 days ago" HEAD') && yaml.includes('checkout --quiet "$AT"') && yaml.includes("steps.get.outputs.ok == 'true'"));
+check('workflow: asks GitHub when each push was received, and hands the answer to the update script', yaml.includes(`gh api "${ACTIVITY_PATH}" > "$RUNNER_TEMP/activity.json"`) && yaml.includes('--activity "$RUNNER_TEMP/activity.json"'));
+{
+  const get = yaml.split('\n      - ').find((st) => st.includes('name: Get cha7, 2 days back')) ?? '';
+  check('workflow: no answer from GitHub -> the run stops before anything is taken', /if ! gh api [^\n]*; then\n\s+echo "::error::[^\n]*\n\s+exit 1\n\s+fi/.test(get) && get.indexOf('exit 1') < get.indexOf('ok=true'));
+}
+check('workflow: every action is named by its commit, not by a tag', (yaml.match(/uses: \S+/g) ?? []).length === 1 && (yaml.match(/uses: \S+/g) ?? []).every((u) => /@[0-9a-f]{40}$/.test(u)));
 check('workflow: puts the update on the copy\'s own main branch, which Cloudflare deploys', yaml.includes('git push --quiet origin "HEAD:$BASE"') && !yaml.includes('gh pr'));
 check('workflow: no secret is used but the run\'s own token', (yaml.match(/\$\{\{[^}]*\}\}/g) ?? []).every((x) => /github\.token|steps\.take\.outputs\.short/.test(x)), (yaml.match(/\$\{\{[^}]*\}\}/g) ?? []).join(' '));
 check('workflow: no tabs, and no line a YAML reader trips on', !yaml.includes('\t') && yaml.split('\n').every((l) => !/^\s*-\s*$/.test(l)));
@@ -123,9 +148,18 @@ if (!hasGit) {
       git(dir, 'commit', '--quiet', '-m', msg);
       return git(dir, 'rev-parse', 'HEAD');
     };
-    const run = (body?: string) => {
+    const DAY = 24 * 3600_000;
+    /** GitHub's record of a push to main: `sha` became the tip `daysAgo` days ago. */
+    const pushed = (sha: string, daysAgo: number) => ({ before: A, after: sha, ref: 'refs/heads/main', timestamp: new Date(Date.now() - daysAgo * DAY).toISOString(), activity_type: 'push' });
+    /** `activity`: what GitHub says was pushed when (default: cha7's newest commit, 3 days ago). A string: the file's text as it is. */
+    const run = (body?: string, activity?: unknown) => {
       const outFile = join(tmp, `out-${Math.random().toString(36).slice(2)}`);
-      const r = spawnSync(process.execPath, [join(root, 'scripts', 'update-copy.mjs'), '--upstream', up, ...(body ? ['--body', body] : [])], { cwd: copy, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: outFile } });
+      const actFile = join(tmp, `act-${Math.random().toString(36).slice(2)}.json`);
+      const act = activity ?? [pushed(git(up, 'rev-parse', 'main'), 3)];
+      writeFileSync(actFile, typeof act === 'string' ? act : JSON.stringify(act));
+      const r = spawnSync(process.execPath, [join(root, 'scripts', 'update-copy.mjs'), '--upstream', up, '--activity', actFile, ...(body ? ['--body', body] : [])], { cwd: copy, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: outFile } });
+      // (The script leaves the clone at the version it took; the next commit here goes on main again.)
+      git(up, 'checkout', '--quiet', 'main');
       return { code: r.status, text: `${r.stdout}\n${r.stderr}`, outputs: existsSync(outFile) ? readFileSync(outFile, 'utf8') : '' };
     };
     // (Not through `git` above: it trims, and a status line may start with a space.)
@@ -202,6 +236,34 @@ if (!hasGit) {
     r = run();
     check('run: an unknown marker -> a full update, as the first time', r.code === 0 && r.text.includes('First update') && read(copy, 'README.md') === 'cha7 v3\n' && read(copy, MARKER) === `${seven}\n` && read(copy, 'mine/notes.md') === 'mine\n');
     check('run: ...which replaces the owner\'s edit of a cha7 file (the pull request shows it)', read(copy, 'worker/src/inbox.ts') === 'inbox v2\n');
+
+    // The wait goes by when GitHub received a push, whatever the commits say about themselves.
+    commit(copy, 'merged update 4');
+    put(up, { 'README.md': 'cha7 v4\n' });
+    git(up, 'add', '-A');
+    // (This commit claims to be a month old.)
+    spawnSync('git', ['-C', up, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', 'commit', '--quiet', '-m', 'eight', '--date', '2026-11-01T00:00:00Z'], { encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: '2026-11-01T00:00:00Z' } });
+    const eight = git(up, 'rev-parse', 'HEAD');
+    r = run(undefined, [pushed(eight, 1), pushed(seven, 5)]);
+    check('run: a commit pushed a day ago is not taken, though its own date says a month', r.code === 0 && r.outputs.includes('changed=false') && read(copy, 'README.md') === 'cha7 v3\n' && read(copy, MARKER) === `${seven}\n` && dirty() === '', r.text);
+    r = run(undefined, [pushed(eight, 1)]);
+    check('run: nothing has been there for 2 days -> nothing is taken', r.code === 0 && r.outputs.includes('changed=false') && r.text.includes('Nothing on cha7 has been there for 2 days') && dirty() === '', r.text);
+    for (const [what, act] of [['an error instead of a list', '{"message":"API rate limit exceeded"}'], ['no JSON', '<html>'], ['an entry without a time', JSON.stringify([{ after: eight, ref: 'refs/heads/main' }])]] as const) {
+      r = run(undefined, act);
+      check(`run: GitHub's answer is ${what} -> stops, nothing is updated`, r.code === 1 && r.text.includes('STOP') && !r.outputs.includes('changed=true') && read(copy, 'README.md') === 'cha7 v3\n' && dirty() === '', r.text);
+    }
+    {
+      // A push that was taken back (main no longer holds it): passed over for the one before it.
+      const takenBack = 'd'.repeat(40);
+      git(up, 'branch', 'side', 'main');
+      put(up, { 'README.md': 'not for anyone\n' });
+      const orphan = commit(up, 'taken back');
+      git(up, 'reset', '--quiet', '--hard', eight);
+      r = run(undefined, [pushed(orphan, 3), pushed(takenBack, 4), pushed(seven, 5)]);
+      check('run: a commit that was taken back from main is passed over', r.code === 0 && r.outputs.includes('changed=false') && read(copy, 'README.md') === 'cha7 v3\n' && read(copy, MARKER) === `${seven}\n`, r.text);
+    }
+    r = run(undefined, [pushed(eight, 2.5), pushed(seven, 5)]);
+    check('run: once the push is 2 days old it is taken', r.code === 0 && r.outputs.includes('changed=true') && read(copy, 'README.md') === 'cha7 v4\n' && read(copy, MARKER) === `${eight}\n`, r.text);
 
     // Wrong use.
     const bad = spawnSync(process.execPath, [join(root, 'scripts', 'update-copy.mjs'), '--upstream', up], { cwd: up, encoding: 'utf8' });

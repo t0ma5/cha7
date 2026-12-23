@@ -227,7 +227,15 @@ export function parsePayload(p: Payload, damaged = 'Backup file is damaged.'): R
 // ---------- Passkey backup (lib/passkeycrypto.ts): the data blob ----------
 
 /** What a passkey backup's data blob holds: a backup without the seed (the passkey's wrap has it) and without messages. */
-export type PasskeyPayload = Omit<Payload, 'seed' | 'messages'>;
+export type PasskeyPayload = Omit<Payload, 'seed' | 'messages' | 'fs'> & {
+  /** The chain as it is. Only while a saved passkey has no box keys yet (one saved before the chain was sealed per passkey). */
+  fs?: Payload['fs'];
+  /** The chain, one sealed copy per passkey (wrap id -> passkeycrypto.ts `sealChainFor`). */
+  fsFor?: Record<string, string>;
+};
+
+/** The chain as a copy of it is sealed (and as `fs` carries it): JSON text. */
+export const chainText = (c: Chain): string => JSON.stringify(packChain(c));
 
 /**
  * A chat's row as it goes into a passkey backup: no profile photo (size) and
@@ -239,17 +247,35 @@ function leanRow(c: Contact): Contact {
   return { ...rest, lastText: '', unread: 0 };
 }
 
-/** The data blob's JSON: the account (no seed), its chain, contacts, group chats, open invites, member names. Never messages. */
-export function passkeyPayload(id: StoredIdentity, extra: Omit<BackupExtra, 'messages'>): string {
-  const { seed: _s, messages: _m, ...rest } = buildPayload(id, { ...extra, messages: undefined });
+/**
+ * The data blob's JSON: the account (no seed), contacts, group chats, open
+ * invites, member names. Never messages. The chain: with `copies` (wrap id
+ * -> sealed copy) it goes in as those copies only, and as it is too only if
+ * `plainToo` (a passkey without box keys is still saved). Without `copies`:
+ * as it is (what the hash of the content is taken over; never uploaded).
+ */
+export function passkeyPayload(id: StoredIdentity, extra: Omit<BackupExtra, 'messages'>, copies?: Record<string, string>, plainToo = false): string {
+  const { seed: _s, messages: _m, fs, ...rest } = buildPayload(id, { ...extra, messages: undefined });
   // Never messages: of the reminders only that they are set (no quote), and no scheduled message at all.
   const rem = rest.held?.rem?.map(({ q: _q, ...r }) => r);
-  const lean: PasskeyPayload = { ...rest, contacts: rest.contacts?.map(leanRow), groups: rest.groups?.map(leanRow), held: rem?.length ? { rem } : undefined };
+  const lean: PasskeyPayload = {
+    ...(copies ? { fsFor: copies, ...(plainToo ? { fs } : {}) } : { fs }),
+    ...rest,
+    contacts: rest.contacts?.map(leanRow),
+    groups: rest.groups?.map(leanRow),
+    held: rem?.length ? { rem } : undefined,
+  };
   return JSON.stringify(lean);
 }
 
-/** An opened data blob, with the seed its passkey gave: checked and cleaned like a backup file. Throws with a user-facing message. */
-export function parsePasskeyPayload(json: string, seed: Uint8Array): Restored {
+/**
+ * An opened data blob, with the seed its passkey gave: checked and cleaned
+ * like a backup file. `openCopy`: opens this passkey's copy of the chain
+ * (given all copies, returns chainText; null when there is none for it and
+ * the blob carries the chain as it is, `plain`; throws otherwise).
+ * Throws with a user-facing message.
+ */
+export function parsePasskeyPayload(json: string, seed: Uint8Array, openCopy?: (copies: Record<string, string>, plain: boolean) => string | null): Restored {
   const damaged = 'This passkey backup is damaged.';
   let p: PasskeyPayload;
   try {
@@ -258,8 +284,20 @@ export function parsePasskeyPayload(json: string, seed: Uint8Array): Restored {
     throw new Error(damaged);
   }
   if (typeof p !== 'object' || p === null) throw new Error(damaged);
+  // The chain sealed for the passkey in hand comes first; `openCopy` throws if there is none for it.
+  let fs: unknown = p.fs;
+  if (typeof p.fsFor === 'object' && p.fsFor !== null && !Array.isArray(p.fsFor) && openCopy) {
+    const text = openCopy(p.fsFor, p.fs !== undefined);
+    if (text !== null) {
+      try {
+        fs = JSON.parse(text);
+      } catch {
+        throw new Error(damaged);
+      }
+    }
+  }
   const rows = (x: unknown) => (Array.isArray(x) ? (x as Contact[]).filter((c) => typeof c === 'object' && c !== null).map(leanRow) : undefined);
-  const r = parsePayload({ ...p, seed: toB64url(seed), messages: undefined, contacts: rows(p.contacts), groups: rows(p.groups) }, damaged);
+  const r = parsePayload({ ...p, fs: fs as Payload['fs'], seed: toB64url(seed), messages: undefined, contacts: rows(p.contacts), groups: rows(p.groups) }, damaged);
   // No backup file was saved by this: the reminder goes by the passkey instead.
   return { ...r, identity: { ...r.identity, backedUpAt: null } };
 }

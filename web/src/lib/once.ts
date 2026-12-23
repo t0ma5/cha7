@@ -35,8 +35,20 @@ export function onceQuote(id: string, author: string, kind: Quote['kind']): Quot
  * message" whatever snippet came with it. A quote of a disappearing message
  * (`exp`) has no snippet either: it shows "Disappearing message".
  */
-export function quoteText(q: Pick<Quote, 'snippet' | 'once' | 'exp'>, knownOnce = false): string {
-  return q.once || knownOnce ? ONCE_PREVIEW : q.exp ? EXP_PREVIEW : q.snippet;
+export function quoteText(q: Pick<Quote, 'snippet' | 'once' | 'exp' | 'miss'>, knownOnce = false): string {
+  return q.miss ? MISSING_QUOTE : q.once || knownOnce ? ONCE_PREVIEW : q.exp ? EXP_PREVIEW : q.snippet;
+}
+
+/** What a reply shows when the message it answers is not in this chat on this device. */
+export const MISSING_QUOTE = 'Message not on this device';
+
+/**
+ * The quote kept for a reply to a message this device does not have: which
+ * id was meant, and nothing the reply said about it. (`author` is what the
+ * reply named; it is never shown.)
+ */
+export function missingQuote(id: string, author: string): Quote {
+  return { id, author, kind: 'text', snippet: '', miss: true };
 }
 
 /** Shown once, the first time the toggle is switched on. */

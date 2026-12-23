@@ -13,7 +13,7 @@ import { LINK_ID_RE, LINK_PART_BYTES, MAX_LINK_PARTS, DEVICE_RE } from './device
 import { MEMBER_HEADER } from './membership.ts';
 import { certShape } from './cert.ts';
 import { MAX_LOCK_BODY } from './lock.ts';
-import { MAX_PK_DATA_BYTES, PK_ID_RE } from './passkey.ts';
+import { MAX_PK_DATA_BYTES, PK_FOR_RE, PK_ID_RE } from './passkey.ts';
 import { CLOCK_HEADER } from './clock.ts';
 import { WAIT_AUTH_S, WAIT_HEADER } from './wait.ts';
 import { AUTH_SKEW_MS, MAX_BATCH_BODY_BYTES, NONCE16_RE, PUBKEY_RE, SIG_RE, type ApiAction, type InboxRoute } from './protocol.ts';
@@ -158,6 +158,7 @@ export function prefilterApi(action: ApiAction, req: Request, now = Date.now()):
   if (action === 'pkdata') {
     // The account's sealed data blob: a binary body with signed headers, like a link part.
     if (!lengthOk(req, MAX_PK_DATA_BYTES)) return 413;
+    if (!PK_FOR_RE.test(q.get('for') ?? '')) return 400;
     if (!PUBKEY_RE.test(req.headers.get(H_FROM) ?? '') || !SIG_RE.test(req.headers.get(H_SIG) ?? '')) return 400;
     const ts = freshTs(req.headers.get(H_TS), now);
     if (ts === 'bad') return 400;

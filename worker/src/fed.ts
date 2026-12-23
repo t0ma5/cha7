@@ -46,9 +46,9 @@ import {
   AUTH_SKEW_MS, BLOB_ID_RE, CHUNK_BYTES, FED_CHUNKS_PER_MINUTE, FED_CHUNK_TIMEOUT_MS, FED_KEY_HEADER, FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER, FED_OUT_PER_MINUTE_PER_MEMBER, FED_REASON_HEADER,
   FED_REQUESTS_PER_MINUTE, FED_SIG_HEADER, FED_TIMEOUT_MS, FED_TS_HEADER, FED_V_HEADER, FedKept, FedMembers, FedSuspects, HOME_HEADER, HOME_KEY_HEADER, H_FROM, H_READERS, H_SIG, H_TS,
   MAX_BATCH, MAX_BATCH_BODY_BYTES, MAX_CHUNKS, MAX_CHUNK_BODY, MEMBER_HEADER, PROTOCOL_VERSION, PUBKEY_RE, PUSH_HEADER, PUSH_RING, RETRY_HEADER, SIG_RE, WAIT_HEADER,
-  blobPutSigningBytes, cleanHost, fedAnswerBytes, fedBlocked, fedCount, fedOrigin, fedResolve, fedSigningBytes, fedStatus, moveBody, parseEnvelope, parseInboxPath, parseMove, prefilterInbox, randomBytes, readVersion, refuse,
+  blobPutSigningBytes, cleanHost, envelopeSigningBytes, fedAnswerBytes, fedBlocked, fedCount, fedOrigin, fedResolve, fedSigningBytes, fedStatus, moveBody, parseEnvelope, parseInboxPath, parseMove, prefilterInbox, randomBytes, readVersion, refuse,
   rkeyGetSigningBytes, signServer, splitPath, toB64url, utf8, verifyCert, verifyInstance, verifyServer,
-  type FedPeer, type FedReason, type InboxRoute, type ServerKey,
+  type Envelope, type FedPeer, type FedReason, type InboxRoute, type ServerKey,
 } from '@cha7/shared';
 import { SAFE_HEADERS, issueCert, readBodyCapped, readBytesCapped, serverKey, stale, verifyEd25519 } from './util.ts';
 
@@ -229,14 +229,23 @@ export function fedForget(pathname: string, status: number): void {
 // ---------- IN ----------
 
 /**
+ * Requests whose server signature was checked and found right (fedCheck):
+ * signed by the key they name, for this address, path, time and body.
+ */
+const verified = new WeakSet<Request>();
+
+/**
  * This server's signature on its answer to another server (header
  * Cha7-Server-Sig): its key, the signature of the request, the status. Only
- * for a request whose own signature has the right shape (anything else is
- * junk and gets no signature made for it).
+ * for a request whose own signature this server has verified: nothing else
+ * gets this server's key put to it, so no signature exists over a request
+ * signature that nobody made. (An answer that ends before that check, to a
+ * malformed request say, goes out unsigned; a server that does sign its
+ * requests never gets one of those from a cha7 of its own version.)
  */
 async function signAnswer(request: Request, env: Env, res: Response): Promise<Response> {
   const asked = request.headers.get(FED_SIG_HEADER) ?? '';
-  if (!SIG_RE.test(asked)) return res;
+  if (!verified.has(request) || !SIG_RE.test(asked)) return res;
   let key: ServerKey;
   try {
     key = await serverKey(env);
@@ -262,10 +271,12 @@ async function fedCheck(request: Request, env: Env, hash: string, from: string, 
   if (!PUBKEY_RE.test(key) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig) || !Number.isInteger(v) || v <= 0) return refuse(400);
   const now = Date.now();
   const ts = Number(tsRaw);
-  if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
   // Signed for this very address (path and query), by the key it names: before anything is looked up.
   const signed = fedSigningBytes({ key, to: url.host, method: request.method, path: url.pathname + url.search, ts, body: hash, from, cert });
   if (!(await verifyServer(key, sig, signed))) return refuse(401);
+  // From here on the answer is signed (signAnswer): also "your clock is off", so a server with a wrong clock learns that and not "unsigned".
+  verified.add(request);
+  if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
   // On the admin's list, by that key (remembered: no registry request for a message).
   const peer = await trusted(env, (all) => all.find((p) => !p.gone && p.key === key), now);
   // Unknown, removed, paused, or pinned with another key: all the same to the asker.
@@ -395,16 +406,27 @@ function chunkTotal(url: URL): number | null {
   return n >= 1 && n <= MAX_CHUNKS ? n : null;
 }
 
-/** Is the body one envelope, or up to MAX_BATCH, all from `from`? */
-function sameSender(body: string, from: string): boolean {
+/** The envelopes of a send's body: one, or up to MAX_BATCH. null: not that (not JSON, none, too many, or one that is no envelope). */
+function envelopesOf(body: string): Envelope[] | null {
   try {
     const parsed: unknown = JSON.parse(body);
     const raw = Array.isArray(parsed) ? parsed : [parsed];
-    if (raw.length === 0 || raw.length > MAX_BATCH) return false;
-    return raw.every((x) => parseEnvelope(x)?.from === from);
+    if (raw.length === 0 || raw.length > MAX_BATCH) return null;
+    const out: Envelope[] = [];
+    for (const x of raw) {
+      const e = parseEnvelope(x);
+      if (!e) return null;
+      out.push(e);
+    }
+    return out;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** Is the body one envelope, or up to MAX_BATCH, all from `from`? */
+function sameSender(body: string, from: string): boolean {
+  return envelopesOf(body)?.every((e) => e.from === from) ?? false;
 }
 
 // ---------- OUT ----------
@@ -531,6 +553,7 @@ export async function fedOutbound(request: Request, env: Env): Promise<Response 
   let bytes: Uint8Array | null = null;
   let hash = '';
   let total = 0;
+  let envs: Envelope[] = [];
   if (route.action === 'key') {
     from = request.headers.get(H_FROM) ?? '';
     const ts = Number(request.headers.get(H_TS));
@@ -554,14 +577,11 @@ export async function fedOutbound(request: Request, env: Env): Promise<Response 
     const read = await readBodyCapped(request, MAX_BATCH_BODY_BYTES);
     if (read === null) return refuse(413);
     body = read;
-    try {
-      const parsed: unknown = JSON.parse(body);
-      const first = parseEnvelope(Array.isArray(parsed) ? parsed[0] : parsed);
-      from = first?.from ?? '';
-    } catch {
-      return refuse(400);
-    }
-    if (!from || !sameSender(body, from)) return refuse(400);
+    // One envelope or up to MAX_BATCH, all from one member and all for the inbox in the address.
+    const all = envelopesOf(body);
+    from = all?.[0]?.from ?? '';
+    if (!all || !from || all.some((e) => e.from !== from || e.to !== route.inbox)) return refuse(400);
+    envs = all;
     hash = await sha256b64(body);
   }
   // This server's own member, by the certificate (no Durable Object needed for that)...
@@ -577,6 +597,11 @@ export async function fedOutbound(request: Request, env: Env): Promise<Response 
   if (!counted) return fedRefuse('busy', undefined, peer);
 
   if (route.action === 'send') {
+    // The member's own signature on every envelope (the same one the other inbox checks), before this
+    // server puts its key to the request: what it passes on in a member's name, that member signed.
+    // Up to MAX_BATCH Ed25519 checks, after the member's per-minute count.
+    const signedAll = await Promise.all(envs.map((e) => verifyEd25519(e.from, e.sig, envelopeSigningBytes(e))));
+    if (!signedAll.every(Boolean)) return refuse(400);
     // A message wakes the other side's devices as usual; a call's offer rings there ("Incoming call").
     const mark = request.headers.get(PUSH_HEADER);
     const sent = await sendOut(env, key, peer, from, cert, route.inbox, body, hash, mark === PUSH_RING ? PUSH_RING : mark === '1' ? '1' : '0', request.headers.get(RETRY_HEADER) === '1');

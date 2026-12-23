@@ -8,7 +8,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
   CERT_MARGIN_MS, CERT_RE, CERT_RENEW_BELOW_MS, CERT_STORE_GAIN_MS, CERT_TTL_MS, INSTANCE_NONCE_RE, PROTOCOL_VERSION, PUBKEY_RE, SIG_RE,
-  certBytes, certExp, certGetSigningBytes, certNeedsRenewal, certShape, certUsable, certWorthStoring, fromB64url, instanceBytes, randomBytes,
+  adminSigningBytes, certBytes, certExp, certGetSigningBytes, joinSigningBytes, certNeedsRenewal, certShape, certUsable, certWorthStoring, fromB64url, instanceBytes, randomBytes,
   serverFingerprint, serverKeyFrom, signCert, signInstance, toB64url, utf8, verifyCert, verifyInstance,
 } from '../shared/src/index.ts';
 
@@ -109,7 +109,17 @@ check('holder: ...and at once for the old format or none', certNeedsRenewal('c'.
   check('holder: 720 connects in 30 days write the device\'s storage 15 times, not 720', writes === 15, String(writes));
   check('holder: ...and the stored one never has less than 5 days left right after a connect', certExp(stored) - (NOW + 30 * DAY) >= 5 * DAY - 3_600_000);
 }
-check('renewal request: signed with the account key over (context, key, time)', certGetSigningBytes(member, NOW).length > 0 && toB64url(certGetSigningBytes(member, NOW)) !== toB64url(certGetSigningBytes(other, NOW)) && toB64url(certGetSigningBytes(member, NOW)) !== toB64url(certGetSigningBytes(member, NOW + 1)) && toB64url(certGetSigningBytes(member, NOW)) !== toB64url(certBytes(member, NOW)));
+check('renewal request: the server it is for is under the signature', toB64url(certGetSigningBytes(key.pub, member, NOW)) !== toB64url(certGetSigningBytes(other, member, NOW)));
+{
+  // Join and every signed registry action: the same, so what is signed for one server is of no use at another.
+  const a = key.pub;
+  const b = other;
+  const same = (x: Uint8Array, y: Uint8Array) => toB64url(x) === toB64url(y);
+  check('join: the server it is for is under the signature', !same(joinSigningBytes(a, 'invite', 'secret', member, NOW), joinSigningBytes(b, 'invite', 'secret', member, NOW)) && same(joinSigningBytes(a, 'invite', 'secret', member, NOW), joinSigningBytes(a, 'invite', 'secret', member, NOW)));
+  check('signed actions: the server it is for is under the signature', !same(adminSigningBytes(a, 'delete', [member], NOW, 'n'), adminSigningBytes(b, 'delete', [member], NOW, 'n')));
+  check('signed actions: a field can not stand in for the server', !same(adminSigningBytes(a, 'remove', [b], NOW, 'n'), adminSigningBytes(b, 'remove', [a], NOW, 'n')));
+}
+check('renewal request: signed with the account key over (context, key, time)', certGetSigningBytes(key.pub, member, NOW).length > 0 && toB64url(certGetSigningBytes(key.pub, member, NOW)) !== toB64url(certGetSigningBytes(key.pub, other, NOW)) && toB64url(certGetSigningBytes(key.pub, member, NOW)) !== toB64url(certGetSigningBytes(key.pub, member, NOW + 1)) && toB64url(certGetSigningBytes(key.pub, member, NOW)) !== toB64url(certBytes(member, NOW)));
 
 // ---------- /api/instance ----------
 const ORIGIN = 'https://chat.example.org';

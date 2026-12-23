@@ -1,6 +1,9 @@
 // Passkey backup: the account key saved to a passkey (iCloud Keychain, Google
 // Password Manager, 1Password, a security key), and contacts, groups and keys
 // kept at the server as one sealed blob that any unlocked device refreshes.
+// The chain of rotating keys is in that blob once per saved passkey, each
+// copy sealed to keys only that passkey gives: a device refreshes them
+// without the passkey (it knows the public halves), opening one takes it.
 // On a new device "Restore with passkey" brings the account back. Messages
 // and photos are not part of it. The crypto is in passkeycrypto.ts, the
 // server's part in worker/src/registry.ts (pk*). See DOCS "Passkey backup".
@@ -9,21 +12,37 @@
 // app lock's): one saved on another address of the same server does not show
 // up here.
 
-import { DEVICE_NAMES_KEY, cleanDeviceNames, randomBytes, toB64url, fromB64url } from '@cha7/shared';
-import { MEMBER_LABELS_KEY, parsePasskeyPayload, passkeyPayload, type Restored } from './backup.ts';
+import { DEVICE_NAMES_KEY, PK_DATA_UNNAMED, cleanDeviceNames, fromUtf8, randomBytes, toB64url, fromB64url, utf8 } from '@cha7/shared';
+import { MEMBER_LABELS_KEY, chainText, parsePasskeyPayload, passkeyPayload, type Restored } from './backup.ts';
 import { MY_INVITES_KEY, PkApiError, pkData, pkDel, pkGet, pkList, pkPut, type MyInvites } from './api.ts';
 import { kvDel, kvGet, kvSet, kvUpdate, listContacts } from './db.ts';
 import type { Identity } from './identity.ts';
 import { loadChain } from './keys.ts';
 import { heldForBackup } from './heldstore.ts';
 import { holdAutoLock } from './lock.svelte.ts';
-import { PK_PRF_INPUT, PkError, dataHash, makeWrap, openData, openMeta, openWrap, pkId, sealData, sealMeta, type PkMeta } from './passkeycrypto.ts';
+import { PK_PRF_INPUT, PkError, dataHash, makeWrap, openChainFor, openData, openMeta, openWrap, pkBox, pkId, sealChainFor, sealData, sealMeta, type PkMeta } from './passkeycrypto.ts';
 import { bioError, bytesOf, deviceBound, forgetPasskey, passkeysHere, prfInput, prfMissing, prfOf } from './webauthn.ts';
 
 // ---------- What this device remembers ----------
 
 /** kv row. Sealed like every other row while the app lock is on. */
 export const PASSKEY_KEY = 'passkeyBackup';
+
+/** A saved passkey as this device knows it, for sealing the chain to it. */
+export interface PkTo {
+  id: string;
+  /** Its public box keys ('' none known). */
+  box: string;
+  /** Saved before the chain was sealed per passkey (its label opens and names no box keys): until it is used once, the chain stays in the blob as it is. */
+  old?: true;
+}
+
+/** Box keys this device worked out from a passkey that was just used, still to be written into its label at the server. */
+interface PkUp {
+  id: string;
+  wrap: string;
+  box: string;
+}
 
 export interface PasskeyState {
   v: 1;
@@ -41,6 +60,12 @@ export interface PasskeyState {
   tried?: number;
   /** Why the backup is not being kept fresh (cleared by the next upload that works). */
   error?: string;
+  /** The saved passkeys as last listed. None: list them before the next upload. */
+  to?: PkTo[];
+  /** Labels still to be given their box keys. */
+  up?: PkUp[];
+  /** An upload from here had every passkey with box keys: from then on this device never uploads the chain as it is again. */
+  sealed?: true;
 }
 
 const isState = (x: unknown): x is PasskeyState => {
@@ -66,9 +91,14 @@ export async function passkeyStale(): Promise<void> {
   await kvUpdate<unknown>(PASSKEY_KEY, (s) => (isState(s) ? { ...s, stale: true } : s));
 }
 
+/** The passkey a restore was just made with: its box keys go into its label if they are not there yet. */
+let restoredWith: PkUp | null = null;
+
 /** This device was just restored from a passkey: it knows there is one, and refreshes the data soon. */
 export async function passkeyRestored(): Promise<void> {
-  await kvSet(PASSKEY_KEY, { v: 1, n: 1, hash: '', at: 0, seen: 0 } satisfies PasskeyState);
+  const up = restoredWith;
+  restoredWith = null;
+  await kvSet(PASSKEY_KEY, { v: 1, n: 1, hash: '', at: 0, seen: 0, ...(up ? { up: [up] } : {}) } satisfies PasskeyState);
 }
 
 // ---------- Can it be offered here? ----------
@@ -106,10 +136,11 @@ function deviceOnlyRestore(): string {
 const NO_OPEN = "This backup doesn't open. It was changed, or it belongs to another passkey.";
 const NEWER = 'This backup was made by a newer cha7. Update the app and try again.';
 const TOO_BIG = 'Too many contacts and groups for a passkey backup. Use a backup file.';
+const NO_CHAIN = 'This backup holds no keys for this passkey yet. Open cha7 on a device you still use, wait a minute, then try again.';
 
 /** Any failure as one short line. */
 export function pkLine(e: unknown): string {
-  if (e instanceof PkError) return e.why === 'version' ? NEWER : e.why === 'big' ? TOO_BIG : e.why === 'prf' ? NO_KEY : NO_OPEN;
+  if (e instanceof PkError) return e.why === 'version' ? NEWER : e.why === 'big' ? TOO_BIG : e.why === 'prf' ? NO_KEY : e.why === 'chain' ? NO_CHAIN : NO_OPEN;
   return e instanceof Error && e.message ? e.message : 'That did not work. Try again.';
 }
 
@@ -236,56 +267,144 @@ export function pkAbandon(c: PkCreated): void {
 
 // ---------- The data blob ----------
 
-async function buildData(me: Identity): Promise<{ json: string; hash: string }> {
+interface Built {
+  /** The sealed blob to upload. */
+  blob: Uint8Array<ArrayBuffer>;
+  /** Hash of what is in it and whom it is sealed for (the sealing itself is random). */
+  hash: string;
+  ids: string[];
+  /** Every passkey has box keys: the chain is in the blob as sealed copies only. */
+  sealed: boolean;
+}
+
+/**
+ * The data blob, with one copy of the chain sealed to each passkey in `to`.
+ * `plainOk`: a passkey saved before box keys existed may still have the
+ * chain as it is in the blob (false once this device saw every passkey with
+ * box keys: it never goes back).
+ */
+async function buildData(me: Identity, to: PkTo[], plainOk: boolean): Promise<Built> {
   const chain = await loadChain();
   if (!chain) throw new Error('This device has no keys yet. Open cha7 on your other device once, then try again.');
-  const json = passkeyPayload(me, {
+  const extra = {
     chain,
     contacts: await listContacts(),
     invites: (await kvGet<MyInvites>(MY_INVITES_KEY)) ?? undefined,
     labels: (await kvGet<Record<string, string>>(MEMBER_LABELS_KEY)) ?? undefined,
     devices: cleanDeviceNames(await kvGet<unknown>(DEVICE_NAMES_KEY)),
     held: await heldForBackup(),
-  });
-  return { json, hash: dataHash(json) };
+  };
+  const plainToo = plainOk && to.some((r) => !r.box && r.old);
+  const copies: Record<string, string> = {};
+  const text = utf8(chainText(chain));
+  for (const r of to) if (r.box) copies[r.id] = sealChainFor(r.box, me.pub, r.id, text);
+  const whom = to.map((r) => `${r.id}:${r.box ? dataHash(r.box) : ''}`).sort().join(',');
+  return {
+    blob: sealData(me.seed, passkeyPayload(me, extra, copies, plainToo)),
+    hash: dataHash(`${passkeyPayload(me, extra)}|${whom}|${plainToo ? 1 : 0}`),
+    ids: to.map((r) => r.id),
+    sealed: to.length > 0 && to.every((r) => !!r.box),
+  };
 }
 
 /** What the server holds under `id`, opened with the passkey's key `prf`. Throws unless it is this very account's and all of it opens. */
 function openBackup(prf: Uint8Array, got: { wrap: string; data: Uint8Array }, pub?: string): Restored {
   const w = openWrap(prf, got.wrap);
   if (pub !== undefined && w.pub !== pub) throw new PkError('account');
-  return parsePasskeyPayload(openData(w.seed, w.pub, got.data), w.seed);
+  return parsePasskeyPayload(openData(w.seed, w.pub, got.data), w.seed, (copies, plain) => {
+    const copy = Object.hasOwn(copies, w.id) ? copies[w.id] : undefined;
+    if (typeof copy !== 'string') {
+      // A passkey saved before the chain was sealed per passkey: the blob still carries the chain as it is.
+      if (plain) return null;
+      throw new PkError('chain');
+    }
+    return fromUtf8(openChainFor(prf, w.pub, w.id, copy));
+  });
 }
+
+/**
+ * My saved passkeys from the server, for the list and for sealing. A label
+ * that has no box keys gets them here if this device worked them out (`up`).
+ * Box keys this device already knows for an id are kept whatever the label
+ * says. A label that doesn't open is no passkey to seal for, old or new.
+ */
+async function listed(me: Identity, s: PasskeyState | null): Promise<{ rows: PkRow[]; to: PkTo[]; up: PkUp[] }> {
+  const list = await pkList(me);
+  const rows: PkRow[] = [];
+  const to: PkTo[] = [];
+  let up = s?.up ?? [];
+  for (const k of list.keys) {
+    let meta = openMeta(me.seed, k.id, k.meta);
+    const mine = up.find((u) => u.id === k.id);
+    if (meta && !meta.box && mine) {
+      try {
+        const next = { ...meta, box: mine.box };
+        await pkPut(me, k.id, mine.wrap, sealMeta(me.seed, k.id, next));
+        meta = next;
+      } catch {
+        // tried again with the next list
+      }
+    }
+    if (mine && meta?.box) up = up.filter((u) => u.id !== k.id);
+    const box = s?.to?.find((r) => r.id === k.id)?.box || meta?.box || '';
+    rows.push({ id: k.id, at: k.at, meta });
+    to.push({ id: k.id, box, ...(!box && meta ? { old: true as const } : {}) });
+  }
+  // What was worked out for a passkey that is no longer saved is dropped.
+  up = up.filter((u) => list.keys.some((k) => k.id === u.id));
+  return { rows, to, up };
+}
+
+const withList = (s: PasskeyState, to: PkTo[], up: PkUp[]): PasskeyState => {
+  const { up: _u, to: _t, ...rest } = s;
+  return { ...rest, n: to.length, to, ...(up.length ? { up } : {}) };
+};
+
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 // ---------- Saving ----------
 
 /**
- * Step 3: with the passkey's key in hand, the data blob and the wrap go to
- * the server, and then the whole restore is tried once (fetch, open the wrap,
- * open the data). Only if that works does the backup count. If anything
- * fails after the passkey was made, the wrap is removed again and the
- * password manager is told to forget the passkey.
+ * Step 3: with the passkey's key in hand, the data blob (with a copy of the
+ * chain sealed to the new passkey and to every other saved one) and the wrap
+ * go to the server, and then the whole restore is tried once (fetch, open
+ * the wrap, open the data and this passkey's copy of the chain). Only if
+ * that works does the backup count. If anything fails after the passkey was
+ * made, the wrap is removed again and the password manager is told to
+ * forget the passkey.
  */
 export async function pkSave(me: Identity, c: PkCreated, prf: Uint8Array): Promise<PasskeyState> {
   const { id, wrap } = makeWrap(prf, me.seed);
   try {
-    const meta = sealMeta(me.seed, id, { label: c.label, host: location.hostname, cred: toB64url(c.cred), created: Date.now() });
-    const { json, hash } = await buildData(me);
-    let known = 0;
-    let mine = hash;
-    try {
-      known = await pkData(me, sealData(me.seed, json), true);
-    } catch (e) {
-      // Another device of mine uploaded a moment ago: its copy is there and does as well.
-      if (!(e instanceof PkApiError && e.status === 409)) throw e;
-      mine = '';
+    const box = pkBox(prf);
+    const meta = sealMeta(me.seed, id, { label: c.label, host: location.hostname, cred: toB64url(c.cred), created: Date.now(), box });
+    const old = await loadPasskeyState();
+    let have = await listed(me, old);
+    const all = (): PkTo[] => [...have.to.filter((r) => r.id !== id), { id, box }];
+    let to = all();
+    let built = await buildData(me, to, !old?.sealed);
+    for (let tries = 0; ; tries++) {
+      try {
+        await pkData(me, built.blob, true, built.ids);
+        break;
+      } catch (e) {
+        // Another device of mine uploaded a moment ago, without a copy for this passkey: this one has to land after it.
+        // Or it saved a passkey this device has not listed yet: listed again, sealed for that one too.
+        if (!(e instanceof PkApiError && (e.status === 409 || e.status === PK_DATA_UNNAMED)) || tries >= 3) throw e;
+        if (e.status === 409) await wait(1500);
+        else {
+          have = await listed(me, old);
+          to = all();
+          built = await buildData(me, to, !old?.sealed);
+        }
+      }
     }
     await pkPut(me, id, wrap, meta);
     const got = await pkGet(id);
     if (!got) throw new Error('The server did not keep the backup.');
     openBackup(prf, got, me.pub);
     const now = Date.now();
-    return await saveState({ v: 1, n: known + 1, hash: mine, at: now, seen: now });
+    return await saveState({ v: 1, n: to.length, hash: built.hash, at: now, seen: now, to, ...(have.up.length ? { up: have.up } : {}), ...(built.sealed || old?.sealed ? { sealed: true as const } : {}) });
   } catch (e) {
     void pkDel(me, id).catch(() => {});
     pkAbandon(c);
@@ -305,14 +424,13 @@ export interface PkRow {
 
 /** My saved passkeys, from the server. What this device remembers follows it (a passkey saved or removed on another device). */
 export async function pkRows(me: Identity): Promise<{ rows: PkRow[]; state: PasskeyState | null }> {
-  const list = await pkList(me);
-  const rows = list.keys.map((k) => ({ id: k.id, at: k.at, meta: openMeta(me.seed, k.id, k.meta) }));
+  const old = await loadPasskeyState();
+  const { rows, to, up } = await listed(me, old);
   if (!rows.length) {
     await kvDel(PASSKEY_KEY);
     return { rows, state: null };
   }
-  const old = await loadPasskeyState();
-  const state = await saveState(old ? { ...old, n: rows.length } : { v: 1, n: rows.length, hash: '', at: 0, seen: 0 });
+  const state = await saveState(withList(old ?? { v: 1, n: rows.length, hash: '', at: 0, seen: 0 }, to, up));
   return { rows, state };
 }
 
@@ -322,21 +440,41 @@ const credOf = (row: PkRow): { id: Uint8Array }[] => {
 };
 
 /**
- * "Check passkey": the whole restore, tried with this passkey, and nothing
- * written anywhere. Catches a passkey that was deleted in the password
- * manager. MUST be called straight from a tap.
+ * "Check passkey": the whole restore, tried with this passkey. Catches a
+ * passkey that was deleted in the password manager. Nothing is written,
+ * except for a passkey whose label has no box keys yet (saved before the
+ * chain was sealed per passkey) or that the stored data holds no copy of the
+ * chain for: its box keys go into its label, the data is uploaded again with
+ * a copy for it, and the restore is tried once more. MUST be called straight
+ * from a tap.
  */
 export async function pkCheck(me: Identity, row: PkRow): Promise<void> {
   const prf = await ask(credOf(row));
   if (pkId(prf) !== row.id) throw new Error('That is a different passkey. Pick the one this line is for.');
   const got = await pkGet(row.id);
   if (!got) throw new Error('The server has no backup for this passkey any more.');
-  openBackup(prf, got, me.pub);
+  let missing = false;
+  try {
+    openBackup(prf, got, me.pub);
+  } catch (e) {
+    if (!(e instanceof PkError && e.why === 'chain')) throw e;
+    missing = true;
+  }
+  if (!missing && row.meta?.box) return;
+  const up: PkUp = { id: row.id, wrap: got.wrap, box: pkBox(prf) };
+  await kvUpdate<unknown>(PASSKEY_KEY, (s) => (isState(s) ? { ...s, up: [...(s.up ?? []).filter((u) => u.id !== up.id), up], to: s.to?.map((r) => (r.id === up.id ? { id: r.id, box: up.box } : r)) } : s));
+  const after = await runPasskeyRefresh(me, { force: true });
+  if (!missing) return;
+  if (after?.error) throw new Error(after.error);
+  const again = await pkGet(row.id);
+  if (!again) throw new Error('The server has no backup for this passkey any more.');
+  openBackup(prf, again, me.pub);
 }
 
-/** Removes a saved passkey at the server and tells the password manager, where the browser can. */
+/** Removes a saved passkey at the server and tells the password manager, where the browser can. The next upload leaves its copy of the chain out. */
 export async function pkRemove(me: Identity, row: PkRow): Promise<void> {
   await pkDel(me, row.id);
+  await kvUpdate<unknown>(PASSKEY_KEY, (s) => (isState(s) ? { ...s, stale: true, to: s.to?.filter((r) => r.id !== row.id) } : s)).catch(() => {});
   const cred = credOf(row)[0];
   if (cred && row.meta?.host) forgetPasskey(cred.id, row.meta.host);
 }
@@ -367,7 +505,10 @@ export async function pkRestore(): Promise<Restored> {
     throw new Error('No cha7 backup for this passkey. Pick the one named "cha7 backup" (not "cha7 app lock"), or use a backup file.');
   }
   try {
-    return openBackup(prf, got);
+    const r = openBackup(prf, got);
+    // Its label gets the box keys at the first refresh, if it has none yet.
+    restoredWith = { id: pkId(prf), wrap: got.wrap, box: pkBox(prf) };
+    return r;
   } catch (e) {
     throw new Error(pkLine(e));
   }
@@ -415,13 +556,31 @@ async function refreshOnce(me: Identity, force: boolean): Promise<PasskeyState |
     if (!s.stale && last <= now + RETRY_MS && now - last < DAY_MS) return s;
   }
   try {
-    const { json, hash } = await buildData(me);
-    if (hash === s.hash && !force) {
-      const { stale: _st, tried: _t, ...rest } = s;
+    let cur = s;
+    // The passkeys to seal for: listed when this device has no list yet, or has box keys to hand in.
+    const relist = async () => {
+      const l = await listed(me, cur);
+      if (!l.to.length) throw new PkApiError(410, 'No passkey is saved for this account.');
+      cur = await saveState(withList(cur, l.to, l.up));
+      return l.to;
+    };
+    let to = cur.to && !cur.up?.length ? cur.to : await relist();
+    let built = await buildData(me, to, !cur.sealed);
+    if (built.hash === cur.hash && !force) {
+      const { stale: _st, tried: _t, ...rest } = cur;
       return await saveState({ ...rest, seen: now });
     }
-    const n = await pkData(me, sealData(me.seed, json), false);
-    return await saveState({ v: 1, n: Math.max(1, n), hash, at: now, seen: now });
+    let n: number;
+    try {
+      n = await pkData(me, built.blob, false, built.ids);
+    } catch (e) {
+      // A passkey was saved on another device since this one last listed them.
+      if (!(e instanceof PkApiError && e.status === PK_DATA_UNNAMED)) throw e;
+      to = await relist();
+      built = await buildData(me, to, !cur.sealed);
+      n = await pkData(me, built.blob, false, built.ids);
+    }
+    return await saveState({ v: 1, n: Math.max(1, n), hash: built.hash, at: now, seen: now, to, ...(cur.up?.length ? { up: cur.up } : {}), ...(built.sealed || cur.sealed ? { sealed: true as const } : {}) });
   } catch (e) {
     const status = e instanceof PkApiError ? e.status : -1;
     // Every passkey was removed on another device: nothing to keep fresh any more.
@@ -431,12 +590,13 @@ async function refreshOnce(me: Identity, force: boolean): Promise<PasskeyState |
     }
     // Another device of mine uploaded a newer copy a moment ago.
     if (status === 409) {
-      const { stale: _st, tried: _t, error: _e, ...rest } = s;
+      const { stale: _st, tried: _t, error: _e, ...rest } = (await loadPasskeyState().catch(() => null)) ?? s;
       return await saveState({ ...rest, at: now, seen: now }).catch(() => s);
     }
     // Offline, a busy server, a wrong clock, no keys on this device yet: these pass. The rest doesn't by itself.
     const passes = status === 0 || status === 401 || status === 429 || status >= 500 || (status === -1 && !(e instanceof PkError));
     const error = !passes || (s.at > 0 && now - s.at > TELL_AFTER_MS) ? pkLine(e) : s.error;
-    return await saveState({ ...s, tried: now, ...(error ? { error } : {}) }).catch(() => s);
+    const kept = (await loadPasskeyState().catch(() => null)) ?? s;
+    return await saveState({ ...kept, tried: now, ...(error ? { error } : {}) }).catch(() => s);
   }
 }

@@ -1526,7 +1526,14 @@
         : tickText(st, m.rc, when);
   /** What the pencil of an edited message says, on hover or tap. An imported message has no time of its edit. */
   const editedText = (m: Message) => (m.imported || !m.edited ? 'edited' : `edited ${when(m.edited)}`);
-  const authorName = (q: Quote) => (q.author === myPub ? 'You' : grp ? chats.memberName(q.author, c?.pub) : c ? displayName(c) : '');
+  // (A quote of a message this device does not have names nobody: see lib/once.ts `missingQuote`.)
+  const authorName = (q: Quote) => (q.miss ? '' : q.author === myPub ? 'You' : grp ? chats.memberName(q.author, c?.pub) : c ? displayName(c) : '');
+  /** A quote kept as "not on this device" whose message is here by now (it arrived after the reply): shown from that message. */
+  const liveQuote = (q: Quote): Quote => {
+    if (!q.miss) return q;
+    const cur = chats.messages.find((x) => x.id === q.id);
+    return cur && !cur.sys ? chats.quoteOf(cur) : q;
+  };
 
   /** Messages that arrived while the reader was scrolled up (the "jump" pill). */
   let unseen = $state(0);
@@ -4319,7 +4326,8 @@
     {/snippet}
 
     <!-- The quote above a reply: a tap goes to the quoted message. -->
-    {#snippet quoteOf(q: Quote)}
+    {#snippet quoteOf(stored: Quote)}
+                {@const q = liveQuote(stored)}
                 <QuoteBox name={authorName(q)} kind={q.kind} text={quoteText(q, onceIds.has(q.id))} onclick={() => reveal(q.id)} />
     {/snippet}
 

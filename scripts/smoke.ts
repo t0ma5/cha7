@@ -51,6 +51,7 @@ import {
   PK_GETS_PER_MINUTE,
   PK_WRAP_HEADER,
   pkDataSigningBytes,
+  pkFor,
   WAIT_HEADER,
   WAIT_AUTH_S,
   CLOCK_HEADER,
@@ -71,6 +72,8 @@ import { decryptPush } from '../worker/src/webpush.ts';
 import { answerChallenge, authAnswer, inboxWsUrl, type Signer } from './ws-auth.ts';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
+/** The server's public key (GET /api/instance): every signed registry action, and the request for a certificate, names it. */
+const SK: string = ((await (await fetch(`${BASE}/api/instance?n=`)).json()) as { key: string }).key;
 const BOOTSTRAP = process.env.BOOTSTRAP ?? 'local-dev-bootstrap-secret-0001';
 const ORIGIN = BASE;
 const WS_BASE = BASE.replace(/^http/, 'ws');
@@ -102,7 +105,7 @@ async function api(path: string, body: unknown): Promise<{ status: number; json:
 
 function joinBody(u: User, kind: 'invite' | 'bootstrap', secret: string) {
   const ts = Date.now();
-  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(kind, secret, u.pub, ts)) };
+  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(SK, kind, secret, u.pub, ts)) };
 }
 
 async function makeInvite(admin: User): Promise<{ status: number; token: string }> {
@@ -110,7 +113,7 @@ async function makeInvite(admin: User): Promise<{ status: number; token: string 
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  const r = await api('invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes('invite', [hash], ts, nonce)) });
+  const r = await api('invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes(SK, 'invite', [hash], ts, nonce)) });
   return { status: r.status, token };
 }
 
@@ -467,7 +470,7 @@ async function main() {
 
     // Asked for over HTTP, by the owner only.
     const certGet = async (owner: User, signer: User = owner, ts = Date.now()) =>
-      fetch(`${BASE}/inbox/${owner.pub}/cert`, { headers: { Origin: ORIGIN, [H_TS]: String(ts), [H_SIG]: signer.sign(certGetSigningBytes(owner.pub, ts)) } });
+      fetch(`${BASE}/inbox/${owner.pub}/cert`, { headers: { Origin: ORIGIN, [H_TS]: String(ts), [H_SIG]: signer.sign(certGetSigningBytes(SK, owner.pub, ts)) } });
     const got = await certGet(a);
     const gotCert = ((await got.json().catch(() => null)) as { cert?: string } | null)?.cert ?? '';
     check('cert: the owner gets a new one from their inbox over HTTP', got.status === 200 && (await verifyCert(serverPub, a.pub, gotCert, Date.now())), `${got.status}`);
@@ -668,8 +671,40 @@ async function main() {
   const signedReq = (u: User, action: 'members' | 'remove' | 'delete', fields: string[]) => {
     const ts = Date.now();
     const nonce = toB64url(randomBytes(16));
-    return { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes(action, fields, ts, nonce)) };
+    return { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes(SK, action, fields, ts, nonce)) };
   };
+  {
+    // What an account signs names the server it is for: this server takes only what names its own key.
+    const other = toB64url(randomBytes(32));
+    const ts = Date.now();
+    const nonce = toB64url(randomBytes(16));
+    const forOther = await api('members', { by: admin.pub, ts, nonce, sig: admin.sign(adminSigningBytes(other, 'members', [], ts, nonce)) });
+    check('a signed action that names another server\u2019s key is not taken (401)', forOther.status === 401, String(forOther.status));
+    check('the same action, signed for this server, is (200)', (await api('members', signedReq(admin, 'members', []))).status === 200);
+    const stray = user();
+    const invS = await makeInvite(admin);
+    const jts = Date.now();
+    const js = await api('join', { kind: 'invite', secret: invS.token, pub: stray.pub, ts: jts, sig: stray.sign(joinSigningBytes(other, 'invite', invS.token, stray.pub, jts)) });
+    check('a join signed for another server\u2019s key is not taken (401), and the invite is still good', js.status === 401 && (await api('join', joinBody(stray, 'invite', invS.token))).status === 200, String(js.status));
+    await api('remove', { ...signedReq(admin, 'remove', [stray.pub]), target: stray.pub });
+    const cts = Date.now();
+    const cr = await fetch(`${BASE}/inbox/${admin.pub}/cert`, { headers: { Origin: ORIGIN, [H_TS]: String(cts), [H_SIG]: admin.sign(certGetSigningBytes(other, admin.pub, cts)) } });
+    check('a request for a certificate signed for another server\u2019s key is not taken (401)', cr.status === 401, String(cr.status));
+  }
+  {
+    // Two joins at once: one invite makes one member, and one key joining twice gets the same answer twice.
+    const [p, q] = [user(), user()];
+    const inv = await makeInvite(admin);
+    const both = await Promise.all([api('join', joinBody(p, 'invite', inv.token)), api('join', joinBody(q, 'invite', inv.token))]);
+    const codes = both.map((r) => r.status).sort().join(',');
+    check('two keys with one invite at the same moment: one joins, one is refused', codes === '200,403', codes);
+    const twice = user();
+    const inv2 = await makeInvite(admin);
+    const same = await Promise.all([api('join', joinBody(twice, 'invite', inv2.token)), api('join', joinBody(twice, 'invite', inv2.token))]);
+    const list = (await api('members', signedReq(admin, 'members', []))).json?.members ?? [];
+    check('one key joining twice at the same moment: both answered 200, one member', same.every((r) => r.status === 200 && r.json?.cert) && list.filter((m: { pub: string }) => m.pub === twice.pub).length === 1, same.map((r) => r.status).join(','));
+    for (const u of [p, q, twice]) await api('remove', { ...signedReq(admin, 'remove', [u.pub]), target: u.pub });
+  }
   const c = user();
   const invC = await makeInvite(admin);
   const jc = await api('join', joinBody(c, 'invite', invC.token));
@@ -750,7 +785,7 @@ async function main() {
   {
     // A removed member gets no new certificate: the inbox that would hand it out is gone.
     const ts = Date.now();
-    const r = await fetch(`${BASE}/inbox/${c.pub}/cert`, { headers: { Origin: ORIGIN, [H_TS]: String(ts), [H_SIG]: c.sign(certGetSigningBytes(c.pub, ts)) } });
+    const r = await fetch(`${BASE}/inbox/${c.pub}/cert`, { headers: { Origin: ORIGIN, [H_TS]: String(ts), [H_SIG]: c.sign(certGetSigningBytes(SK, c.pub, ts)) } });
     check('removed member: no new certificate (404), so the last one runs out within 7 days', r.status === 404, String(r.status));
     check('removed member: cannot connect either (where a hello would carry one)', (await status(open(wsUrl(c)))) === '401');
   }
@@ -1161,15 +1196,17 @@ async function main() {
     const sgn = (u: User, action: 'pkput' | 'pkdel' | 'pklist', fields: string[]) => {
       const ts = Date.now();
       const nonce = toB64url(randomBytes(16));
-      return { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes(action, fields, ts, nonce)) };
+      return { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes(SK, action, fields, ts, nonce)) };
     };
-    /** Uploads a data blob. `o.signFirst`: what the signature says about `first` (to test a mismatch). */
-    const putData = async (u: User, body: Uint8Array, o: { first?: boolean; ts?: number; signFirst?: boolean; sig?: string } = {}) => {
+    /** Uploads a data blob. `o.ids`: the passkeys it names (default: one made-up id). `o.signFirst`, `o.signIds`: what the signature says (to test a mismatch). */
+    const anId = toB64url(randomBytes(16));
+    const putData = async (u: User, body: Uint8Array, o: { first?: boolean; ts?: number; signFirst?: boolean; sig?: string; ids?: string[]; signIds?: string[]; rawFor?: string } = {}) => {
       const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
       const ts = o.ts ?? Date.now();
-      const r = await fetch(`${BASE}/api/pkdata${o.first ? '?first=1' : ''}`, {
+      const named = pkFor(o.ids ?? [anId]);
+      const r = await fetch(`${BASE}/api/pkdata?for=${o.rawFor ?? named}${o.first ? '&first=1' : ''}`, {
         method: 'POST',
-        headers: { [H_FROM]: u.pub, [H_TS]: String(ts), [H_SIG]: o.sig ?? u.sign(pkDataSigningBytes(u.pub, (o.signFirst ?? o.first) ? '1' : '', ts, hash)) },
+        headers: { [H_FROM]: u.pub, [H_TS]: String(ts), [H_SIG]: o.sig ?? u.sign(pkDataSigningBytes(SK, u.pub, (o.signFirst ?? o.first) ? '1' : '', ts, hash, o.signIds ? pkFor(o.signIds) : named)) },
         body,
       });
       const t = await r.text();
@@ -1232,7 +1269,10 @@ async function main() {
     check('pkget POST -> 405', (await fetch(`${BASE}/api/pkget?id=${k1.id}`, { method: 'POST' }).then(async (r) => (await r.arrayBuffer(), r.status))) === 405);
     // The daily refresh: newer data replaces the old, and says how many passkeys there are.
     const blob2 = sealData(p.seed, JSON.stringify({ name: 'P', n: 2 }));
-    const d2 = await putData(p, blob2, { ts: t0 + 10 });
+    check('pkdata that does not name a saved passkey -> 412, nothing replaced', (await putData(p, blob2, { ts: t0 + 6 })).status === 412 && Buffer.from((await get(k1.id)).data).equals(Buffer.from(blob1)));
+    check('pkdata: the named passkeys are under the signature', (await putData(p, blob2, { ts: t0 + 7, ids: [k1.id], signIds: [k1.id, anId] })).status === 401);
+    check('pkdata without named passkeys, or with a malformed list -> 400', (await putData(p, blob2, { ts: t0 + 8, rawFor: '' })).status === 400 && (await putData(p, blob2, { ts: t0 + 8, rawFor: 'x.y' })).status === 400);
+    const d2 = await putData(p, blob2, { ts: t0 + 10, ids: [k1.id, anId] });
     check('pkdata refresh -> 200, one passkey', d2.status === 200 && d2.keys === 1, `${d2.status}/${d2.keys}`);
     check('pkget serves the new data', Buffer.from((await get(k1.id)).data).equals(Buffer.from(blob2)));
     // At most 8 passkeys per account.
@@ -1247,7 +1287,7 @@ async function main() {
     for (const k of more.slice(1)) await del(p, k.id);
     check('the data stays while one passkey is left', (await list(p)).json?.dataAt === t0 + 10 && (await get(k1.id)).status === 200);
     check('removing the last passkey drops the data too', (await del(p, k1.id)) === 204 && (await get(k1.id)).status === 404 && (await list(p)).json?.dataAt === null);
-    check('a refresh after that -> 410', (await putData(p, blob2, { ts: t0 + 20 })).status === 410);
+    check('a refresh after that -> 410', (await putData(p, blob2, { ts: t0 + 20, ids: [k1.id] })).status === 410);
     {
       // A save that failed halfway (data uploaded, wrap never stored): pkdel of the id that never was cleans up.
       const half = await pkUser();
@@ -1263,7 +1303,7 @@ async function main() {
       const saved = (await put(gone, k, k.meta)) === 204 && (await get(k.id)).status === 200;
       const ts = Date.now();
       const nonce = toB64url(randomBytes(16));
-      await api('delete', { by: gone.pub, ts, nonce, sig: gone.sign(adminSigningBytes('delete', [gone.pub], ts, nonce)) });
+      await api('delete', { by: gone.pub, ts, nonce, sig: gone.sign(adminSigningBytes(SK, 'delete', [gone.pub], ts, nonce)) });
       check('a deleted account\'s passkey backup is gone', saved && (await get(k.id)).status === 404);
     }
     {
@@ -1313,7 +1353,7 @@ async function main() {
     const cfgReq = (u: User, set = '') => {
       const ts = Date.now();
       const nonce = toB64url(randomBytes(16));
-      return api('config', { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes('config', [set], ts, nonce)), set });
+      return api('config', { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes(SK, 'config', [set], ts, nonce)), set });
     };
     const got = await cfgReq(admin);
     check('admin reads server settings', got.status === 200 && got.json?.config?.strangerMessages === 10, JSON.stringify(got.json));
@@ -1908,7 +1948,7 @@ async function main() {
     const cfgReq = (set = '') => {
       const ts = Date.now();
       const nonce = toB64url(randomBytes(16));
-      return api('config', { by: admin.pub, ts, nonce, sig: admin.sign(adminSigningBytes('config', [set], ts, nonce)), set });
+      return api('config', { by: admin.pub, ts, nonce, sig: admin.sign(adminSigningBytes(SK, 'config', [set], ts, nonce)), set });
     };
     const defaults = (await cfgReq()).json?.defaults ?? {};
     check('settings: a sender may use 10% of an inbox\'s daily reads by default', defaults.senderReadShare === 10, JSON.stringify(defaults.senderReadShare));
@@ -1993,7 +2033,7 @@ async function main() {
     const usageReq = (u: User, fresh = '1') => {
       const ts = Date.now();
       const nonce = toB64url(randomBytes(16));
-      return api('usage', { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes('usage', [fresh], ts, nonce)), fresh });
+      return api('usage', { by: u.pub, ts, nonce, sig: u.sign(adminSigningBytes(SK, 'usage', [fresh], ts, nonce)), fresh });
     };
     // A new member whose app was never opened: what the admin sends waits in their inbox.
     const w = user();

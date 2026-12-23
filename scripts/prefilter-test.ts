@@ -108,8 +108,9 @@ check('api: pkget POST -> 405', prefilterApi('pkget', req(`/api/pkget?id=${id22}
 check('api: pkget without id -> 400', prefilterApi('pkget', req('/api/pkget'), now) === 400);
 check('api: pkget junk id -> 400', prefilterApi('pkget', req('/api/pkget?id=../x'), now) === 400 && prefilterApi('pkget', req(`/api/pkget?id=${id22}a`), now) === 400);
 const dataH = { [H_FROM]: pub, [H_SIG]: sig, [H_TS]: String(now) };
-const pkData = (h: Record<string, string>, method = 'POST') => prefilterApi('pkdata', req('/api/pkdata', { method, headers: { ...dataH, ...h }, ...(method === 'POST' ? { body: 'x' } : {}) }), now);
-check('api: pkdata well-formed passes', pkData({}) === null && prefilterApi('pkdata', req('/api/pkdata?first=1', { method: 'POST', headers: dataH, body: 'x' }), now) === null);
+const pkData = (h: Record<string, string>, method = 'POST', query = `?for=${id22}`) => prefilterApi('pkdata', req(`/api/pkdata${query}`, { method, headers: { ...dataH, ...h }, ...(method === 'POST' ? { body: 'x' } : {}) }), now);
+check('api: pkdata well-formed passes', pkData({}) === null && pkData({}, 'POST', `?for=${id22}&first=1`) === null && pkData({}, 'POST', `?for=${Array(9).fill(id22).join('.')}`) === null);
+check('api: pkdata that names no passkeys, junk, or more than 9 -> 400', pkData({}, 'POST', '') === 400 && pkData({}, 'POST', '?for=') === 400 && pkData({}, 'POST', `?for=${id22},${id22}`) === 400 && pkData({}, 'POST', `?for=${id22}.`) === 400 && pkData({}, 'POST', `?for=${Array(10).fill(id22).join('.')}`) === 400);
 check('api: pkdata GET -> 405', pkData({}, 'GET') === 405);
 check('api: pkdata no signature -> 400', pkData({ [H_SIG]: '' }) === 400);
 check('api: pkdata malformed key -> 400', pkData({ [H_FROM]: 'me' }) === 400);

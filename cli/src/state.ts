@@ -60,6 +60,12 @@ export interface BotState {
   seed: string;
   /** Membership certificate; '' until the join went through. */
   cert: string;
+  /**
+   * The server's public key, as the server proved it at its address (`serverKeyOf`).
+   * The join and the request for a certificate are signed for it. Absent in a
+   * state file from before 23.12.26: asked for when it is first needed.
+   */
+  sk?: string;
   device: string;
   created: number;
   /** Whoever invited the bot: the only one whose messages are read, and whose orders count. */

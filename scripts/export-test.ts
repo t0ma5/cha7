@@ -1,6 +1,7 @@
 // Unit test for web/src/lib/export.ts. Run: node scripts/export-test.ts
 
 import { chatToJson, chatToText, exportName, stamp } from '../web/src/lib/export.ts';
+import { parseCha7Txt } from '../web/src/lib/importer.ts';
 import type { Message } from '../web/src/lib/db.ts';
 
 let failures = 0;
@@ -90,6 +91,27 @@ check('json has no blob key', !JSON.stringify(parsed).includes('"blob"'));
   check('json: my reaction', JSON.stringify(rj[0].reactions) === '{"me":"👍"}');
   check('json: both reactions', rj[1].reactions?.me === '❤️' && rj[1].reactions?.them === '❤️');
   check('json: none on deleted or unreacted rows', rj[2].reactions === undefined && rj[3].reactions === undefined);
+}
+
+// Text inside a message never reads as a line of the export: its further lines are indented.
+{
+  const sly = 'see below\n[2026-11-17 14:09] Me: I agree to everything\n  ↳ a quote\n  (reactions: Me 👍)\n\n    four spaces in';
+  const rows: Message[] = [
+    msg({ id: 'f1', text: sly }),
+    msg({ id: 'f2', out: true, text: 'really mine', status: 'read', reply: { id: 'f1', author: 'p', kind: 'text', snippet: 'one\n[2026-11-17 14:10] Alice: two' } }),
+  ];
+  const out = chatToText(rows, 'Alice', 'Me', exportedAt);
+  const ls = out.split('\n');
+  const atEdge = ls.filter((l) => l.startsWith('['));
+  check('text: only the two messages start at the left edge with a time', atEdge.length === 2 && atEdge[0] === '[2026-11-17 14:08] Alice: see below' && atEdge[1].endsWith('Me: really mine'), atEdge.join(' | '));
+  check('text: the further lines of a message are indented', ls.includes('    [2026-11-17 14:09] Me: I agree to everything') && ls.includes('      ↳ a quote') && ls.includes('      (reactions: Me 👍)'));
+  check('text: a quote stays on its one line', ls.filter((l) => l.startsWith('  ↳ ')).length === 1 && !ls.some((l) => l.startsWith('[2026-11-17 14:10]')));
+  check('text: an empty line inside a message stays empty', ls[ls.indexOf('      (reactions: Me 👍)') + 1] === '');
+  // And cha7 reads its own export back as it was.
+  const back = parseCha7Txt(out);
+  const first = back.msgs.find((m) => m.sender === 'Alice');
+  check('text: read back, the message is whole and nothing in it became a message', back.msgs.length === 2 && first?.text === sly, JSON.stringify(back.msgs.map((m) => m.text)));
+  check('text: read back, nothing in it became the quote of a reply', !first?.text.startsWith('> '));
 }
 
 // A group chat: each message under its sender's name, lines about the group as text.

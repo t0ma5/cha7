@@ -480,11 +480,26 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   check('an ended certificate and none in the hello: fetched from the bot\'s own inbox, once, then sent', r3.code === 0 && got('cert: asked for') && gets() === g0 + 1 && certExp(await stored()) > Date.now() + 6 * DAY, r3.err);
   server.helloCert = true;
 
+  // What the bot signs for its server (the join, the request for a certificate) names that server's key.
+  const sk = async () => (await openState(fs.readFileSync(file, 'utf8'), PASS)).data.sk;
+  check('the server\'s key, proved at its address, is in the state file since the join', (await sk()) === (await server.pub()));
+  // A state file from before that key was kept: asked for once, when a certificate is needed.
+  await (await Store.open(file, PASS)).update((d) => void delete d.sk);
+  await setCert(ended);
+  server.helloCert = false;
+  const i0 = server.instanceGets;
+  const r3b = await cha7(['send', '--to', 'me', 'cert: asked for, key first']);
+  check('a state file without the server\'s key: it is asked for once, then the certificate', r3b.code === 0 && got('cert: asked for, key first') && server.instanceGets === i0 + 1 && gets() === g0 + 2 && (await sk()) === (await server.pub()), `${r3b.err} ${server.instanceGets - i0}`);
+  await setCert(ended);
+  const r3c = await cha7(['send', '--to', 'me', 'cert: asked for again']);
+  check('and not again the next time', r3c.code === 0 && got('cert: asked for again') && server.instanceGets === i0 + 1 && gets() === g0 + 3, r3c.err);
+  server.helloCert = true;
+
   // A certificate with 3 days left is still used; the newer one from the hello replaces it in the file.
   const threeLeft = await server.issueAt(bot, -4 * DAY);
   await setCert(threeLeft);
   const r4 = await cha7(['send', '--to', 'me', 'cert: three days left']);
-  check('a certificate with 3 days left: sent, and the hello\'s newer one is stored (it adds 4 days)', r4.code === 0 && got('cert: three days left') && certExp(await stored()) > certExp(threeLeft) + 3 * DAY && gets() === g0 + 1, r4.err);
+  check('a certificate with 3 days left: sent, and the hello\'s newer one is stored (it adds 4 days)', r4.code === 0 && got('cert: three days left') && certExp(await stored()) > certExp(threeLeft) + 3 * DAY && gets() === g0 + 3, r4.err);
 
   // The server says the certificate ended (its clock, not ours): one new certificate, one more try.
   server.refuseCertOnce = true;
@@ -492,7 +507,7 @@ const link = `${server.base}/#${inviteFragment(token, owner.pub, owner.name)}`;
   const k0 = server.keyGets.get(owner.pub) ?? 0;
   const r5 = await cha7(['send', '--to', 'me', 'cert: refused once']);
   const tries = (server.sends.get(owner.pub) ?? 0) - s0 + ((server.keyGets.get(owner.pub) ?? 0) - k0);
-  check('a 401 for the certificate: a new one is fetched and the request made once more', r5.code === 0 && got('cert: refused once') && gets() === g0 + 2, `${r5.err} gets=${gets() - g0} tries=${tries}`);
+  check('a 401 for the certificate: a new one is fetched and the request made once more', r5.code === 0 && got('cert: refused once') && gets() === g0 + 4, `${r5.err} gets=${gets() - g0} tries=${tries}`);
 
   // A removed bot: no inbox, so no certificate.
   await setCert(ended);

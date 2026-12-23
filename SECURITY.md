@@ -40,7 +40,8 @@ them worse than described is):
 
 - the server sees who writes to whom, when, sizes and IP addresses;
 - forward secrecy per day (about 40 days), no recovery after a key theft,
-  no deniability, no post-quantum key exchange;
+  no deniability. Messages are sealed post-quantum (X25519 and ML-KEM-768
+  together); signatures, calls and P2P chats are not;
 - the app's code comes from the server (it is a web app);
 - a [passkey backup](DOCS.md#limits-passkey-backup) (opt-in) is as strong as
   the Apple, Google or 1Password account that holds the passkey: whoever
@@ -48,7 +49,16 @@ them worse than described is):
   ciphertext but sees that a backup exists, its size and a restore's IP
   address; it can withhold it or hand out an older copy. Removing a
   passkey doesn't change the account key, so a wrap someone kept still
-  opens with that passkey;
+  opens with that passkey. The rotating keys in the backup are sealed to
+  each passkey, not to the account key; whoever holds the account key and
+  can still act as a member can add a passkey of their own (it shows in
+  the list) or connect as a device;
+- the app deletes things for good (disappearing messages, old keys) only
+  when the device's own clock and the server's both say the time has
+  come, so a device whose clock is behind deletes late;
+- a page on another site that hides its referrer can open the app's
+  "shared to cha7" screen with content of its choosing; nothing is sent
+  unless the person picks a chat;
 - a flood of requests can use up a free-plan instance's daily quota.
 
 Details: [white paper § 8](WHITEPAPER.md#8-honest-limits) and

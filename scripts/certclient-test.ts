@@ -5,7 +5,7 @@
 // Run: node scripts/certclient-test.ts
 
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { CERT_TTL_MS, H_SIG, H_TS, certExp, certGetSigningBytes, fromB64url, serverKeyFrom, signCert, toB64url, utf8, verifyCert } from '../shared/src/index.ts';
+import { CERT_TTL_MS, H_SIG, H_TS, PROTOCOL_VERSION, certExp, certGetSigningBytes, fromB64url, serverKeyFrom, signCert, signInstance, toB64url, utf8, verifyCert, type ServerKey } from '../shared/src/index.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -23,6 +23,12 @@ const person = () => {
 
 // ---------- the stand-in inbox ----------
 const asked: { url: string; ok: boolean }[] = [];
+/** GET /api/instance answered. */
+let instanceAsked = 0;
+/** The address the stand-in signs its /api/instance answer for (the real one: the address it was asked at). */
+let instanceOrigin = 'http://test';
+/** Another key than the server's own, named in /api/instance (null: its own). */
+let instanceKey: ServerKey | null = null;
 /** What GET /inbox/<key>/cert answers: a status, and for 200 a certificate made `shift` ms from now. */
 let answer: { status: number; shift?: number; junk?: boolean } = { status: 200 };
 const g = globalThis as Record<string, unknown>;
@@ -30,10 +36,17 @@ g.location = { origin: 'http://test', host: 'test', protocol: 'http:' };
 g.document = { hidden: false };
 Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true });
 g.fetch = async (url: string, init?: { headers?: Record<string, string> }) => {
+  // Who the server is, with proof (the app asks once, then signs its requests for that key).
+  if (url.startsWith('/api/instance?n=')) {
+    instanceAsked++;
+    const n = url.slice('/api/instance?n='.length);
+    const body = JSON.stringify(await signInstance(instanceKey ?? key, instanceOrigin, PROTOCOL_VERSION, n));
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
   const m = /^\/inbox\/([A-Za-z0-9_-]{43})\/cert$/.exec(url);
   if (!m) throw new Error(`unexpected request: ${url}`);
   const ts = Number(init?.headers?.[H_TS]);
-  const sigOk = ed25519.verify(fromB64url(init?.headers?.[H_SIG] ?? '') ?? new Uint8Array(64), certGetSigningBytes(m[1], ts), fromB64url(m[1])!);
+  const sigOk = ed25519.verify(fromB64url(init?.headers?.[H_SIG] ?? '') ?? new Uint8Array(64), certGetSigningBytes(key.pub, m[1], ts), fromB64url(m[1])!);
   asked.push({ url, ok: sigOk && Math.abs(Date.now() - ts) < 120_000 });
   if (answer.status !== 200) return new Response('', { status: answer.status });
   const body = answer.junk ? '{"cert":"junk"}' : JSON.stringify({ cert: await signCert(key, m[1], Date.now() + (answer.shift ?? 0)) });
@@ -209,6 +222,26 @@ for (const [label, stored] of [['the old format (43 characters)', 'c'.repeat(43)
   check('stored: only the certificate changes in the record', !!out && out.cert === newer && out.name === 'Me' && out.admin === true && out.created === 5 && out.backedUpAt === 77 && out.seed === me.seed);
   check('stored: an older one never replaces a newer one; no record stays no record', certIntoIdentity(older)({ ...rec, cert: newer })?.cert === newer && certIntoIdentity(newer)(undefined) === undefined);
   check('stored: a record with the old format takes the new one', certIntoIdentity(newer)({ ...rec, cert: 'c'.repeat(43) })?.cert === newer);
+}
+
+// ---------- the server's key, proved (web/src/lib/serverkey.ts) ----------
+{
+  check('server key: asked once for all of the above', instanceAsked === 1, String(instanceAsked));
+  // (A fresh copy of the module each time: it remembers the key it proved.)
+  const fresh = async (tag: string) => (await import(`../web/src/lib/serverkey.ts?${tag}`)) as typeof import('../web/src/lib/serverkey.ts');
+  const a = await fresh('a');
+  check('server key: the key that signed the answer for this address', (await a.serverKey()) === key.pub && (await a.serverKey()) === key.pub && instanceAsked === 2, String(instanceAsked));
+  a.serverKeyHint(key.pub);
+  check('server key: a hello that names the same key changes nothing', (await a.serverKey()) === key.pub && instanceAsked === 2);
+  a.serverKeyHint(toB64url(ed25519.getPublicKey(ed25519.utils.randomSecretKey())));
+  check('server key: a hello that names another key is not believed: the key is asked for again, with proof', (await a.serverKey()) === key.pub && instanceAsked === 3, String(instanceAsked));
+  // An answer signed for another address proves nothing here.
+  instanceOrigin = 'http://elsewhere';
+  const b = await fresh('b');
+  const refused = await b.serverKey().then(() => '', (e: unknown) => (e instanceof b.ServerKeyError ? e.message : 'other'));
+  check('server key: an answer signed for another address is no proof', /could not prove/.test(refused), refused);
+  instanceOrigin = 'http://test';
+  check('server key: nothing is kept from a failed try', (await b.serverKey()) === key.pub);
 }
 
 console.log(failures ? `\n${failures} check(s) failed.` : '\nAll checks passed.');

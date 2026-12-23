@@ -30,6 +30,7 @@ import {
   DELETE_WINDOW_MS,
   DEVICE_NAMES_KEY,
   EDIT_WINDOW_MS,
+  MAX_SNIPPET_CHARS,
   P2P_SIGNAL_TTL_MS,
   RETENTION_MS,
   applyDeviceName,
@@ -61,7 +62,7 @@ import {
   acceptInvite, applyState, countedMem, earlyJoin, groupStatus, isGroupId, joinTag, listedMembers, memberJoined, memberName, memberReceipt, otherMembers,
   sysPreview, sysRow,
 } from './groups.ts';
-import { ONCE_PREVIEW, onceKindOf, onceQuote, onceScrub } from './once.ts';
+import { MISSING_QUOTE, ONCE_PREVIEW, missingQuote, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { EXP_PREVIEW, expQuote, expiryOf } from './expire.ts';
 import { receiptTimes } from './receipts.ts';
 import { LATER_KEY, REMINDERS_KEY, applyLater, applyRemind, cleanLater, cleanReminders, reminderFired } from './held.ts';
@@ -92,6 +93,19 @@ export function contentOf(
 }
 
 /**
+ * A file's chunks lie in the recipient's own inbox, or in the SENDER's (a
+ * group's file, or one forwarded to several chats: `blob.at` then names the
+ * sender). Never anywhere else: a message whose file names a third inbox is
+ * read as naming none, so this device asks nobody else for it (the file then
+ * shows as not found). Returns the payload as it is, or without that name.
+ */
+export function fileAtSender<T extends Payload | null>(p: T, from: string): T {
+  if (!p || p.t !== 'media' || p.blob.at === undefined || p.blob.at === from) return p;
+  const { at: _at, ...blob } = p.blob;
+  return { ...p, blob };
+}
+
+/**
  * Where a shared contact lives, as seen from this device. The card names a
  * server only when it is another one than its SENDER's (`ch`, `chk`); else
  * the contact lives where the sender lives (`senderHome`: the server the
@@ -115,9 +129,31 @@ export const REMINDER_TITLE = 'Reminder';
 /** What a quote says in one line: its text, or what kind of message it was. Nothing of a view-once or a disappearing one. */
 export function quoteLine(q: Quote | undefined): string {
   if (!q) return '';
+  if (q.miss) return MISSING_QUOTE;
   if (q.exp) return EXP_PREVIEW;
   if (q.once) return ONCE_PREVIEW;
   return q.snippet || (q.kind === 'image' ? 'Photo' : q.kind === 'audio' ? 'Voice message' : q.kind === 'video' ? 'Video' : q.kind === 'file' ? 'File' : '');
+}
+
+/**
+ * The quote of a message, from its stored row: who wrote it, what kind it
+ * is, its first words (a file: its name). `me`: my own key (the author of a
+ * message I sent). A view-once or a disappearing message is quoted by
+ * nothing of its own.
+ */
+export function quoteOfRow(m: Message, me: string): Quote {
+  const author = m.out ? me : (m.from ?? m.peer);
+  // A view-once message is quoted by nothing of its own: no snippet, only what kind it was.
+  if (m.once && !m.deleted) return onceQuote(m.id, author, m.kind ?? 'text');
+  // Nor is a disappearing message: a reply would keep a piece of it past its time.
+  if (m.exp !== undefined) return expQuote(m.id, author, m.kind ?? 'text');
+  return {
+    id: m.id,
+    author,
+    kind: m.kind ?? 'text',
+    // A file is quoted by its name (the icon says it's a file).
+    snippet: (m.kind === 'file' && !m.deleted ? (m.media?.fname ?? 'File') : preview(m)).slice(0, MAX_SNIPPET_CHARS),
+  };
 }
 
 /** The line of a reminder that arrived: "Reminder: <what it is about>". */
@@ -412,8 +448,8 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
       }
       if (p.op === 'msg') {
         row(p.peer, p.msg.id);
-        // A reply: is the quoted message a view-once one? (See Planner.quote.)
-        if (p.msg.reply && !p.msg.reply.once && !p.msg.reply.exp) row(p.peer, p.msg.reply.id);
+        // A reply: its quote is built from the stored row of the quoted message (see Planner.quote).
+        if (p.msg.reply) row(p.peer, p.msg.reply.id);
       }
       else if (p.op === 'read') unread.add(p.peer);
       else if (p.op === 'remove') files.add(p.peer);
@@ -442,8 +478,8 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
     // A message must not reuse an id its chat already has (theirs, another member's, or mine).
     else if (p.t === 'text' || p.t === 'media' || p.t === 'contact' || p.t === 'loc') {
       row(p.g ?? m.from, m.id);
-      // A reply: is the quoted message a view-once one? One more row read, for replies only (see Planner.quote).
-      if (p.reply && !p.reply.once && !p.reply.exp) row(p.g ?? m.from, p.reply.id);
+      // A reply: its quote is built from the stored row of the quoted message. One more row read, for replies only (see Planner.quote).
+      if (p.reply) row(p.g ?? m.from, p.reply.id);
     }
   }
   return {
@@ -511,18 +547,18 @@ class Planner {
   }
 
   /**
-   * A reply's quote as it is stored. If it points to a message this device
-   * holds as view once (closed, opened, expired, or one I sent), the quote is
-   * made content-free here, whatever the sender's app put in it: `once`, no
-   * snippet. Decided when the reply arrives, from the stored row, so it holds
-   * for a quoted message that isn't in the loaded part of the chat too.
+   * A reply's quote as it is stored: built here from this device's own row
+   * of the quoted message (who wrote it, what kind, its first words), never
+   * from what the reply says about it. Of what arrived only the id is used.
+   * A view-once or a disappearing message gives a quote without content. No
+   * such message in this chat on this device (never arrived, deleted here, a
+   * line about the chat): the quote says so and shows nothing else. Decided
+   * when the reply arrives, so it holds for a quoted message that isn't in
+   * the loaded part of the chat too.
    */
   private quote(peer: string, q: Quote): Quote {
-    if (q.once || q.exp) return q;
     const row = this.row(peer, q.id);
-    if (row?.once) return onceQuote(q.id, q.author, q.kind);
-    // The same for a disappearing message: the reply must not keep a piece of it.
-    return row?.exp !== undefined ? expQuote(q.id, q.author, q.kind) : q;
+    return row && !row.sys ? quoteOfRow(row, this.ctx.me) : missingQuote(q.id, q.author);
   }
 
   /** The status of a group message of mine, from the members who count now (in the group, not blocked by me). */
@@ -545,7 +581,7 @@ class Planner {
 
   /** One received message. Returns true if it is of an unknown type from someone I trust. */
   take(m: Incoming): boolean {
-    const p = m.payload;
+    const p = fileAtSender(m.payload, m.from);
     const { me, now } = this.ctx;
     // Only people I trust can make a message wait for an app update.
     if (!p) return m.from === me || this.s.contacts.get(m.from)?.status === 'accepted';
@@ -1069,7 +1105,11 @@ class Planner {
       // Nor is a shared contact or place: there is no text to edit.
       if (orig.once || orig.card || orig.loc) return;
       if (age > max || realAge > max || (!p.text && !orig.media)) return;
-      this.store({ ...orig, text: p.text, edited: this.ctx.now });
+      // Their newest edit wins, whatever order the edits arrive in (by their own stamp on each).
+      // Two with the same stamp: every device keeps the same one.
+      const had = orig.ets ?? 0;
+      if (ts < had || (ts === had && p.text <= orig.text)) return;
+      this.store({ ...orig, text: p.text, edited: this.ctx.now, ets: ts });
     } else {
       const max = DELETE_WINDOW_MS + WINDOW_SLACK_MS;
       if (age > max || realAge > max) return;
@@ -1173,24 +1213,26 @@ class Planner {
   private heard(c: Contact): void {
     if (!c.avWait) return;
     delete c.avWait;
+    delete c.avKeys;
     this.effects.push({ t: 'avatar' });
   }
 
   /**
-   * A profile photo was set or removed (`img` empty). A contact's is kept on
-   * their row; also while they are still a request (the photo of someone who
-   * just added me comes right behind their first message), where it is not
-   * shown. Never from someone without a row here, or blocked. My own, changed
-   * on another device of mine, is kept on the row of the chat with myself;
-   * that device sends it to my contacts, so here they count as sent. The
-   * newest change wins (`at`, never one from this device's future).
+   * A profile photo was set or removed (`img` empty). Taken only from a
+   * contact I accepted, and kept on their row: nothing of it is stored from
+   * a request, a blocked person or someone without a row here. (Whoever adds
+   * me sends theirs once I accepted: their app waits until it hears from
+   * me, and mine sends my photo when I accept.) My own, changed on another
+   * device of mine, is kept on the row of the chat with myself; that device
+   * sends it to my contacts, so here they count as sent. The newest change
+   * wins (`at`, never one from this device's future).
    */
   private avatar(from: string, p: AvatarPayload): void {
     const { me, now } = this.ctx;
     const had = this.s.contacts.get(from);
-    if (!had || had.group || had.status === 'blocked') return;
+    if (!had || had.group || had.status !== 'accepted') return;
     const c = { ...had };
-    if (from !== me && c.status === 'accepted') this.heard(c);
+    if (from !== me) this.heard(c);
     const at = Math.min(p.at, now);
     if ((c.av?.at ?? 0) >= at) {
       if (c.avWait !== had.avWait) this.save(c);
@@ -1226,6 +1268,7 @@ class Planner {
     if (c.status === 'request' || !c.name) c.name = p.name;
     c.status = 'accepted';
     delete c.avWait;
+    delete c.avKeys;
     c.lastTs = Math.max(c.lastTs, now);
     c.lastText = 'Joined with your invite';
     c.lastOut = false;
@@ -1393,8 +1436,9 @@ class Planner {
         return;
       }
       const c = { ...(this.s.contacts.get(peer) ?? blankContact(peer, '', 'accepted', now)) };
-      // My first message to someone I added here went out from another device of mine: my profile photo follows from this one.
-      if (!c.group && peer !== me && c.status === 'accepted') this.heard(c);
+      // A message of mine to them went out from another device of mine: a profile photo that waited
+      // here only for their keys follows from this one. (One that waits for them to accept me stays waiting.)
+      if (!c.group && peer !== me && c.status === 'accepted' && c.avKeys) this.heard(c);
       // In a group: who it went to (the members now), so their receipts can be noted here too.
       const mem = c.group ? Object.fromEntries(otherMembers(c.group, me).map((x) => [x, { st: 'sent' as const }])) : undefined;
       const mentions = c.group ? validMentions(p.msg.mentions, c.group.members) : [];

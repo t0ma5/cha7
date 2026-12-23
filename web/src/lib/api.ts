@@ -9,6 +9,7 @@ import {
   PK_WRAP_HEADER,
   PK_WRAP_RE,
   pkDataSigningBytes,
+  pkFor,
   type PkDataResponse,
   type PkListResponse,
   adminSigningBytes,
@@ -35,24 +36,28 @@ import {
 import { pubFromSeed, signWith, type Identity } from './identity.ts';
 import { kvUpdate } from './db.ts';
 import { HeldError, clockNow, heldFetch, signedFetch } from './clock.ts';
+import { ServerKeyError, serverKey } from './serverkey.ts';
 
 /** Invites I created that weren't answered yet: proof -> expiry. Kept on this device only. */
 export type MyInvites = Record<string, number>;
 export const MY_INVITES_KEY = 'myInvites';
 
 /**
- * `body(ts)`: the request for that time. Every one of these carries a signed
+ * `body(ts, srv)`: the request for that time, signed for the server with the
+ * public key `srv` (lib/serverkey.ts). Every one of these carries a signed
  * timestamp; it is the app's clock, and a refusal for a wrong clock is signed
  * again with the server's time (lib/clock.ts).
  */
-async function post<T>(path: string, body: (ts: number) => unknown, expectJson = true, refused = 'This invite is invalid, expired or already used. Ask for a new one.'): Promise<T> {
+async function post<T>(path: string, body: (ts: number, srv: string) => unknown, expectJson = true, refused = 'This invite is invalid, expired or already used. Ask for a new one.'): Promise<T> {
   let res: Response;
   try {
+    const srv = await serverKey();
     res = await signedFetch((ts) => ({
       url: path,
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(ts)) },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(ts, srv)) },
     }));
   } catch (e) {
+    if (e instanceof ServerKeyError) throw new Error(e.message);
     // Not sent: the server asked this device to wait (the message says until when).
     if (e instanceof HeldError) throw e;
     throw new Error('No connection. Check your internet and try again.');
@@ -69,7 +74,7 @@ export async function join(kind: 'invite' | 'bootstrap', secretIn: string, seed:
   // Invites: the server gets a value derived from the token, never the token.
   const secret = kind === 'invite' ? await inviteRedeem(secretIn) : secretIn;
   const pub = pubFromSeed(seed);
-  const req = (ts: number): JoinRequest => ({ kind, secret, pub, ts, sig: signWith(seed, joinSigningBytes(kind, secret, pub, ts)) });
+  const req = (ts: number, srv: string): JoinRequest => ({ kind, secret, pub, ts, sig: signWith(seed, joinSigningBytes(srv, kind, secret, pub, ts)) });
   if (kind === 'bootstrap')
     return post<JoinResponse>('/api/bootstrap', req, true, "That isn't this server's admin secret (ADMIN_BOOTSTRAP), or the admin account exists already.");
   return post<JoinResponse>('/api/join', req);
@@ -83,9 +88,9 @@ export async function join(kind: 'invite' | 'bootstrap', secretIn: string, seed:
 export async function createInvite(me: Identity): Promise<{ link: string; exp: number }> {
   const token = toB64url(randomBytes(16));
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(await inviteRedeem(token)))));
-  const req = (ts: number): InviteRequest => {
+  const req = (ts: number, srv: string): InviteRequest => {
     const nonce = toB64url(randomBytes(16));
-    return { by: me.pub, hash, ts, nonce, sig: me.sign(adminSigningBytes('invite', [hash], ts, nonce)) };
+    return { by: me.pub, hash, ts, nonce, sig: me.sign(adminSigningBytes(srv, 'invite', [hash], ts, nonce)) };
   };
   const res = await post<InviteResponse>('/api/invite', req);
   // Remember the proof so the invitee's hello is recognised and accepted.
@@ -101,9 +106,9 @@ export async function createInvite(me: Identity): Promise<{ link: string; exp: n
 }
 
 /** The signed part of an action, for the time `ts` (a new nonce each time: the registry takes each one once). */
-function signed(me: Identity, action: SignedAction, fields: string[], ts: number) {
+function signed(me: Identity, srv: string, action: SignedAction, fields: string[], ts: number) {
   const nonce = toB64url(randomBytes(16));
-  return { by: me.pub, ts, nonce, sig: me.sign(adminSigningBytes(action, fields, ts, nonce)) };
+  return { by: me.pub, ts, nonce, sig: me.sign(adminSigningBytes(srv, action, fields, ts, nonce)) };
 }
 
 /**
@@ -139,7 +144,7 @@ export function turnServers(me: Identity, fresh = false): Promise<RTCIceServer[]
     let servers: RTCIceServer[] = [];
     let until = clockNow() + TURN_EMPTY_FOR_MS; // the app's clock: `exp` below is the server's time
     try {
-      const r = await post<{ iceServers: RTCIceServer[]; exp: number; relayFull?: boolean }>('/api/turn', (ts) => signed(me, 'turn', [], ts));
+      const r = await post<{ iceServers: RTCIceServer[]; exp: number; relayFull?: boolean }>('/api/turn', (ts, srv) => signed(me, srv, 'turn', [], ts));
       turnRelayFull = r.relayFull === true;
       if (Array.isArray(r.iceServers) && r.iceServers.length && r.exp - TURN_REUSE_LEFT_MS > clockNow()) {
         servers = r.iceServers;
@@ -159,14 +164,14 @@ export function turnServers(me: Identity, fresh = false): Promise<RTCIceServer[]
 
 /** Admin: every member key, oldest first. */
 export async function listMembers(me: Identity): Promise<MembersResponse['members']> {
-  return (await post<MembersResponse>('/api/members', (ts) => signed(me, 'members', [], ts))).members;
+  return (await post<MembersResponse>('/api/members', (ts, srv) => signed(me, srv, 'members', [], ts))).members;
 }
 
 /** Admin: the server settings (and their defaults); with `set`, changes them first. */
 /** `relay`: whether the server has a TURN key (the relay of calls and P2P chats). */
 export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): Promise<{ config: ServerConfig; defaults: ServerConfig; relay: boolean }> {
   const json = set ? JSON.stringify(set) : '';
-  return post<{ config: ServerConfig; defaults: ServerConfig; relay: boolean }>('/api/config', (ts) => ({ ...signed(me, 'config', [json], ts), set: json }));
+  return post<{ config: ServerConfig; defaults: ServerConfig; relay: boolean }>('/api/config', (ts, srv) => ({ ...signed(me, srv, 'config', [json], ts), set: json }));
 }
 
 /**
@@ -175,7 +180,7 @@ export async function serverConfig(me: Identity, set?: Partial<ServerConfig>): P
  */
 export async function usageToday(me: Identity, fresh = false): Promise<UsageResponse> {
   const f = fresh ? '1' : '';
-  return post<UsageResponse>('/api/usage', (ts) => ({ ...signed(me, 'usage', [f], ts), fresh: f }));
+  return post<UsageResponse>('/api/usage', (ts, srv) => ({ ...signed(me, srv, 'usage', [f], ts), fresh: f }));
 }
 
 /**
@@ -186,22 +191,22 @@ export async function usageToday(me: Identity, fresh = false): Promise<UsageResp
  */
 export async function fedAdmin(me: Identity, op: FedOp, host = '', key = ''): Promise<FedResponse> {
   const h = op === 'list' ? '' : cleanHost(host) || host.trim().slice(0, 300);
-  return post<FedResponse>('/api/fed', (ts) => ({ ...signed(me, 'fed', [op, h, key], ts), op, host: h, key }));
+  return post<FedResponse>('/api/fed', (ts, srv) => ({ ...signed(me, srv, 'fed', [op, h, key], ts), op, host: h, key }));
 }
 
 /** Admin: open invites (not used, not expired), newest first. */
 export async function listInvites(me: Identity): Promise<InvitesResponse['invites']> {
-  return (await post<InvitesResponse>('/api/invites', (ts) => signed(me, 'invites', [], ts))).invites;
+  return (await post<InvitesResponse>('/api/invites', (ts, srv) => signed(me, srv, 'invites', [], ts))).invites;
 }
 
 /** Admin: deletes an open invite; its link stops working. */
 export async function deleteInvite(me: Identity, id: string): Promise<void> {
-  await post<void>('/api/uninvite', (ts) => ({ ...signed(me, 'uninvite', [id], ts), id }), false);
+  await post<void>('/api/uninvite', (ts, srv) => ({ ...signed(me, srv, 'uninvite', [id], ts), id }), false);
 }
 
 /** Admin: removes a member. Their inbox is wiped and their messages stop. */
 export async function removeMember(me: Identity, target: string): Promise<void> {
-  await post<void>('/api/remove', (ts) => ({ ...signed(me, 'remove', [target], ts), target }), false);
+  await post<void>('/api/remove', (ts, srv) => ({ ...signed(me, srv, 'remove', [target], ts), target }), false);
 }
 
 // ---------- Passkey backup (shared/src/passkey.ts; the flows are in passkey.ts) ----------
@@ -218,7 +223,7 @@ const PK_OFFLINE = 'No connection. Check your internet and try again.';
 
 /** The line for a refused passkey call. The server's own words where it gives some. */
 async function pkRefused(res: Response): Promise<PkApiError> {
-  const said = [409, 410, 429, 503].includes(res.status) ? await res.text().catch(() => '') : '';
+  const said = [409, 410, 412, 429, 503].includes(res.status) ? await res.text().catch(() => '') : '';
   const line =
     said ||
     (res.status === 401
@@ -233,29 +238,37 @@ async function pkRefused(res: Response): Promise<PkApiError> {
   return new PkApiError(res.status, line);
 }
 
-async function pkPost(make: (ts: number) => { url: string; init: RequestInit }): Promise<Response> {
+async function pkPost(make: (ts: number, srv: string) => { url: string; init: RequestInit }): Promise<Response> {
   let res: Response;
   try {
-    res = await signedFetch(make);
+    const srv = await serverKey();
+    res = await signedFetch((ts) => make(ts, srv));
   } catch (e) {
+    if (e instanceof ServerKeyError) throw new PkApiError(0, e.message);
     if (e instanceof HeldError) throw new PkApiError(429, e.message);
     throw new PkApiError(0, PK_OFFLINE);
   }
   if (!res.ok) throw await pkRefused(res);
   return res;
 }
-const pkJson = (path: string, body: (ts: number) => unknown) =>
-  pkPost((ts) => ({ url: path, init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(ts)) } }));
+const pkJson = (path: string, body: (ts: number, srv: string) => unknown) =>
+  pkPost((ts, srv) => ({ url: path, init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body(ts, srv)) } }));
 
-/** Replaces my account's sealed data blob. `first`: my first passkey is being saved. Returns how many passkeys the server holds for me. */
-export async function pkData(me: Identity, data: Uint8Array<ArrayBuffer>, first: boolean): Promise<number> {
+/**
+ * Replaces my account's sealed data blob. `first`: my first passkey is being
+ * saved. `ids`: the passkeys (wrap ids) it was sealed for; the server refuses
+ * (412) if I have one saved that is not among them. Returns how many
+ * passkeys the server holds for me.
+ */
+export async function pkData(me: Identity, data: Uint8Array<ArrayBuffer>, first: boolean, ids: string[]): Promise<number> {
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', data)));
   const f = first ? '1' : '';
-  const res = await pkPost((ts) => ({
-    url: `/api/pkdata${first ? '?first=1' : ''}`,
+  const named = pkFor(ids);
+  const res = await pkPost((ts, srv) => ({
+    url: `/api/pkdata?for=${named}${first ? '&first=1' : ''}`,
     init: {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', [H_FROM]: me.pub, [H_TS]: String(ts), [H_SIG]: me.sign(pkDataSigningBytes(me.pub, f, ts, hash)) },
+      headers: { 'Content-Type': 'application/octet-stream', [H_FROM]: me.pub, [H_TS]: String(ts), [H_SIG]: me.sign(pkDataSigningBytes(srv, me.pub, f, ts, hash, named)) },
       body: data,
     },
   }));
@@ -265,17 +278,17 @@ export async function pkData(me: Identity, data: Uint8Array<ArrayBuffer>, first:
 
 /** Saves a passkey's wrap and its sealed label. */
 export async function pkPut(me: Identity, id: string, wrap: string, meta: string): Promise<void> {
-  await pkJson('/api/pkput', (ts) => ({ ...signed(me, 'pkput', [id, wrap, meta], ts), id, wrap, meta }));
+  await pkJson('/api/pkput', (ts, srv) => ({ ...signed(me, srv, 'pkput', [id, wrap, meta], ts), id, wrap, meta }));
 }
 
 /** Removes one of my wraps (with the last one, the data blob too). */
 export async function pkDel(me: Identity, id: string): Promise<void> {
-  await pkJson('/api/pkdel', (ts) => ({ ...signed(me, 'pkdel', [id], ts), id }));
+  await pkJson('/api/pkdel', (ts, srv) => ({ ...signed(me, srv, 'pkdel', [id], ts), id }));
 }
 
 /** My saved passkeys (sealed labels) and when the data blob was last replaced. */
 export async function pkList(me: Identity): Promise<PkListResponse> {
-  const res = await pkJson('/api/pklist', (ts) => signed(me, 'pklist', [], ts));
+  const res = await pkJson('/api/pklist', (ts, srv) => signed(me, srv, 'pklist', [], ts));
   const ans = (await res.json().catch(() => null)) as Partial<PkListResponse> | null;
   const keys = Array.isArray(ans?.keys) ? ans.keys.filter((k) => typeof k?.id === 'string' && PK_ID_RE.test(k.id) && typeof k.meta === 'string' && typeof k.at === 'number') : [];
   return { keys, dataAt: typeof ans?.dataAt === 'number' ? ans.dataAt : null };
@@ -310,5 +323,5 @@ export async function pkGet(id: string): Promise<{ wrap: string; data: Uint8Arra
 
 /** Deletes my own account on the server (inbox wiped, membership ended). */
 export async function deleteAccount(me: Identity): Promise<void> {
-  await post<void>('/api/delete', (ts) => signed(me, 'delete', [me.pub], ts), false);
+  await post<void>('/api/delete', (ts, srv) => signed(me, srv, 'delete', [me.pub], ts), false);
 }

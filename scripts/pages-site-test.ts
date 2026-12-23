@@ -85,6 +85,10 @@ check('404 page: says not found, offers the start page', text('404.html').includ
 const headers = text('_headers');
 check('headers: the same strict CSP for every page', headers.includes("Content-Security-Policy: default-src 'none'") && headers.includes('X-Content-Type-Options: nosniff'));
 check('headers: /sw.js is never cached, so the old app\'s worker finds the new one', /\/sw\.js\r?\n\s+Cache-Control: no-cache/.test(headers));
+{
+  const hsts = headers.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('Strict-Transport-Security:'));
+  check('headers: https only for a year, this host alone, not on the preload list', hsts.length === 1 && hsts[0] === 'Strict-Transport-Security: max-age=31536000', hsts.join(' | '));
+}
 check('headers: /version.json is never cached', /\/version\.json\r?\n\s+Cache-Control: no-store/.test(headers));
 
 // ---------- the old app's service worker goes ----------

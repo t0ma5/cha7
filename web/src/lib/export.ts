@@ -50,6 +50,26 @@ function body(m: Message): string {
   return m.text;
 }
 
+/** What every line of a message after its first starts with in the text export. */
+export const EXPORT_INDENT = '    ';
+
+/**
+ * A message's text as it goes into the text export: every line after the
+ * first is indented. So only a line the export itself wrote can start at the
+ * left edge with a time and a name: text inside a message, whatever it says,
+ * never reads as another message, a quote or a reactions line.
+ */
+function lined(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l, i) => (i && l ? EXPORT_INDENT + l : l))
+    .join('\n');
+}
+
+/** One line, whatever it held (a quote, a name). */
+const oneLine = (text: string): string => text.replace(/\s*[\r\n]+\s*/g, ' ');
+
 export function chatToText(
   messages: Message[],
   peerName: string,
@@ -62,13 +82,13 @@ export function chatToText(
   const onceIds = onceIdsOf(messages);
   for (const m of messages) {
     if (m.sys) {
-      lines.push(`[${stamp(m.ts)}] * ${names ? names.sys(m) : 'Chat updated'}`);
+      lines.push(`[${stamp(m.ts)}] * ${oneLine(names ? names.sys(m) : 'Chat updated')}`);
       continue;
     }
     const who = m.out ? myName : group && m.from ? group.member(m.from) : peerName;
     const edited = m.edited && !m.deleted ? ' (edited)' : '';
-    lines.push(`[${stamp(m.ts)}] ${who}${edited}: ${body(m)}`);
-    if (m.reply) lines.push(`  ↳ ${quoteText(m.reply, onceIds.has(m.reply.id))}`);
+    lines.push(`[${stamp(m.ts)}] ${oneLine(who)}${edited}: ${lined(body(m))}`);
+    if (m.reply) lines.push(`  ↳ ${oneLine(quoteText(m.reply, onceIds.has(m.reply.id)))}`);
     const others = Object.entries(m.reacts ?? {});
     if (!m.deleted && (m.reactMe || m.reactThem || others.length)) {
       const r = [

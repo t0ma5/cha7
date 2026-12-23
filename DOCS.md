@@ -57,8 +57,21 @@ signed envelopes along and deletes them once they're delivered.
   computer; the iPhone doesn't offer this to web apps): cha7 is in the
   system's share sheet for photos, videos, audio, any file, links and text.
   The share is a POST to `/share` that the **service worker** answers on the
-  device (`takeShare` in `web/public/sw.js`): it keeps up to 20 files and
-  the text in a cache of its own (`cha7-share`) and opens the app. After the
+  device (`takeShare` in `web/public/sw.js`): it keeps up to 20 files
+  (512 MB in all; what comes after is counted as "more") and
+  the text in a cache of its own (`cha7-share`) and opens the app.
+  Only a share from the device is taken (`shareAllowed`): a top-level
+  page load with no referrer, or one from the app itself. A form on
+  another site that posts to `/share` is turned away (to `/`, nothing
+  kept, nothing replaced), also inside a frame. What the worker goes by:
+  the request's `mode` (`navigate`) and `destination` (`document`), its
+  `referrer` (empty, an app on the device (`android-app://…`), or this
+  address), and `Sec-Fetch-Site` (`none` or
+  `same-origin`) and `Origin` (absent, `null` or this address) **where the
+  browser shows them to a service worker**. Browsers add those two headers
+  after the service worker was asked, so in practice the referrer decides;
+  the share sheet sends none, which is why an empty one is taken. See
+  [the limit](#limits-share-in). After the
   app lock, cha7 asks **Send to…** (`ShareTo.svelte`); the chosen chat
   opens with the files in the usual preview (edit, caption, album) or the
   text in the message box, links cleaned (`web/src/lib/sharein.ts`).
@@ -731,7 +744,9 @@ signed envelopes along and deletes them once they're delivered.
   - Code: `lib/groupcall.svelte.ts` (the mesh), `lib/groupcall.ts`,
     `GroupCallScreen.svelte`.
 - Message requests: strangers can send up to 10 messages until accepted;
-  block and unblock.
+  block and unblock. An inbox counts at most 500 strangers at a time (at
+  most 100 of them through any one friend server); one that was last
+  heard from 90 days ago is forgotten and starts at 10 again.
 - Offline queue: messages, receipts and edits wait on the device and go out
   when the connection is back. What fails for a passing reason (no network,
   a busy or full inbox) is tried again after 5 s, then 10, 20, 40, at most
@@ -898,7 +913,10 @@ signed envelopes along and deletes them once they're delivered.
   - *cha7's own `.txt` export* (Export .txt of a 1:1 chat), picked with
     Import WhatsApp: recognised by its first two lines ("cha7 chat with
     Name", "Exported …") and read as itself (`parseCha7Txt`), shown as
-    "from cha7". Its header names the other person, so "Which one is you?"
+    "from cha7". An indented line (four spaces) belongs to the message
+    above it, whatever it looks like. An export from before 23.12.26 has
+    a message's further lines at the left edge: read as before (a line
+    there that starts with four spaces loses them). Its header names the other person, so "Which one is you?"
     starts on the other name: right whoever wrote more, and right for a file
     exported on the other side of the chat (there the names swap). "(edited)"
     marks an edited message (not a third person); `[photo]`, `[video]`,
@@ -1397,7 +1415,11 @@ signed envelopes along and deletes them once they're delivered.
   file is never shown, played or opened in the app, whatever it is: it can
   only be saved. Caption, reply, forward, edit and delete work as for photos.
   See Media.
-- Export a chat as .txt or .json (with reactions: a `(reactions: …)` line in
+- Export a chat as .txt or .json. In the text, every line of a message
+  after its first is indented by four spaces, and a quote or a name is one
+  line: only a line the export itself wrote starts at the left edge with a
+  time and a name, whatever a message says (`lined` in
+  `web/src/lib/export.ts`). (With reactions: a `(reactions: …)` line in
   the text, a `reactions: { me, them }` field in the JSON; a video as
   `[video]`; a shared file as
   `[file: name]` in the text and with its name in the JSON; a contact card
@@ -1530,10 +1552,17 @@ signed envelopes along and deletes them once they're delivered.
     sealed like a message, one envelope to each **accepted** contact and
     one to my own other devices, only when it changes. A new contact gets it
     once: on accepting a request, on unblocking, when someone joins with my
-    invite, and right behind my first message to a contact I added by link.
+    invite, and, for a contact I added by link, once anything of theirs
+    arrives (so once they accepted me: `avWait`).
     Never to a message request I haven't accepted, never to someone I
     blocked, never to a group as such. The server sees only one more
     envelope.
+    **Taken only from a contact I accepted** (`Planner.avatar` in
+    `batch.ts`): a photo from a request, a blocked person or a stranger is
+    not stored at all. Whoever adds me gets my photo when I accept, and
+    their app sends theirs when it hears from me. (Before 23.12.26 a
+    request's photo was kept, unseen, until accepted; one kept that way
+    stays.)
   - *What is kept:* checked on arrival (`shared/src/avatar.ts`): base64url,
     at most 10 KB, a still WebP or a JPEG told by its first bytes, no side
     over 512 px (so a tiny file can't unpack into a huge picture); anything
@@ -1568,6 +1597,14 @@ signed envelopes along and deletes them once they're delivered.
     "Works" or why not); **Remove**; **Add another passkey** (up to 8 per
     account, for example one per password manager); when contacts and
     groups were last saved.
+  - *The rotating keys are sealed to each passkey.* The backup holds the
+    chain of rotating keys (the keys that open messages still on their
+    way). It is stored once per saved passkey, each copy sealed to a key
+    only that passkey gives. The account key alone does not open it. A
+    passkey saved before 23.12.26 shows "Tap “Check passkey” once: it
+    finishes an update that seals your keys to this passkey."; until that
+    tap (or a restore with it) the backup keeps one copy that the account
+    key opens, as before.
   - *Kept fresh by itself:* while cha7 is open, any unlocked device that
     knows of the backup uploads contacts, groups and keys again, at most
     once a day and only when something changed. A device learns of a
@@ -1909,6 +1946,16 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   rule; the Deploy button's form saves the secret on the Worker before the
   build, where the script can't read it, so there the server's answer is
   the check.
+- <a id="join-once"></a>**One invite, one member; one secret, one admin.**
+  The registry handles joins one at a time per joining key and per invite
+  (or the bootstrap secret): a second request that arrives while the
+  first waits for the new member's inbox is answered after it
+  (`oneAtATime`, `joinNow` in `worker/src/registry.ts`). Two keys with
+  the same invite at the same moment: one joins, the other gets 403. One
+  key twice: both get 200 and there is one member. An invite (or the
+  bootstrap) is given back after a failure only if its key did not
+  become a member in the meantime, and the bootstrap's "used by" is read
+  and written without a wait in between.
 - <a id="server-key"></a>**The server's key** (`shared/src/cert.ts`): every
   server has an Ed25519 signing key.
   - It is derived from the secret `CERT_KEY`: HKDF-SHA256 with the label
@@ -1919,6 +1966,30 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     member's certificate would stop working, and another server would see
     a different server.
   - Its public half is published at [`/api/instance`](#api-instance).
+  - <a id="signed-for-server"></a>**What an account signs for its server
+    names that server.** The join (`cha7-join-v2`), every signed registry
+    action (`cha7-admin-v2`: invites, members, remove, delete, config,
+    usage, federation, TURN, the passkey calls), the passkey data upload
+    (`cha7-pkdata-v2`) and the request for a certificate
+    (`cha7-cert-get-v2`) have the server's public key as the first signed
+    field. The server checks them against its own key. An account that
+    is a member of two servers (the same account key at both) signs each
+    request for one of them; the other answers 401.
+    - *How the app knows the key* (`web/src/lib/serverkey.ts`): it asks
+      `GET /api/instance?n=<random>` once and takes the key only if the
+      answer is signed by that key over **this page's address** and the
+      random value. A server can't name another server's key: it could
+      not sign for it. The key is then kept on the device (kv
+      `serverKeyOk`): one Worker request per device, not per action. The
+      key the inbox's hello names (`sk`) is not proved and never signed
+      for as it is; if it differs from the one kept (the server's secret
+      was replaced), the key is asked for again, with proof.
+    - The command line does the same (`serverKeyOf` in
+      `cli/src/client.ts`) and keeps the key in its state file (`sk`). A
+      state file from before has none: it is asked for when first needed.
+    - Not bound this way: what is signed for an **inbox** (the connect,
+      sends, files, key lookups, the app lock). Those name the inbox, and
+      an inbox exists on one server.
 - <a id="membership-cert"></a>**Membership certificate** (federation step 0,
   built 15.12.26): the server's signature that an account key is a member
   **until a date**.
@@ -1939,7 +2010,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
       inbox first. So this needs no registry call, reads nothing and writes
       nothing;
     - the same inbox over HTTP, `GET /inbox/<key>/cert`, signed with the
-      account key (`cha7-cert-get-v1`, key, time): for the command line
+      account key (`cha7-cert-get-v2`, the server's key, key, time): for the command line
       between connects, and for an app whose socket stays open for days.
       One Worker request and one Durable Object request, nothing written;
       at most 6 a minute.
@@ -2525,6 +2596,19 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     a view-once message, whatever the sender's app put in the quote, and
     it no longer matters whether the quoted message is in the loaded part
     of the chat.
+  - <a id="reply-quotes"></a>*What a reply's quote shows is this device's
+    own.* Of the quote that travels with a reply only the **id** of the
+    quoted message is used. Who wrote it, what kind it is and the snippet
+    are made from the row this device holds under that id in that chat
+    (`quoteOfRow`, `Planner.quote` in `batch.ts`): one row read per reply,
+    in the batch's transaction. So a reply can't show words under a name
+    that this device never got from that name. A message quoted from
+    another chat, a line about the chat, or one this device does not have
+    (deleted here, older than this device's history) shows as "Message
+    not on this device" with no name (`miss` on the stored quote; it is
+    kept in backups and exports as that line). If the message arrives
+    later and is on screen, the bubble shows it then (`liveQuote`). The
+    same for group chats and for the `sync` copy of my own reply.
     Opening (`Chats.openOnce`): the file is loaded first if it isn't here
     (the auto-download setting applies as for any file), then the row is
     rewritten without text, media, "edited" or mentions (`onceScrub`,
@@ -2764,7 +2848,14 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     both. A device stores only the chain key of the oldest
     epoch it still needs (IndexedDB kv `fs`) and works out the later ones.
     The chain starts from 32 random bytes, never from the account key: the
-    account key alone gives none of them.
+    account key alone gives none of them. (What the account key does give:
+    the right to connect as a device of the account. A device that has it
+    and no chain is handed the chain by another device, see "Several
+    devices" below. So the chain is out of reach of someone who only holds
+    a copy of the account key and stored ciphertext, such as a copied
+    [passkey backup](#limits-passkey-backup) blob; it is not out of reach
+    of someone who can use the account key against the server while
+    another device of the account is in use.)
   - *Why a chain and not a new random key each time.* All devices of an
     account must have the same keys. With a chain no device has to send a
     new key to the others (no sync message, no "who rotates", no race), a
@@ -2822,7 +2913,8 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     to the front, the network returns or the socket connects, it asks again
     at once (`askAgain` in `web/src/lib/inbox.ts`), and anything that
     arrives from them ends the wait. A profile photo for such a contact
-    leaves the outbox and goes once they are back (`avWait`).
+    leaves the outbox and goes once they are back, or right behind my
+    next message to them (`avWait` with `avKeys`).
   - *Several devices.* A device link and a backup carry the chain, so a
     linked or restored device has the same keys at once. The very first
     device of an account makes the chain and publishes it with mode `first`,
@@ -2965,20 +3057,43 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     answers with are called *PRF* below.
   - *Keys* (HKDF-SHA256, salt = that same label):
     `id = HKDF(PRF, "id")` (16 bytes: where the server keeps the wrap),
-    `kek = HKDF(PRF, "wrap")`, `dataKey = HKDF(seed, "data")`.
+    `kek = HKDF(PRF, "wrap")`, `dataKey = HKDF(seed, "data")`, and the
+    passkey's **box keys**: an X25519 secret `HKDF(PRF, "box-x")` and an
+    ML-KEM-768 key pair made from `HKDF(PRF, "box-m", 64 bytes)`. Their
+    public halves (32 + 1184 bytes) are the passkey's *box*.
   - *What the server holds* (the registry; ciphertext only, sealed with
     XChaCha20-Poly1305 and a random 24-byte nonce):
     - per passkey, a **wrap**: `0x01 ‖ seal(kek, AD[id], seed)`, 73 bytes;
       and its **label**: `seal(dataKey, AD[account, id], {label, host,
-      credential id, created})`, at most 400 bytes (a credential id too
-      long to fit is left out);
-    - per account, one **data** blob: `0x01 ‖ seal(dataKey, AD[account],
+      credential id, created, box})`, at most 2200 bytes (a credential id
+      too long to fit is left out). `box`: the passkey's public box keys.
+      They are inside the seal, so only a holder of the account key can
+      name the keys a copy of the chain is made for;
+    - per account, one **data** blob: `0x02 ‖ seal(dataKey, AD[account],
       json)`, at most 256 KB. The JSON is a backup's payload **without the
       seed and without messages**: name, membership certificate, admin
-      flag, the chain of rotating keys, contacts and blocks, group chats,
-      open invites, member names. From every chat's row the profile photo,
-      the last message's text (and who sent it, its album) and the unread
+      flag, contacts and blocks, group chats, open invites, member names,
+      and the chain of rotating keys as `fsFor`: one copy per saved
+      passkey, by wrap id. From every chat's row the profile photo, the
+      last message's text (and who sent it, its album) and the unread
       count are taken out.
+    - *A copy of the chain* (`sealChainFor`, `openChainFor`): a one-time
+      X25519 public key (32 bytes) ‖ an ML-KEM-768 ciphertext (1088
+      bytes) ‖ `seal(key, AD[account, id], chain)`. `key` =
+      HKDF(X25519 shared secret ‖ ML-KEM shared secret), bound to the
+      account, the wrap id, the one-time key, and the hashes of the
+      ciphertext and of the box. Both halves must be broken to open it
+      (the same hybrid as for messages). Whoever has the account key but
+      not the passkey opens the rest of the blob and not the chain.
+    - *Passkeys from before 23.12.26* have no box keys in their label. As
+      long as one of them is saved and was not used since, the blob also
+      carries the chain once in the old way (`fs`, opened by `dataKey`
+      alone), so that passkey still restores everything. "Check passkey"
+      or a restore with it writes its box keys into the label
+      (`pkput` again, same wrap); the next upload then has a copy for it
+      and no `fs`. A device stops writing `fs` for good once it uploaded
+      a blob without it. A blob with the first byte `0x01` (uploaded by
+      an older app) is still opened.
     The first byte is the format; an unknown one is refused ("made by a
     newer cha7"). The associated data ties a wrap to its id and the data
     to its account.
@@ -2990,15 +3105,21 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     not enabled. If the PRF answer only comes on use (some platforms), a
     second tap asks for it (`credentials.get`). Then: upload the data
     (`pkdata`), store the wrap and label (`pkput`), fetch them back
-    (`pkget`) and open wrap and data with the PRF in hand. Only then is
-    the backup on. If anything fails after the passkey was made, the wrap
+    (`pkget`) and open wrap and data with the PRF in hand. The data is
+    sealed for every passkey in the account's list (`pklist`, read just
+    before) and the new one; if another device saved a passkey in that
+    moment (412), the list is read again and the save tried up to three
+    times. Only then is the backup on. If anything fails after the passkey was made, the wrap
     is removed again, the browser is asked to tell the password manager
     (`signalUnknownCredential`, where it exists), and the message says
     "Nothing was saved. Delete "cha7 backup" in your password manager."
   - *Restoring* (`pkRestore`): `credentials.get` with an empty allow list
     (the browser shows this address's passkeys) → PRF → `id` → `GET
     /api/pkget?id=` → open the wrap → the account key worked out from the
-    seed must be the one the data is sealed for → open the data → the
+    seed must be the one the data is sealed for → open the data → open
+    this passkey's copy of the chain (no copy and no chain in the old
+    way: "This backup holds no keys for this passkey yet. Open cha7 on a
+    device you still use, wait a minute, then try again.") → the
     same checks and cleaning as a backup file (`parsePayload`) → the
     restore path of a backup file (`applyRestored`). The app-lock passkey
     picked by mistake has no wrap under its id: "No cha7 backup for this
@@ -3007,8 +3128,8 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 
     | Call | Who | What |
     |---|---|---|
-    | `POST /api/pkdata[?first=1]` | member, signed headers (`Cha7-From`, `Cha7-Ts`, `Cha7-Sig` over `cha7-pkdata-v1` + key, `first`, time, SHA-256 of the body) | replaces the data blob. Refused: a time not later than the stored one (409: no replay of an old blob), over 256 KB (413), more than 20 a day (429), no saved passkey unless `first=1` (410: the app then turns the backup off on that device). Answers how many passkeys the account has. |
-    | `POST /api/pkput {id, wrap, meta}` | member, signed like the admin actions (single-use nonce) | stores a wrap and its label. Refused: no data blob yet (409), an id that holds another account (409), a 9th passkey (429). |
+    | `POST /api/pkdata?for=<ids>[&first=1]` | member, signed headers (`Cha7-From`, `Cha7-Ts`, `Cha7-Sig` over `cha7-pkdata-v2` + the server's key, the account key, `first`, time, SHA-256 of the body, `for`) | replaces the data blob. `for`: the wrap ids the blob has a copy of the chain for (1 to 9, sorted, joined by dots). Refused: no `for` (400), a saved passkey of the account that `for` does not name (412 "Your saved passkeys changed. Try again.": a device that has not heard of a passkey saved elsewhere reads the list again and uploads once more, so it never replaces the blob with one that passkey can't open), a time not later than the stored one (409: no replay of an old blob), over 256 KB (413), more than 20 a day (429), no saved passkey unless `first=1` (410: the app then turns the backup off on that device). Answers how many passkeys the account has. |
+    | `POST /api/pkput {id, wrap, meta}` | member, signed like the admin actions (single-use nonce) | stores a wrap and its label (again for an id the account holds already: the label of an older passkey gets its box keys this way). Refused: no data blob yet (409), an id that holds another account (409), a 9th passkey (429). |
     | `GET /api/pkget?id=` | anyone (a restoring device has no account yet) | the wrap in the header `Cha7-Wrap`, the data blob as body, `Cache-Control: no-store`; 404 for an unknown id. At most 60 a minute for all callers together (429), counted in memory before any row is read. |
     | `POST /api/pkdel {id}` | member, signed | removes the caller's wrap; with the last one the data blob goes too (also for an id that was never stored: the clean-up of a save that failed halfway). |
     | `POST /api/pklist` | member, signed | the caller's wraps (id, label, time) and when the data was last replaced. |
@@ -3020,8 +3141,13 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     backups are: 20 seconds after the start, then every half hour while
     the app is open; one at a time, the Web Lock `cha7-passkey-refresh`):
     due when a day has passed since the last upload or look, or at once
-    when the account's rotating keys were made anew. It builds the data,
-    and uploads it only if its SHA-256 differs from the last upload's
+    when the account's rotating keys were made anew. It reads the
+    account's passkeys (`pklist`) when it does not know them yet or one
+    still waits for its box keys, builds the data with a copy of the
+    chain for each,
+    and uploads it only if the SHA-256 of what is in it and whom it is
+    sealed for (not of the sealed bytes: sealing is random) differs from
+    the last upload's
     (the chain of rotating keys moves on daily, so on a device in daily
     use it usually does). What the device remembers is in the `kv` row
     `passkeyBackup` (sealed by the app lock like the rest): the number of
@@ -3162,7 +3288,22 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   content.
 - **Contacts on the server:** the inbox knows each sender's state (accepted,
   blocked, stranger) to drop blocked senders and cap strangers (my own key,
-  the notes chat, is never in that list). The full list
+  the notes chat, is never in that list).
+  - *The strangers' counts* (table `strangers` in the inbox: sender,
+    messages so far, `at` = when the last one came, `h` = the friend
+    server it came through, empty for this server). At most 500 rows
+    (`MAX_STRANGERS`), of which at most 100 with the same `h`
+    (`MAX_STRANGERS_PER_SERVER`, `strangerRoom` in
+    `shared/src/protocol.ts`): one friend server can't use up the list
+    for everyone else. A row not written for 90 days
+    (`STRANGER_KEEP_DAYS`) is deleted: by the inbox's cleanup alarm, and
+    at once when the list is full and a new stranger writes. Such a
+    sender starts over at the admin's "messages before acceptance". With
+    that setting at 0 no stranger's message is taken, the first included.
+    Inbox schema 19 added `at` and `h` (rows from before count as written
+    on the day of the update, from this server).
+
+  The full list
   each app sends on connect only fills in unknown entries; changes travel as
   single `contact` frames, so a stale device can't undo a newer block or
   unblock. A fourth state, `group`, is for members of my group chats who
@@ -3539,6 +3680,18 @@ other server first.
    - my certificate is signed by my server's pinned key (a server speaks
      only for its own members);
    - every envelope is from me and for that inbox.
+
+   Before that, **my own server** checks my signature on every envelope
+   it passes on (`fedOutbound`): what leaves under my server's key in a
+   member's name, that member signed, and each envelope is for the inbox
+   in the address. One that does not check: 400, and the friend server
+   hears nothing. Cost: up to 16 Ed25519 checks per request (one per
+   envelope of a batch), about 0.1 to 0.25 ms each (measured with Node's
+   WebCrypto on envelopes of 2 to 64 KB), so under 4 ms for a full batch
+   of the largest envelopes and about 0.15 ms for one message. They run
+   after the member's per-minute count, so a flood is cut off first. A
+   scheduled message handed over by the member's own inbox
+   (`fedSendHeld`) was checked there when it was taken.
 4. The friend's inbox gets it by RPC (`fedSend`, `fedKey`), which nothing
    outside the Worker can call. It goes through everything a local send
    goes through (my signature, blocked, strangers, rate limits, full inbox)
@@ -3653,6 +3806,15 @@ local one costs)
 - The friend's server signs its answer: its key, the signature of the
   request it answers, and the status (`fedAnswerBytes`, header
   `Cha7-Server-Sig`). My server checks it with the key its admin pinned.
+- **Only an answer to a request that checked.** A server puts its
+  signature on an answer only after the request's own signature checked
+  (the pinned key, the address, the method and path, the body's hash, the
+  member). Anything else (a server not on the list, a signature that
+  does not fit, a body other than the signed one) is answered without
+  one. A request that is signed right and refused for another reason (a
+  clock too far off, a paused server, a version) still gets a signed
+  answer, so the asking server can tell a refusal from a changed answer
+  (`fedCheck`, `signAnswer` in `worker/src/fed.ts`).
 - An answer that does not check (no signature, another key, or no answer)
   makes my server ask that server who it is (`/api/instance`), at most
   once a minute (`FedSuspects`, in memory):
@@ -4066,8 +4228,11 @@ local one costs)
   **own** inbox, with the list of readers (the other members; at most 9):
   the same `PUT`, with a `Cha7-Readers` header that is inside the signature
   (context `cha7-blobshare-v1`), accepted only from the inbox's owner. The
-  `media` message says where the file is (`blob.at` = the sender's key) and
-  each member downloads it there with a `GET` signed by their own key the
+  `media` message says where the file is (`blob.at` = the sender's key;
+  the only inbox a received message may name: one that names anyone
+  else's is read as naming none, `fileAtSender` in `batch.ts`, so a
+  device never asks a third inbox for a file because a message said so)
+  and each member downloads it there with a `GET` signed by their own key the
   same way the owner signs (`Cha7-From` names them; membership certificate
   and the registry's member check as for a send). Anyone not on the list,
   or no longer a member, gets 404. The inbox notes per reader which chunks
@@ -4531,8 +4696,11 @@ that file). The start page's **How it works** opens it.
     other devices" no longer holds up the ack or the next batch).
   - The rules are in `web/src/lib/batch.ts` (pure, tested by `npm run
     test:batch`); `batchTx` in `web/src/lib/db.ts` is the transaction.
-  The app remembers every message id for 32 days, so replays and duplicates
-  are dropped.
+  The app remembers every message id for 41 days, so replays and duplicates
+  are dropped: 30 days a message can wait on a server, 7 days a rotating
+  key may still be used after its day, 2 days it is kept after that, and 2
+  more. So an id is forgotten only after every key that could open its
+  message is gone (`SEEN_KEEP_MS`; before 23.12.26 it was 32 days).
 - The outbox is updated in a single transaction (several tabs can't lose
   each other's items) and flushed oldest first; neighbouring items for the
   same inbox go in one request. If anything is left after a flush (no
@@ -4611,9 +4779,46 @@ that file). The start page's **How it works** opens it.
   `shared/src/clock.ts`). A clock within 5 s is left alone; a new
   difference counts only when two of the last three answers agree. Message
   times, edit and delete windows, timers, view once and the rotating keys'
-  days use the corrected time; keys are still deleted only after the inbox
-  accepted a connect signed with that same clock. Settings › General says
+  days use the corrected time. Settings › General says
   "This device's clock is N min fast / slow" when it is off.
+  - <a id="delete-time"></a>**Deleting goes by both clocks.** What can't
+    be taken back (a disappearing message that is due, a view-once
+    message nobody opened in 14 days, a note out of the trash, files of
+    "delete old media", old rotating keys, old seen-ids) is deleted by
+    the **earlier** of the device's own clock and the corrected one
+    (`sweepNow` in `web/src/lib/clock.ts`, `SafeTime` in
+    `shared/src/clock.ts`). So a server that names a time far ahead
+    deletes nothing on a device, and neither does a device clock set
+    ahead while the server's time is known.
+    - That time never runs back: the highest one used is kept (kv
+      `clockHigh`, written at most every 10 minutes). A device clock set
+      back, or a server naming a time long past, keeps nothing alive that
+      was due. The mark only rises once the server's time was read since
+      the app started, and is taken back only when both clocks agree with
+      each other (within a minute) on an earlier time.
+    - What is **shown** goes by the corrected clock as before: a message
+      past its time is hidden at once, a view-once message past its 14
+      days can't be opened.
+    - The price: on a device whose own clock is behind, the deleting
+      itself happens that much later (an hour behind: an hour later; a
+      clock years behind: not until it is set right).
+  - **Old rotating keys** are deleted only right after the inbox accepted
+    a connect, by that same earlier time, and in small steps: the chain
+    moves on by at most 3 days per step and at most one step an hour
+    (`PRUNE_STEP_EPOCHS`, `PRUNE_EVERY_MS` in `keys.ts`; kv `fsPruned`).
+    In daily use that is one day a day. After weeks away the chain
+    catches up over some hours of use, and until then old keys are kept
+    longer. One wrong reading of the time costs at most 3 days of the
+    oldest keys, which no waiting message needs (keys are kept 9 days
+    longer than a message can wait).
+- <a id="edit-order"></a>**Edits from the other side, in any order:** an
+  edit carries its writer's time stamp (the envelope's, under their
+  signature). The row remembers the stamp of the edit it shows (`ets`),
+  and an edit with an older stamp that arrives later changes nothing; two
+  with the same stamp: the one whose text sorts higher, on every device
+  (`Planner.change` in `batch.ts`). So all my devices end with the same
+  text, however the edits were delivered. (My own edits from my other
+  devices were ordered this way already, by `at`.)
 - <a id="give-up"></a>**Giving up instead of looping:** five refused connects in a row (the
   site answers, the socket doesn't open), or five 401s on key lookups and
   file requests, stop automatic tries for 15 minutes; coming back to the
@@ -4896,7 +5101,9 @@ node cli/dist/cha7.mjs send --to me "Backup OK"
 
 `~/.cha7/<profile>.json` (default profile `default`; `CHA7_HOME` moves the
 folder, `CHA7_KEYFILE` names the file). It holds the account seed, the chain
-of rotating keys, the membership certificate, the server's address, the
+of rotating keys, the membership certificate, the server's address and
+its public key (asked for with proof at the join; what the bot signs for
+the server [names that key](#signed-for-server)), the
 owner, the names and groups the bot knows, other people's rotating keys, the
 ids it has seen, the owner's messages not yet read, and what still has to be
 sent.
@@ -5356,11 +5563,15 @@ Object wakes, and an unlock try with an unknown lock id writes nothing.
 that turned it on: at most **one upload a day** while the app is open (1
 Workers + 1 registry request, about 3 rows read, 2 written: the data blob
 and the day's counter), and nothing on a day without a change or without
-the app. Saving a passkey is 4 requests (data, wrap, the test fetch, the
-list), a check or a restore is 1 (2 rows read), opening Settings › Backup
-is 1 (the list). The data blob (at most 256 KB per account, usually a few
-KB) and up to 8 wraps of about 0.6 KB each count toward the 5 GB of
-storage. Not measured with `scripts/load.ts`. All of it goes to the one
+the app (plus one read of the list, `pklist`, on a device that does not
+know the account's passkeys yet, and one after a passkey was saved on
+another device). Saving a passkey is 5 requests (the list, data, wrap,
+the test fetch, the list), a check or a restore is 1 (2 rows read; a
+check of a passkey from before 23.12.26 is followed once by a list, a
+`pkput` and an upload), opening Settings › Backup is 1 (the list). The
+data blob (at most 256 KB per account, usually a few KB plus about 1.7 KB
+per saved passkey for its copy of the chain) and up to 8 wraps with
+labels of about 2.3 KB each count toward the 5 GB of storage. Not measured with `scripts/load.ts`. All of it goes to the one
 registry object, whose daily read cap (admin setting) covers it.
 **The open door:** `GET /api/pkget` needs no login (a device that restores
 has no account yet), so anyone can call it. Each call costs **1 Workers
@@ -5777,7 +5988,19 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     right behind the first member's; a member who answers within that
     moment, or a copy held up by your own inbox, can still win the race).
     The device that sent the message always has it.
+- <a id="limits-share-in"></a>**Share into cha7:** a page on another site
+  that hides its referrer can still post to `/share`: to the service
+  worker it looks like a share from the device (the browser shows a
+  service worker neither `Sec-Fetch-Site` nor `Origin`). All it gets:
+  the app opens with "Send to…" and text or files of that page's choosing
+  (at most 20 files, 512 MB). Nothing is sent unless the person picks a
+  chat, what is not sent is dropped after 15 minutes, and a share that
+  waited there is replaced. A page that names itself is turned away.
 - <a id="limits-disappearing"></a>**Disappearing messages:**
+  - **Deleted when both clocks say so.** A message past its time is
+    hidden at once; its row and file are deleted when the device's own
+    clock has passed that time too ([why](#delete-time)). On a device
+    whose clock is behind, that is later by as much.
   - **A promise kept by each app, not a lock.** Until a message goes, the
     other side can read it, copy it, forward it, save its photo or file, or
     photograph the screen; a modified app can keep whatever it was sent.
@@ -5934,9 +6157,22 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     blob (an older contact list and an older chain of rotating keys, which
     still works out today's keys). It can't swap in another account's
     data or another passkey's wrap: neither opens.
-  - **The data's key comes from the account key alone.** Whoever has the
-    account key (from a backup file, a device) can read the data blob if
-    they get it; they could read the same from that device or file anyway.
+  - **The data's key comes from the account key alone, the chain's does
+    not.** Whoever has the account key (from a backup file, a device) and
+    gets the data blob can read the contact list, the groups and the
+    names in it. The chain of rotating keys in it is sealed to each
+    passkey: the account key does not open it. Two things this does not
+    change:
+    - a passkey saved before 23.12.26 and not used since keeps one copy
+      of the chain in the blob that the account key opens, until "Check
+      passkey" or a restore with it;
+    - whoever has the account key **and can still act as a member** can
+      save a passkey of their own (it shows in the list on the card) and
+      is then sealed to like any other; they can also connect as a new
+      device, which is handed the chain by another device of the account
+      ("Several devices" under rotating keys). The sealing protects a
+      blob that someone copied, not an account whose key is in use
+      elsewhere.
   - **No messages, no photos, no files.** Only the account, contacts,
     blocks, groups, open invites and member names. Contacts' profile
     photos and the chat list's last lines are not in it. For history, use
@@ -6300,7 +6536,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `web/` | Svelte 5 + Vite client, `public/_headers` (CSP), `404.html`, `sw.js`, icons. `landing/` + `vite.landing.config.ts`: the landing page of cha7.pages.dev (the start page's look without the app); `pages-site/`: the rest of that static site (its 404 page, a service worker that removes the old app). |
 | `web/src/components/PromoHero.svelte`, `PromoAbout.svelte` | The start page's top (logo, chips, demo in a phone) and its "What is cha7?" with the 16 feature cards. Used by the app's start page (`Welcome.svelte`) and by the landing page of cha7.pages.dev, so the two look the same. Tests: `scripts/pages-site-test.ts` (`npm run test:pages-site`). |
 | `shared/src/frontdoor.ts`, `origin.ts` | [The front door](#front-door): path split, cheap checks, forward to the Durable Object; used by the Worker's fetch handler. Which page addresses may connect and which one a push names ([origins](#origins)). Tests: `scripts/frontdoor-test.ts` (`npm run test:frontdoor`), `scripts/origin-test.ts` (`npm run test:origin`). |
-| `shared/src/cert.ts`, `worker/src/instance.ts`, `web/src/lib/cert.ts` | [The server's key](#server-key) (derived from `CERT_KEY`), [membership certificates](#membership-cert) as its signatures that end after 7 days, and what [`/api/instance`](#api-instance) signs: WebCrypto only, the same code in the Worker, the app, the command line and the tests. The Worker's `/api/instance` (no Durable Object). The app's side: which certificate it sends, when it fetches and stores one. Tests: `scripts/cert-test.ts`, `scripts/certclient-test.ts`. |
+| `shared/src/cert.ts`, `worker/src/instance.ts`, `web/src/lib/cert.ts`, `web/src/lib/serverkey.ts` | [The server's key](#server-key) (derived from `CERT_KEY`), [membership certificates](#membership-cert) as its signatures that end after 7 days, and what [`/api/instance`](#api-instance) signs: WebCrypto only, the same code in the Worker, the app, the command line and the tests. The Worker's `/api/instance` (no Durable Object). The app's side: which certificate it sends, when it fetches and stores one, and [the server key it signs for](#signed-for-server). Tests: `scripts/cert-test.ts`, `scripts/certclient-test.ts`. |
 | `shared/src/version.ts` | [`/version.json`](#version-json): what the build writes (`build`, `v`, `built`), the update check (`build` only), and a careful reader for another server's file. Test: `scripts/version-test.ts`. |
 | `wrangler.jsonc` (root) | cha7 as one Worker for a button instance: the app's files as static assets, code only on `/api/*` and `/inbox/*`, the 404 page for the rest. No route, no vars. Also for local runs (`npm run dev:one`, port 8801). The live instance uses `worker/wrangler.jsonc`; `scripts/config-test.ts` keeps the two in step. |
 | `web/pages-site/`, `scripts/pages-site-test.ts` | The static site `cha7.pages.dev` becomes after the move: start page, 404 page, a service worker that only removes the old app's one, and `build.mjs` (`npm run build:pages-site`, into `web/dist-pages`, with the demo and the white paper from `web/dist`). Its test (`npm run test:pages-site`): no app, no Functions, nothing about where the app is. |
@@ -6510,6 +6746,15 @@ every day.
   commit can be taken back before it reaches any copy), puts it on your
   main branch, and Cloudflare builds and deploys it by itself. Keys,
   members and messages stay; open apps offer the update by themselves.
+- "Out for 2 days" is counted from when **GitHub received** the commit on
+  cha7's main branch, not from the date written inside the commit (a
+  commit's author can write any date there). The workflow asks GitHub for
+  the main branch's list of pushes (the repository activity,
+  `repos/t0ma5/cha7/activity`) and takes the newest push that is 2 days
+  old and still part of main. A commit that was taken back off main (a
+  force push) is never taken. **If that list can't be read, nothing is
+  updated** and the run fails with the reason; the next day's run tries
+  again.
 - What changed is in the run's summary (Actions › Update cha7 › the run).
 - Read the notes for versions that need care: [Deploy](#deploy).
 - To stop updates: Actions › Update cha7 › "Disable workflow".
@@ -6542,11 +6787,24 @@ is no git merge):
 - Workflow files (`.github/workflows/`) are never changed: GitHub does not
   let a workflow do that. If the workflow itself ever needs a newer text,
   the release notes say so.
+  - **23.12.26: it does.** The workflow now reads the list of pushes with
+    the run's own token and hands it to the update script (`--activity`),
+    and the `actions/checkout` step is pinned to one exact commit
+    (`11bd7190…`, v4.2.2) instead of a tag that can be moved. Replace
+    your copy's `.github/workflows/update-cha7.yml` with the text of
+    `scripts/update-cha7.yml`. A copy that keeps the old file still
+    works after it took this update: its new update script asks GitHub
+    for the list itself, without a token (GitHub allows 60 such requests
+    an hour per address, shared with other runs on the same machine), and
+    updates nothing on a day it gets no answer.
 
 *Good to know:*
 
 - The workflow follows cha7's `main` branch, 2 days behind: what the live
-  cha7 itself ran 2 days ago. There are no version numbers.
+  cha7 itself ran 2 days ago. There are no version numbers. A bad commit
+  that is undone by a new commit on top (a revert, not a force push)
+  still reaches copies when it turns 2 days old, and the fix 2 days after
+  it was pushed: taking a commit off main is what keeps it from copies.
 - It uses no secret of yours and nothing of Cloudflare: only the run's own
   GitHub token, to write your main branch. No GitHub setting to change (it
   opens no pull request).
@@ -7010,6 +7268,44 @@ file is deployed. Every device has to run the new app: an older one drops
 the new message types ("A message came from a newer cha7"), and shows code
 blocks and spoilers with their markers.
 
+
+Batch of 23.12.26 (signed requests name the server, passkey backup keys
+sealed per passkey, strangers' counts with a date, and the rest of that
+day's list): **one deploy, the server and the app together**
+(`npm run deploy:live`). `PROTOCOL_VERSION` stays 5: no envelope changed,
+messages waiting on a server are read as before, and two servers on
+different versions go on exchanging messages.
+
+- **Reload every open cha7 tab after the deploy** (the app offers the
+  update). An app from before signs its registry requests the old way and
+  gets 401 for them until it is reloaded: creating an invite, the admin
+  page, the call relay's credentials, passkey backup calls, deleting the
+  account, joining, and the HTTP request for a certificate. Messages are
+  not affected: connecting, sending, receiving and files are signed for
+  the inbox, and every connect still brings a certificate.
+- **The command line** must be rebuilt (`npm run build:cli`): an older one
+  can't join, and can't fetch a certificate between connects (its sends
+  work while the certificate from its last connect is good). Its state
+  file is read as it is; the server's key is added to it on first use.
+- **A friend server that has not updated** keeps working in both
+  directions. It still signs its answers to requests that did not check;
+  the updated side takes or refuses those as before.
+- **Storage:** the inbox goes to schema 19 on its next wake (two columns
+  added to `strangers`, existing rows dated to that day; nothing else is
+  read or moved). The registry's tables are unchanged; a passkey label
+  may now be up to 2200 bytes. On devices: three new kv rows
+  (`clockHigh`, `fsPruned`, `serverKeyOk`), optional fields on rows
+  (`ets` on a message, `miss` on a quote, `avKeys` on a contact), no
+  database version change. A passkey backup made before keeps restoring;
+  see [the passkey backup](#passkey-backup) for the one tap that seals
+  its keys.
+- **Button copies** should replace their workflow file once
+  ([Updating a button instance](#updating-button)).
+- `web/public/_headers` changed: `Strict-Transport-Security:
+  max-age=31536000` on every file the Worker serves (this host only, no
+  `includeSubDomains`, no `preload`). A browser that has seen it asks
+  this address over https only, for a year: do not serve the app's
+  address over plain http afterwards.
 
 Rotating `CERT_KEY` invalidates every member's
 certificate. The Worker must stay named `cha7-inbox`: Durable Object data is

@@ -22,6 +22,8 @@ import {
   utf8,
   MAX_SNIPPET_CHARS,
   RETENTION_MS,
+  RKEY_GRACE_MS,
+  RKEY_MARGIN_MS,
   canonB64url,
   cleanName,
   randomBytes,
@@ -134,9 +136,10 @@ import { certInit, certIntoIdentity } from './cert.ts';
 import { Inbox, SendError, heldError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
 import { passkeyStale } from './passkey.ts';
-import { RANK, batchNeeds, blankContact, chatLine, displayName, lastLine, pinnable, planBatch, preview, type BatchCtx, type BatchPlan } from './batch.ts';
+import { RANK, batchNeeds, blankContact, chatLine, displayName, lastLine, pinnable, planBatch, preview, quoteOfRow, type BatchCtx, type BatchPlan } from './batch.ts';
 import { diag } from './diag.ts';
-import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, syncClock } from './clock.ts';
+import { serverKeyHint } from './serverkey.ts';
+import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, sweepDump, sweepNow, sweepRestore, syncClock } from './clock.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import { localFileId } from './blobcrypt.ts';
 import {
@@ -178,6 +181,13 @@ const upload: typeof uploadChunks = (...a) => holding('upload', () => uploadChun
 const PENDING_RECEIPTS_KEY = 'pendingReceipts';
 /** kv: what is added to this device's clock to get the server's time (ms; lib/clock.ts). */
 const CLOCK_KEY = 'clockOffset';
+/** The highest time this device deleted by (lib/clock.ts `sweepNow`): deleting never goes by an earlier one. */
+const CLOCK_HIGH_KEY = 'clockHigh';
+/**
+ * How long a seen-id is kept: as long as the server holds a message, plus as long as a rotating
+ * key may still be used and is kept after that (shared/src/rkey.ts), plus two days. 41 days.
+ */
+const SEEN_KEEP_MS = RETENTION_MS + RKEY_GRACE_MS + RKEY_MARGIN_MS + 2 * 24 * 3600_000;
 /** Until when the server asked this device to leave an inbox or an action alone (lib/clock.ts): only waits of more than 2 minutes. */
 const HOLDS_KEY = 'holds';
 /** Shared uploads of forwarded files this device finished (ids on the server), newest last. */
@@ -516,6 +526,8 @@ export class Chats {
           this.maxGroup = Math.min(MAX_GROUP_MEMBERS, Math.floor(h.maxGroup));
           void kvSet(MAX_GROUP_KEY, this.maxGroup).catch(() => {});
         }
+        // (The key signed for is asked for with proof, lib/serverkey.ts; a hello that names another one makes the app ask again.)
+        if (typeof h.sk === 'string') serverKeyHint(h.sk);
         if (typeof h.sk === 'string' && PUBKEY_RE.test(h.sk) && h.sk !== this.sk) {
           this.sk = h.sk;
           void kvSet(SERVER_KEY_KEY, h.sk).catch(() => {});
@@ -638,7 +650,6 @@ export class Chats {
     await this.loadHeld().catch(() => {});
     this.noteQueued(await this.outbox());
     await this.restorePending();
-    void pruneSeen(RETENTION_MS + 2 * 24 * 3600_000).catch(() => {});
     if ((await kvGet<boolean>(REMOVED_KEY)) === true) {
       // Removed earlier: show it, never connect again.
       this.inbox.ended = true;
@@ -650,6 +661,11 @@ export class Chats {
     clockRestore(await kvGet<number>(CLOCK_KEY).catch(() => undefined));
     // And the waits the server asked for: a reload must not make the app ask again before they are over.
     heldRestore(await kvGet<unknown>(HOLDS_KEY).catch(() => undefined));
+    // And the time nothing is deleted before (lib/clock.ts `sweepNow`).
+    sweepRestore(await kvGet<number>(CLOCK_HIGH_KEY).catch(() => undefined));
+    // Seen-ids are kept for as long as a key that opens their message can exist: until then
+    // the same message, delivered a second time, is known and not taken again.
+    void pruneSeen(sweepNow(), SEEN_KEEP_MS).catch(() => {});
     this.clockSaved = clockOffset();
     this.offClock ??= onClock(() => this.clockChanged());
     this.clockChanged();
@@ -1155,7 +1171,7 @@ export class Chats {
    */
   private async sweepTrash(): Promise<void> {
     const peer = this.me.pub;
-    const now = clockNow();
+    const now = this.deleteTime();
     const last = await kvGet<number>(TRASH_SWEEP_KEY);
     if (typeof last === 'number' && last <= now && now - last < TRASH_SWEEP_EVERY_MS) return;
     const due: Message[] = [];
@@ -2006,7 +2022,7 @@ export class Chats {
    * (`force`: now, the setting was just changed).
    */
   async sweepOldMedia(force = false): Promise<void> {
-    const now = clockNow();
+    const now = this.deleteTime();
     if (!this.autoClean || this.cleaning || (!force && now - this.cleanedAt < AUTO_CLEAN_EVERY_MS)) return;
     this.cleaning = true;
     this.cleanedAt = now;
@@ -2179,6 +2195,14 @@ export class Chats {
 
   private sweeping = false;
 
+  /** The time for deleting for good (lib/clock.ts `sweepNow`); what it reached is remembered for the next start. */
+  private deleteTime(): number {
+    const now = sweepNow();
+    const mark = sweepDump();
+    if (mark !== null) void kvSet(CLOCK_HIGH_KEY, mark).catch(() => {});
+    return now;
+  }
+
   /**
    * Deletes every disappearing message that is due, in all chats: the rows
    * and their files in one transaction (db.ts `takeExpired`, through an
@@ -2191,7 +2215,7 @@ export class Chats {
     this.sweeping = true;
     try {
       for (;;) {
-        const { rows, more } = await takeExpired(clockNow());
+        const { rows, more } = await takeExpired(this.deleteTime());
         if (rows.length) await this.afterExpired(rows);
         if (!more) break;
       }
@@ -2419,7 +2443,7 @@ export class Chats {
       if (!mine.img && c.avSent === undefined) continue;
       // They had no keys when last asked: the photo waits on their row, not in the outbox (see `avatarWaits`).
       if (this.inbox.waits(c.pub)) {
-        await this.save({ ...c, avWait: true });
+        await this.save({ ...c, avWait: true, avKeys: true });
         continue;
       }
       await this.queueControl(c.pub, { t: 'avatar', at: mine.at, img: mine.img ?? '' }, false);
@@ -2433,14 +2457,14 @@ export class Chats {
   /**
    * My profile photo could not go to `pub`: their inbox has no keys to seal
    * to. It is taken out of the outbox and waits on their row instead
-   * (`avWait`), like for someone I just added: it goes once anything arrives
-   * from them, or behind my next message to them.
+   * (`avWait` with `avKeys`): it goes once anything arrives from them, or
+   * behind my next message to them.
    */
   private async avatarWaits(pub: string): Promise<void> {
     const c = await getContact(pub);
     if (!c || c.group) return;
     const { avSent: _as, ...row } = c;
-    await this.save({ ...row, avWait: true });
+    await this.save({ ...row, avWait: true, avKeys: true });
     diag('outbox: a profile photo waits for its contact (no keys there)');
   }
 
@@ -2550,7 +2574,7 @@ export class Chats {
     const c = existing ?? { ...this.blank(pub, name, 'accepted'), ...(home ? { home, ...(hk ? { hk } : {}) } : {}) };
     c.status = 'accepted';
     if (!c.name && name) c.name = cleanName(name);
-    // Someone I just added may not know me: my profile photo waits for my first message to them (`avWait`).
+    // Someone I just added may not have accepted me: my profile photo waits until I hear from them (`avWait`).
     await this.save({ ...c, ...(!before ? { avWait: true } : {}) });
     this.inbox.sendFrame({ t: 'contact', pub, state: 'accepted' });
     await this.syncContact(pub);
@@ -3274,18 +3298,7 @@ export class Chats {
   // ---------- Reply, edit, delete ----------
 
   quoteOf(m: Message): Quote {
-    const author = m.out ? this.me.pub : (m.from ?? m.peer);
-    // A view-once message is quoted by nothing of its own: no snippet, only what kind it was.
-    if (m.once && !m.deleted) return onceQuote(m.id, author, m.kind ?? 'text');
-    // Nor is a disappearing message: a reply would keep a piece of it past its time.
-    if (m.exp !== undefined) return expQuote(m.id, author, m.kind ?? 'text');
-    return {
-      id: m.id,
-      author,
-      kind: m.kind ?? 'text',
-      // A file is quoted by its name (the icon says it's a file).
-      snippet: (m.kind === 'file' && !m.deleted ? (m.media?.fname ?? 'File') : preview(m)).slice(0, MAX_SNIPPET_CHARS),
-    };
+    return quoteOfRow(m, this.me.pub);
   }
 
   isMine = (pub: string) => pub === this.me.pub;
@@ -4012,9 +4025,11 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       await this.store(msg);
       const c = await getContact(it.peer);
       if (c) {
-        const { avWait: _aw, ...row } = c;
-        await this.save({ ...(ok ? row : c), lastTs: Math.max(c.lastTs, ts), ...lastLine(c, msg), lastOut: true });
-        if (ok && c.avWait) this.later(() => this.shareAvatar());
+        // (A profile photo that waited only for their keys goes behind this message.)
+        const goes = ok && !!c.avWait && !!c.avKeys;
+        const { avWait: _aw, avKeys: _ak, ...row } = c;
+        await this.save({ ...(goes ? row : c), lastTs: Math.max(c.lastTs, ts), ...lastLine(c, msg), lastOut: true });
+        if (goes) this.later(() => this.shareAvatar());
       }
       if (!ok) {
         this.errorPeer = it.peer;
@@ -4219,8 +4234,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
         await this.mutateOutbox((k) => [...k, messageKey(msg.peer, msg.id)]);
         // The default timer of a new chat, once more: an app that didn't know me when I set it knows me by this message.
         if (c.ttlTell && c.ttlAt) await this.queueControl(msg.peer, { t: 'timer', ttl: c.ttl ?? 0, at: c.ttlAt }, false);
-        // My profile photo, the same way: it waited for this message (`avWait`), so their app has a chat with me to keep it on.
-        if (c.avWait) avSent = await this.queueAvatar(msg.peer);
+        // My profile photo, if it waited only for their keys (`avKeys`). One that waits for them to
+        // accept me (`avWait` alone) stays waiting: their app takes a photo only from an accepted contact.
+        if (c.avWait && c.avKeys) avSent = await this.queueAvatar(msg.peer);
       }
     }
     // A group message: the copy for my other devices leaves right behind the
@@ -4282,7 +4298,9 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
       );
     }
     // Re-read: the row on hand may be older than a group change that came in meanwhile.
-    const { ttlTell: _tt, avWait: _aw, ...row } = (c.group ? await getContact(c.pub) : null) ?? c;
+    const { ttlTell: _tt, ...kept } = (c.group ? await getContact(c.pub) : null) ?? c;
+    const { avWait: _aw, avKeys: _ak, ...sentRow } = kept;
+    const row = avSent !== undefined ? sentRow : kept;
     await this.save({ ...row, ...(avSent !== undefined ? { avSent } : {}), lastTs: msg.ts, ...lastLine(row, msg), lastOut: true });
     // I am writing to them now: if they had no keys when last asked, their inbox is asked again at once.
     for (const p of c.group ? otherMembers(c.group, this.me.pub) : notes ? [] : [msg.peer]) this.inbox.askAgain('sending', p);
@@ -4509,7 +4527,8 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
   /** A received view-once message nobody opened in 14 days: its content goes, the row says "Expired". */
   private async expireOnce(m: Message): Promise<void> {
     const cur = await getMessage(m.peer, m.id);
-    if (!cur || !onceExpired(cur, clockNow())) return;
+    // Deleted when both clocks say so (until then it shows as expired and can't be opened).
+    if (!cur || !onceExpired(cur, this.deleteTime())) return;
     const media = cur.media;
     await this.store(onceScrub(cur, 'expired', clockNow()));
     if (!media) return;
@@ -4521,7 +4540,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
 
   /** Expires unopened view-once messages in every chat. Walks the whole message store, so at most once a day. */
   private async sweepOnce(): Promise<void> {
-    const now = clockNow();
+    const now = this.deleteTime();
     const last = await kvGet<number>(ONCE_SWEEP_KEY);
     if (typeof last === 'number' && last <= now && now - last < ONCE_SWEEP_EVERY_MS) return;
     for (const m of await listOnceClosed()) if (onceExpired(m, now)) await this.expireOnce(m);

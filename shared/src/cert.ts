@@ -25,7 +25,7 @@ import { canonical } from './protocol.ts';
 import { fromB64url, toB64url, utf8 } from './bytes.ts';
 
 export const CTX_CERT = 'cha7-cert-v2';
-export const CTX_CERT_GET = 'cha7-cert-get-v1';
+export const CTX_CERT_GET = 'cha7-cert-get-v2';
 export const CTX_INSTANCE = 'cha7-instance-v1';
 const SERVER_KEY_INFO = 'cha7-server-key-v1';
 
@@ -47,9 +47,12 @@ export function certBytes(pub: string, exp: number): Uint8Array {
   return canonical(CTX_CERT, [pub, String(exp)]);
 }
 
-/** A member asks their own inbox for a new certificate (GET /inbox/<key>/cert). */
-export function certGetSigningBytes(pub: string, ts: number): Uint8Array {
-  return canonical(CTX_CERT_GET, [pub, String(ts)]);
+/**
+ * A member asks their own inbox for a new certificate (GET /inbox/<key>/cert).
+ * `server`: the public key of the server that is asked; another server does not take the request.
+ */
+export function certGetSigningBytes(server: string, pub: string, ts: number): Uint8Array {
+  return canonical(CTX_CERT_GET, [server, pub, String(ts)]);
 }
 
 /** What GET /inbox/<key>/cert answers. */

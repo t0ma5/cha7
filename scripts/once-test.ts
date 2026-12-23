@@ -351,22 +351,22 @@ const device = () => {
     const sid = 'y'.repeat(22);
     d.run([env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: sid, ts: NOW - 100, kind: 'text', text: 'ok', reply: { id: target.id, author: ANN, kind: 'text', snippet: secret } } })]);
     check('...also in the copy of my own reply from another device', bare(quoteOfReply(d, ANN, sid)));
-    // A normal message keeps its quote; so does a quote of a message this device doesn't hold.
+    // A normal message is quoted from its stored row; a message this device doesn't hold is quoted by nothing.
     const plain: Message = { peer: ANN, id: 'n'.repeat(22), out: false, kind: 'text', text: 'hello', ts: NOW - 5000, status: 'seen' };
     d.messages.set(rowKey(ANN, plain.id), plain);
     const r1 = env(ANN, { t: 'text', text: 'ok', name: 'Ann', reply: { id: plain.id, author: ANN, kind: 'text', snippet: 'hello' } });
     const r2 = env(ANN, { t: 'text', text: 'ok', name: 'Ann', reply: { id: 'k'.repeat(22), author: ANN, kind: 'text', snippet: 'gone' } });
     d.run([r1, r2]);
-    check('a quote of a normal message, or of one not on this device, is kept as sent', quoteOfReply(d, ANN, r1.id)?.snippet === 'hello' && !quoteOfReply(d, ANN, r1.id)?.once && quoteOfReply(d, ANN, r2.id)?.snippet === 'gone');
+    check('a quote of a normal message says what the stored message says; one not on this device says only that', quoteOfReply(d, ANN, r1.id)?.snippet === 'hello' && !quoteOfReply(d, ANN, r1.id)?.once && quoteOfReply(d, ANN, r2.id)?.miss === true && quoteOfReply(d, ANN, r2.id)?.snippet === '');
     // The view-once message and the reply to it in the same batch.
     const once = env(ANN, { t: 'text', text: secret, name: 'Ann', once: true });
     const r3 = env(ANN, { t: 'text', text: 'see above', name: 'Ann', reply: { id: once.id, author: ANN, kind: 'text', snippet: secret } });
     d.run([once, r3]);
     check('...also when both arrive in one batch', bare(quoteOfReply(d, ANN, r3.id)));
-    // One row read per reply (besides the message's own id: is it free?), none for a message without a quote or with a marked one.
+    // One row read per reply (besides the message's own id: is it free?), none for a message without a quote.
     const ctx = d.ctx;
     const rowsFor = (payload: Payload) => batchNeeds([env(ANN, payload)], ctx).rows.length;
-    check('one extra row is read for a reply, none otherwise', rowsFor({ t: 'text', text: 'x', name: 'Ann' }) === 1 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: { id: plain.id, author: ANN, kind: 'text', snippet: 'hello' } }) === 2 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: onceQuote(plain.id, ANN, 'text') }) === 1);
+    check('one extra row is read for a reply, none otherwise', rowsFor({ t: 'text', text: 'x', name: 'Ann' }) === 1 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: { id: plain.id, author: ANN, kind: 'text', snippet: 'hello' } }) === 2 && rowsFor({ t: 'text', text: 'x', name: 'Ann', reply: onceQuote(plain.id, ANN, 'text') }) === 2);
   }
   {
     // In a group: the quoted row is the group's, whoever wrote it.

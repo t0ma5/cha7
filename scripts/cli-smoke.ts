@@ -50,6 +50,8 @@ import { verify } from '../web/src/lib/identity.ts';
 import { Peer } from '../cli/test/peer.ts';
 
 const BASE = (process.env.BASE ?? 'http://127.0.0.1:8787').replace(/\/$/, '');
+/** The server's public key (GET /api/instance): every signed registry action, and the request for a certificate, names it. */
+const SK: string = ((await (await fetch(`${BASE}/api/instance?n=`)).json()) as { key: string }).key;
 const BOOTSTRAP = process.env.BOOTSTRAP ?? 'local-dev-bootstrap-secret-0001';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(here, '..', 'cli', 'dist', 'cha7.mjs');
@@ -176,7 +178,7 @@ async function invite(by: Peer): Promise<string> {
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(await inviteRedeem(token)))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  const r = await api('invite', { by: by.pub, hash, ts, nonce, sig: by.sign(adminSigningBytes('invite', [hash], ts, nonce)) });
+  const r = await api('invite', { by: by.pub, hash, ts, nonce, sig: by.sign(adminSigningBytes(SK, 'invite', [hash], ts, nonce)) });
   if (r.status !== 201) throw new Error(`invite ${r.status}`);
   return token;
 }
@@ -222,7 +224,7 @@ async function main() {
   // ---------- An owner (this run's admin) and a second member ----------
   const owner = new Peer('Smoke Owner');
   const ts = Date.now();
-  const boot = await api('bootstrap', { kind: 'bootstrap', secret: BOOTSTRAP, pub: owner.pub, ts, sig: owner.sign(joinSigningBytes('bootstrap', BOOTSTRAP, owner.pub, ts)) });
+  const boot = await api('bootstrap', { kind: 'bootstrap', secret: BOOTSTRAP, pub: owner.pub, ts, sig: owner.sign(joinSigningBytes(SK, 'bootstrap', BOOTSTRAP, owner.pub, ts)) });
   check('bootstrap -> the test owner is a member', boot.status === 200 && typeof boot.json?.cert === 'string', String(boot.status));
   if (boot.status !== 200) return;
   owner.cert = boot.json.cert;
@@ -233,7 +235,7 @@ async function main() {
     const token = await invite(owner);
     const secret = await inviteRedeem(token);
     const t = Date.now();
-    const j = await api('join', { kind: 'invite', secret, pub: eve.pub, ts: t, sig: eve.sign(joinSigningBytes('invite', secret, eve.pub, t)) });
+    const j = await api('join', { kind: 'invite', secret, pub: eve.pub, ts: t, sig: eve.sign(joinSigningBytes(SK, 'invite', secret, eve.pub, t)) });
     eve.cert = j.json?.cert ?? '';
     check('a second member joins (the stranger of this test)', j.status === 200);
   }

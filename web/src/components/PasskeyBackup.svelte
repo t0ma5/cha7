@@ -128,7 +128,11 @@
     error = said = '';
     busy = `check:${row.id}`;
     pkCheck(me, row)
-      .then(() => (checked[row.id] = { ok: true, line: 'Works' }))
+      .then(() => {
+        checked[row.id] = { ok: true, line: 'Works' };
+        // (A label that just got its keys reads differently now.)
+        if (!row.meta?.box) void load();
+      })
       .catch((e) => (checked[row.id] = { ok: false, line: pkLine(e) }))
       .finally(() => (busy = ''));
   }
@@ -183,6 +187,9 @@
             <span class="kname">
               {r.meta?.label || 'Passkey'}
               <span class="muted small">· {r.meta?.host || 'unknown address'} · {day(r.meta?.created || r.at)}</span>
+              {#if r.meta && !r.meta.box && !checked[r.id]?.ok}
+                <span class="small res" role="note">Tap “Check passkey” once: it finishes an update that seals your keys to this passkey.</span>
+              {/if}
               {#if checked[r.id]}
                 <span class="small res" class:ok={checked[r.id].ok} class:bad={!checked[r.id].ok} role="status">
                   {#if checked[r.id].ok}<Icon name="check" />{/if}

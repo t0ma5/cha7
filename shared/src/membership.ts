@@ -5,8 +5,8 @@ import { canonical } from './protocol.ts';
 import { canonB64url, fromB64url, fromUtf8, toB64url, utf8 } from './bytes.ts';
 import { HOST_RE } from './fed.ts';
 
-export const CTX_JOIN = 'cha7-join-v1';
-export const CTX_ADMIN = 'cha7-admin-v1';
+export const CTX_JOIN = 'cha7-join-v2';
+export const CTX_ADMIN = 'cha7-admin-v2';
 
 /** Request header carrying the sender's membership certificate (its format and rules: cert.ts). */
 export const MEMBER_HEADER = 'Cha7-Member';
@@ -36,10 +36,11 @@ export const MAX_NAME_CHARS = 32;
  * The joining key proves possession by signing the invite token (or the
  * bootstrap secret). Binding redemption to the key means a token seen in
  * transit after use is worthless, and a pending one cannot be redeemed
- * for someone else's key.
+ * for someone else's key. `server`: the public key of the server it is for
+ * (shared/src/cert.ts): a server takes only what was signed for its own key.
  */
-export function joinSigningBytes(kind: 'invite' | 'bootstrap', secret: string, pub: string, ts: number): Uint8Array {
-  return canonical(CTX_JOIN, [kind, secret, pub, String(ts)]);
+export function joinSigningBytes(server: string, kind: 'invite' | 'bootstrap', secret: string, pub: string, ts: number): Uint8Array {
+  return canonical(CTX_JOIN, [server, kind, secret, pub, String(ts)]);
 }
 
 export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config' | 'turn' | 'invites' | 'uninvite' | 'usage' | 'pkput' | 'pkdel' | 'pklist' | 'fed';
@@ -49,10 +50,12 @@ export type SignedAction = 'invite' | 'members' | 'remove' | 'delete' | 'config'
  * account (delete) and a member's passkey backup (pkput, pkdel, pklist:
  * shared/src/passkey.ts) are signed by the caller's identity key, never a shared
  * secret. The action name is inside the signature, so one can't be replayed
- * as another.
+ * as another. So is the public key of the server it is for (`server`): an
+ * account that is a member of two servers signs each action for one of them,
+ * and the other does not take it.
  */
-export function adminSigningBytes(action: SignedAction, fields: string[], ts: number, nonce: string): Uint8Array {
-  return canonical(CTX_ADMIN, [action, ...fields, String(ts), nonce]);
+export function adminSigningBytes(server: string, action: SignedAction, fields: string[], ts: number, nonce: string): Uint8Array {
+  return canonical(CTX_ADMIN, [server, action, ...fields, String(ts), nonce]);
 }
 
 /** Body of every signed registry action except join. */

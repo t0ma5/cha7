@@ -66,13 +66,19 @@ async function api(base: string, path: string, body: unknown): Promise<{ status:
   try { json = JSON.parse(t); } catch {}
   return { status: res.status, json };
 }
-function joinBody(u: User, kind: 'invite' | 'bootstrap', secret: string) {
+/** A server's public key, asked once: every signed registry action names the server it is for. */
+const skOf = new Map<string, string>();
+async function sk(base: string): Promise<string> {
+  if (!skOf.has(base)) skOf.set(base, ((await (await fetch(`${base}/api/instance?n=`)).json()) as { key: string }).key);
+  return skOf.get(base)!;
+}
+async function joinBody(u: User, kind: 'invite' | 'bootstrap', secret: string) {
   const ts = Date.now();
-  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(kind, secret, u.pub, ts)) };
+  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(await sk(u.base), kind, secret, u.pub, ts)) };
 }
 async function bootstrap(base: string, secret: string): Promise<User | null> {
   const admin = user(base);
-  const r = await api(base, 'bootstrap', joinBody(admin, 'bootstrap', secret));
+  const r = await api(base, 'bootstrap', await joinBody(admin, 'bootstrap', secret));
   admin.cert = r.json?.cert ?? '';
   return r.status === 200 && admin.cert ? admin : null;
 }
@@ -82,14 +88,14 @@ async function member(admin: User): Promise<User> {
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  await api(admin.base, 'invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes('invite', [hash], ts, nonce)) });
-  u.cert = (await api(admin.base, 'join', joinBody(u, 'invite', token))).json?.cert ?? '';
+  await api(admin.base, 'invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes(await sk(admin.base), 'invite', [hash], ts, nonce)) });
+  u.cert = (await api(admin.base, 'join', await joinBody(u, 'invite', token))).json?.cert ?? '';
   return u;
 }
 async function fed(admin: User, op: FedOp, host = '', key = ''): Promise<{ status: number; json: FedResponse | null }> {
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  return api(admin.base, 'fed', { by: admin.pub, op, host, key, ts, nonce, sig: admin.sign(adminSigningBytes('fed', [op, host, key], ts, nonce)) });
+  return api(admin.base, 'fed', { by: admin.pub, op, host, key, ts, nonce, sig: admin.sign(adminSigningBytes(await sk(admin.base), 'fed', [op, host, key], ts, nonce)) });
 }
 
 // ---------- a device's socket ----------

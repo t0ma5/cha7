@@ -33,6 +33,8 @@ import {
 import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
+/** The server's public key (GET /api/instance): every signed registry action, and the request for a certificate, names it. */
+const SK: string = ((await (await fetch(`${BASE}/api/instance?n=`)).json()) as { key: string }).key;
 const LOG = process.env.WORKER_LOG ?? '';
 if (!LOG) {
   console.error('WORKER_LOG is not set (the file the worker dev server writes its output to).');
@@ -57,14 +59,14 @@ async function api(path: string, body: unknown) {
 }
 const joinBody = (u: U, kind: 'invite' | 'bootstrap', secret: string) => {
   const ts = Date.now();
-  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(kind, secret, u.pub, ts)) };
+  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(SK, kind, secret, u.pub, ts)) };
 };
 async function join(admin: U): Promise<U> {
   const token = toB64url(randomBytes(32));
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  await api('invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes('invite', [hash], ts, nonce)) });
+  await api('invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes(SK, 'invite', [hash], ts, nonce)) });
   const u = user();
   u.cert = (await api('join', joinBody(u, 'invite', token))).json?.cert ?? '';
   return u;

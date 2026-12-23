@@ -99,7 +99,8 @@ import {
   MAX_FUTURE_MS,
   MAX_STORED_PER_SENDER,
   MAX_STORED_TOTAL,
-  MAX_STRANGERS,
+  STRANGER_KEEP_DAYS,
+  strangerRoom,
   MEMBER_HEADER,
   NONCE16_RE,
   PUBKEY_RE,
@@ -214,7 +215,7 @@ interface FedFrom {
 }
 
 /** Bump when ensureSchema changes; checked with one KV read on every wake (it is part of `Hot`). */
-const SCHEMA_VERSION = 18;
+const SCHEMA_VERSION = 19;
 
 /** A row of `later`: an envelope held until `at` (shared/src/sched.ts). */
 interface LaterRow {
@@ -270,6 +271,7 @@ interface Hot {
 const SMALL_TABLES: [string, string][] = [
   ['meta', 'k TEXT PRIMARY KEY, v TEXT NOT NULL'],
   ['contacts', 'pub TEXT PRIMARY KEY, state TEXT NOT NULL'],
+  // As it was at v8: `at` and `h` came with v19, added by ensureSchema.
   ['strangers', 'sender TEXT PRIMARY KEY, n INTEGER NOT NULL'],
   // As it was at v8 (rows are copied with SELECT *): `cur` came with v15, added by ensureSchema.
   ['devices', 'id TEXT PRIMARY KEY, added INTEGER NOT NULL, seen INTEGER NOT NULL'],
@@ -555,8 +557,12 @@ export class InboxDO extends DurableObject<Env> {
       ) WITHOUT ROWID;
       -- The owner's accept/block list, mirrored from the client.
       CREATE TABLE IF NOT EXISTS contacts (pub TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
-      -- Messages accepted from each stranger so far (reset on accept/remove).
-      CREATE TABLE IF NOT EXISTS strangers (sender TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
+      -- Messages accepted from each stranger so far (reset on accept).
+      -- v19: at: when the last one was kept (a row goes STRANGER_KEEP_DAYS after it).
+      -- h: the key of the friend server the stranger came through ('': this server).
+      CREATE TABLE IF NOT EXISTS strangers (
+        sender TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL DEFAULT 0, h TEXT NOT NULL DEFAULT ''
+      ) WITHOUT ROWID;
       -- Encrypted media chunks, deleted after the owner has the whole file.
       -- No index on created (v16): only the daily clean-up asks by age, and it reads one row per chunk for that.
       CREATE TABLE IF NOT EXISTS blobs (
@@ -670,6 +676,13 @@ export class InboxDO extends DurableObject<Env> {
     // the device's next connect fills it in, with the subscription it sends anyway.
     if (from < 17 && !cols('push').includes('origin')) this.sql.exec('ALTER TABLE push ADD COLUMN origin TEXT');
     // (v18 needs nothing more: an inbox from before holds no envelope, so its alarm is the cleanup's, as it was.)
+    // v19: `strangers.at` and `strangers.h`. Rows from before count as written to now (they go
+    // STRANGER_KEEP_DAYS from here) and as from this server.
+    if (from < 19 && !cols('strangers').includes('at')) {
+      this.sql.exec('ALTER TABLE strangers ADD COLUMN at INTEGER NOT NULL DEFAULT 0');
+      this.sql.exec("ALTER TABLE strangers ADD COLUMN h TEXT NOT NULL DEFAULT ''");
+      this.sql.exec('UPDATE strangers SET at = ?', Date.now());
+    }
     void existed;
     this.hot.v = SCHEMA_VERSION;
     this.saveHot();
@@ -1443,7 +1456,10 @@ export class InboxDO extends DurableObject<Env> {
     const ts = Number(tsRaw);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
-    if (!(await verifyEd25519(inbox, sig, certGetSigningBytes(inbox, ts)))) return text(401, '', WAIT_AUTH_S);
+    // Signed for this server's key: a request signed for another server is not taken here.
+    const srv = await serverKey(this.env).then((k) => k.pub, () => '');
+    if (!srv) return text(503);
+    if (!(await verifyEd25519(inbox, sig, certGetSigningBytes(srv, inbox, ts)))) return text(401, '', WAIT_AUTH_S);
     // No such inbox (never a member, or removed): nothing to hand out.
     if (this.owner() !== inbox) return text(404, '', WAIT_AUTH_S);
     if (!this.rateOk('cert', CERTS_PER_MINUTE)) return text(429, '', untilNextMinute(now));
@@ -2333,20 +2349,32 @@ export class InboxDO extends DurableObject<Env> {
   /**
    * Decides whether to keep a message from `from`, whose row on the owner's
    * list says `state` (undefined: none, a stranger). Counts stranger messages.
+   * `via`: the key of the friend server it came through ('': this server).
    */
-  private admit(from: string, state: string | undefined): boolean {
+  private admit(from: string, state: string | undefined, via = ''): boolean {
     // `group`: a member of a group the owner is in, treated like a contact.
     if (state === 'accepted' || state === 'group') return true;
     if (state === 'blocked') return false;
-    const n = this.sql.exec<{ n: number }>('SELECT n FROM strangers WHERE sender = ?', from).toArray()[0]?.n;
-    if (n === undefined) {
-      const count = this.sql.exec<{ c: number }>('SELECT COUNT(*) AS c FROM strangers').one().c;
-      if (count >= MAX_STRANGERS) return false;
-      this.sql.exec('INSERT INTO strangers (sender, n) VALUES (?, 1)', from);
+    const max = this.cfg().strangerMessages;
+    if (max < 1) return false;
+    const now = Date.now();
+    const old = now - STRANGER_KEEP_DAYS * DAY_MS;
+    const row = this.sql.exec<{ n: number; at: number }>('SELECT n, at FROM strangers WHERE sender = ?', from).toArray()[0];
+    // Someone whose last kept message is long ago starts over.
+    if (row && row.at >= old) {
+      if (row.n >= max) return false;
+      this.sql.exec('UPDATE strangers SET n = n + 1, at = ? WHERE sender = ?', now, from);
       return true;
     }
-    if (n >= this.cfg().strangerMessages) return false;
-    this.sql.exec('UPDATE strangers SET n = n + 1 WHERE sender = ?', from);
+    if (!row) {
+      const room = () => {
+        const c = this.sql.exec<{ c: number; s: number | null }>('SELECT COUNT(*) AS c, SUM(h = ?) AS s FROM strangers', via).one();
+        return strangerRoom(c.c, via ? (c.s ?? 0) : null);
+      };
+      // Full: rows past their time make room first (the cleanup may not have run: it only does while something is stored).
+      if (!room() && !(this.sql.exec('DELETE FROM strangers WHERE at < ?', old).rowsWritten && room())) return false;
+    }
+    this.sql.exec('INSERT OR REPLACE INTO strangers (sender, n, at, h) VALUES (?, 1, ?, ?)', from, now, via);
     return true;
   }
 
@@ -2577,7 +2605,7 @@ export class InboxDO extends DurableObject<Env> {
         // `hw`: the addresses that server had before it moved, so a contact the owner's app keeps under one of them is still taken.
         const was = remote?.was?.filter((x) => typeof x === 'string' && HOST_RE.test(x) && x !== remote.host).slice(0, FED_WAS_KEPT) ?? [];
         const kept = remote ? ({ ...env, h: remote.host, ...(was.length ? { hw: was } : {}) } as Envelope) : env;
-        if (this.rateOk(from)) return this.acceptEnv(kept, now, undefined, onWake, retry, state);
+        if (this.rateOk(from)) return this.acceptEnv(kept, now, undefined, onWake, retry, state, remote?.key ?? '');
         fast = true;
         return 429;
       }),
@@ -2619,6 +2647,8 @@ export class InboxDO extends DurableObject<Env> {
     retry = false,
     /** The sender's row on the owner's list, if the caller reads it once for several envelopes. */
     state?: () => string | undefined,
+    /** The key of the friend server the envelope came through ('': this server). */
+    via = '',
   ): Promise<number> {
     // Full inbox: refuse before anything is kept, so the sender can retry later.
     const stored = this.storedCount();
@@ -2642,7 +2672,7 @@ export class InboxDO extends DurableObject<Env> {
     // DUP_SCAN_ROWS rows. A missed duplicate is harmless (the app drops it); a
     // lookup anyone could make costly is not.
     if (retry && env.ts < this.wokeAt + MAX_FUTURE_MS && (st === 'accepted' || st === 'group') && this.storedCopy(env)) return 202;
-    if (!this.admit(env.from, st)) return 202;
+    if (!this.admit(env.from, st, via)) return 202;
     if (except && this.deviceIds().size <= 1) return 202; // no other device to sync to
     // Runs without an await up to the hold (or, with nobody to hold it for, up to the stored row).
     const p = this.holdThenStore(env, now, key, except, onWake);
@@ -3184,6 +3214,7 @@ export class InboxDO extends DurableObject<Env> {
     if (oldBlobs) this.sql.exec('DELETE FROM blob_done WHERE NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.id = blob_done.id)');
     this.sql.exec('DELETE FROM auth_nonces WHERE exp < ?', now);
     this.sql.exec('DELETE FROM gone WHERE at < ?', now - GONE_KEEP_DAYS * DAY_MS);
+    this.sql.exec('DELETE FROM strangers WHERE at < ?', now - STRANGER_KEEP_DAYS * DAY_MS);
     // Senders' read counts of earlier days (they count for nothing any more).
     for (const [k, v] of this.kv.list<{ day: number }>({ prefix: 'sr:' })) if (v.day !== utcDay(now)) this.kv.delete(k);
     const shareNext = await this.sweepShared(now);

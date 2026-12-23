@@ -22,12 +22,21 @@
 // phone set an hour ahead by hand a message sent "now" shows an hour earlier
 // than the phone's own clock. Settings › General says why.
 //
-// The server is trusted with the time here, as it always was: it is the one
-// that accepts or refuses a timestamp. It can't read or forge anything with
-// it. Old rotating keys are still only deleted right after the inbox accepted
-// a connect (keys.ts `prune`), now signed with this clock.
+// - `sweepNow()` for everything that deletes for good (disappearing messages
+//   that are due, view-once messages nobody opened, notes out of the trash,
+//   old rotating keys, old seen-ids): the earlier of the two clocks above,
+//   which never runs back (shared/src/clock.ts `SafeTime`). What is shown
+//   goes by `clockNow()`: a message past its time is hidden at once, and
+//   deleted when both clocks say so.
+//
+// The server is trusted with the time for signing, as it always was: it is
+// the one that accepts or refuses a timestamp. It can't read or forge anything
+// with it, and by itself it can't make this device delete anything early:
+// that takes the device's own clock too. Old rotating keys are only deleted
+// right after the inbox accepted a connect, a few days' worth at a time
+// (keys.ts `prune`).
 
-import { CLOCK_HEADER, CLOCK_STEP_MS, CLOCK_TELL_MS, ClockEstimate, Holds, Refusals, scopeOf, serverTime } from '@cha7/shared';
+import { CLOCK_HEADER, CLOCK_STEP_MS, CLOCK_TELL_MS, ClockEstimate, Holds, Refusals, SafeTime, scopeOf, serverTime } from '@cha7/shared';
 import { diag } from './diag.ts';
 
 const est = new ClockEstimate();
@@ -41,6 +50,14 @@ export const clockOffset = (): number => est.offset;
 export const clockKnown = (): boolean => est.known;
 /** How far the device clock is off, if that is worth telling the person (else 0). Above 0: the clock is slow. */
 export const clockTell = (): number => (Math.abs(est.offset) >= CLOCK_TELL_MS ? est.offset : 0);
+
+const safe = new SafeTime();
+/** Now, for deleting things for good: the earlier of the device clock and `clockNow()`, never running back. */
+export const sweepNow = (): number => safe.now(Date.now(), clockNow(), est.known);
+/** The highest time `sweepNow` handed out, remembered from last time (kv "clockHigh"). */
+export const sweepRestore = (mark: unknown): void => safe.restore(mark);
+/** That time, if it is worth saving again; else null. */
+export const sweepDump = (): number | null => safe.dump();
 
 /** The correction remembered from last time (kv "clockOffset"): used until the server's time is read again. */
 export function clockRestore(offset: unknown): void {

@@ -10,7 +10,8 @@
 // - POST /share (the manifest's share_target): files or text another app
 //   shared into cha7. They are kept on this device (a cache of their own) and
 //   the app is opened, which asks where to send them. Nothing of it goes to
-//   the network.
+//   the network. Only a share from the device is taken, not a form another
+//   site posts here (`shareAllowed`), and only up to a size (SHARE_MAX_BYTES).
 
 const CACHE = 'cha7-v5';
 const NAV_WAIT_MS = 2500;
@@ -22,6 +23,49 @@ const SHARE_FILE = '/share-data/file/';
 const SHARE_MAX_FILES = 20;
 /** Shared text is cut here (a message holds 10 KB). */
 const SHARE_MAX_TEXT = 20000;
+/** Files are kept up to this much in all; what comes after is not kept (counted as "more"). */
+const SHARE_MAX_BYTES = 512 * 1024 * 1024;
+/** A request that says it is bigger than this is not read at all. */
+const SHARE_MAX_BODY = SHARE_MAX_BYTES + 16 * 1024 * 1024;
+
+/**
+ * Is this POST /share a share from the device (the share sheet), and not a
+ * form on some other site posting here?
+ *
+ * A share from the share sheet is a top-level page load that no page started:
+ * it has no referrer, and the browser marks it `Sec-Fetch-Site: none`. A form
+ * on another site is marked `cross-site` (`same-site` from a sister address)
+ * and carries that site's `Origin`.
+ *
+ * What a service worker can see of that: the browser adds `Sec-Fetch-Site`
+ * and `Origin` after it has asked the service worker, so here they are
+ * usually not there. They are checked if they are. What is always there:
+ * - `mode` and `destination`: only a top-level page load is taken (never a
+ *   frame inside another page, never a script's request);
+ * - `referrer`: another site's page that posts here names itself, unless it
+ *   chose to send no referrer. Empty (the share sheet), an app on this
+ *   device (`android-app://…`, which no page can send) or this app: taken.
+ * So a page that hides its referrer can still open the app with text or
+ * files of its choosing. That is all it can do: nothing is sent anywhere,
+ * the app shows what was shared and asks whom to send it to, and what is
+ * not sent is dropped after 15 minutes.
+ */
+function shareAllowed(req, self_origin) {
+  if (req.mode !== 'navigate' || (req.destination && req.destination !== 'document')) return false;
+  const site = req.headers.get('Sec-Fetch-Site');
+  if (site && site !== 'none' && site !== 'same-origin') return false;
+  const origin = req.headers.get('Origin');
+  if (origin && origin !== 'null' && origin !== self_origin) return false;
+  if (req.referrer && !req.referrer.startsWith('android-app://')) {
+    try {
+      if (new URL(req.referrer).origin !== self_origin) return false;
+    } catch {
+      return false;
+    }
+  }
+  const length = Number(req.headers.get('Content-Length') || 0);
+  return !(length > SHARE_MAX_BODY);
+}
 
 /**
  * Something was shared into cha7: keep it in the share cache (replacing what
@@ -29,6 +73,8 @@ const SHARE_MAX_TEXT = 20000;
  */
 async function takeShare(req) {
   try {
+    // Not a share from this device, or too big to read: nothing is kept, nothing replaced.
+    if (!shareAllowed(req, self.location.origin)) return Response.redirect('/', 303);
     const form = await req.formData();
     await caches.delete(SHARE_CACHE);
     const cache = await caches.open(SHARE_CACHE);
@@ -37,7 +83,13 @@ async function takeShare(req) {
       return typeof v === 'string' ? v.slice(0, SHARE_MAX_TEXT) : '';
     };
     const files = form.getAll('files').filter((f) => typeof f !== 'string' && f.size > 0);
-    const kept = files.slice(0, SHARE_MAX_FILES);
+    const kept = [];
+    let bytes = 0;
+    for (const f of files.slice(0, SHARE_MAX_FILES)) {
+      if (bytes + f.size > SHARE_MAX_BYTES) break;
+      bytes += f.size;
+      kept.push(f);
+    }
     const meta = {
       at: Date.now(),
       title: str('title'),

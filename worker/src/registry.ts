@@ -79,6 +79,8 @@ import {
   PK_META_RE,
   PK_WRAP_HEADER,
   PK_WRAP_RE,
+  PK_DATA_UNNAMED,
+  parsePkFor,
   pkDataSigningBytes,
   type PkDataResponse,
   type PkListResponse,
@@ -408,12 +410,17 @@ export class RegistryDO extends DurableObject<Env> {
    * body, like a link part). An older or repeated timestamp is refused, so a
    * recorded request can't put an old blob back. Without a saved passkey only
    * the upload that starts saving the first one (`first=1`, signed) is taken.
+   * `for=` (signed) names the passkeys the blob was sealed for: an upload that
+   * leaves out one the account has saved is refused (412).
    */
   private async pkData(req: Request, url: URL): Promise<Response> {
     const by = req.headers.get(H_FROM) ?? '';
     const tsRaw = req.headers.get(H_TS) ?? '';
     const sig = req.headers.get(H_SIG) ?? '';
     const first = url.searchParams.get('first') === '1' ? '1' : '';
+    const named = url.searchParams.get('for') ?? '';
+    const ids = parsePkFor(named);
+    if (!ids) return text(400);
     if (!isCanonicalPub(by) || !/^\d{1,16}$/.test(tsRaw) || !SIG_RE.test(sig)) return text(400);
     const ts = Number(tsRaw);
     const now = Date.now();
@@ -422,10 +429,15 @@ export class RegistryDO extends DurableObject<Env> {
     if (body === null) return text(413);
     if (body.length < MIN_PK_DATA_BYTES) return text(400);
     const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', body)));
-    if (!(await verifyEd25519(by, sig, pkDataSigningBytes(by, first, ts, hash)))) return text(401, '', WAIT_AUTH_S);
+    const srv = await this.serverPub();
+    if (!srv) return text(503);
+    if (!(await verifyEd25519(by, sig, pkDataSigningBytes(srv, by, first, ts, hash, named)))) return text(401, '', WAIT_AUTH_S);
     if (!this.isMember(by)) return text(403, '', WAIT_AUTH_S);
-    const keys = this.pkCount(by);
+    const held = this.sql.exec<{ id: string }>('SELECT id FROM pkwrap WHERE owner = ?', by).toArray();
+    const keys = held.length;
     if (!keys && !first) return text(410, 'No passkey is saved for this account.');
+    // Every saved passkey must be named: the blob carries one copy of the chain per passkey.
+    if (held.some((w) => !ids.includes(w.id))) return text(PK_DATA_UNNAMED, 'Your saved passkeys changed. Try again.');
     const old = this.sql.exec<{ at: number }>('SELECT at FROM pkdata WHERE owner = ?', by).toArray()[0];
     if (old && ts <= old.at) return text(409, 'A newer copy is already stored.');
     const day = Math.floor(now / DAY_MS);
@@ -547,6 +559,11 @@ export class RegistryDO extends DurableObject<Env> {
     return json(200, { config: this.config(), defaults: DEFAULT_CONFIG, relay: !!((this.env as OptionalEnv).TURN_KEY_ID && (this.env as OptionalEnv).TURN_KEY_API_TOKEN) });
   }
 
+  /** This server's public key (from the secret CERT_KEY, kept in memory). '': the secret is missing. */
+  private serverPub(): Promise<string> {
+    return serverKey(this.env).then((k) => k.pub, () => '');
+  }
+
   /**
    * Checks a signed action: shape, clock, signature, single-use nonce.
    * Returns the caller's key, or an error Response.
@@ -565,7 +582,10 @@ export class RegistryDO extends DurableObject<Env> {
     if (typeof ts !== 'number' || !Number.isSafeInteger(ts)) return text(400);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
-    if (!(await verifyEd25519(by, sig, adminSigningBytes(action, fields, ts, nonce)))) return text(401, '', WAIT_AUTH_S);
+    // Signed for this server's key: what was signed for another server is not taken here.
+    const srv = await this.serverPub();
+    if (!srv) return text(503);
+    if (!(await verifyEd25519(by, sig, adminSigningBytes(srv, action, fields, ts, nonce)))) return text(401, '', WAIT_AUTH_S);
     // Non-members never get to write a nonce row (but see deleteSelf's gate).
     const stop = gate(by);
     if (stop) return stop;
@@ -1173,8 +1193,32 @@ export class RegistryDO extends DurableObject<Env> {
     if (expectKind === 'bootstrap' ? !BOOTSTRAP_RE.test(secret) : !REDEEM_RE.test(secret)) return text(400);
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
-    if (!(await verifyEd25519(pub, sig, joinSigningBytes(expectKind, secret, pub, ts)))) return text(401, '', WAIT_AUTH_S);
+    const srv = await this.serverPub();
+    if (!srv) return text(503);
+    if (!(await verifyEd25519(pub, sig, joinSigningBytes(srv, expectKind, secret, pub, ts)))) return text(401, '', WAIT_AUTH_S);
+    // One at a time per joining key, and per invite (or the bootstrap): a join waits on the
+    // new member's inbox, and a second request for the same key or the same invite arriving
+    // in that wait is answered after the first, from what the first one left.
+    const what = expectKind === 'bootstrap' ? 'bootstrap' : `invite:${await sha256b64(secret)}`;
+    return this.oneAtATime(`key:${pub}`, () => this.oneAtATime(what, () => this.joinNow(expectKind, secret, pub, now)));
+  }
 
+  /** Joins in progress, by joining key and by invite (see `join`): each maps to the end of the last one queued. */
+  private joining = new Map<string, Promise<void>>();
+
+  private async oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.joining.get(key) ?? Promise.resolve()).then(fn);
+    const tail = run.then(() => {}, () => {});
+    this.joining.set(key, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.joining.get(key) === tail) this.joining.delete(key);
+    }
+  }
+
+  /** The join itself, after the signature was checked. Never two at once for one key, one invite, or the bootstrap. */
+  private async joinNow(expectKind: 'bootstrap' | 'invite', secret: string, pub: string, now: number): Promise<Response> {
     // Same generic answer for every reason a secret is refused.
     const refused = () => text(403, 'Invite is invalid, expired or already used.');
 
@@ -1189,7 +1233,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (expectKind === 'bootstrap') {
       const configured = this.env.ADMIN_BOOTSTRAP ?? '';
       // A crash after reserving must not burn the bootstrap: the same key may resume.
-      const usedBy = this.meta('bootstrap_used');
+      let usedBy = this.meta('bootstrap_used');
       // No admin yet, and this server's own secret can't work: say so (409, the
       // app shows the text), so whoever set it up changes it on Cloudflare
       // instead of trying links. Tells nothing useful: such a secret opens nothing.
@@ -1199,17 +1243,21 @@ export class RegistryDO extends DurableObject<Env> {
       }
       if (configured.length < 22 || !(await safeEqual(secret, configured))) return refused();
       const devMode = String(this.env.DEV_MODE) === '1';
+      // Read again, after the wait above, and reserved in the same breath (nothing is awaited
+      // in between): of two requests with the secret, one key gets the admin account.
+      usedBy = this.meta('bootstrap_used');
       if (usedBy && usedBy !== pub && !devMode) return refused();
-      // Reserve synchronously before awaiting, so two racing requests cannot both win.
       this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('bootstrap_used', ?)", pub);
       try {
         await this.activateInbox(pub);
       } catch (e) {
-        if (!usedBy) this.sql.exec("DELETE FROM meta WHERE k = 'bootstrap_used'");
+        // Given back only if this key did not become a member in the meantime.
+        if (!usedBy && !this.isMember(pub)) this.sql.exec("DELETE FROM meta WHERE k = 'bootstrap_used' AND v = ?", pub);
         throw e;
       }
-      if (devMode) this.sql.exec('UPDATE members SET admin = 0');
-      this.sql.exec('INSERT INTO members (pub, joined, admin) VALUES (?, ?, 1)', pub, now);
+      if (devMode) this.sql.exec('UPDATE members SET admin = 0 WHERE pub != ?', pub);
+      this.sql.exec('INSERT OR IGNORE INTO members (pub, joined, admin) VALUES (?, ?, 1)', pub, now);
+      if (devMode) this.sql.exec('UPDATE members SET admin = 1 WHERE pub = ?', pub);
       return json(200, { cert: await issueCert(this.env, pub), admin: true } satisfies JoinResponse);
     }
 
@@ -1225,14 +1273,18 @@ export class RegistryDO extends DurableObject<Env> {
     try {
       await this.activateInbox(pub);
     } catch (e) {
-      this.sql.exec('UPDATE invites SET used_by = NULL WHERE hash = ?', hash);
+      // The invite is given back only if this key did not become a member in the meantime:
+      // an invite that made a member is used, whatever happened to another request for it.
+      if (!this.isMember(pub)) this.sql.exec('UPDATE invites SET used_by = NULL WHERE hash = ? AND used_by = ?', hash, pub);
       throw e;
     }
     const inviter = this.sql
       .exec<{ created_by: string | null }>('SELECT created_by FROM invites WHERE hash = ?', hash)
       .toArray()[0]?.created_by ?? null;
-    this.sql.exec('INSERT INTO members (pub, joined, admin, invited_by) VALUES (?, ?, 0, ?)', pub, now, inviter);
-    return json(200, { cert: await issueCert(this.env, pub), admin: false } satisfies JoinResponse);
+    this.sql.exec('INSERT OR IGNORE INTO members (pub, joined, admin, invited_by) VALUES (?, ?, 0, ?)', pub, now, inviter);
+    // (A member already, by another request that ran in the wait above: the answer says what they are.)
+    const became = this.isMember(pub);
+    return json(200, { cert: await issueCert(this.env, pub), admin: became?.admin === true } satisfies JoinResponse);
   }
 
   // ---------- Any member: create an invite ----------
@@ -1247,7 +1299,9 @@ export class RegistryDO extends DurableObject<Env> {
     const now = Date.now();
     if (Math.abs(now - ts) > AUTH_SKEW_MS) return stale(now);
     // Signature first: otherwise 403 vs 401 would tell outsiders which keys are members.
-    if (!(await verifyEd25519(by, sig, adminSigningBytes('invite', [hash], ts, nonce)))) return text(401, '', WAIT_AUTH_S);
+    const srv = await this.serverPub();
+    if (!srv) return text(503);
+    if (!(await verifyEd25519(by, sig, adminSigningBytes(srv, 'invite', [hash], ts, nonce)))) return text(401, '', WAIT_AUTH_S);
     const creator = this.isMember(by);
     if (!creator) return text(403, '', WAIT_AUTH_S);
     this.sql.exec('DELETE FROM nonces WHERE exp < ?', now);

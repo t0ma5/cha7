@@ -1,5 +1,6 @@
-# Update cha7: every day this takes the newest cha7 that is at least 2 days
-# old and puts it on this copy's main branch. Cloudflare then deploys it by
+# Update cha7: every day this takes the newest cha7 that has been on cha7's
+# main branch for at least 2 days (by the time GitHub received the push, not
+# by the dates inside the commits) and puts it on this copy's main branch. Cloudflare then deploys it by
 # itself. Nothing to click, nothing to set beyond adding this file.
 # How it works: DOCS.md of cha7, "Updating a button instance".
 name: Update cha7
@@ -29,15 +30,25 @@ jobs:
           else
             echo "copy=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      # actions/checkout v4.2.2, by its commit: a tag can be moved, a commit can't.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         if: steps.where.outputs.copy == 'true'
       # Only what has been on cha7 for 2 days: time to take back a bad commit
-      # before it reaches any copy.
+      # before it reaches any copy. Two cuts: first by the commits' own dates,
+      # then (the update script, below) by the time GitHub received each push,
+      # read here from GitHub's record of cha7's main branch. If that record
+      # can't be read, this run stops and nothing is updated.
       - name: Get cha7, 2 days back
         if: steps.where.outputs.copy == 'true'
         id: get
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git clone --quiet https://github.com/t0ma5/cha7.git "$RUNNER_TEMP/cha7"
+          if ! gh api "repos/t0ma5/cha7/activity?ref=refs/heads/main&per_page=100" > "$RUNNER_TEMP/activity.json"; then
+            echo "::error::GitHub did not say when the commits of cha7 were pushed. Nothing was updated; the next run tries again."
+            exit 1
+          fi
           AT=$(git -C "$RUNNER_TEMP/cha7" rev-list -1 --before="2 days ago" HEAD)
           if [ -z "$AT" ]; then
             echo "Nothing on cha7 is 2 days old yet."
@@ -52,7 +63,7 @@ jobs:
       - name: Take what changed
         if: steps.where.outputs.copy == 'true' && steps.get.outputs.ok == 'true'
         id: take
-        run: node scripts/update-copy.mjs --upstream "$RUNNER_TEMP/cha7" --body "$RUNNER_TEMP/body.md"
+        run: node scripts/update-copy.mjs --upstream "$RUNNER_TEMP/cha7" --activity "$RUNNER_TEMP/activity.json" --body "$RUNNER_TEMP/body.md"
       - name: Put it on main
         if: steps.where.outputs.copy == 'true' && steps.get.outputs.ok == 'true' && steps.take.outputs.changed == 'true'
         env:

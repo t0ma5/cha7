@@ -95,6 +95,8 @@ import {
 import { answerChallenge, inboxWsUrl } from './ws-auth.ts';
 
 const BASE = process.env.BASE ?? 'http://127.0.0.1:8787';
+/** The server's public key (GET /api/instance): every signed registry action, and the request for a certificate, names it. */
+const SK: string = ((await (await fetch(`${BASE}/api/instance?n=`)).json()) as { key: string }).key;
 const LOG = process.env.WORKER_LOG ?? '';
 const ROUNDS = Number(process.argv[2] ?? 50);
 /** "offline": B has a second device that is offline (everything must be stored).
@@ -148,14 +150,14 @@ async function api(path: string, body: unknown) {
 }
 const joinBody = (u: U, kind: 'invite' | 'bootstrap', secret: string) => {
   const ts = Date.now();
-  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(kind, secret, u.pub, ts)) };
+  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(SK, kind, secret, u.pub, ts)) };
 };
 async function invite(admin: U) {
   const token = toB64url(randomBytes(32)); // stands for inviteRedeem(token)
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  await api('invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes('invite', [hash], ts, nonce)) });
+  await api('invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes(SK, 'invite', [hash], ts, nonce)) });
   return token;
 }
 
@@ -296,7 +298,7 @@ function inboxRows(by: Rows): { read: number; written: number } {
 async function config(admin: U, set = ''): Promise<Record<string, unknown> | null> {
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  const r = await api('config', { by: admin.pub, ts, nonce, sig: admin.sign(adminSigningBytes('config', [set], ts, nonce)), set });
+  const r = await api('config', { by: admin.pub, ts, nonce, sig: admin.sign(adminSigningBytes(SK, 'config', [set], ts, nonce)), set });
   return r.status === 200 ? (r.json?.config ?? null) : null;
 }
 

@@ -36,6 +36,7 @@ import {
   MSG_ID_RE,
   PROTOCOL_VERSION,
   PUBKEY_RE,
+  verifyInstance,
   PUSH_HEADER,
   RETENTION_MS,
   RETRY_HEADER,
@@ -157,6 +158,32 @@ export class HeldError extends CliError {
   }
 }
 
+/**
+ * The public key of the server at `server` (its origin), proved: the answer of
+ * GET /api/instance counts only if the key it names signed it, over that
+ * address and a fresh random value (shared/src/cert.ts `verifyInstance`). The
+ * join and the request for a certificate are signed for this key, so no other
+ * server takes them.
+ */
+export async function serverKeyOf(server: string): Promise<string> {
+  const n = toB64url(randomBytes(16));
+  let answer: unknown;
+  try {
+    const res = await fetch(`${server}/api/instance?n=${n}`, { headers: { Origin: server }, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS), redirect: 'error' });
+    if (!res.ok) {
+      await res.arrayBuffer().catch(() => {});
+      throw new CliError(`The server did not say who it is (${res.status}).`, 1);
+    }
+    answer = await res.json();
+  } catch (e) {
+    if (e instanceof CliError) throw e;
+    throw new CliError(`No connection to ${server}.`, 1);
+  }
+  const key = (answer as { key?: unknown } | null)?.key;
+  if (typeof key !== 'string' || !PUBKEY_RE.test(key) || !(await verifyInstance(server, n, answer))) throw new CliError('The server could not prove who it is.', 1);
+  return key;
+}
+
 export class Bot {
   readonly store: Store;
   readonly pub: string;
@@ -254,6 +281,13 @@ export class Bot {
     if (certWorthStoring(this.d.cert, cert)) this.store.update((d) => void (d.cert = cert));
   }
 
+  /** Asks the server for its key (with proof) and keeps it in the state file. */
+  private async learnServerKey(): Promise<string> {
+    const sk = await serverKeyOf(this.d.server);
+    if (sk !== this.d.sk) this.store.update((d) => void (d.sk = sk));
+    return sk;
+  }
+
   /**
    * The certificate to send with a request. Every connect brings a new one
    * (the inbox's hello); without a usable one (a state file not used for
@@ -263,8 +297,23 @@ export class Bot {
   private async cert(force = false): Promise<string> {
     const cur = certExp(this.certNow) > certExp(this.d.cert) ? this.certNow : this.d.cert;
     if (!force && certUsable(cur, Date.now(), CERT_MARGIN_MS)) return cur;
-    const ts = Date.now();
-    const res = await this.http(`/inbox/${this.pub}/cert`, { headers: { [H_TS]: String(ts), [H_SIG]: this.sign(certGetSigningBytes(this.pub, ts)) } });
+    // Signed for the server's key. A state file from before that key was kept, or a server
+    // that refuses the signature (its key may be another one now): the key is asked for, once.
+    const ask = (sk: string) => {
+      const ts = Date.now();
+      return this.http(`/inbox/${this.pub}/cert`, { headers: { [H_TS]: String(ts), [H_SIG]: this.sign(certGetSigningBytes(sk, this.pub, ts)) } });
+    };
+    const had = this.d.sk ?? '';
+    let sk = had || (await this.learnServerKey());
+    let res = await ask(sk);
+    if (res.status === 401 && had) {
+      const now = await this.learnServerKey();
+      if (now !== sk) {
+        await res.arrayBuffer().catch(() => {});
+        sk = now;
+        res = await ask(sk);
+      }
+    }
     const body = res.ok ? ((await res.json().catch(() => null)) as { cert?: unknown } | null) : null;
     if (!res.ok) await res.arrayBuffer().catch(() => {});
     if (typeof body?.cert !== 'string' || !certUsable(body.cert, Date.now())) {

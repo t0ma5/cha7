@@ -27,7 +27,7 @@ import {
   FED_V_HEADER, HOME_HEADER, H_FROM, H_SIG, H_TS, MAX_FED_PEERS, MAX_STRANGER_MESSAGES, MEMBER_HEADER, PROTOCOL_VERSION, PUSH_HEADER, WAIT_HEADER,
   adminSigningBytes, concat, decodePayload, encodePayload, envelopeSigningBytes, epochOf, fedReasonText, fedSigningBytes, fedStateText, fromB64url, joinSigningBytes, padPlain,
   parseContactLink, contactFragment, parseEnvelope, randomBytes, rkeyGetSigningBytes, rkeySigningBytes, serverKeyFrom, signCert, signInstance, signServer, takeHome, toB64url,
-  unpadPlain, utf8, verifyCert, verifyInstance, homeMatches,
+  unpadPlain, utf8, verifyCert, verifyInstance, verifyServer, homeMatches,
   fedAnswerBytes, blobPutSigningBytes, blobGetSigningBytes, H_NONCE, H_READERS, HOME_KEY_HEADER, moveBody,
   type Envelope, type FedOp, type FedResponse, type Payload, type ServerKey,
 } from '../shared/src/index.ts';
@@ -165,13 +165,19 @@ async function api(s: Srv, path: string, body: unknown): Promise<{ status: numbe
   try { json = JSON.parse(t); } catch {}
   return { status: res.status, json };
 }
-function joinBody(u: User, kind: 'invite' | 'bootstrap', secret: string) {
+/** A server's public key, asked once: every signed registry action names the server it is for. */
+const skOf = new Map<string, string>();
+async function sk(s: Srv): Promise<string> {
+  if (!skOf.has(s.base)) skOf.set(s.base, ((await (await fetch(`${s.base}/api/instance?n=`)).json()) as { key: string }).key);
+  return skOf.get(s.base)!;
+}
+async function joinBody(u: User, kind: 'invite' | 'bootstrap', secret: string) {
   const ts = Date.now();
-  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(kind, secret, u.pub, ts)) };
+  return { kind, secret, pub: u.pub, ts, sig: u.sign(joinSigningBytes(await sk(u.home), kind, secret, u.pub, ts)) };
 }
 async function bootstrap(s: Srv): Promise<User> {
   const admin = user(s);
-  const r = await api(s, 'bootstrap', joinBody(admin, 'bootstrap', BOOTSTRAP));
+  const r = await api(s, 'bootstrap', await joinBody(admin, 'bootstrap', BOOTSTRAP));
   admin.cert = r.json?.cert ?? '';
   return admin;
 }
@@ -181,15 +187,15 @@ async function member(admin: User): Promise<User> {
   const hash = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(token))));
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  await api(admin.home, 'invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes('invite', [hash], ts, nonce)) });
-  u.cert = (await api(admin.home, 'join', joinBody(u, 'invite', token))).json?.cert ?? '';
+  await api(admin.home, 'invite', { by: admin.pub, hash, ts, nonce, sig: admin.sign(adminSigningBytes(await sk(admin.home), 'invite', [hash], ts, nonce)) });
+  u.cert = (await api(admin.home, 'join', await joinBody(u, 'invite', token))).json?.cert ?? '';
   return u;
 }
 /** The admin's Federation card: one signed action. */
 async function fed(admin: User, op: FedOp, host = '', key = ''): Promise<{ status: number; json: FedResponse | null }> {
   const ts = Date.now();
   const nonce = toB64url(randomBytes(16));
-  return api(admin.home, 'fed', { by: admin.pub, op, host, key, ts, nonce, sig: admin.sign(adminSigningBytes('fed', [op, host, key], ts, nonce)) });
+  return api(admin.home, 'fed', { by: admin.pub, op, host, key, ts, nonce, sig: admin.sign(adminSigningBytes(await sk(admin.home), 'fed', [op, host, key], ts, nonce)) });
 }
 const row = (r: { json: FedResponse | null }, host: string) => r.json?.peers.find((p) => p.host === host);
 
@@ -316,6 +322,9 @@ interface Sent {
   /** What my server's answer says about the other server: its address now and its key (step 4). */
   home?: string | null;
   homeKey?: string | null;
+  /** fakeAsk: the answer carries the asked server's signature over this request and status; and that header as it came. */
+  signed?: boolean;
+  answerSig?: string;
 }
 /** A member's send through their own server. `home`: the server the other person lives on. */
 async function send(u: User, to: string, body: unknown, opt: { home?: string | null; homeKey?: string; cert?: string | null; push?: string } = {}): Promise<Sent> {
@@ -456,6 +465,8 @@ const fakeStop = async () => {
   await closeHttp(fake.server6);
 };
 
+/** Each real server's key, asked once (to check the signature on its answers). */
+const keyOf = new Map<string, string>();
 /** A request the made-up server signs and sends to a real one, as worker/src/fed.ts does. Every part can be bent. */
 async function fakeAsk(
   to: Srv,
@@ -477,7 +488,12 @@ async function fakeAsk(
   const t = await res.text();
   let json: any = null;
   try { json = JSON.parse(t); } catch {}
-  return { status: res.status, fed: res.headers.get(FED_REASON_HEADER), wait: res.headers.get(WAIT_HEADER), json };
+  // Is the answer signed by that server, over this very request and status?
+  const answer = res.headers.get(FED_SIG_HEADER) ?? '';
+  if (!keyOf.has(to.host)) keyOf.set(to.host, (await instanceOf(to))?.key ?? '');
+  const theirKey = keyOf.get(to.host) ?? '';
+  const signed = !!answer && !!theirKey && (await verifyServer(theirKey, answer, fedAnswerBytes(theirKey, sig, res.status)));
+  return { status: res.status, fed: res.headers.get(FED_REASON_HEADER), wait: res.headers.get(WAIT_HEADER), json, signed, answerSig: answer };
 }
 /** A member of the made-up server: their certificate is signed with its key. */
 async function fakeMember(key = fake.key): Promise<User> {
@@ -520,6 +536,14 @@ async function main(): Promise<void> {
     check("a member of A cannot write to B's inbox directly (B did not sign that certificate)", direct.status === 403, String(direct.status));
     const r2 = await fakeAsk(B, 'GET', '/api/peer');
     check('a server nobody added gets no answer about itself: refused', r2.status === 403 && r2.fed === 'refused', tell(r2));
+    check('...and that answer is signed: the request was really signed by the key it names', r2.signed === true);
+    // Only a request this server verified gets its signature on the answer.
+    const notMine = await fakeAsk(B, 'GET', '/api/peer', { signedFor: 'elsewhere.example' });
+    check('a request signed for another address -> 401, and the answer carries no signature', notMine.status === 401 && !notMine.answerSig, `${tell(notMine)} ${notMine.answerSig}`);
+    const changed = await fakeAsk(B, 'POST', '/api/peer', { body: '{"at":"a.example"}', sentBody: '{"at":"b.example"}' });
+    check('a request whose body is not the signed one -> 401, no signature on the answer', changed.status === 401 && !changed.answerSig, tell(changed));
+    const late = await fakeAsk(B, 'GET', '/api/peer', { ts: Date.now() - 3600_000 });
+    check('a rightly signed request with a wrong clock -> 401, and that answer is signed', late.status === 401 && late.signed === true, tell(late));
   }
 
   // ----- the admins trust each other -----
@@ -841,10 +865,10 @@ async function main(): Promise<void> {
     const known: Sent[] = [];
     for (let i = 0; i < FED_SENDS_PER_MINUTE_PER_INBOX + 10; i++) known.push(await send(b, a.pub, text(b, a.pub, `known ${i}`), { home: A.host, push: '0' }));
     check(`limit: a known contact sends ${FED_SENDS_PER_MINUTE_PER_INBOX + 10} in that minute to the same server, all taken (their own tier)`, known.every((r) => r.status === 202), known.filter((r) => r.status !== 202).map(tell).join(' | '));
-    // A forged envelope in b's name counts as a stranger's (no valid signature): refused now, b is not.
+    // An envelope in b's name that b did not sign: b's own server refuses it, and it never gets to A.
     const forged = { ...text(b, a2.pub, 'forged'), sig: text(c, a2.pub, 'x').sig };
     const fr = await send(b, a2.pub, forged, { home: A.host });
-    check('limit: junk in a known contact\'s name counts against the strangers\' tier (429 now, it is used up)', fr.status === 429, tell(fr));
+    check('relay: an envelope in a known contact’s name with another signature is refused at home (400)', fr.status === 400, tell(fr));
 
     // 2. A server passes on 300 requests a minute for one member (spread over people on B: a stranger
     // may send 30 a minute to one inbox, so 11 inboxes take what one member may pass on).
@@ -943,6 +967,20 @@ async function main(): Promise<void> {
   {
     const ok = await send(b, fm.pub, text(b, fm.pub, 'signed answer'), { home: FAKE_HOST });
     check('answers: a signed answer from the friend server is taken (202)', ok.status === 202, tell(ok));
+    {
+      // What this server passes on in a member's name, that member signed: every envelope, checked before anything leaves.
+      const good = text(b, fm.pub, 'signed by me');
+      const other = text(b, fm.pub, 'signed, then changed');
+      const before = fake.got.length;
+      const bent = await send(b, fm.pub, { ...other, ts: other.ts + 1 }, { home: FAKE_HOST });
+      check('relay: an envelope whose signature does not fit is not passed on (400, the friend server hears nothing)', bent.status === 400 && fake.got.length === before, `${tell(bent)} ${fake.got.length - before}`);
+      const mixed = await send(b, fm.pub, [good, { ...other, ts: other.ts + 1 }], { home: FAKE_HOST });
+      check('relay: one such envelope in a batch stops the whole batch', mixed.status === 400 && fake.got.length === before, tell(mixed));
+      const elsewhere = await send(b, fm.pub, text(b, a.pub, 'for someone else'), { home: FAKE_HOST });
+      check('relay: an envelope for another inbox than the one in the address is not passed on', elsewhere.status === 400 && fake.got.length === before, tell(elsewhere));
+      const fine = await send(b, fm.pub, [good, text(b, fm.pub, 'and this')], { home: FAKE_HOST });
+      check('relay: a batch its member signed goes through', fine.status === 200 || fine.status === 202, tell(fine));
+    }
     fake.answer = 'none';
     const unsigned = await send(b, fm.pub, text(b, fm.pub, 'unsigned answer'), { home: FAKE_HOST });
     check('answers: unsigned, from a server that says it signs -> "unsigned" (502: something in between took it off)', unsigned.status === 502 && unsigned.fed === 'unsigned', tell(unsigned));

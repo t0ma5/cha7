@@ -14,6 +14,7 @@
 
 import { CERT_MARGIN_MS, H_SIG, H_TS, certExp, certGetSigningBytes, certNeedsRenewal, certUsable, certWorthStoring, type CertResponse } from '@cha7/shared';
 import { clockNow, signedFetch } from './clock.ts';
+import { serverKey } from './serverkey.ts';
 import type { Identity, StoredIdentity } from './identity.ts';
 
 /** No usable certificate, and none could be fetched right now. Try later. */
@@ -68,9 +69,11 @@ export function certTake(cert: unknown): void {
 function certFetch(me: Identity): Promise<string> {
   renewing ??= (async () => {
     try {
+      // Signed for this server's key (lib/serverkey.ts): no other server takes the request.
+      const srv = await serverKey();
       const res = await signedFetch((ts) => ({
         url: `/inbox/${me.pub}/cert`,
-        init: { headers: { [H_TS]: String(ts), [H_SIG]: me.sign(certGetSigningBytes(me.pub, ts)) } },
+        init: { headers: { [H_TS]: String(ts), [H_SIG]: me.sign(certGetSigningBytes(srv, me.pub, ts)) } },
       }));
       if (!res.ok) return '';
       const body = (await res.json().catch(() => null)) as CertResponse | null;

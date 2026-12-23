@@ -7,7 +7,7 @@ import type { Identity } from '../../src/lib/identity.ts';
 import type { Restored } from '../../src/lib/backup.ts';
 import type { PasskeyState, PkCreated, PkRow } from '../../src/lib/passkey.ts';
 
-export type { PasskeyState, PkCreated, PkRow } from '../../src/lib/passkey.ts';
+export type { PasskeyState, PkCreated, PkRow, PkTo } from '../../src/lib/passkey.ts';
 export const PASSKEY_KEY = 'passkeyBackup';
 
 const NOT_HERE = 'Not in the demo: a passkey backup needs a real cha7 account.';
@@ -17,7 +17,7 @@ const state = (): PasskeyState => ({ v: 1, n: 1, hash: '', at: Date.now() - 5 * 
 const fake = (): PkRow => ({
   id: 'demo-passkey-000000000',
   at: Date.now() - 12 * DAY,
-  meta: { label: 'Saved on iPhone', host: location.hostname, cred: '', created: Date.now() - 12 * DAY },
+  meta: { label: 'Saved on iPhone', host: location.hostname, cred: '', created: Date.now() - 12 * DAY, box: 'demo' },
 });
 
 export async function loadPasskeyState(): Promise<PasskeyState | null> {

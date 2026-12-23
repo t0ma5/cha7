@@ -29,7 +29,7 @@ import {
   type RkeyState,
 } from '../shared/src/index.ts';
 import { chainAt, keyPair, newChain, oneTimeKey, open, rotatingKeys, rotatingPub, rotatingSecret, seal, signRkey, verifyRkey, type Chain, type KeyPair } from '../web/src/lib/e2e.ts';
-import { KeyRing, loadChain, packChain, saveChain, unpackChain, type KeyStore, type Next } from '../web/src/lib/keys.ts';
+import { KeyRing, PRUNE_EVERY_MS, PRUNE_STEP_EPOCHS, loadChain, packChain, saveChain, unpackChain, type KeyStore, type Next } from '../web/src/lib/keys.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -227,14 +227,25 @@ async function connect(ring: KeyRing, inbox: FakeInbox, alone: boolean, now = NO
   check('10 days on, the key of today is still there (messages may wait 30 days)', ring.secretFor(E) !== null && sec(ring.secretFor(E)) === today);
   await ring.prune(NOW + 39 * DAY, RETENTION_MS);
   check('39 days on, still there', ring.secretFor(E) !== null);
-  await ring.prune(NOW + 41 * DAY, RETENTION_MS);
+  // The chain is as old as the oldest key needed 39 days on: from here it moves a day at a time.
+  const e0 = (await loadChain(store))!.e;
+  await ring.prune(NOW + 40 * DAY, RETENTION_MS, NOW + 40 * DAY);
+  await ring.prune(NOW + 41 * DAY, RETENTION_MS, NOW + 41 * DAY);
   check('41 days on, it is deleted: from memory and from storage', ring.secretFor(E) === null && (await loadChain(store))!.e > E && b64((await loadChain(store))!.ck) !== b64(chain.ck));
   check('the keys still needed are untouched', sec(ring.secretFor(E + 5)) === sec(second.secretFor(E + 5)));
-  await ring.prune(NOW, RETENTION_MS);
+  await ring.prune(NOW, RETENTION_MS, NOW + 42 * DAY);
   check('a chain never moves back', ring.secretFor(E) === null);
+  // A time far ahead, once: a few days of the oldest keys at most, and no second step within the hour.
+  const e1 = (await loadChain(store))!.e;
+  await ring.prune(NOW + 400 * DAY, RETENTION_MS, NOW + 43 * DAY);
+  check('one prune moves the chain on by a few days at most', (await loadChain(store))!.e === e1 + PRUNE_STEP_EPOCHS && e1 > e0, `${e0} ${e1} ${(await loadChain(store))!.e}`);
+  await ring.prune(NOW + 400 * DAY, RETENTION_MS, NOW + 43 * DAY + PRUNE_EVERY_MS - 1);
+  check('and not again within the hour', (await loadChain(store))!.e === e1 + PRUNE_STEP_EPOCHS);
+  await ring.prune(NOW + 400 * DAY, RETENTION_MS, NOW + 43 * DAY + PRUNE_EVERY_MS);
+  check('an hour on, the next few days', (await loadChain(store))!.e === e1 + 2 * PRUNE_STEP_EPOCHS);
   const short = new KeyRing(me, store3);
   await short.load();
-  await short.prune(NOW + 18 * DAY, 7 * DAY);
+  for (let h = 0; h < 6; h++) await short.prune(NOW + 18 * DAY, 7 * DAY, NOW + 18 * DAY + h * PRUNE_EVERY_MS);
   check('with 7 days of retention a key goes after 17 days', short.secretFor(E) === null && short.secretFor(E + 2) !== null);
 }
 

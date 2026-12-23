@@ -21,7 +21,7 @@ import {
 import { newSeed, pubFromSeed, signWith } from '../../web/src/lib/identity.ts';
 import { listedMembers } from '../../web/src/lib/groups.ts';
 import { HELP, parseArgs, type Parsed } from './args.ts';
-import { Bot, HeldError, loadHolds, saveHolds, sleep } from './client.ts';
+import { Bot, HeldError, loadHolds, saveHolds, serverKeyOf, sleep } from './client.ts';
 import { CliError, warn } from './errors.ts';
 import { listen } from './listen.ts';
 import { baseName, parseDuration } from './orders.ts';
@@ -141,8 +141,11 @@ async function cmdJoin(p: Parsed): Promise<number> {
   const pub = pubFromSeed(seed);
   // The server gets a value derived from the token, never the token itself.
   const secret = await inviteRedeem(action.token);
+  // The join is signed for this server's key (asked for with proof), so no other server takes it.
+  const sk = await serverKeyOf(server);
+  if (store.data.sk !== sk) store.update((d) => void (d.sk = sk));
   const ts = Date.now();
-  const req: JoinRequest = { kind: 'invite', secret, pub, ts, sig: signWith(seed, joinSigningBytes('invite', secret, pub, ts)) };
+  const req: JoinRequest = { kind: 'invite', secret, pub, ts, sig: signWith(seed, joinSigningBytes(sk, 'invite', secret, pub, ts)) };
   // Not asked again while the server said to wait (a signature it does not take: 15 minutes).
   const holds = loadHolds(store);
   if (!holds.pass('/api/join', Date.now())) throw new HeldError(holds.until('/api/join', Date.now()));

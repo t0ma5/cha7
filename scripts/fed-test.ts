@@ -105,6 +105,13 @@ check('list: the operations of the card (announce: "tell them this address", ste
     check('limit: one member can\'t use up a friend server\'s whole minute (300 passed on vs 600 taken)', L.FED_OUT_PER_MINUTE_PER_MEMBER < L.FED_REQUESTS_PER_MINUTE);
     check('limit: file chunks 300 a minute per server, 80 per inbox, 200 passed on per member, 300 MB a day per inbox', L.FED_CHUNKS_PER_MINUTE === 300 && L.FED_CHUNKS_PER_MINUTE_PER_INBOX === 80 && L.FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER === 200 && L.FED_BLOB_BYTES_PER_DAY_PER_INBOX === 300 * 1024 * 1024);
   }
+  {
+    // The list of strangers an inbox counts: bounded as a whole, per friend server, and in time.
+    const L = await import('../shared/src/index.ts');
+    check('strangers: 500 in all, 100 through one friend server, forgotten after 90 days', L.MAX_STRANGERS === 500 && L.MAX_STRANGERS_PER_SERVER === 100 && L.STRANGER_KEEP_DAYS === 90 && L.MAX_STRANGERS_PER_SERVER < L.MAX_STRANGERS);
+    check('strangers: room below both caps, none at either', L.strangerRoom(0, null) && L.strangerRoom(499, null) && !L.strangerRoom(500, null) && L.strangerRoom(120, 99) && !L.strangerRoom(120, 100) && !L.strangerRoom(500, 0));
+    check('strangers: one friend server at its cap leaves room for this server and for the others', L.strangerRoom(100, null) && L.strangerRoom(100, 0));
+  }
   const day0 = Math.floor(t0 / DAY) * DAY;
   ok = 0;
   for (let i = 0; i < FED_REQUESTS_PER_DAY_PER_INBOX + 20; i++) if (take('day:server', FED_REQUESTS_PER_DAY_PER_INBOX, day0 + i * 60_000, DAY)) ok++;

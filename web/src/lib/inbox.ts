@@ -20,7 +20,7 @@
 // published over the socket that is open anyway, about once a week.
 
 import { diag } from './diag.ts';
-import { HeldError, RefusedError, clockNow, clockOffset, heldFetch, heldGo, heldOver, heldText, heldTill, heldUntil, holdFor, noteTime, resumeHeld, signedFetch, syncClock } from './clock.ts';
+import { HeldError, RefusedError, clockNow, clockOffset, heldFetch, heldGo, heldOver, heldText, heldTill, heldUntil, holdFor, noteTime, resumeHeld, signedFetch, sweepNow, syncClock } from './clock.ts';
 import { CertError, certRefused, certTake, memberCert } from './cert.ts';
 import {
   CLOCK_STEP_MS,
@@ -1055,11 +1055,10 @@ export class Inbox {
     const now = clockNow();
     this.alone = h.devices.length <= 1;
     const keep = typeof h.keep === 'number' && h.keep > 0 ? Math.min(RETENTION_MS, h.keep) : RETENTION_MS;
-    // The inbox just accepted a connect signed with this clock (the device
-    // clock plus the correction; 2 minutes of slack), so this clock is right:
-    // a wrong one must never delete keys. (Never the bare device clock here:
-    // it may be the one that is wrong.)
-    await this.keys.prune(now, keep);
+    // The inbox just accepted a connect signed with the app's clock. Keys are
+    // deleted by the earlier of that clock and the device's own, a few days'
+    // worth at a time: neither clock alone, if wrong, deletes keys still needed.
+    await this.keys.prune(sweepNow(), keep, Date.now());
     await this.keysNext(ws, await this.keys.sync(h.rk, this.alone, now));
   }
 

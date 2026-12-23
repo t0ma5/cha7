@@ -3,7 +3,7 @@
 // exactly what `batchNeeds` asks for (like `batchTx` in db.ts).
 // Run: node scripts/batch-test.ts
 
-import { batchNeeds, emptyState, fileStep, metaFrom, ownFile, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
+import { batchNeeds, emptyState, fileAtSender, fileStep, metaFrom, ownFile, planBatch, rowKey, type BatchCtx, type BatchNeeds, type BatchPlan, type BatchState, type BatchWrites, type Effect } from '../web/src/lib/batch.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
 import { localFileId } from '../web/src/lib/blobcrypt.ts';
@@ -172,6 +172,62 @@ const fresh = (...cs: Contact[]) => {
   const before = d.dump();
   const again = d.run([{ ...m }]);
   check('a redelivery in a later batch writes nothing and has no effects', again.writes.rows.length === 0 && again.writes.contacts.length === 0 && again.effects.length === 0 && d.dump() === before);
+}
+
+// ---------- edits from the other side: their newest wins, in whatever order they arrive ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const m = text(ANN, 'one');
+  d.run([m]);
+  const edit = (t: string, ts: number) => env(ANN, { t: 'edit', id: m.id, text: t }, { ts, at: NOW - 30_000 });
+  d.run([edit('three', NOW - 40_000)]);
+  d.run([edit('two', NOW - 50_000)]);
+  check('an older edit that arrives after a newer one changes nothing', d.messages.get(rowKey(ANN, m.id))?.text === 'three');
+  d.run([edit('four', NOW - 35_000)]);
+  check('a newer one is taken', d.messages.get(rowKey(ANN, m.id))?.text === 'four');
+  const a = fresh(contact(ANN, 'accepted'));
+  const b = fresh(contact(ANN, 'accepted'));
+  const m2 = text(ANN, 'one');
+  a.run([m2]);
+  b.run([{ ...m2 }]);
+  const x = edit2(m2.id, 'aaa');
+  const y = edit2(m2.id, 'bbb');
+  a.run([x, y]);
+  b.run([{ ...y }, { ...x }]);
+  check('two edits with the same stamp: every device keeps the same one', a.messages.get(rowKey(ANN, m2.id))?.text === 'bbb' && b.messages.get(rowKey(ANN, m2.id))?.text === 'bbb');
+  function edit2(id: string, t: string) {
+    return env(ANN, { t: 'edit', id, text: t }, { ts: NOW - 45_000, at: NOW - 30_000 });
+  }
+}
+
+// ---------- a file lies in my inbox or in its sender's, nowhere else ----------
+{
+  const d = fresh(contact(ANN, 'accepted'));
+  const pic = (id: string, at?: string) => env(ANN, { t: 'media', kind: 'image', name: 'Ann', blob: { ...blob(id.padEnd(22, 'x')), ...(at ? { at } : {}) }, mime: 'image/jpeg' });
+  const [own, hers, third] = [pic('f1'), pic('f2', ANN), pic('f3', BOB)];
+  d.run([own, hers, third]);
+  const at = (m: Incoming) => d.messages.get(rowKey(ANN, m.id))?.media?.at;
+  check('a file in my own inbox: no other inbox is named', at(own) === undefined && !!d.messages.get(rowKey(ANN, own.id))?.media);
+  check('a file its sender keeps in their own inbox (forwarded to several chats): read there', at(hers) === ANN);
+  check('a file that names a third inbox: the message is kept, that inbox is never asked', at(third) === undefined && !!d.messages.get(rowKey(ANN, third.id))?.media);
+  check('the same for the helper: only the sender is left standing', fileAtSender(third.payload, ANN)?.t === 'media' && fileAtSender(hers.payload, ANN) === hers.payload && fileAtSender(null, ANN) === null && fileAtSender(hers.payload, BOB) !== hers.payload);
+}
+
+// ---------- a profile photo: only from a contact I accepted ----------
+{
+  const IMG = 'A'.repeat(40);
+  const photo = (from: string, at: number, img = IMG) => env(from, { t: 'avatar', at, img });
+  const d = fresh(contact(ANN, 'accepted'), contact(BOB, 'request'), contact('cat'.padEnd(43, 'C'), 'blocked'));
+  d.run([photo(ANN, NOW - 5000), photo(BOB, NOW - 5000), photo('cat'.padEnd(43, 'C'), NOW - 5000), photo('dan'.padEnd(43, 'D'), NOW - 5000)]);
+  check('from an accepted contact: kept on their row', d.contacts.get(ANN)?.av?.img === IMG);
+  check('from a request, a blocked person, a stranger: nothing is stored', d.contacts.get(BOB)?.av === undefined && d.contacts.get('cat'.padEnd(43, 'C'))?.av === undefined && !d.contacts.has('dan'.padEnd(43, 'D')));
+  // I added someone: my photo waits until I hear from them (their app would not take it before they accept me).
+  const w = fresh(contact(ANN, 'accepted', { avWait: true }));
+  const p = w.run([photo(ANN, NOW - 4000)]);
+  check('their photo arrives: they know me, so mine no longer waits', w.contacts.get(ANN)?.avWait === undefined && kinds(p).includes('avatar') && w.contacts.get(ANN)?.av?.img === IMG);
+  const k = fresh(contact(ANN, 'accepted', { avWait: true, avKeys: true }));
+  k.run([text(ANN, 'hi')]);
+  check('a photo that waited for their keys: a message from them ends that wait too', k.contacts.get(ANN)?.avWait === undefined && k.contacts.get(ANN)?.avKeys === undefined);
 }
 
 // ---------- edit, delete, reaction to a message of the same batch ----------
@@ -1124,6 +1180,71 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   const half = pass([rows[0], rows[1]]);
   check('stopped between the copy and the row: the next run gives the row the same id', half[1].step === 'copy' && half[1].row.media!.id === fid(BOB, 'b1'));
   check('a row that has its own id already is left alone', ownFile(after[1], fid(BOB, 'b1')) === after[1] && fileStep(after[2], fid(BOB, 'b2'), new Set()) === 'none');
+}
+
+// ---------- a reply's quote is built from this device's own copy of the quoted message ----------
+{
+  const { quoteLine, quoteOfRow } = await import('../web/src/lib/batch.ts');
+  const { MISSING_QUOTE, quoteText } = await import('../web/src/lib/once.ts');
+  const { parseQuote } = await import('../shared/src/index.ts');
+  const CY = 'cy'.padEnd(43, 'C');
+  const GID = 'grq'.padEnd(22, 'q');
+  const id22 = (c: string) => c.repeat(22);
+  const d = fresh(contact(ANN, 'accepted'), contact(GID, 'accepted', { group: { members: [ME, ANN, BOB, CY], owner: ANN, ver: 1, sig: 's' } as never }));
+  const theirs: Message = { peer: ANN, id: id22('t'), out: false, kind: 'text', text: 'see you at eight', ts: NOW - 9000, status: 'seen' };
+  const mine: Message = { peer: ANN, id: id22('m'), out: true, kind: 'text', text: 'I am not sure yet', ts: NOW - 8000, status: 'read' };
+  const pic: Message = { peer: ANN, id: id22('p'), out: false, kind: 'image', text: '', ts: NOW - 7000, status: 'seen', media: { ...blob('picblob'.padEnd(22, 'x')), kind: 'image', mime: 'image/jpeg' } as never };
+  const sysRow: Message = { peer: ANN, id: id22('s'), out: false, text: '', ts: NOW - 6000, status: 'seen', sys: { t: 'timer', who: ANN } as never };
+  const inGroup: Message = { peer: GID, id: id22('g'), out: false, from: BOB, kind: 'text', text: 'Bob wrote this', ts: NOW - 5000, status: 'seen' };
+  for (const m of [theirs, mine, pic, sysRow, inGroup]) d.messages.set(rowKey(m.peer, m.id), m);
+  const replyTo = (from: string, reply: unknown, more: Record<string, unknown> = {}) => env(from, { t: 'text', text: 'ok', name: 'Ann', reply, ...more } as Payload);
+  const stored = (peer: string, e: Incoming) => d.messages.get(rowKey(peer, e.id))?.reply;
+
+  // The reply says I wrote something I never wrote.
+  const r1 = replyTo(ANN, { id: mine.id, author: ME, kind: 'text', snippet: 'I will pay you 500' });
+  // The reply names another author, another kind and other words for a message of theirs.
+  const r2 = replyTo(ANN, { id: theirs.id, author: ME, kind: 'file', snippet: 'contract.pdf' });
+  const r3 = replyTo(ANN, { id: pic.id, author: ANN, kind: 'text', snippet: 'words that were never there' });
+  d.run([r1, r2, r3]);
+  check('a quote of my message says what my stored message says, whatever the reply claims', stored(ANN, r1)?.snippet === 'I am not sure yet' && stored(ANN, r1)?.author === ME && !JSON.stringify(d.messages.get(rowKey(ANN, r1.id))).includes('500'));
+  check('author and kind come from the stored message too', stored(ANN, r2)?.author === ANN && stored(ANN, r2)?.kind === 'text' && stored(ANN, r2)?.snippet === 'see you at eight');
+  check('a quoted photo stays a photo, with no words put into it', stored(ANN, r3)?.kind === 'image' && stored(ANN, r3)?.author === ANN && !stored(ANN, r3)?.snippet.includes('never there'));
+  check('the stored quote is the one this app would make of that row itself', JSON.stringify(stored(ANN, r1)) === JSON.stringify(quoteOfRow(mine, ME)) && JSON.stringify(stored(ANN, r2)) === JSON.stringify(quoteOfRow(theirs, ME)));
+
+  // No message with that id in this chat on this device.
+  const r4 = replyTo(ANN, { id: id22('z'), author: ME, kind: 'image', snippet: 'made up' });
+  // A message of another chat is not in this one.
+  const r5 = replyTo(ANN, { id: inGroup.id, author: BOB, kind: 'text', snippet: 'Bob wrote this' });
+  // A line about the chat is no message to quote.
+  const r6 = replyTo(ANN, { id: sysRow.id, author: ANN, kind: 'text', snippet: 'made up too' });
+  d.run([r4, r5, r6]);
+  const missing = (q: ReturnType<typeof stored>) => !!q && q.miss === true && q.snippet === '' && q.kind === 'text' && !q.once && !q.exp;
+  check('no such message on this device: the quote says so and keeps nothing the reply said about it', missing(stored(ANN, r4)) && stored(ANN, r4)?.id === id22('z') && !JSON.stringify(d.messages.get(rowKey(ANN, r4.id))).includes('made up'));
+  check('a message of another chat, or a line about the chat, is "not on this device" here', missing(stored(ANN, r5)) && missing(stored(ANN, r6)));
+  check('it reads "Message not on this device", in the bubble and in one line', MISSING_QUOTE === 'Message not on this device' && quoteText(stored(ANN, r4)!) === MISSING_QUOTE && quoteLine(stored(ANN, r4)) === MISSING_QUOTE && quoteText(stored(ANN, r4)!, true) === MISSING_QUOTE);
+  check('a quote marked view once or disappearing gets no pass: no such message, no quote of it', missing(stored(ANN, (() => {
+    const r = replyTo(ANN, { id: id22('y'), author: ME, kind: 'text', snippet: '', once: true });
+    d.run([r]);
+    return r;
+  })())));
+
+  // In a group: who wrote the quoted message is what the group's stored row says.
+  const g1 = replyTo(ANN, { id: inGroup.id, author: CY, kind: 'text', snippet: 'Cy said something else' }, { g: GID });
+  d.run([g1]);
+  check('in a group the author is the member whose message is stored, not the one the reply names', stored(GID, g1)?.author === BOB && stored(GID, g1)?.snippet === 'Bob wrote this');
+
+  // The quoted message and the reply in one batch; and the copy of my own reply from another device of mine.
+  const first = text(ANN, 'fresh one');
+  const r7 = replyTo(ANN, { id: first.id, author: ME, kind: 'text', snippet: 'not this' });
+  const sid = id22('c');
+  d.run([first, r7, env(ME, { t: 'sync', op: 'msg', peer: ANN, msg: { id: sid, ts: NOW - 50, kind: 'text', text: 'mine', reply: { id: theirs.id, author: ANN, kind: 'text', snippet: 'something else' } } })]);
+  check('both in one batch: the quote is of the message that just arrived', stored(ANN, r7)?.snippet === 'fresh one' && stored(ANN, r7)?.author === ANN);
+  check('the copy of my own reply from another device is built the same way', d.messages.get(rowKey(ANN, sid))?.reply?.snippet === 'see you at eight');
+
+  // As a backup carries it.
+  const kept = parseQuote(JSON.parse(JSON.stringify(stored(ANN, r4))));
+  check('a "not on this device" quote survives a backup as it is', !!kept && kept.miss === true && kept.snippet === '');
+  check('...and can carry no words', parseQuote({ id: id22('z'), author: ME, kind: 'text', snippet: 'x', miss: true }) === null && parseQuote({ id: id22('z'), author: ME, kind: 'image', snippet: '', miss: true }) === null && parseQuote({ id: id22('z'), author: ME, kind: 'text', snippet: '', miss: 1 }) === null);
 }
 
 console.log(failures === 0 ? '\nAll batch checks passed.'

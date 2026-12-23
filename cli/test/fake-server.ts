@@ -22,6 +22,8 @@ import {
   certShape,
   serverKeyFrom,
   signCert,
+  signInstance,
+  PROTOCOL_VERSION,
   verifyCert,
   randomBytes,
   blobPutSigningBytes,
@@ -212,6 +214,12 @@ export class FakeServer {
   // ---------- Membership certificates (shared/src/cert.ts), as the real server makes and checks them ----------
 
   private key = serverKeyFrom(utf8('stand-in server CERT_KEY, 32 bytes or more'));
+  /** The server's public key. */
+  async pub(): Promise<string> {
+    return (await this.key).pub;
+  }
+  /** GET /api/instance answered. */
+  instanceGets = 0;
   /** Every hello carries a certificate. False: it does not (the bot must ask over HTTP when it needs one). */
   helloCert = true;
   /** Certificates are made as if it were this much later (negative: they are ended already when handed out). */
@@ -261,9 +269,14 @@ export class FakeServer {
       res.writeHead(status, { 'Content-Type': text.startsWith('{') ? 'application/json' : 'text/plain', ...more }).end(text);
     };
 
+    if (seg[0] === 'api' && seg[1] === 'instance' && req.method === 'GET') {
+      this.instanceGets++;
+      return end(200, JSON.stringify(await signInstance(await this.key, this.base, PROTOCOL_VERSION, url.searchParams.get('n') ?? '')));
+    }
+
     if (seg[0] === 'api' && seg[1] === 'join' && req.method === 'POST') {
       const b = JSON.parse(Buffer.from(body).toString('utf8')) as { kind: string; secret: string; pub: string; ts: number; sig: string };
-      if (b.kind !== 'invite' || !verify(b.pub, b.sig, joinSigningBytes('invite', b.secret, b.pub, b.ts))) return end(401);
+      if (b.kind !== 'invite' || !verify(b.pub, b.sig, joinSigningBytes((await this.key).pub, 'invite', b.secret, b.pub, b.ts))) return end(401);
       if (!this.inboxes.has(b.pub)) {
         const hash = await sha256(utf8(b.secret));
         if (!this.invites.delete(hash)) return end(403, 'Invite is invalid, expired or already used.');
@@ -277,7 +290,7 @@ export class FakeServer {
     const inbox = this.inboxes.get(route.inbox);
 
     if (route.action === 'cert' && req.method === 'GET') {
-      if (!verify(route.inbox, h(H_SIG), certGetSigningBytes(route.inbox, Number(h(H_TS))))) return end(401);
+      if (!verify(route.inbox, h(H_SIG), certGetSigningBytes((await this.key).pub, route.inbox, Number(h(H_TS))))) return end(401);
       if (!inbox || this.certGone) return end(404);
       this.certGets.set(route.inbox, (this.certGets.get(route.inbox) ?? 0) + 1);
       return end(200, JSON.stringify({ cert: await signCert(await this.key, route.inbox, Date.now()) }));

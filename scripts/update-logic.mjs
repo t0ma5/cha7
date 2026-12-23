@@ -18,7 +18,43 @@ export const WORKFLOW_SOURCE = 'scripts/update-cha7.yml';
  */
 export const untouched = (path) => path.startsWith('.github/workflows/') || path === MARKER;
 
+/** A commit reaches a copy only after cha7's main branch has pointed at it (or past it) for this long. */
+export const UPDATE_DELAY_MS = 2 * 24 * 3600_000;
+/** Pushes asked for in one go (GitHub's most per page). */
+export const ACTIVITY_PAGE = 100;
+/** GitHub's record of what was pushed to cha7's main branch and when GitHub received it (newest first). */
+export const ACTIVITY_PATH = `repos/${UPSTREAM_REPO}/activity?ref=refs/heads/main&per_page=${ACTIVITY_PAGE}`;
+
 const SHA_RE = /^[0-9a-f]{40}$/;
+const NO_COMMIT = '0'.repeat(40);
+
+/**
+ * Which commits may a copy take now? `activity`: GitHub's answer to
+ * ACTIVITY_PATH, parsed. `cutoff`: now minus UPDATE_DELAY_MS. Returns the
+ * commits cha7's main branch pointed at after a push GitHub received at or
+ * before `cutoff`, newest push first: the first of them that is still part
+ * of cha7's main branch is the one to take (one that was taken back since is
+ * not). The time is the one GitHub noted when it received the push; the
+ * dates written inside a commit are not looked at. An empty list: nothing
+ * has been there long enough. null: the answer can't be relied on (not a
+ * list, an entry without a commit or a time, another branch, or a full page
+ * with nothing old enough in it, so older pushes may exist): no update.
+ */
+export function pushedBefore(activity, cutoff) {
+  if (!Array.isArray(activity) || !Number.isFinite(cutoff)) return null;
+  const rows = [];
+  for (const a of activity) {
+    if (typeof a !== 'object' || a === null) return null;
+    const at = typeof a.timestamp === 'string' ? Date.parse(a.timestamp) : NaN;
+    if (!Number.isFinite(at) || typeof a.after !== 'string' || !SHA_RE.test(a.after) || a.ref !== 'refs/heads/main') return null;
+    rows.push({ at, sha: a.after });
+  }
+  rows.sort((x, y) => y.at - x.at);
+  const old = rows.filter((r) => r.at <= cutoff && r.sha !== NO_COMMIT);
+  if (!old.length && rows.length >= ACTIVITY_PAGE) return null;
+  return [...new Set(old.map((r) => r.sha))];
+}
+
 /** The commit in a marker file's text, or '' (no file, or not a commit id). */
 export function readMarker(text) {
   const line = (text ?? '').trim().split(/\s+/)[0] ?? '';
