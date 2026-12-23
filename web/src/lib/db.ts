@@ -9,6 +9,7 @@
 import { blobKey, type BlobRef, type CardInfo, type GroupState, type LocInfo, type MediaKind, type OnceKind, type Quote } from '@cha7/shared';
 import { MAX_FORMAT_TEXT, linksOf, plainText } from './markdown.ts';
 import { hasTag, tagQuery } from './tags.ts';
+import { canStar } from './star.ts';
 import { diag, diagClear } from './diag.ts';
 import { AUTO_BACKUP_DIR_KEY } from './autobackup.ts';
 import { emptyState, fileStep, ownFile, rowKey, type BatchNeeds, type BatchState, type BatchWrites } from './batch.ts';
@@ -34,8 +35,9 @@ const DB_NAME = 'cha7';
  * 8: nothing new in the stores. A received file is now stored under an id of its row's own
  *    (`MediaMeta.id`; `ownFiles` puts the older rows right). The new number closes the database
  *    for a tab that still runs the older app, which would go on writing rows the old way.
+ * 9: the `byStar` index on messages (the starred ones: the "Starred" tab of the chat list).
  */
-const VERSION = 8;
+const VERSION = 9;
 
 export type ContactStatus = 'accepted' | 'blocked' | 'request';
 
@@ -292,7 +294,7 @@ export interface Message {
    * sent or refused for good. In a group: per member, in `mem`.
    */
   tried?: true;
-  /** Kept in the chat's starred list on this device only (never synced). */
+  /** Starred on this device only (never synced): it is in the chat list's "Starred" tab, and keeps its file when old files are cleaned up. */
   starred?: boolean;
   /** Forwarded from another chat. */
   fwd?: boolean;
@@ -314,6 +316,13 @@ export interface Message {
    * Indexed (`byMedia`), and readable on a sealed row like `exp`.
    */
   mts?: number;
+  /**
+   * Set by this file on every write, never by the app: the message's `ts`
+   * while it is starred and can be (lib/star.ts `canStar`), else absent.
+   * Indexed (`byStar`), and readable on a sealed row like `mts`: it tells
+   * which rows are starred, and nothing of what they say.
+   */
+  star?: number;
   /** Imported from a WhatsApp or Telegram export: only on my devices, never sent. */
   imported?: 'whatsapp' | 'telegram' | 'cha7';
   /** A note (my notes chat) I archived: out of the list view and the chat view, behind "Archived" (synced to my devices). */
@@ -396,14 +405,41 @@ type MediaRow = { id: string; data?: Blob; x?: Blob };
 
 // Rows are told apart by their shape, not by a setting: while the lock is being
 // turned on or off both kinds are in the database (see recryptAll).
-/** The row with its `mts` index key put right (see Message.mts); the same object when it already is. */
+/** The row with its index keys `mts` and `star` put right (see Message.mts, Message.star); the same object when they already are. */
 function keyed(m: Message): Message {
-  const want = m.media?.have ? m.ts : undefined;
-  if (m.mts === want) return m;
-  const { mts: _old, ...rest } = m;
-  return want === undefined ? rest : { ...rest, mts: want };
+  const mts = m.media?.have ? m.ts : undefined;
+  const star = m.starred && canStar(m) ? m.ts : undefined;
+  if (m.mts === mts && m.star === star) return m;
+  const { mts: _m, star: _s, ...rest } = m;
+  return { ...rest, ...(mts === undefined ? {} : { mts }), ...(star === undefined ? {} : { star }) };
 }
-const mIn = (m: Message): MessageRow => (sealing ? sealMessage(need(), keyed(m)) : keyed(m));
+
+// ---------- Told when a message row was written or deleted ----------
+// The starred list of the chat list is on screen while messages come, go and
+// change: it reads its few rows again when told. Nothing is said about which
+// row it was; who listens reads through an index, and the read waits for the
+// write (a transaction made later on the same store runs after it).
+const watchers = new Set<() => void>();
+let told = false;
+/** A message row is being written or deleted: the watchers hear of it once, a moment later (many writes in a row are one telling). */
+function changed(): void {
+  if (told || !watchers.size) return;
+  told = true;
+  setTimeout(() => {
+    told = false;
+    for (const w of [...watchers]) w();
+  }, 100);
+}
+/** Calls `fn` a moment after message rows were written or deleted here (this tab only). Returns what stops it. */
+export function onMessagesChanged(fn: () => void): () => void {
+  watchers.add(fn);
+  return () => void watchers.delete(fn);
+}
+
+const mIn = (m: Message): MessageRow => {
+  changed();
+  return sealing ? sealMessage(need(), keyed(m)) : keyed(m);
+};
 const mOut = (r: unknown): Message => (isSealedRow(r) ? openMessage<Message>(need(), r as SealedMessage) : (r as Message));
 const mOutOpt = (r: unknown): Message | undefined => (r === undefined ? undefined : mOut(r));
 const cIn = (c: Contact): ContactRow => (sealing ? sealContact(need(), c) : c);
@@ -436,10 +472,13 @@ function db(): Promise<IDBDatabase> {
       const msgs = req.transaction!.objectStore('messages');
       if (!msgs.indexNames.contains('byExp')) msgs.createIndex('byExp', 'exp');
       // Rows whose file is stored on this device, by the message's time (`mts`).
-      // Rows written before this index get the key from `indexMedia`, once.
+      // Rows written before this index get the key from `indexRows`, once.
       if (!msgs.indexNames.contains('byMedia')) msgs.createIndex('byMedia', 'mts');
       // Every row by its time, whatever the chat (`ts` is readable on a sealed row): the search across all chats walks it.
       if (!msgs.indexNames.contains('byTs')) msgs.createIndex('byTs', 'ts');
+      // The starred messages, by their time (`star`): the "Starred" tab reads them and no other row.
+      // Rows starred before this index get the key from `indexRows`, once.
+      if (!msgs.indexNames.contains('byStar')) msgs.createIndex('byStar', 'star');
       // Every message id ever received, kept even when a chat is deleted, so a
       // replayed old envelope never shows up again.
       if (!d.objectStoreNames.contains('seen')) d.createObjectStore('seen', { keyPath: ['peer', 'id'] });
@@ -651,7 +690,7 @@ export async function getMedia(id: string): Promise<Blob | undefined> {
 }
 export const deleteMedia = (id: string) => run('media', 'readwrite', (s) => s.delete(id)).then(() => {});
 export const deleteMessage = (peer: string, id: string) =>
-  run('messages', 'readwrite', (s) => s.delete([peer, id])).then(() => {});
+  run('messages', 'readwrite', (s) => (changed(), s.delete([peer, id]))).then(() => {});
 export const getMessage = (peer: string, id: string) => run<unknown>('messages', 'readonly', (s) => s.get([peer, id])).then(mOutOpt);
 
 /** Messages with one peer, oldest first, at most `limit` (newest kept). Reads only those rows. */
@@ -895,19 +934,38 @@ export async function scanMessages(peer: string, visit: (m: Message) => void): P
   });
 }
 
+/** The starred list stops at this many messages. */
+export const STARRED_MAX = 500;
+
 /**
- * Starred messages with one peer, newest first, over the whole stored history.
- * Stars are local to this device; deleted rows are skipped.
+ * The starred messages of every chat, newest first, at most `limit`. Reads
+ * only those rows (the `byStar` index): what it costs goes by how many are
+ * starred, not by how long the history is. Stars are local to this device.
+ * What can't be starred is not in the index (lib/star.ts). `inChat`: only
+ * rows of the chats it says yes to (asked before a row is opened).
  */
-export async function listStarred(peer: string, limit = 200): Promise<Message[]> {
-  // Cursor, newest first: no whole-chat array in memory, stops at `limit`.
+export async function listStarredAll(limit = STARRED_MAX, inChat?: (peer: string) => boolean): Promise<Message[]> {
   const out: Message[] = [];
-  await walk('messages', 'byPeerTs', IDBKeyRange.bound([peer, -Infinity], [peer, Infinity]), 'prev', (v) => {
-    const m = mOut(v);
-    if (m.starred && !m.deleted && !m.trash) out.push(m);
+  if (limit <= 0) return out;
+  await walk('messages', 'byStar', IDBKeyRange.lowerBound(-Infinity), 'prev', (v) => {
+    if (inChat && !inChat((v as MessageRow).peer)) return true;
+    out.push(mOut(v));
     return out.length < limit;
   });
   return out;
+}
+
+/** Starred messages with one peer, newest first, over the whole stored history. */
+export const listStarred = (peer: string, limit = 200): Promise<Message[]> => listStarredAll(limit, (p) => p === peer);
+
+/** Is any message starred (in the chats `inChat` says yes to)? No row is opened; it stops at the first one. */
+export async function anyStarred(inChat?: (peer: string) => boolean): Promise<boolean> {
+  let any = false;
+  await walk('messages', 'byStar', IDBKeyRange.lowerBound(-Infinity), 'prev', (v) => {
+    any = !inChat || inChat((v as MessageRow).peer);
+    return !any;
+  });
+  return any;
 }
 
 /**
@@ -965,6 +1023,7 @@ export function takeExpired(now: number, limit = 500): Promise<{ rows: ExpiredRo
               ...(m.media ? { media: { id: m.media.id, blob: blobKey(m.media), unloaded: !m.out && !m.media.have && !m.media.removed, ...fileBy(m) } } : {}),
             });
             if (m.media) media.delete(m.media.id);
+            changed();
             cur.delete();
           } catch (e) {
             failure = e;
@@ -1198,11 +1257,13 @@ export async function ownFiles(fileId: (peer: string, id: string) => string): Pr
 }
 
 /**
- * Gives the rows written before the `byMedia` index their key (`mts`), in
- * small transactions over the whole message store. Run once per device (the
- * caller keeps a flag); safe to stop anywhere and to run again.
+ * Gives the rows written before the `byMedia` and `byStar` indexes their keys
+ * (`mts`, `star`), in small transactions over the whole message store, so
+ * nothing waits long for it. Only a row that lacks a key is written. Run
+ * once per device and index (the caller keeps a flag); safe to stop anywhere
+ * and to run again.
  */
-export async function indexMedia(): Promise<void> {
+export async function indexRows(): Promise<void> {
   let after: IDBValidKey | undefined;
   for (;;) {
     const from = after;
@@ -1398,6 +1459,7 @@ function writeBatch(tx: IDBTransaction, w: BatchWrites): void {
     for (const id of w.files) media.delete(id);
   }
   const messages = tx.objectStore('messages');
+  if (w.cleared.length || w.dropped.length) changed();
   for (const peer of w.cleared) messages.delete(peerRows(peer));
   for (const key of w.dropped) messages.delete(key);
   for (const m of w.rows) messages.put(mIn(m));
@@ -1466,6 +1528,7 @@ export async function pruneSeen(now: number, maxAgeMs: number): Promise<void> {
 export async function deleteMessages(peer: string): Promise<void> {
   await withDb((d) => new Promise<void>((resolve, reject) => {
     const tx = d.transaction('messages', 'readwrite');
+    changed();
     tx.objectStore('messages').delete(peerRows(peer));
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);

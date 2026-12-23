@@ -1307,17 +1307,30 @@ signed envelopes along and deletes them once they're delivered.
     for me, expired, or the history cleared, each device that loses the
     message drops the pin by itself.
   - The one line in the bar hides spoilers like every one-line preview.
-- <a id="chat-filters"></a>**Chat list tabs:** **All / Unread / Groups** above the chat list,
-  under the search field, once there are **6 or more chats** (archived
-  ones count; with fewer there is nothing worth filtering and the tabs
-  stay away). **Unread** holds chats with unread messages, an unread
+- <a id="chat-filters"></a>**Chat list tabs:** **All / Unread / Groups / Starred** above the chat
+  list, under the search field, once there are **6 or more chats** (archived
+  ones count) or a message is starred; else the tabs stay away. **Unread** holds chats with unread messages, an unread
   mention, or your own "Mark as unread" (never a blocked contact) and shows
   how many there are; the chat you have open stays in it until you leave
-  it. **Groups** holds group chats. Requests stay on top in All and Unread
+  it. **Groups** holds group chats. **Starred** lists messages, not chats
+  (see [Starred messages](#starred)). Requests stay on top in All and Unread
   (in Groups: only groups that ask you to join). **Archived** keeps
   working inside a tab: the entry holds the archived chats of that tab and
   is gone when there are none. The search field searches within the tab.
   The choice is this device's own (not synced) and is remembered.
+- <a id="starred"></a>**Starred messages.** At the right end of the Delete
+  row in a message's menu sits a small star: a tap stars the message (yellow)
+  or takes the star back. A starred message shows a tiny star beside its time.
+  The **Starred** tab above the chat list lists the starred messages of all
+  chats, archived ones too, newest first (at most 500); a tap opens the chat
+  at that message, and the search field looks only at starred messages there.
+  - *Only on this device:* nothing is sent, nobody learns of it, and my other
+    devices don't get it. A backup with history and a newly linked device take
+    along the stars that are there at that moment; a chat export doesn't.
+  - *Not to be starred:* view-once and deleted messages, lines about the chat,
+    notes in the trash, reminders that arrived.
+  - A star doesn't keep a message that disappears or is deleted for everyone.
+    It does keep its file when [old files are cleaned up](#media).
 - <a id="pin-archive"></a>**Pinned and archived chats** (chat info page): **Pin to top** keeps a chat
   above the rest of the list (at most 5; Notes is pinned the first
   time and counts). **Archive** moves a chat out of the list into
@@ -3379,10 +3392,11 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
       (mine or theirs), `status` (sent, delivered, read, …), on a
       disappearing message only, `exp` (when it goes), and on a message
       whose file is stored on this device, `mts` (its `ts` once more: the
-      key of the old-media index). Sealed: the
+      key of the old-media index), and on a starred message `star` (its `ts`
+      again: the key of the starred index). Sealed: the
       text or caption, the quoted message, who wrote it in a group, mentions,
       reactions, the file's key, name, size, type and preview, edit and
-      delete marks, stars, view-once state, the lines about a group or a
+      delete marks, view-once state, the lines about a group or a
       timer, the message's timer, "removed from this device", the sender's
       clock.
     - `contacts` (contacts and groups): everything but `pub` (the account
@@ -3409,7 +3423,8 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     they go, never what they say. `mts` is there for the same reason (the
     auto clean-up and the storage page walk an index of the rows that have
     a file here); it tells which messages have a stored file, which the
-    `media` store shows anyway, and not its size, name or kind.
+    `media` store shows anyway, and not its size, name or kind. `star` tells
+    which messages are starred, nothing of what they say.
   - **Sealing happens in `db.ts`.** noble's cipher is synchronous, so a row
     is sealed or opened inside the IndexedDB transaction that writes or
     reads it; the rest of the app (search, gallery, export, backup, device
@@ -4528,8 +4543,8 @@ local one costs)
   picked files go the same way as File. It hides on the first typed
   character and the text gets the whole box. On a phone the row is only
   +, the message box and the mic / Send button.
-- **Chat list:** a search field, the All / Unread / Groups tabs (from 6
-  chats on, see [Chat list tabs](#chat-filters)), Requests, the chats,
+- **Chat list:** a search field, the All / Unread / Groups / Starred tabs (from 6
+  chats on or with a starred message, see [Chat list tabs](#chat-filters)), Requests, the chats,
   Archived.
 - **Pinned message:** a bar between the header and the messages (see
   [Pinned message](#pinned-message)).
@@ -4715,9 +4730,15 @@ that file). The start page's **How it works** opens it.
   (`cleanOldMedia`); the storage page walks the whole index once and
   keeps one number per chat (`mediaUsage`). Neither loads a chat. Rows
   from before the index get their key in one paged pass over the message
-  store the first time the updated app runs (`indexMedia`, 200 rows per
+  store the first time the updated app runs (`indexRows`, 200 rows per
   transaction, with the lock on after the unlock; the kv flag
-  `mediaIndexed` says it is through).
+  `rowsIndexed` says it is through).
+- **Starred messages have an index as well** (`byStar` on `star`, database
+  version 9, filled for older rows by the same `indexRows`). The Starred tab
+  reads only those rows: 500 of them out of 100,000 take 6 ms on a PC, 21 ms
+  with sealed rows, where walking all rows took 1 to 4 seconds. Building the
+  index holds up the first start after the update once (about 2 seconds with
+  100,000 messages on a PC).
 - **Clean up** frees the `media` store (the files), not the message rows:
   see [Media](#media). The browser gives the space back when it compacts
   its storage, which can take a while.
@@ -6877,7 +6898,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `web/src/lib/lockcrypto.ts`, `lock.svelte.ts`, `shared/src/lock.ts`, `web/src/components/LockScreen.svelte`, `LockSettings.svelte` | App lock: the crypto and sealed rows, the lock's record and unlocking, its requests, the lock screen, its settings. Unit test: `scripts/lock-test.ts` (also: the unlock token, every case of `lockOpenStep`). |
 | `web/src/lib/cover.ts`, `textsize.ts` | The app-switcher cover; the text size (applied before the first paint). |
 | `web/src/lib/markdown.ts`, `web/src/lib/text.ts`, `web/src/lib/paste.ts`, `web/src/components/FormattedText.svelte` | Markdown formatting as blocks and spans (`markdown.ts`), links and link cleaning (`text.ts`), pasted HTML as Markdown (`paste.ts`); the one component that draws them (text nodes only). Test: `scripts/text-test.ts`. |
-| `web/src/lib/location.ts`, `chatfilter.ts` | A shared place: rounding, the text of a bubble, the maps link per platform, the one position reading. The chat list's All / Unread / Groups tabs. Test: `scripts/share-test.ts` (also: the `contact`, `loc`, `pin` and album payloads, album rows of the log, export lines, backup rows). Received cards, places, albums and pins: `scripts/batch-test.ts`. |
+| `web/src/lib/location.ts`, `chatfilter.ts` | A shared place: rounding, the text of a bubble, the maps link per platform, the one position reading. The chat list's All / Unread / Groups / Starred tabs (`star.ts`: which messages can be starred). Test: `scripts/share-test.ts` (also: the `contact`, `loc`, `pin` and album payloads, album rows of the log, export lines, backup rows). Received cards, places, albums and pins: `scripts/batch-test.ts`. |
 
 | `web/src/lib/videoplan.ts`, `transcode.ts`, `transcode-video.ts`, `transcode-opus.ts` | Video: the plan that makes a clip fit the size limit (pure), the light entry points, and the two halves that load Mediabunny on demand (video, audio). Test: `scripts/video-test.ts` (the plan, the `video` kind in payloads, P2P headers, previews, view once, export). |
 | `web/src/lib/photoedit.ts`, `web/src/components/PhotoEditor.svelte` | The photo editor: steps, rectangles, pixelation, applying a step to a canvas; the full-screen editor. Test: `scripts/photoedit-test.ts`. |

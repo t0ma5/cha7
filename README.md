@@ -98,7 +98,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Remind me](DOCS.md#remind-me) on any message or note, up to 4 weeks ahead (arrives in Notes, unread; or type `remind me … tomorrow`), and [Send later](DOCS.md#send-later), up to 7 days: the server holds the sealed message and learns when, never what.
 - [#tags](DOCS.md#tags) in every chat, [search across all chats](DOCS.md#search-all) (words or a #tag), and [Forward](DOCS.md#forward).
 - [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
-- [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices; [All / Unread / Groups tabs](DOCS.md#chat-filters) above the chat list.
+- [Pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), in step on all your devices; [All / Unread / Groups / Starred tabs](DOCS.md#chat-filters) above the chat list.
 - [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, and a [text size](DOCS.md#text-size) setting.
 - Offline queue: messages wait on the device and go out when the connection is back.
 - Message requests: a stranger can send up to 10 messages until you accept.

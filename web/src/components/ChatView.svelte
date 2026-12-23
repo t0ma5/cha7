@@ -10,6 +10,7 @@
     type Reaction,
   } from '@cha7/shared';
   import { pinnable } from '../lib/batch.ts';
+  import { canStar } from '../lib/star.ts';
   import { accText, coordsText, currentPosition, locationSupported, mapsLink, mapsTarget } from '../lib/location.ts';
   import FormattedText from './FormattedText.svelte';
   import { displayName, preview, MAX_FORWARD_CHATS, MAX_FORWARD_MESSAGES, NOTE_IMPORT_BATCH, type Attachment, type Chats, type OnceContent } from '../lib/chats.svelte.ts';
@@ -928,6 +929,16 @@
     if (selecting) endSelect();
     notePage = { id };
   }
+  /** The star in a message's menu: on or off, on this device only. Nothing is sent. */
+  async function toggleStar(m: Message) {
+    menuFor = null;
+    error = '';
+    try {
+      await chats.setStarred(m, !m.starred);
+    } catch (err) {
+      fail(err, 'Could not change the star.');
+    }
+  }
   async function archiveNote(m: Message, items?: Message[]) {
     menuFor = null;
     error = '';
@@ -1512,6 +1523,8 @@
   const needsMeta = (m: Message) => {
     // A reminder is set for it: the bell stands with the time.
     if (chats.reminderOf(m.peer, m.id)) return true;
+    // Starred: the star stands with the time.
+    if (m.starred && canStar(m)) return true;
     if (!m.out) return false;
     const st = statusOf(m);
     return st === 'sending' || st === 'failed' || (!!m.mem && (unreached(counts(m)).length > 0 || waitingFor(counts(m)).length > 0));
@@ -4221,6 +4234,21 @@
       </div>
     {/if}
 
+    <!-- Delete's row in a message's menu, as it first shows: Delete, and at its right end the star, a button of
+         its own (a line and a gap apart, wide enough for a finger). One tap stars or unstars and closes the menu.
+         A row (role="group"): Left / Right move between the two, Up / Down take it as one line (lib/focus.ts).
+         What can't be starred (lib/star.ts) has Delete alone. -->
+    {#snippet delRow(m: Message, text: string, act: () => void)}
+                {#if canStar(m)}
+                  <div class="wide delrow" role="group">
+                    <button type="button" role="menuitem" class="danger" onclick={act}><Icon name="trash" /> {text}</button>
+                    <button type="button" role="menuitem" class="starbtn" class:on={m.starred} title={m.starred ? 'Unstar' : 'Star'} aria-label={m.starred ? 'Unstar' : 'Star'} onclick={() => toggleStar(m)}><Icon name={m.starred ? 'star' : 'star-off'} /></button>
+                  </div>
+                {:else}
+                  <button type="button" role="menuitem" class="danger wide" onclick={act}><Icon name="trash" /> {text}</button>
+                {/if}
+    {/snippet}
+
     <!-- A message's menu (under its bubble; for a photo of an album, under the album). -->
     {#snippet msgMenu(m: Message)}
               <MsgMenu reactions={!m.deleted && !m.imported && !frozen && !m.trash && !m.rmd} mine={m.reactMe} onReact={(e) => reactTo(m, e)}>
@@ -4304,9 +4332,9 @@
                 <!-- Delete: one entry. Where "for everyone" is possible it asks which first, so the two can't be mixed up. -->
                 {#if notes}
                   <!-- My notes: nobody else has it. One Delete, on all my devices: to the trash, for 30 days. -->
-                  <button type="button" role="menuitem" class="danger wide" onclick={() => delForMe(m)}><Icon name="trash" /> Delete</button>
+                  {@render delRow(m, 'Delete', () => delForMe(m))}
                 {:else if !chats.canDeleteForAll(m)}
-                  <button type="button" role="menuitem" class="danger wide" onclick={() => delForMe(m)}><Icon name="trash" /> Delete for me</button>
+                  {@render delRow(m, 'Delete for me', () => delForMe(m))}
                 {:else if confirmAll === m.id}
                   <button type="button" role="menuitem" class="danger wide" onclick={() => delForAll(m)}><Icon name="trash" /> Yes, delete for everyone</button>
                   <button type="button" role="menuitem" class="wide" onclick={() => (confirmAll = null)}>Cancel</button>
@@ -4315,7 +4343,7 @@
                   <button type="button" role="menuitem" class="danger wide" onclick={() => (confirmAll = m.id)}><Icon name="trash" /> Delete for everyone</button>
                   <button type="button" role="menuitem" class="wide" onclick={() => (delAsk = null)}>Cancel</button>
                 {:else}
-                  <button type="button" role="menuitem" class="danger wide" onclick={() => (delAsk = m.id)}><Icon name="trash" /> Delete…</button>
+                  {@render delRow(m, 'Delete…', () => (delAsk = m.id))}
                 {/if}
                 {/if}
               </MsgMenu>
@@ -4324,15 +4352,16 @@
     <!-- Inside a bubble, at the end of its last line: a pencil if edited (the time of the edit on hover or tap),
          the disappearing timer, the time, my ticks (a clock while it waits, "!" if it wasn't sent).
          `m`: the message; `tm`: the row the time and ticks are of (an album: its last photo);
-         `shown`: my message's status, or null (theirs, or no ticks here). Kept free of white space:
+         `shown`: my message's status, or null (theirs, or no ticks here). `star`: a small star before the
+         time, on a starred message (an album shows it on the photo instead). Kept free of white space:
          it sits in the bubble's pre-wrap text. -->
-    {#snippet meta(m: Message, tm: Message, shown: string | null, noTime = false)}<span class="meta"
+    {#snippet meta(m: Message, tm: Message, shown: string | null, noTime = false, star = !!m.starred && canStar(m))}<span class="meta"
         >{#if m.edited && !m.deleted}<button type="button" class="ed" title={editedText(m)} aria-label={editedText(m)} aria-expanded={edShown === m.id} onclick={() => (edShown = edShown === m.id ? null : m.id)}
             ><Icon name="edit" />{#if edShown === m.id}<span>{editedText(m)}</span>{/if}</button
           >{/if}{#if chats.reminderOf(m.peer, m.id)}{@const rm = chats.reminderOf(m.peer, m.id)}<button type="button" class="ed rem" title="Reminder" aria-label={`Reminder: ${whenText(rm?.at ?? 0, clockNow())}`} onclick={() => openRemind(m)}
             ><Icon name="bell" /><span>{whenText(rm?.at ?? 0, clockNow())}</span></button
           >{/if}{#if tm.exp}<span class="exp" title={`Disappears ${new Date(tm.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span
-          >{/if}{#if !noTime}<span>{time(tm.ts)}</span>{/if}{#if m.imported}<span>· {sourceName(m.imported)}</span>{/if}{@render ticks(tm, shown)}</span
+          >{/if}{#if star}<span class="star" title="Starred"><Icon name="star" label="Starred" /></span>{/if}{#if !noTime}<span>{time(tm.ts)}</span>{/if}{#if m.imported}<span>· {sourceName(m.imported)}</span>{/if}{@render ticks(tm, shown)}</span
       >{/snippet}
 
     <!-- My message's status: a clock while it waits to be sent, a red "!" if it wasn't, else the ticks. -->
@@ -4342,10 +4371,12 @@
           ><Icon name={st === 'sent' ? 'check' : 'check-double'} label={label(st)} /></span
         >{/if}{/snippet}
 
-    <!-- On a photo or video that has no bubble: nothing, unless it waits (a clock), wasn't sent ("!") or disappears (the timer). -->
-    {#snippet picStat(tm: Message, shown: string | null)}
-      {#if shown === 'sending' || shown === 'failed' || tm.exp}
+    <!-- On a photo or video that has no bubble: nothing, unless it waits (a clock), wasn't sent ("!"), disappears (the timer)
+         or is starred (the star; `star` false for an album, whose photos carry their own). -->
+    {#snippet picStat(tm: Message, shown: string | null, star = !!tm.starred && canStar(tm))}
+      {#if shown === 'sending' || shown === 'failed' || tm.exp || star}
         <span class="picstat">
+          {#if star}<span class="star" title="Starred"><Icon name="star" label="Starred" /></span>{/if}
           {#if tm.exp}<span class="exp" title={`Disappears ${new Date(tm.exp).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}><Icon name="timer" label="Disappearing message" /></span>{/if}
           {#if shown === 'sending' || shown === 'failed'}{@render ticks(tm, shown)}{/if}
         </span>
@@ -4489,6 +4520,8 @@
                   {#if it.reactMe || it.reactThem || it.reacts}
                     <span class="treact" aria-label="Reactions">{#each reactSummary(it) as x (x.e)}{x.e}{#if x.n > 1}<span class="rn">{x.n}</span>{/if}{/each}</span>
                   {/if}
+                  <!-- A starred photo of an album: the star on the photo itself (the album's time is not this photo's alone). -->
+                  {#if it.starred && canStar(it)}<span class="tstar" title="Starred"><Icon name="star" label="Starred" /></span>{/if}
                   {#if !selecting}
                     <button
                       type="button"
@@ -4502,9 +4535,9 @@
               {/each}
             </div>
             <!-- A caption keeps the bubble, with the time and ticks at its end. Photos alone: only a clock or "!" on them. -->
-            {#if m.text}<div class="text"><FormattedText text={shownText(m)} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} onTag={(t) => tagTap(t, m.id)} />{#if albumMeta}{@render meta(m, tail, albumShown)}{/if}</div>
-            {:else if !bareAlbum}{#if albumMeta}<span class="metarow">{@render meta(m, tail, albumShown)}</span>{/if}
-            {:else}{@render picStat(tail, albumShown)}{/if}
+            {#if m.text}<div class="text"><FormattedText text={shownText(m)} mentions={m.mentions?.length ? mentionNames(m) : []} mentionsMe={!!m.mentions?.includes(myPub)} onTag={(t) => tagTap(t, m.id)} />{#if albumMeta}{@render meta(m, tail, albumShown, false, false)}{/if}</div>
+            {:else if !bareAlbum}{#if albumMeta}<span class="metarow">{@render meta(m, tail, albumShown, false, false)}</span>{/if}
+            {:else}{@render picStat(tail, albumShown, false)}{/if}
           </div>
           {#if albumShown === 'failed' || (m.out && !notes && items.some((x) => x.mem && unreached(counts(x)).length))}
             <div class="under">
@@ -4622,7 +4655,7 @@
               {:else}
               <!-- A file with no text: the time and ticks stand on the file's size line, not on a line of their own. -->
               {#snippet fileTail()}<span class="metarow">{@render meta(m, m, shown, noTime)}</span>{/snippet}
-              {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => openViewer(url, mime, m)} tail={m.media.kind === 'file' && !m.text && showMeta && !(noTime && !shown && !m.exp && !m.imported) ? fileTail : undefined} />{/if}
+              {#if m.media}<MediaView {chats} {m} onOpenImage={(url, mime) => openViewer(url, mime, m)} tail={m.media.kind === 'file' && !m.text && showMeta && !(noTime && !shown && !m.exp && !m.imported && !m.starred) ? fileTail : undefined} />{/if}
               {#if m.card}
                 <!-- A shared contact: a name and a button. Nobody is added without a tap on "Add". -->
                 {@const known = contactOf(m.card.pub)}
@@ -4671,7 +4704,7 @@
               {/if}
               <!-- No text to end with (a file, a voice message, a contact, a place, view once, one big emoji): a line of their own. -->
               {#if picOnly}{@render picStat(m, shown)}
-              {:else if showMeta && (!m.text || m.once || big) && !(noTime && !shown && !m.exp && !m.imported) && !(m.media?.kind === 'file' && !m.text && !m.once)}<span class="metarow">{@render meta(m, m, shown, noTime)}</span>{/if}
+              {:else if showMeta && (!m.text || m.once || big) && !(noTime && !shown && !m.exp && !m.imported && !m.starred) && !(m.media?.kind === 'file' && !m.text && !m.once)}<span class="metarow">{@render meta(m, m, shown, noTime)}</span>{/if}
             {/if}
             <!-- Options: just outside the bubble, vertically centred (left of mine, right of theirs). -->
             {#if !selecting}
@@ -5801,6 +5834,16 @@
   .meta :global(svg) {
     font-size: 0.72rem;
   }
+  /* A starred message: a small star before its time (also on a photo that has no bubble, and on a photo of an album). */
+  .meta .star,
+  .picstat .star,
+  .tstar {
+    display: inline-flex;
+    color: var(--yellow);
+  }
+  .meta .star :global(svg) {
+    font-size: 0.62rem;
+  }
   /* The pencil of an edited message: a tap (or hover) says when it was edited. */
   .meta .ed {
     display: inline-flex;
@@ -6164,6 +6207,18 @@
     color: #fff;
     margin-left: 2px;
   }
+  /* A starred photo of an album: the star in the photo's corner (the options button is over it only while it shows). */
+  .tstar {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    padding: 3px 5px;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.6);
+    font-size: 0.62rem;
+    line-height: 1;
+    pointer-events: none;
+  }
   /* A photo's options button: like a bubble's, only there for the keyboard (long-press and right-click open the menu). */
   .tile > .tmore {
     position: absolute;
@@ -6451,6 +6506,29 @@
     border-top: 1px solid var(--border);
     margin: 4px 6px;
     width: auto;
+  }
+  /* Delete's row: Delete takes the room, the star stands at the right end, a line and a gap away from it
+     (two buttons side by side: a finger must not hit the wrong one). */
+  .delrow {
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    min-width: 0;
+  }
+  .delrow .danger {
+    flex: 1;
+  }
+  .delrow .starbtn {
+    flex: none;
+    justify-content: center;
+    min-width: 44px;
+    padding: 6px 12px;
+    color: var(--muted);
+    border-left: 1px solid var(--border);
+    border-radius: 0 6px 6px 0;
+  }
+  .delrow .starbtn.on {
+    color: var(--yellow);
   }
   .hint {
     padding: 2px 8px 4px;

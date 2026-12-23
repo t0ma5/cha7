@@ -7,6 +7,7 @@
 
 import { ChatScreen } from '../src/tui/screen.ts';
 import { QUIET_MS } from '../src/tui/read.ts';
+import { canStar } from '../../web/src/lib/star.ts';
 import { VTerm, notAllowed } from './vterm.ts';
 
 let failures = 0;
@@ -185,6 +186,7 @@ function world() {
     preview: (m: Row) => m.text,
     quoteText: (q: Row) => q.text,
     pinnable: () => true,
+    canStar,
     mentionsIn: () => [],
     activeMembers: () => [],
     ttlLabel: (t: number) => `${t} s`,

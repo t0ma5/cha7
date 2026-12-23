@@ -108,7 +108,7 @@ import {
   batchTx,
   cleanMedia,
   cleanOldMedia,
-  indexMedia,
+  indexRows,
   mediaUsage,
   kvUpdate,
   ownFiles,
@@ -137,6 +137,7 @@ import { Inbox, SendError, heldError, type Incoming, type Outgoing, type Status,
 import { KeyRing, kvKeys } from './keys.ts';
 import { passkeyStale } from './passkey.ts';
 import { RANK, batchNeeds, blankContact, chatLine, displayName, fileDone, fileDoneBy, lastLine, pinnable, planBatch, preview, quoteOfRow, type BatchCtx, type BatchPlan } from './batch.ts';
+import { canStar } from './star.ts';
 import { diag } from './diag.ts';
 import { serverKeyHint } from './serverkey.ts';
 import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, sweepDump, sweepNow, sweepRestore, syncClock } from './clock.ts';
@@ -241,8 +242,12 @@ const AUTO_CLEAN_KEY = 'autoClean';
 /** no message previews in the chat list, and the cover in the app switcher (unset: on while the app lock is on). */
 const HIDE_PREVIEWS_KEY = 'hidePreviews';
 const HIDE_SWITCHER_KEY = 'hideSwitcher';
-/** Rows written before the `byMedia` index have their key (db.ts `indexMedia` ran through). */
-const MEDIA_INDEXED_KEY = 'mediaIndexed';
+/**
+ * Rows written before the `byMedia` and `byStar` indexes have their keys (db.ts `indexRows` ran through).
+ * The number says for which indexes: 2 is both. ('mediaIndexed', the flag of the first one alone, is no longer read.)
+ */
+const ROWS_INDEXED_KEY = 'rowsIndexed';
+const ROWS_INDEXED = 2;
 /** kv: 32 random bytes only this device has; a received file's id on this device is made with them (`localFileId`). */
 const FILE_SALT_KEY = 'fileSalt';
 /** The choices for "Remove local copies … older than" (days; 0: never). */
@@ -2011,15 +2016,16 @@ export class Chats {
     }
   }
 
-  /** Resolves once the rows from before the `byMedia` index are in it (db.ts `indexMedia`; once per device). */
+  /** Resolves once the rows from before the `byMedia` and `byStar` indexes are in them (db.ts `indexRows`; once per device). */
   private indexed: Promise<void> = Promise.resolve();
   private async indexOnce(): Promise<void> {
     try {
-      if ((await kvGet<boolean>(MEDIA_INDEXED_KEY)) === true) return;
-      await indexMedia();
-      await kvSet(MEDIA_INDEXED_KEY, true);
+      if ((await kvGet<number>(ROWS_INDEXED_KEY)) === ROWS_INDEXED) return;
+      await indexRows();
+      await kvSet(ROWS_INDEXED_KEY, ROWS_INDEXED);
+      await kvDel('mediaIndexed');
     } catch {
-      // Tried again at the next start; until then old files are just not counted.
+      // Tried again at the next start; until then old files are just not counted, and older stars not listed.
     }
   }
 
@@ -3691,13 +3697,17 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
    * and my other devices never learn about it.
    */
   async setStarred(m: Message, on: boolean): Promise<void> {
-    const cur = (await getMessage(m.peer, m.id)) ?? m;
-    if (on) {
-      await this.store({ ...cur, starred: true });
-    } else {
+    // One transaction on the row as it is now: a receipt or an edit that arrives meanwhile is kept,
+    // and a row deleted meanwhile is not put back. What can't be starred (lib/star.ts) gets no star.
+    const now = await updateMessage(m.peer, m.id, (cur) => {
+      if (!cur || !!cur.starred === on || (on && !canStar(cur))) return undefined;
+      if (on) return { ...cur, starred: true };
       const { starred: _s, ...rest } = cur;
-      await this.store(rest);
-    }
+      return rest;
+    });
+    if (!now) return;
+    this.mirror(now);
+    this.noteUp(now);
   }
 
   /** Starred messages with this peer, newest first, over the whole history. */

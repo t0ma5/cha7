@@ -435,7 +435,8 @@ database key. That key is wrapped two ways:
   offline).
 
 What stays readable in a copy of a locked device: who the chats are with
-(keys, not names), message times and counts, file sizes. The **server
+(keys, not names), message times and counts, which ones are starred, file
+sizes. The **server
 operator**, holding the server half, can brute-force a short PIN against a
 copy of the device's data; a long PIN or biometrics avoid that.
 

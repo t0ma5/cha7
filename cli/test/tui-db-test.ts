@@ -18,6 +18,7 @@ import { randomBytes } from '../../shared/src/index.ts';
 import { batchNeeds, planBatch, type BatchCtx, type BatchNeeds, type BatchState, type BatchWrites } from '../../web/src/lib/batch.ts';
 import type { Incoming } from '../../web/src/lib/inbox.ts';
 import type { Contact, Message } from '../../web/src/lib/db.ts';
+import { sealMessage } from '../../web/src/lib/lockcrypto.ts';
 import { KeyRange, SqliteIdb } from '../src/tui/idb.ts';
 
 type Db = typeof import('../../web/src/lib/db.ts');
@@ -78,7 +79,7 @@ const stateOf = (s: BatchState) => ({ contacts: [...s.contacts.values()], messag
 /** The db.ts functions this scenario calls (filled in by `call`). */
 const covered = new Set<string>();
 
-async function scenario(db: Db, note: (name: string, value: unknown) => Promise<void>): Promise<void> {
+async function scenario(db: Db, note: (name: string, value: unknown) => Promise<void>, sure: (name: string, ok: boolean, detail?: string) => void): Promise<void> {
   /** Calls db.ts by name, so the coverage list is what was really called. */
   const call = new Proxy(db, {
     get(target, name: string) {
@@ -166,6 +167,7 @@ async function scenario(db: Db, note: (name: string, value: unknown) => Promise<
   await note('importedOf', await call.importedOf(ANN));
   await note('listMediaRefs', await call.listMediaRefs(ANN));
   await note('listStarred', await call.listStarred(ANN));
+  await note('listStarredAll, anyStarred', [await call.listStarredAll(), await call.anyStarred(), await call.anyStarred((p) => p === BOB)]);
   await note('listMedia', await call.listMedia(ANN));
   await note('listMedia (2)', await call.listMedia(ANN, 2));
   await note('listWithLinks', await call.listWithLinks(ANN));
@@ -280,8 +282,8 @@ async function scenario(db: Db, note: (name: string, value: unknown) => Promise<
   await call.ownFiles((peer, id) => `own-${peer.slice(0, 3)}-${id}`);
   await note('ownFiles: every row has its own file id', (await call.listAllMessages()).filter((m) => m.media).map((m) => [m.id, m.media!.id, m.media!.src, m.media!.have]));
   await note('... the shared file has a copy per row', [await call.getMedia('shared-file'), await call.getMedia(`own-ann-${many[0].id}`), await call.getMedia(`own-${many[800].peer.slice(0, 3)}-${many[800].id}`)]);
-  await call.indexMedia();
-  await note('indexMedia, mediaUsage', await call.mediaUsage());
+  await call.indexRows();
+  await note('indexRows, mediaUsage', await call.mediaUsage());
   await note('listMessages of a long chat (the newest 500)', (await call.listMessages(ANN)).map((m) => m.id));
   await note('a page back from the middle of a millisecond', (await call.listMessagesBefore(ANN, { ts: many[1200].ts, id: many[1200].id }, 100)).map((m) => m.id));
   await note('markAllSeen of a long chat', (await call.markAllSeen(ME)).length);
@@ -316,6 +318,94 @@ async function scenario(db: Db, note: (name: string, value: unknown) => Promise<
   call.setDbKey(null);
   await dump('opened again');
 
+  // ----- starred messages: the `byStar` index (the chat list's "Starred" tab) -----
+  {
+    const ids = async (limit?: number, inChat?: (p: string) => boolean) => (await call.listStarredAll(limit, inChat)).map((m) => `${m.peer.slice(0, 3)} ${m.id}`);
+    const S0 = T0 + 500_000;
+    // What stands before this part: starred rows of the scenario so far.
+    for (const m of await call.listStarredAll(5000)) await call.updateMessage(m.peer, m.id, (cur) => (cur ? { ...cur, starred: false } : undefined));
+    sure('unstarred: the index is empty', (await ids()).length === 0 && !(await call.anyStarred()));
+    // Set: rows written starred, in three chats, some of the same millisecond.
+    await call.putMessage(msg(ANN, 's-old', S0, { starred: true }));
+    await call.putMessage(msg(BOB, 's-tie-b', S0 + 10, { starred: true, out: true, status: 'sent' }));
+    await call.putMessage(msg(ANN, 's-tie-a', S0 + 10, { starred: true }));
+    await call.putMessage(msg(ME, 's-note', S0 + 20, { starred: true, out: true, status: 'sent', text: 'a note #plans' }));
+    await call.putMessage(msg(ANN, 's-pic', S0 + 30, { starred: true, text: '', kind: 'image', media: file('f-s-pic') }));
+    await call.putMessage(msg(ANN, 's-plain', S0 + 40));
+    await note('starred: newest first, over all chats', await call.listStarredAll());
+    // (Two of one millisecond: newest first runs the index backwards, so the larger key, Bob's, comes first.)
+    sure('starred: newest first, over all chats', (await ids()).join() === 'ann s-pic,meM s-note,bob s-tie-b,ann s-tie-a,ann s-old', (await ids()).join());
+    sure('starred: the limit keeps the newest', (await ids(2)).join() === 'ann s-pic,meM s-note', (await ids(2)).join());
+    sure('starred: none asked for, none read', (await ids(0)).length === 0);
+    sure('starred: of chosen chats only', (await ids(500, (p) => p !== ANN)).every((x) => !x.startsWith('ann')) && (await ids(500, (p) => p !== ANN)).length === 2);
+    sure('starred: of one chat (listStarred)', (await call.listStarred(ANN)).map((m) => m.id).join() === 's-pic,s-tie-a,s-old' && (await call.listStarred(ANN, 1)).map((m) => m.id).join() === 's-pic');
+    sure('starred: is there any', (await call.anyStarred()) && (await call.anyStarred((p) => p === BOB)) && !(await call.anyStarred((p) => p === 'nobody')));
+    const row = await call.getMessage(ANN, 's-pic');
+    sure('starred: the row carries both index keys', row?.star === S0 + 30 && row?.mts === S0 + 30 && (await call.getMessage(ANN, 's-plain'))?.star === undefined);
+    // Set and unset on a row that is there.
+    await call.updateMessage(ANN, 's-plain', (m) => (m ? { ...m, starred: true } : undefined));
+    sure('starred: set on a stored row', (await ids())[0] === 'ann s-plain');
+    await call.updateMessage(ANN, 's-plain', (m) => {
+      if (!m) return undefined;
+      const { starred: _s, ...rest } = m;
+      return rest;
+    });
+    sure('starred: unset', !(await ids()).includes('ann s-plain') && (await call.getMessage(ANN, 's-plain'))?.star === undefined);
+    // An edit keeps it; a row that can no longer be starred leaves the list, though its flag is still set.
+    await call.updateMessage(ANN, 's-old', (m) => (m ? { ...m, text: 'edited', edited: S0 + 99 } : undefined));
+    sure('starred: an edit keeps it, with the new text', (await call.listStarredAll()).find((m) => m.id === 's-old')?.text === 'edited');
+    await bulk([msg(ANN, 's-tie-a', S0 + 10, { starred: true, deleted: true, text: '' })]);
+    sure('starred: deleted for everyone, it is out', !(await ids()).includes('ann s-tie-a') && (await call.getMessage(ANN, 's-tie-a'))?.starred === true);
+    for (const [id, more] of [['s-once', { once: { k: 'text', st: 'closed' } }], ['s-sys', { sys: { t: 'timer' } }], ['s-trash', { trash: true }], ['s-rmd', { rmd: { peer: ANN, id: 's-old' } }]] as [string, Partial<Message>][]) {
+      await call.putMessage(msg(ME, id, S0 + 50, { starred: true, ...more }));
+    }
+    sure('starred: never a view-once message, a line of the chat, a note in the trash, a reminder', (await ids()).every((x) => !/s-once|s-sys|s-trash|s-rmd/.test(x)));
+    // A note taken back from the trash is in it again.
+    await call.updateMessage(ME, 's-trash', (m) => {
+      if (!m) return undefined;
+      const { trash: _t, ...rest } = m;
+      return rest;
+    });
+    sure('starred: a note taken back from the trash is listed again', (await ids()).includes('meM s-trash'));
+    // Deleted here, disappeared, the chat removed.
+    await call.deleteMessage(ANN, 's-pic');
+    sure('starred: a deleted row is out', !(await ids()).includes('ann s-pic'));
+    await call.putMessage(msg(BOB, 's-exp', S0 + 60, { starred: true, exp: S0 + 70, ttl: 60 }));
+    sure('starred: a disappearing message is listed while it is there', (await ids())[0] === 'bob s-exp');
+    await call.takeExpired(S0 + 70);
+    sure('starred: and gone with it', !(await ids()).includes('bob s-exp'));
+    // The old-media clean-up leaves a starred row its file; "Clean up" of the chat removes it, and the row stays starred.
+    await call.putMessage(msg(BOB, 's-file', S0 - 100, { starred: true, kind: 'image', media: file('f-s-file') }));
+    await call.putMedia('f-s-file', new Blob(['x'], { type: 'image/jpeg' }));
+    await call.cleanMedia(BOB, ['image']);
+    sure('starred: a row whose file was cleaned up is still starred', (await ids()).includes('bob s-file') && (await call.getMessage(BOB, 's-file'))?.mts === undefined);
+    // Told about changes: once for many writes, and no more after the watcher left.
+    let heard = 0;
+    const off = call.onMessagesChanged(() => heard++);
+    await bulk([msg(ANN, 's-w1', S0 + 80), msg(ANN, 's-w2', S0 + 81)]);
+    await call.deleteMessage(ANN, 's-w1');
+    await new Promise((r) => setTimeout(r, 400));
+    const first = heard;
+    off();
+    await call.deleteMessage(ANN, 's-w2');
+    await new Promise((r) => setTimeout(r, 250));
+    sure('changes are told, a burst as one, and not after leaving', first >= 1 && first <= 2 && heard === first, `${first} / ${heard}`);
+    // Sealed by the app lock: the same list, and `star` is the one new readable field.
+    call.setDbKey(dk);
+    await call.recryptAll('sealed');
+    await call.putMessage(msg(ANN, 's-sealed', S0 + 90, { starred: true, text: 'sealed and starred' }));
+    await note('starred: read back sealed', await call.listStarredAll());
+    sure('starred: sealed rows are listed', (await ids())[0] === 'ann s-sealed' && (await call.listStarredAll())[0].text === 'sealed and starred');
+    call.setDbKey(dk, false);
+    await call.recryptAll('plain');
+    call.setDbKey(null);
+    await note('starred: read back plain', await call.listStarredAll());
+    await call.deleteMessages(BOB);
+    sure('starred: a removed chat takes its stars along', (await ids()).every((x) => !x.startsWith('bob')) && (await ids()).length > 0);
+    await call.batchTx(needs(), () => ({ writes: { ...noWrites(), cleared: [ME], dropped: [[ANN, 's-old']] } }));
+    sure('starred: also when a batch clears the chat or drops the row', (await ids()).join() === 'ann s-sealed', (await ids()).join());
+  }
+
   // ----- one chat cleared, then everything -----
   await call.deleteMessages(ANN);
   await call.deleteMessages('nobody');
@@ -333,8 +423,94 @@ async function scenario(db: Db, note: (name: string, value: unknown) => Promise<
 async function run(tag: string): Promise<{ notes: [string, string][]; db: Db }> {
   const db = await loadDb(tag);
   const notes: [string, string][] = [];
-  await scenario(db, async (name, value) => void notes.push([name, JSON.stringify(await plain(value))]));
+  await scenario(db, async (name, value) => void notes.push([name, JSON.stringify(await plain(value))]), (name, ok, detail) => check(`${tag}: ${name}`, ok, detail));
   return { notes, db };
+}
+
+// ---------- A database of the version before (8, no `byStar` index) that is opened by this one ----------
+
+/** What of a storage's factory the upgrade test uses (both have it). */
+interface RawFactory {
+  open(name: string, version: number): {
+    result: {
+      createObjectStore(name: string, options?: { keyPath: string | string[] }): { createIndex(name: string, path: string | string[]): unknown };
+      transaction(store: string, mode: 'readwrite'): { objectStore(name: string): { put(row: unknown): unknown }; oncomplete: (() => void) | null; onerror: (() => void) | null; error: unknown };
+      close(): void;
+    };
+    onupgradeneeded: (() => void) | null;
+    onsuccess: (() => void) | null;
+    onerror: (() => void) | null;
+    error: unknown;
+  };
+}
+
+/** Makes the database as version 8 made it, and puts these message rows in as they are (no `star` key: nothing wrote one then). */
+function makeV8(factory: RawFactory, rows: unknown[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const req = factory.open('cha7', 8);
+    req.onupgradeneeded = () => {
+      const d = req.result;
+      d.createObjectStore('kv');
+      d.createObjectStore('contacts', { keyPath: 'pub' });
+      const m = d.createObjectStore('messages', { keyPath: ['peer', 'id'] });
+      m.createIndex('byPeerTs', ['peer', 'ts']);
+      m.createIndex('byExp', 'exp');
+      m.createIndex('byMedia', 'mts');
+      m.createIndex('byTs', 'ts');
+      d.createObjectStore('seen', { keyPath: ['peer', 'id'] });
+      d.createObjectStore('media', { keyPath: 'id' });
+    };
+    req.onsuccess = () => {
+      const d = req.result;
+      const tx = d.transaction('messages', 'readwrite');
+      const st = tx.objectStore('messages');
+      for (const r of rows) st.put(r);
+      tx.oncomplete = () => {
+        d.close();
+        resolve();
+      };
+      tx.onerror = () => reject(tx.error);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/** Stars set before the index: found after the upgrade, once `indexRows` has run; nothing is lost on the way. */
+async function upgrade(tag: string, factory: unknown): Promise<void> {
+  const dk = new Uint8Array(32).fill(5);
+  const U0 = T0 + 700_000;
+  const old: Message[] = [
+    msg(ANN, 'u-star-1', U0 + 1, { starred: true }),
+    msg(BOB, 'u-star-2', U0 + 2, { starred: true, out: true, status: 'sent', text: 'mine, starred long ago' }),
+    msg(ANN, 'u-star-pic', U0 + 3, { starred: true, kind: 'image', media: file('f-u'), mts: U0 + 3 }),
+    msg(ANN, 'u-star-gone', U0 + 4, { starred: true, deleted: true, text: '' }),
+    msg(ANN, 'u-star-once', U0 + 5, { starred: true, once: { k: 'text', st: 'closed' } }),
+    msg(ANN, 'u-plain', U0 + 6),
+  ];
+  // More rows than one page of the walk, a star far in.
+  for (let i = 0; i < 450; i++) old.push(msg(i % 2 ? ANN : BOB, `u-fill-${i}`, U0 + 100 + i, i === 333 ? { starred: true } : {}));
+  // With the app lock on, a row was sealed: its star was inside the sealed part, with nothing readable about it.
+  const sealedOld = sealMessage(dk, msg(ME, 'u-star-sealed', U0 + 7, { starred: true, text: 'sealed before the upgrade' }));
+  await makeV8(factory as RawFactory, [...old, sealedOld]);
+
+  const db = await loadDb(`upgrade-${tag}`);
+  db.setDbKey(dk, false); // sealed rows open, new ones are written plain (as while the lock is being removed)
+  const ids = async () => (await db.listStarredAll()).map((m) => m.id);
+  check(`${tag}: version 8 opens as version 9, every row still there`, (await db.listAllMessages()).length === old.length + 1);
+  check(`${tag}: before the rows are gone through, no old star is in the index`, (await ids()).length === 0 && !(await db.anyStarred()));
+  await db.updateMessage(ANN, 'u-plain', (m) => (m ? { ...m, starred: true } : undefined));
+  check(`${tag}: a star set now is listed at once`, (await ids()).join() === 'u-plain');
+  await db.indexRows();
+  const want = ['u-fill-333', 'u-star-sealed', 'u-plain', 'u-star-pic', 'u-star-2', 'u-star-1'];
+  check(`${tag}: after indexRows the old stars are found, newest first`, (await ids()).join() === want.join(), (await ids()).join());
+  check(`${tag}: not the deleted one, not the view-once one`, !(await ids()).includes('u-star-gone') && !(await ids()).includes('u-star-once'));
+  const sealedNow = (await db.listStarredAll()).find((m) => m.id === 'u-star-sealed');
+  check(`${tag}: a row sealed before the upgrade opens with its text`, sealedNow?.text === 'sealed before the upgrade' && sealedNow.star === U0 + 7);
+  check(`${tag}: the file index is as it was`, (await db.mediaUsage()).files === 1 && (await db.getMessage(ANN, 'u-star-pic'))?.mts === U0 + 3);
+  const before = JSON.stringify(await plain(await db.listAllMessages()));
+  await db.indexRows();
+  check(`${tag}: a second run changes nothing`, JSON.stringify(await plain(await db.listAllMessages())) === before && (await ids()).join() === want.join());
+  db.setDbKey(null);
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cha7-tui-db-'));
@@ -401,7 +577,7 @@ try {
 
   // A range between two different texts on an index is refused, loudly (db.ts has none).
   const refused = await new Promise<string>((resolve) => {
-    const open = store!.factory.open('cha7', 8);
+    const open = store!.factory.open('cha7', 9);
     open.onsuccess = () => {
       try {
         open.result.transaction('messages').objectStore('messages').index('byPeerTs').openCursor(KeyRange.bound([ANN, 0], [BOB, 0]));
@@ -412,6 +588,22 @@ try {
     };
   });
   check('a range between two texts on an index is refused, not answered wrongly', refused === 'NotSupportedError', refused);
+  await store.close();
+
+  // ---------- An older database (version 8) upgrades: in a browser, and a terminal profile ----------
+  const refOld = new IDBFactory();
+  use(refOld, RefKeyRange);
+  await upgrade('IndexedDB', refOld);
+  const oldFile = path.join(dir, 'old.sqlite');
+  store = new SqliteIdb(oldFile, key);
+  use(store.factory, KeyRange);
+  await upgrade('SQLite', store.factory);
+  // The profile closed and opened again: the stars are still found (the index is on the disk).
+  await store.close();
+  store = new SqliteIdb(oldFile, key);
+  use(store.factory, KeyRange);
+  const db3 = await loadDb('upgraded-reopened');
+  check('SQLite: the upgraded profile opens again with its stars', (await db3.listStarredAll()).length === 6 && (await db3.anyStarred()));
   await store.close();
 } catch (e) {
   check('the test ran through', false, e instanceof Error ? (e.stack ?? e.message) : String(e));

@@ -5,7 +5,8 @@
 
 import { MAX_LOC_ACC, decodePayload, encodePayload, parseCard, parseLoc, roundCoord, type Payload } from '../shared/src/index.ts';
 import { accText, coordsText, fromReading, mapsLink, mapsTarget } from '../web/src/lib/location.ts';
-import { TAB_MIN_CHATS, inTab, isChatTab, isUnreadChat } from '../web/src/lib/chatfilter.ts';
+import { TAB_MIN_CHATS, inTab, isChatTab, isUnreadChat, tabsWanted } from '../web/src/lib/chatfilter.ts';
+import { canStar } from '../web/src/lib/star.ts';
 import { ALBUM_MAX, logRows, sameAlbum } from '../web/src/lib/group.ts';
 import { chatToJson, chatToText } from '../web/src/lib/export.ts';
 import { cleanContacts, cleanMessages } from '../web/src/lib/backup.ts';
@@ -112,6 +113,27 @@ const photo = { t: 'media', kind: 'image', name: 'Me', blob, mime: 'image/jpeg' 
   check('a blocked contact is never unread', !isUnreadChat(chat({ unread: 3, status: 'blocked' })));
   check('"Unread" keeps the open chat while it is open', !inTab(chat(), 'unread') && inTab(chat(), 'unread', ANN) && !inTab(chat(), 'unread', BOB) && inTab(chat({ unread: 1 }), 'unread'));
   check('"Groups" holds group chats only', inTab(chat({ pub: GID, group: {} }), 'groups') && !inTab(chat({ unread: 5 }), 'groups'));
+  // "Starred" lists messages, not chats.
+  check('"Starred" is a tab', isChatTab('starred') && !isChatTab('star'));
+  check('no chat is in "Starred"', !inTab(chat(), 'starred') && !inTab(chat({ unread: 3 }), 'starred', ANN) && !inTab(chat({ pub: GID, group: {} }), 'starred'));
+  check('the tabs are there from six chats on', !tabsWanted(0, false) && !tabsWanted(5, false) && tabsWanted(6, false) && tabsWanted(60, false));
+  check('or as soon as a message is starred', tabsWanted(0, true) && tabsWanted(1, true) && tabsWanted(5, true) && tabsWanted(6, true));
+}
+
+// ---------- which message can be starred (the menu's star, the terminal's `s`, the index) ----------
+{
+  const m = (over: object = {}) => ({ peer: ANN, id: ID, out: false, text: 'hi', ts: 5, status: 'seen', ...over });
+  check('a text, a photo, a file, a place, a contact can be starred', canStar(m()) && canStar(m({ kind: 'image', text: '', media: {} })) && canStar(m({ loc: {} })) && canStar(m({ card: {} })));
+  check('mine, a forwarded, an imported, an edited, a disappearing one too', canStar(m({ out: true })) && canStar(m({ fwd: true })) && canStar(m({ imported: 'whatsapp' })) && canStar(m({ edited: 9 })) && canStar(m({ exp: 99, ttl: 60 })));
+  check('an archived note can, a note in the trash can not', canStar(m({ arch: true })) && !canStar(m({ trash: true })));
+  check('not a deleted message', !canStar(m({ deleted: true, text: '' })));
+  check('not a line about the chat', !canStar(m({ sys: { t: 'timer' } })));
+  check('not a view-once message, in any state', ['closed', 'opened', 'expired', 'none', 'out'].every((st) => !canStar(m({ once: { st, k: 'image' } }))));
+  check('not a reminder that arrived', !canStar(m({ rmd: { peer: ANN, id: ID } })));
+  // A backup with history and a device link carry whole rows: the star comes along (the index key is made anew by the database).
+  const kept = cleanMessages([m({ starred: true, star: 5 }), m({ id: AL })]);
+  check('a backup keeps a star', kept.length === 2 && kept[0].starred === true && kept[1].starred === undefined);
+  check('an exported chat does not say what is starred', !chatToText([m({ starred: true }) as Message], 'Ann', 'Me').toLowerCase().includes('star') && !JSON.stringify(chatToJson([m({ starred: true }) as Message], 'Ann', 'Me')).toLowerCase().includes('star'));
 }
 
 // ---------- album rows in the log ----------

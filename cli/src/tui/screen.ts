@@ -1458,7 +1458,8 @@ export class ChatScreen {
         return this.ask(`React:  ${R.map((e, i) => `${i + 1} ${e}`).join('   ')}${m.reactMe ? `   (yours: ${c(m.reactMe)}, the same number takes it back)` : ''}   any other key: cancel`, keys);
       }
       case 's':
-        if (m.deleted) return no('A deleted message can not be starred.');
+        // The app's own rule (lib/star.ts): not a deleted or view-once message, a line about the chat, a note in the trash, a reminder.
+        if (!this.core.canStar(m)) return no(m.deleted ? 'A deleted message can not be starred.' : 'This message can not be starred.');
         return this.acted(() => ch.setStarred(m, !m.starred), 'Could not change it.');
       case 'p': {
         // Pinning shows for the other side too: asked first, and answered with Enter (a letter could be part of a word).
@@ -2065,7 +2066,7 @@ export class ChatScreen {
     }
     const tail: string[] = [];
     let bad = false;
-    if (m.starred && !m.deleted) tail.push('starred');
+    if (m.starred && core.canStar(m)) tail.push('starred');
     if (x.pinMsg?.id === m.id && !m.deleted) tail.push('pinned');
     if (m.edited && !m.deleted) tail.push('edited');
     if (m.exp) tail.push('disappears');
@@ -2195,7 +2196,7 @@ export class ChatScreen {
         if (ch.canEdit(m) && !frozen) parts.push('e edit');
         if (!m.deleted && !m.imported && !frozen && !m.rmd) parts.push('x react');
         if (this.canRetry(m, x)) parts.push('t try again');
-        if (!m.deleted) parts.push(m.starred ? 's unstar' : 's star');
+        if (this.core.canStar(m)) parts.push(m.starred ? 's unstar' : 's star');
         if (x?.pinMsg?.id === m.id) parts.push('p unpin');
         else if (this.canPin(m, x)) parts.push('p pin');
         const md = m.deleted || m.once ? undefined : m.media;

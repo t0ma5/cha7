@@ -82,6 +82,7 @@ export function watchScreen(chats: Chats, changed: () => void): () => void {
 }
 export { fmtDur } from '../../../web/src/lib/media.ts';
 export { pinnable } from '../../../web/src/lib/batch.ts';
+export { canStar } from '../../../web/src/lib/star.ts';
 
 // ---------- Files and search (step 3) ----------
 export type { Attachment } from '../../../web/src/lib/chats.svelte.ts';

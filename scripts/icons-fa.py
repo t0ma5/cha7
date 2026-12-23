@@ -53,6 +53,7 @@ ICONS = {
     'pin': ('solid', 'thumbtack'),
     'mute': ('solid', 'bell-slash'),
     'star': ('solid', 'star'),
+    'star-off': ('regular', 'star'),
     'calendar': ('regular', 'calendar'),
     'photos': ('regular', 'images'),
     'github': ('brands', 'github'),

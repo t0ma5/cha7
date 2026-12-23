@@ -187,7 +187,8 @@ export async function seed(me: Identity, hero = false): Promise<void> {
   theirs(M, t, 'Morning! Still on for Saturday? 🏔️');
   mine(M, (t += 3 * MIN), 'Yes! **Hike first**, food after. I bring the `thermos` and _too many_ snacks.');
   theirs(M, (t += 2 * MIN), 'Then the big question: ||the lake trail|| or the ridge?');
-  const list = mine(M, (t += 6 * MIN), 'Packing list\n[x] Water\n[x] Snacks\n[ ] Rain jacket\n[ ] Spare socks\n[ ] Map, just in case');
+  // (Starred, like two more below: the chat list's "Starred" tab has something to show.)
+  const list = mine(M, (t += 6 * MIN), 'Packing list\n[x] Water\n[x] Snacks\n[ ] Rain jacket\n[ ] Spare socks\n[ ] Map, just in case', { starred: true });
   const al = id();
   t += 9 * HOUR;
   const first = theirs(M, t, 'From last time 🌲', { kind: 'image', media: await media(p1), al });
@@ -195,7 +196,7 @@ export async function seed(me: Identity, hero = false): Promise<void> {
   theirs(M, t + 2, '', { kind: 'image', media: await media(p3), al });
   mine(M, (t += 2 * MIN), 'That view! Same spot again?', { reply: quote(first, M, 'From last time 🌲'), reactThem: '❤️' });
   t = now - 3 * HOUR;
-  if (vn) theirs(M, t, '', { kind: 'audio', media: await media(vn) });
+  if (vn) theirs(M, t, '', { kind: 'audio', media: await media(vn), starred: true });
   mine(M, (t += 4 * MIN), "Listening later, I'm on the train 🚆", { edited: t + MIN });
   // Not in the start page's phone: a tall clip cut by the top would leave a big empty band there.
   if (vid && !hero) theirs(M, (t += 50 * MIN), 'Look what I found 😄', { kind: 'video', media: await media(vid) });
@@ -236,7 +237,7 @@ export async function seed(me: Identity, hero = false): Promise<void> {
   t = now - 2 * HOUR;
   theirs(gid, t, '', { sys: { t: 'create', by: me.pub } });
   theirs(gid, (t += MIN), 'Who drives?', { from: J });
-  theirs(gid, (t += 2 * MIN), 'I can take three people', { from: T });
+  theirs(gid, (t += 2 * MIN), 'I can take three people', { from: T, starred: true });
   mine(gid, (t += MIN), '@Taika @Ilke we have a ride!', {
     mentions: [M, J],
     mem: { [M]: { st: 'sent', d: t + 500, r: t + 900 }, [J]: { st: 'sent', d: t + 500, r: t + 2000 }, [T]: { st: 'sent', d: t + 700 } },

@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ChatScreen } from '../src/tui/screen.ts';
+import { canStar } from '../../web/src/lib/star.ts';
 import { imageSize, tooManyPixels, HUGE_SHOWN, MAX_IMAGE_PIXELS } from '../../web/src/lib/imagesize.ts';
 import { FILE_MIME, cleanFileName } from '../../shared/src/filename.ts';
 import { VTerm, notAllowed } from './vterm.ts';
@@ -170,7 +171,7 @@ function world() {
     kvGet: async (k: string) => kv.get(k), kvSet: async (k: string, v: unknown) => void kv.set(k, v), kvDel: async (k: string) => void kv.delete(k),
     shownBlocks: (text: string) => [{ kind: 'p', spans: [{ text }] }],
     runStart: () => true, runEnd: () => true, countedMem: () => ({}), groupStatus: () => 'sent', unreached: () => [], waitingFor: () => [],
-    preview: (m: Row) => m.text, quoteText: (q: Row) => q.text, pinnable: () => true, mentionsIn: () => [], activeMembers: () => [],
+    preview: (m: Row) => m.text, quoteText: (q: Row) => q.text, pinnable: () => true, canStar, mentionsIn: () => [], activeMembers: () => [],
     ttlLabel: (t: number) => `${t} s`, TTL_CHOICES: [], REACTIONS: ['A', 'B'], NOTE_CUT: 4000, safetyNumber: async () => '',
     fmtDur: (s: number) => `0:0${s}`, clockNow: () => now, onceLabel: () => 'View once photo', canOpenOnce: () => true,
     getMessage: async (peer: string, id: string) => find(peer, id),

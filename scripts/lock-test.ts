@@ -164,6 +164,14 @@ check('and opens with it', openMessage<typeof msg & { exp?: number; ttl?: number
 const smMedia = sealMessage(dk, { ...msg, mts: msg.ts });
 check('a row with a stored file keeps `mts` readable too', Object.keys(smMedia).sort().join(',') === 'id,mts,out,peer,status,ts,x' && smMedia.mts === msg.ts);
 check('and opens with it', openMessage<typeof msg & { mts?: number }>(dk, smMedia).mts === msg.ts);
+// A starred message: its time a third time (`star`), for the starred index. That it is starred can be read, nothing of what it says.
+const smStar = sealMessage(dk, { ...msg, starred: true, star: msg.ts });
+check('a starred message keeps `star` readable, and nothing else new', Object.keys(smStar).sort().join(',') === 'id,out,peer,star,status,ts,x' && smStar.star === msg.ts);
+check('and opens with it, the flag from inside', (() => {
+  const o = openMessage<typeof msg & { star?: number; starred?: boolean }>(dk, smStar);
+  return o.star === msg.ts && o.starred === true && o.text === msg.text;
+})());
+check('a message that is not starred has no `star` field', !('star' in sm) && !('star' in openMessage<typeof msg>(dk, sm)));
 
 const contact = { pub: 'CONTACTKEY', name: 'Grace', alias: 'G.', lastText: 'see you', lastTs: 7, unread: 2, group: { members: ['M1', 'M2'], owner: 'M1' } };
 const sc = sealContact(dk, contact);

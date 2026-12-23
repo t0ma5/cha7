@@ -1,11 +1,17 @@
+<script module lang="ts">
+  /** Was anything starred when the list last knew? Kept while the app runs, so the tabs are there at once when the list is drawn anew. */
+  let starredSeen = false;
+</script>
+
 <script lang="ts">
   import { displayName, type Chats } from '../lib/chats.svelte.ts';
-  import { SEARCH_ALL_MAX, kvGet, kvSet, searchAll, type Contact, type Message } from '../lib/db.ts';
-  import { TAB_MIN_CHATS, inTab, isChatTab, isUnreadChat, type ChatTab } from '../lib/chatfilter.ts';
+  import { SEARCH_ALL_MAX, STARRED_MAX, anyStarred, kvGet, kvSet, listStarredAll, onMessagesChanged, searchAll, searchHit, type Contact, type Message } from '../lib/db.ts';
+  import { inTab, isChatTab, isUnreadChat, tabsWanted, type ChatTab } from '../lib/chatfilter.ts';
+  import { preview } from '../lib/batch.ts';
   import { shortLinks } from '../lib/text.ts';
   import { plainText } from '../lib/markdown.ts';
   import { tagQuery } from '../lib/tags.ts';
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import Avatar from './Avatar.svelte';
 
@@ -29,9 +35,10 @@
     // Nor does any last line while previews are hidden: a search must not tell what they say.
     (!c.group?.invite && !chats.hidePreviews && (c.lastText ?? '').toLowerCase().includes(q));
 
-  // ---------- Tabs: All / Unread / Groups (lib/chatfilter.ts) ----------
+  // ---------- Tabs: All / Unread / Groups / Starred (lib/chatfilter.ts) ----------
   // Only on this device, and remembered here. Shown once there are enough
-  // chats for a filter to be worth it; with fewer, the list is just the list.
+  // chats for a filter to be worth it, or a message is starred ("Starred" is
+  // the way to it); with fewer and none, the list is just the list.
   const TAB_KEY = 'chatTab';
   let picked = $state<ChatTab>('all');
   void kvGet<string>(TAB_KEY)
@@ -43,7 +50,16 @@
     picked = t;
     void kvSet(TAB_KEY, t).catch(() => {});
   }
-  const tabsShown = $derived(chats.sorted.length + chats.archived.length >= TAB_MIN_CHATS);
+  /** A message is starred in a chat that is shown (read from the database below; until then, what was last known). */
+  let anyStar = $state(starredSeen);
+  const tabsDue = $derived(tabsWanted(chats.sorted.length + chats.archived.length, anyStar));
+  // Once on screen, the tabs stay until the list is drawn anew: when the last star goes (or a sixth chat),
+  // nothing moves under the finger, and "Starred" stays open, empty, until another tab is picked.
+  let tabsKept = $state(false);
+  $effect(() => {
+    if (tabsDue) tabsKept = true;
+  });
+  const tabsShown = $derived(tabsDue || tabsKept);
   /** The tab in use: the remembered one only while the tabs are on screen. */
   const tab = $derived<ChatTab>(tabsShown ? picked : 'all');
   /** In the tab? (The open chat stays in "Unread" while it is open: reading it must not make it jump away.) */
@@ -53,6 +69,7 @@
     { id: 'all', label: 'All' },
     { id: 'unread', label: 'Unread' },
     { id: 'groups', label: 'Groups' },
+    { id: 'starred', label: 'Starred' },
   ];
 
   // Requests wait for an answer: they show in "All" and "Unread"; in "Groups", only the groups that ask.
@@ -100,13 +117,17 @@
   // it stops at 500, and a new keystroke cancels the walk that is running.
   const MSG_MIN = 2;
   const MSG_WAIT_MS = 250;
+  /** A message as a row of the list: a hit of the search, or a starred one. */
   interface MsgHit {
     peer: string;
     id: string;
     ts: number;
     out: boolean;
+    /** Group chat: who sent it (received messages only). */
+    from?: string;
     line: string;
   }
+  const toHit = (m: Message, query: string): MsgHit => ({ peer: m.peer, id: m.id, ts: m.ts, out: m.out, ...(m.from ? { from: m.from } : {}), line: hitLine(m, query) });
   let hits = $state.raw<MsgHit[]>([]);
   /** The walk is running (or about to): the section says so. */
   let msgBusy = $state(false);
@@ -115,7 +136,11 @@
   let msgRun = 0;
   let msgTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** The line of a hit: the text around the words found (a file or a contact: its name). */
+  /**
+   * The line of a hit: the text around the words found (a file or a contact: its name).
+   * No search (a starred message): the start of its text. A message without text says what it is
+   * ("Photo", "Voice message", a file's name), as the chat list does.
+   */
   function hitLine(m: Message, query: string): string {
     // "Hide message previews": a hit says where it is, not what it says.
     if (chats.hidePreviews) return 'Message';
@@ -123,7 +148,7 @@
     const needle = tag === null ? query : `#${tag}`;
     const raw = m.text ?? '';
     const i = raw.toLowerCase().indexOf(needle);
-    if (i < 0 && !raw) return m.card ? `Contact: ${m.card.name}` : m.media?.fname ? `File: ${m.media.fname}` : 'Message';
+    if (!raw) return preview(m) || 'Message';
     // Only the part around the hit is read (a note can be a megabyte long).
     const from = Math.max(0, i - 80);
     const piece = plainText(raw.slice(from, from + 500)).replace(/\s+/g, ' ').trim();
@@ -135,7 +160,8 @@
   }
 
   $effect(() => {
-    const query = q;
+    // In "Starred" the search field filters the starred messages: no walk over everything.
+    const query = tab === 'starred' ? '' : q;
     clearTimeout(msgTimer);
     const run = ++msgRun; // whatever was running stops at its next row
     if (query.length < MSG_MIN) {
@@ -159,7 +185,7 @@
         query,
         (m) => {
           if (run !== msgRun) return false;
-          found.push({ peer: m.peer, id: m.id, ts: m.ts, out: m.out, line: hitLine(m, query) });
+          found.push(toHit(m, query));
           if (Date.now() - drawn > 150) draw();
           return true;
         },
@@ -181,6 +207,49 @@
   const byPub = $derived(new Map(chats.contacts.map((c) => [c.pub, c])));
   /** Hits of chats still on this device (a chat removed while the list is up takes its hits along). */
   const hitsShown = $derived(q.length >= MSG_MIN && msgFor === q ? hits.filter((h) => byPub.has(h.peer)) : []);
+
+  // ---------- Starred: the starred messages of every chat (db.ts `listStarredAll`) ----------
+  // Newest first, drawn like the hits of the search; a tap opens the chat at
+  // the message. Read through an index: only the starred rows, however long
+  // the history. The same chats as the search (not a group that still waits
+  // for my Join). Read again whenever a message row is written or deleted
+  // here, so a star set or taken, an edit, a delete (mine, theirs, a
+  // disappearing message's) and a chat removed show at once.
+  /** The chats whose messages show, as one text: it changes only when a chat comes or goes. */
+  const openKey = $derived(chats.contacts.filter((c) => !c.group?.invite).map((c) => c.pub).join(' '));
+  let stars = $state.raw<Message[]>([]);
+  /** The list was read (before that, nothing says "none yet"). */
+  let starsRead = $state(false);
+  /** Counts the times the database said a message row changed. */
+  let starTick = $state(0);
+  let starRun = 0;
+  /** `list`: the tab is open, its rows are read; else only whether there is any (for the tabs: one row looked at, none opened). */
+  async function readStars(list: boolean, open: Set<string>): Promise<void> {
+    const run = ++starRun;
+    try {
+      const rows = list ? await listStarredAll(STARRED_MAX, (p) => open.has(p)) : null;
+      const any = rows ? rows.length > 0 : await anyStarred((p) => open.has(p));
+      if (run !== starRun) return; // a newer read is on its way
+      if (rows) {
+        stars = rows;
+        starsRead = true;
+      }
+      anyStar = starredSeen = any;
+    } catch {
+      // The app was locked meanwhile, or the database is busy: the next change reads again.
+    }
+  }
+  $effect(() => {
+    void starTick;
+    const open = new Set(openKey.split(' '));
+    const list = tab === 'starred';
+    untrack(() => void readStars(list, open));
+  });
+  onMount(() => onMessagesChanged(() => starTick++));
+  /** The starred messages on screen: of chats still here, and, with words in the search field, the ones that match them (db.ts `searchHit`). */
+  const starHits = $derived(
+    tab === 'starred' ? stars.filter((m) => byPub.has(m.peer) && !byPub.get(m.peer)!.group?.invite && (!q || searchHit(m, q))).map((m) => toHit(m, q)) : [],
+  );
 </script>
 
 {#snippet chatRow(c: Contact)}
@@ -229,13 +298,28 @@
         </button>
 {/snippet}
 
+<!-- A message as a row: a hit of the search across all chats, or a starred message. Whose chat, who wrote it, its line, its date.
+     A tap opens the chat at that message. -->
+{#snippet msgRow(h: MsgHit)}
+            {@const c = byPub.get(h.peer)!}
+            <button type="button" class="row" onclick={() => onOpenAt(h.peer, h.id)}>
+              <Avatar {chats} pub={c.pub} name={displayName(c)} size={32} icon={c.group ? 'group' : undefined} photo={!chats.isNotes(c.pub)} blocked={c.status === 'blocked'} />
+              <span class="mid">
+                <span class="name"><span class="nm">{displayName(c)}</span></span>
+                <span class="last">{#if h.out && !chats.isNotes(h.peer)}<span class="you">You:</span>{' '}{:else if h.from && c.group}<span class="you">{chats.memberName(h.from, c.pub)}:</span>{' '}{/if}{h.line}</span>
+              </span>
+              <span class="meta"><span class="time">{whenHit(h.ts)}</span></span>
+            </button>
+{/snippet}
+
 <div class="filter" role="search">
   <Icon name="search" />
+  <!-- In "Starred" the field filters the starred messages, and says so. -->
   <input
     bind:value={filter}
     type="search"
-    placeholder="Search chats"
-    aria-label="Search chats"
+    placeholder={tab === 'starred' ? 'Search starred messages' : 'Search chats'}
+    aria-label={tab === 'starred' ? 'Search starred messages' : 'Search chats'}
     autocomplete="off" />
   {#if filter}
     <button type="button" class="icon-btn" aria-label="Clear search" onclick={() => (filter = '')}><Icon name="close" /></button>
@@ -254,6 +338,24 @@
 
 <!-- Only the chats scroll: the search and the tabs above stay put, and so does the scroll bar. -->
 <div class="lists">
+  {#if tab === 'starred'}
+    <!-- Starred messages of every chat, newest first. No requests and no "Archived" entry here: this tab lists messages, not chats
+         (a starred message of an archived chat is in it like any other). -->
+    {#if starHits.length}
+      <ul class="list">
+        {#each starHits as h (`${h.peer} ${h.id}`)}
+          <li>{@render msgRow(h)}</li>
+        {/each}
+      </ul>
+      {#if stars.length >= STARRED_MAX}
+        <p class="more">The newest {STARRED_MAX} starred messages are listed.</p>
+      {/if}
+    {:else if q}
+      <p class="empty">No starred message matches “{filter.trim()}”. In this tab the search looks at starred messages only.</p>
+    {:else if starsRead}
+      <p class="empty">To star a message, open its menu and tap the star next to <strong>Delete</strong>.</p>
+    {/if}
+  {:else}
   {#if requestsShown.length}
     <h3 class="section">Requests</h3>
     <ul class="list">
@@ -332,17 +434,7 @@
     {#if hitsShown.length}
       <ul class="list">
         {#each hitsShown as h (`${h.peer} ${h.id}`)}
-          {@const c = byPub.get(h.peer)!}
-          <li>
-            <button type="button" class="row" onclick={() => onOpenAt(h.peer, h.id)}>
-              <Avatar {chats} pub={c.pub} name={displayName(c)} size={32} icon={c.group ? 'group' : undefined} photo={!chats.isNotes(c.pub)} blocked={c.status === 'blocked'} />
-              <span class="mid">
-                <span class="name"><span class="nm">{displayName(c)}</span></span>
-                <span class="last">{#if h.out && !chats.isNotes(h.peer)}<span class="you">You:</span>{' '}{/if}{h.line}</span>
-              </span>
-              <span class="meta"><span class="time">{whenHit(h.ts)}</span></span>
-            </button>
-          </li>
+          <li>{@render msgRow(h)}</li>
         {/each}
       </ul>
       {#if hitsShown.length >= SEARCH_ALL_MAX && !msgBusy}
@@ -351,6 +443,7 @@
     {:else if !msgBusy}
       <p class="more">No messages match “{filter.trim()}”.</p>
     {/if}
+  {/if}
   {/if}
 </div>
 
@@ -410,18 +503,20 @@
   .filter:focus-within {
     border-color: var(--accent);
   }
-  /* All / Unread / Groups: small pills under the search field. */
+  /* All / Unread / Groups / Starred: small pills under the search field, in one row.
+     Four must fit in a 320 px phone and in the narrow column beside a chat, with no label cut. */
   .tabs {
     display: flex;
     justify-content: center;
-    gap: 6px;
+    gap: 4px;
     margin: 0 0 6px;
   }
   .tabs button {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 12px;
+    gap: 5px;
+    padding: 4px 10px;
+    white-space: nowrap;
     border-radius: 999px;
     background: var(--panel-2);
     color: var(--muted);
