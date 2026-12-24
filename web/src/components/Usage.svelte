@@ -57,6 +57,15 @@
       .join(', ');
   }
 
+  /** "2 h 45 min": how much of the UTC day the numbers cover. */
+  function soFar(at: number): string {
+    const min = Math.floor((at % 86_400_000) / 60_000);
+    return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+  }
+  /** When the UTC day of these numbers began, in local time. */
+  const dayStart = (at: number) =>
+    new Date(Math.floor(at / 86_400_000) * 86_400_000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
   async function load(fresh = false) {
     busy = true;
     error = '';
@@ -101,6 +110,8 @@
     {#if l.used !== null}
       <progress max={l.limit} value={Math.min(l.used, l.limit)} aria-label={label(l.key)}></progress>
     {/if}
+    {@const y = usage?.yesterday?.[l.key]}
+    {#if y !== undefined}<p class="muted small yday">Yesterday, the whole day: {show(l.key, y)} ({usagePercentText(y, l.limit)}%)</p>{/if}
   {/snippet}
   {#if usage}
     {#if !usage.setup}
@@ -110,9 +121,10 @@
         account id).
       </p>
     {:else}
+      <p class="small"><strong>Today so far: {soFar(usage.at)}</strong>, since 00:00 UTC ({dayStart(usage.at)} your time).</p>
       <p class="muted small">
-        Cloudflare's numbers for the whole account since 00:00 UTC, against the Free plan's limits. Other projects on
-        the account count too. The day starts again at 00:00 UTC.
+        Cloudflare's numbers for the whole account, against the Free plan's limits a day. Other projects on the account
+        count too. To compare with Cloudflare's dashboard, pick the same period there: it may show 24 hours or more.
       </p>
       {#if noNumbers}
         <p class="error small">Cloudflare gave no numbers. Check the token's permission and the account id.</p>
@@ -324,6 +336,9 @@
   }
   .note {
     margin: 0.25rem 0 0;
+  }
+  .yday {
+    margin: 0.3rem 0 0;
   }
   /* What cha7 stores: a framed block, as the busiest projects are. */
   .store {

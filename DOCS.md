@@ -1830,7 +1830,9 @@ signed envelopes along and deletes them once they're delivered.
   (Workers and Pages Functions), Durable Object requests, database rows
   read, rows written, stored data, and Durable Object duration (GB-s, limit
   13,000 a day; empty if Cloudflare's analytics don't give it). 80% and more shows in yellow, 100% in
-  red; **Refresh** asks again. The numbers come from Cloudflare's own
+  red; **Refresh** asks again. On top it says how much of the UTC day the
+  numbers cover ("Today so far: 2 h 45 min"), and each line has
+  yesterday's whole day for comparison. The numbers come from Cloudflare's own
   analytics (its GraphQL API), so they cover the **whole account**, other
   projects included (the card says so; the Worker `cha7-inbox` alone is
   shown under the first line). Under them, what this server knows by itself
@@ -1939,8 +1941,8 @@ signed envelopes along and deletes them once they're delivered.
       read from the same rows as before (`storeMembers`).
     Only sizes, counts and one time leave an inbox: no sender, no device id,
     nothing of a message. Cost: one DO request per member and one row read per
-    stored message and file chunk. With more than 40 members it says it
-    counted the first 40; an inbox that didn't answer is left out and
+    stored message and file chunk. With more than 38 members it says it
+    counted the first 38; an inbox that didn't answer is left out and
     counted ("2 didn't answer"). Code: `sumStore` in `shared/src/usage.ts`
     (tested in `scripts/usage-test.ts`), `RegistryDO.askInboxes`. The demo
     shows made-up numbers (9 photos for a laptop not opened for 9 days).
@@ -1956,7 +1958,10 @@ signed envelopes along and deletes them once they're delivered.
     00:00 UTC). The token never leaves the server. Two traps of that API
     (measured on another project, 24 December 2026): it repeats an old
     answer to a query that is word for word the same, without saying so, so
-    every query gets another `limit` every 96 seconds (`queryStep`); and it
+    every query gets another `limit` every 96 seconds (`queryStep`; 10,000
+    is the most Cloudflare takes, the queries with many groups ask for
+    9,000 and up, and an answer that fills its limit counts as none,
+    `usageCut`, because the rest is cut without an error); and it
     samples, so a few big events can be missing from a long period, so this
     month's relay data is asked as "the days before" plus "today". Datasets:
     `workersInvocationsAdaptive` and `pagesFunctionsInvocationsAdaptiveGroups`

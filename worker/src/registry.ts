@@ -57,6 +57,8 @@ import {
   parseUsage,
   parseRowsBy,
   parseTurnMonth,
+  parseYesterday,
+  usageCut,
   relayAllowanceUsed,
   sameUtcMonth,
   turnMonthQuery,
@@ -947,6 +949,7 @@ export class RegistryDO extends DurableObject<Env> {
       cached.store !== undefined &&
       (cached.store === null || Array.isArray(cached.store.members)) &&
       cached.rows !== undefined &&
+      cached.yesterday !== undefined &&
       now - cached.at < (fresh ? USAGE_FRESH_MS : USAGE_REUSE_MS) &&
       Math.floor(cached.at / DAY_MS) === Math.floor(now / DAY_MS)
     )
@@ -960,6 +963,7 @@ export class RegistryDO extends DurableObject<Env> {
       ...(answers
         ? parseUsage(answers, mode)
         : { lines: [], parts: emptyUsageParts(mode), turn: { used: null, limit: TURN_FREE_BYTES } }),
+      yesterday: answers ? parseYesterday(answers.yesterday) : null,
       rows: answers ? parseRowsBy(answers.rowsBy, this.ctx.id.toString(), this.inboxIds()) : null,
       own: {
         members: this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM members').one().n,
@@ -1007,7 +1011,7 @@ export class RegistryDO extends DurableObject<Env> {
     return m;
   }
 
-  /** One GraphQL query per dataset, all at once (10 subrequests); a failed one is left out. */
+  /** One GraphQL query per dataset, all at once (11 subrequests); a failed one is left out. */
   private async askCloudflare(account: string, token: string, now: number): Promise<UsageAnswers> {
     const answers: UsageAnswers = {};
     await Promise.all(
@@ -1032,6 +1036,10 @@ export class RegistryDO extends DurableObject<Env> {
       // A wrong token, account id or field name shows here (wrangler tail).
       const why = data?.errors?.[0]?.message;
       if (!r.ok || why) console.warn(`usage: ${name}: Cloudflare answered ${r.status}${typeof why === 'string' ? ` (${why.slice(0, 200)})` : ''}`);
+      if (usageCut(data, query)) {
+        console.warn(`usage: ${name}: the answer is cut off at the query's limit`);
+        return undefined;
+      }
       return data;
     } catch {
       console.warn(`usage: ${name}: no answer from Cloudflare`);

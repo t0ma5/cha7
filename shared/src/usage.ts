@@ -79,6 +79,9 @@ export interface UsageLine {
   limit: number;
 }
 
+/** One whole day's numbers by limit; one Cloudflare gave no number for is missing. */
+export type UsageDay = Partial<Record<UsageKey, number>>;
+
 /** What the registry knows by itself (no token needed). */
 export interface UsageOwn {
   members: number;
@@ -98,6 +101,8 @@ export interface UsageResponse {
   at: number;
   /** Whole account, the UTC day of `at`. */
   lines: UsageLine[];
+  /** The same for the whole UTC day before (no stored data: that is no daily number). Null: not known. */
+  yesterday: UsageDay | null;
   /**
    * Of `requests`: the part of this Worker and of all Pages Functions on the
    * account (null: unknown). `own`: the requests of cha7's own Pages
@@ -147,8 +152,8 @@ export const MAX_USAGE_INBOXES = 3;
 
 /** A device that hasn't connected for this many days counts as idle on the Usage card: what is stored for it waits. */
 export const STORE_IDLE_DAYS = 7;
-/** Inboxes asked for the Usage card, at most (Workers Free: 50 subrequests per request, 10 go to Cloudflare's API). */
-export const STORE_REPORT_MAX = 39;
+/** Inboxes asked for the Usage card, at most (Workers Free: 50 subrequests per request, 11 go to Cloudflare's API). */
+export const STORE_REPORT_MAX = 38;
 
 /** One inbox's answer (InboxDO.storeReport): sizes and counts only. */
 export interface InboxStore {
@@ -263,7 +268,7 @@ export const MAX_USAGE_SCRIPTS = 3;
 /** A Cloudflare account id: 32 hex characters. */
 export const ACCOUNT_ID_RE = /^[0-9a-f]{32}$/;
 
-export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | 'rows' | 'duration' | 'rowsBy' | 'sqlStorage' | 'kvStorage' | 'turn';
+export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | 'rows' | 'duration' | 'rowsBy' | 'sqlStorage' | 'kvStorage' | 'turn' | 'yesterday';
 
 /** A Durable Object is billed as 128 MB while it runs: GB-s per microsecond of active time. */
 export const DO_GB_PER_ACTIVE_US = 0.125 / 1_000_000;
@@ -289,24 +294,82 @@ export function usageQueries(accountTag: string, now: number): Record<UsageQuery
   const day = new Date(now).toISOString().slice(0, 10);
   const yesterday = new Date(now - 86_400_000).toISOString().slice(0, 10);
   const since = `datetime_geq: "${day}T00:00:00Z", datetime_leq: "${new Date(now).toISOString()}"`;
-  // A sum over everything is one group, by script a few: 100 to 999 is room enough.
+  // A sum over everything is one group: 100 to 999 is room enough. By script, or by object and hour, there
+  // are many, and Cloudflare cuts what is over the limit without a word (usageCut looks for that).
   const step = queryStep(now);
+  const many = MANY_GROUPS + step;
   const q = (dataset: string, filter: string, fields: string, limit = 100 + step) => usageQuery(accountTag, dataset, filter, fields, limit);
   return {
-    workers: q('workersInvocationsAdaptive', since, 'sum { requests } dimensions { scriptName }'),
+    workers: q('workersInvocationsAdaptive', since, 'sum { requests } dimensions { scriptName }', many),
     pages: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests }'),
     // The same by project, as its own query: should the dataset not know the field, only cha7's own count is missing.
-    pagesScripts: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests } dimensions { scriptName }'),
+    pagesScripts: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests } dimensions { scriptName }', many),
     doRequests: q('durableObjectsInvocationsAdaptiveGroups', `date_geq: "${day}"`, 'sum { requests }'),
     rows: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsRead rowsWritten }'),
     // The time the objects were running (microseconds), a query of its own: should Cloudflare not know the field, only the duration line is missing.
     duration: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { activeTime }'),
     // Rows written by Durable Object and hour, a query of its own: should Cloudflare not know a field, only the breakdown is missing.
-    rowsBy: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsWritten } dimensions { objectId datetimeHour }', 1000 + step), // (objects times hours: many groups)
+    rowsBy: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsWritten } dimensions { objectId datetimeHour }', many),
     sqlStorage: q('durableObjectsSqlStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
     kvStorage: q('durableObjectsStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
     turn: turnMonthQuery(accountTag, now),
+    yesterday: yesterdayQuery(accountTag, now),
   };
+}
+
+/** The lowest limit of a query with many groups (inboxes times hours). Cloudflare takes 10,000 at most; queryStep adds up to 899. */
+const MANY_GROUPS = 9_000;
+
+/**
+ * Yesterday's whole day (UTC), all numbers in one query: it is only for
+ * comparison, so should Cloudflare refuse it, today's lines are still there.
+ */
+function yesterdayQuery(accountTag: string, now: number): string {
+  const day = new Date(now - 86_400_000).toISOString().slice(0, 10);
+  const step = queryStep(now);
+  const on = `date_geq: "${day}", date_leq: "${day}"`;
+  const time = `datetime_geq: "${day}T00:00:00Z", datetime_leq: "${day}T23:59:59.999Z"`;
+  return usageAccount(
+    accountTag,
+    [
+      `workers: ${usageNode('workersInvocationsAdaptive', time, 'sum { requests } dimensions { scriptName }', MANY_GROUPS + step)}`,
+      `pages: ${usageNode('pagesFunctionsInvocationsAdaptiveGroups', time, 'sum { requests }', 100 + step)}`,
+      `objects: ${usageNode('durableObjectsInvocationsAdaptiveGroups', on, 'sum { requests }', 100 + step)}`,
+      `rows: ${usageNode('durableObjectsPeriodicGroups', on, 'sum { rowsRead rowsWritten activeTime }', 100 + step)}`,
+    ].join(' '),
+  );
+}
+
+/** Yesterday's numbers from the answer to yesterdayQuery, read by the rules of today's (parseUsage); null if there are none. */
+export function parseYesterday(answer: unknown): UsageDay | null {
+  const as = (part: string, dataset: string) => {
+    const groups = usageGroups(answer, part);
+    return groups && { data: { viewer: { accounts: [{ [dataset]: groups }] } } };
+  };
+  const rows = as('rows', 'durableObjectsPeriodicGroups');
+  const { lines } = parseUsage({
+    workers: as('workers', 'workersInvocationsAdaptive'),
+    pages: as('pages', 'pagesFunctionsInvocationsAdaptiveGroups'),
+    doRequests: as('objects', 'durableObjectsInvocationsAdaptiveGroups'),
+    rows,
+    duration: rows,
+  });
+  const out: UsageDay = {};
+  for (const l of lines) if (l.used !== null) out[l.key] = l.used;
+  return Object.keys(out).length ? out : null;
+}
+
+/**
+ * The answer is cut off: it holds as many groups as the query's (lowest)
+ * limit allows. Cloudflare gives no error then, and a sum over it would be
+ * too low, so such an answer counts as none.
+ */
+export function usageCut(answer: unknown, query: string): boolean {
+  const limits = [...query.matchAll(/limit: ([0-9]+)/g)].map((m) => Number(m[1]));
+  const viewer = isObj(answer) && isObj(answer.data) ? answer.data.viewer : null;
+  const accounts = isObj(viewer) ? viewer.accounts : null;
+  if (!limits.length || !Array.isArray(accounts) || !isObj(accounts[0])) return false;
+  return Object.values(accounts[0]).some((g) => Array.isArray(g) && g.length >= Math.min(...limits));
 }
 
 const usageNode = (dataset: string, filter: string, fields: string, limit: number) => `${dataset}(limit: ${limit}, filter: {${filter}}) { ${fields} }`;

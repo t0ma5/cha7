@@ -8,6 +8,8 @@ import {
   TURN_FREE_BYTES,
   parseRowsBy,
   parseTurnMonth,
+  parseYesterday,
+  usageCut,
   queryStep,
   parseUsage,
   relayAllowanceUsed,
@@ -40,11 +42,11 @@ const check = (name: string, ok: boolean, detail = '') => {
 const account = '0123456789abcdef0123456789abcdef';
 const now = Date.UTC(2026, 11, 1, 15, 30, 12);
 const q = usageQueries(account, now);
-check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pagesScripts,doRequests,rows,duration,rowsBy,sqlStorage,kvStorage,turn');
+check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pagesScripts,doRequests,rows,duration,rowsBy,sqlStorage,kvStorage,turn,yesterday');
 check('queries: every one names the account', Object.values(q).every((s) => s.includes(`accounts(filter: {accountTag: "${account}"})`)));
 check(
   'workers: today from 00:00 UTC to now, by script',
-  q.workers.includes('workersInvocationsAdaptive(limit: 681, filter: {datetime_geq: "2026-12-01T00:00:00Z", datetime_leq: "2026-12-01T15:30:12.000Z"})') &&
+  q.workers.includes('workersInvocationsAdaptive(limit: 9581, filter: {datetime_geq: "2026-12-01T00:00:00Z", datetime_leq: "2026-12-01T15:30:12.000Z"})') &&
     q.workers.includes('sum { requests } dimensions { scriptName }'),
   q.workers,
 );
@@ -130,6 +132,28 @@ check('parse: a rows answer without the fields -> no number', used({ ...full, ro
 check('parse: no Pages answer -> no request total (it would be too low)', used({ ...full, pages: failed }).requests === null);
 check('parse: ...but the Worker part is still known', parseUsage({ ...full, pages: failed }).parts.worker === 150);
 check('parse: no Workers answer -> no request total', used({ ...full, workers: undefined }).requests === null);
+check('queries: no limit is over the 10,000 Cloudflare takes', Object.values(usageQueries(account, Date.UTC(2026, 11, 1, 23, 59, 59))).every((x) => [...x.matchAll(/limit: ([0-9]+)/g)].every((m) => Number(m[1]) <= 10_000)));
+// An answer as long as the limit is cut off, and says nothing of it.
+const groupsOf = (n: number) => answer('x', Array.from({ length: n }, () => ({ sum: { requests: 1 } })));
+check('cut: fewer groups than the limit is whole', !usageCut(groupsOf(99), 'x(limit: 100, …)') && !usageCut(answer('x', []), 'x(limit: 100, …)'));
+check('cut: as many as the limit is cut off', usageCut(groupsOf(100), 'x(limit: 100, …)'));
+check('cut: junk is no cut answer (and no crash)', [null, undefined, 7, failed, { data: {} }].every((x) => !usageCut(x, 'x(limit: 1, …)')));
+// Yesterday: one query, read by the same rules.
+check(
+  'yesterday: the whole UTC day before, not a minute of today',
+  q.yesterday.includes('datetime_geq: "2026-11-30T00:00:00Z", datetime_leq: "2026-11-30T23:59:59.999Z"') && q.yesterday.includes('date_geq: "2026-11-30", date_leq: "2026-11-30"') && !q.yesterday.includes('_leq: "2026-12-01'),
+  q.yesterday,
+);
+const yday = (over: Record<string, unknown> = {}) => ({
+  data: { viewer: { accounts: [{
+    workers: [{ sum: { requests: 690 }, dimensions: { scriptName: 'cha7' } }, { sum: { requests: 5 }, dimensions: { scriptName: 'pages-worker--1-production' } }],
+    pages: [{ sum: { requests: 5 } }], objects: [{ sum: { requests: 900 } }], rows: [{ sum: { rowsRead: 7_000, rowsWritten: 400, activeTime: 80_000_000 } }], ...over,
+  }] } }, errors: null,
+});
+const y = parseYesterday(yday());
+check('yesterday: every daily number, nothing counted twice', JSON.stringify(y) === JSON.stringify({ requests: 695, doRequests: 900, rowsRead: 7_000, rowsWritten: 400, duration: 10 }), JSON.stringify(y));
+check('yesterday: a part without a number is left out', parseYesterday(yday({ rows: null }))?.rowsWritten === undefined && parseYesterday(yday({ rows: null }))?.doRequests === 900);
+check('yesterday: refused or missing -> null', parseYesterday(failed) === null && parseYesterday(undefined) === null);
 const zeros = used({
   workers: answer('workersInvocationsAdaptive', []),
   pages: answer('pagesFunctionsInvocationsAdaptiveGroups', []),
@@ -329,7 +353,7 @@ check('by member: an old answer does not break the totals', sumStore(1, [{ ...em
 check('by member: nothing but counts, sizes and the owner', Object.keys(stBy?.members[0] ?? {}).sort().join() === 'fileBytes,files,idle,idleDays,msgBytes,msgs,pub');
 
 // ---------- rows written by who and by hour ----------
-check('rowsBy: by object and hour', q.rowsBy.includes('durableObjectsPeriodicGroups(limit: 1581, filter: {date_geq: "2026-12-01"}) { sum { rowsWritten } dimensions { objectId datetimeHour } }'));
+check('rowsBy: by object and hour', q.rowsBy.includes('durableObjectsPeriodicGroups(limit: 9581, filter: {date_geq: "2026-12-01"}) { sum { rowsWritten } dimensions { objectId datetimeHour } }'));
 const rowsAnswer = (groups: unknown[]) => ({ data: { viewer: { accounts: [{ durableObjectsPeriodicGroups: groups }] } } });
 const g = (objectId: string, hour: string, rowsWritten: number) => ({ sum: { rowsWritten }, dimensions: { objectId, datetimeHour: hour } });
 const inboxes = new Map([['in1', 'PUB1'], ['in2', 'PUB2'], ['in3', 'PUB3'], ['in4', 'PUB4']]);
