@@ -25,6 +25,37 @@ export interface SharedIn {
   more: number;
 }
 
+/**
+ * Can something be sent to this chat (contacts, Notes, groups I am in)? Not to
+ * a request, a blocked contact, a group I left or one that waits for my Join.
+ * For "Send to…" and for files dropped on a chat in the list.
+ */
+export const takesFiles = (c: { status: string; group?: { out?: unknown; invite?: unknown } | null }): boolean =>
+  c.status === 'accepted' && !c.group?.out && !c.group?.invite;
+
+/** What is dragged over the page holds files (not a text or a link). */
+export const dragsFiles = (e: { dataTransfer: { types: readonly string[] } | null }): boolean => [...(e.dataTransfer?.types ?? [])].includes('Files');
+
+/**
+ * Files dropped where nothing takes them (beside a chat, on the settings, on
+ * the lock screen): nothing happens. Else the browser opens the file in place
+ * of cha7. What does take files (a chat, a row of the list) has said so before
+ * this runs. Returns what stops it.
+ */
+export function ignoreStrayDrops(): () => void {
+  const over = (e: DragEvent) => {
+    if (e.defaultPrevented || !dragsFiles(e) || (e.target instanceof HTMLInputElement && e.target.type === 'file')) return;
+    e.preventDefault();
+    if (e.type === 'dragover' && e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+  };
+  addEventListener('dragover', over);
+  addEventListener('drop', over);
+  return () => {
+    removeEventListener('dragover', over);
+    removeEventListener('drop', over);
+  };
+}
+
 /** What the service worker wrote down about one share. */
 export interface ShareMeta {
   at: number;

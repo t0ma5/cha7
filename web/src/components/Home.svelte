@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { contactFragment, idleDevice, idleSnoozed, inviteProof, type IdleSnooze } from '@cha7/shared';
   import { clockNow } from '../lib/clock.ts';
   import { Chats } from '../lib/chats.svelte.ts';
@@ -119,11 +119,21 @@
   async function sendSharedTo(pub: string) {
     const s = shared;
     shared = null;
-    if (!s) return;
-    if (chats.active === pub) chats.close(); // opened anew, so the chat view takes what was shared
-    chats.shareIn = { peer: pub, files: s.files, text: s.text };
-    await openChat(pub);
+    if (s) await handOver(pub, s.files, s.text);
   }
+  /** Opens a chat with these files in its preview and this text in its message box. Nothing is sent before Send there. */
+  async function handOver(pub: string, files: File[], text = '') {
+    // The chat on screen takes files as if they were dropped on it: a reply or an edit begun there stays.
+    if (!text && chatView && view === 'chat' && chats.active === pub) return chatView.giveFiles(files);
+    if (chats.active === pub) chats.close(); // opened anew, so the chat view takes what was shared
+    const given = { peer: pub, files, text };
+    chats.shareIn = given;
+    await openChat(pub);
+    // Not taken (another chat was opened, or this one closed, meanwhile): it must not turn up there later.
+    await tick();
+    if (chats.shareIn === given) chats.shareIn = null;
+  }
+  let chatView = $state<ReturnType<typeof ChatView>>();
 
   // ---------- Profile photo ----------
   let avatarInput: HTMLInputElement | undefined = $state();
@@ -1028,7 +1038,7 @@
       </div>
     {/if}
     <div class="listcol">
-      <ChatList {chats} onOpen={openChat} onOpenAt={openChatAt} onLeave={back} />
+      <ChatList {chats} onOpen={openChat} onOpenAt={openChatAt} onLeave={back} onFiles={(pub, files) => void handOver(pub, files)} />
     </div>
   </aside>
 
@@ -1042,7 +1052,7 @@
       <p class="muted small"><Icon name="lock" /> End-to-end encrypted. The server only sees ciphertext.</p>
     </div>
   {:else if view === 'chat'}
-    {#key chats.active}<ChatView {chats} myPub={me.pub} onBack={back} onOpenChat={openChat} backedUpAt={me.backedUpAt} onBackup={() => (show('me'), (mePanel = 'backup'))} />{/key}
+    {#key chats.active}<ChatView bind:this={chatView} {chats} myPub={me.pub} onBack={back} onOpenChat={openChat} backedUpAt={me.backedUpAt} onBackup={() => (show('me'), (mePanel = 'backup'))} />{/key}
   {:else if view === 'add'}
     <!-- Add page: a contact, and below it a new group (the cards have no title of their own: the one above says it). -->
     <div class="scroll col">

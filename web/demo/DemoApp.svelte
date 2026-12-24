@@ -8,6 +8,7 @@
   import type { LockRecord } from '../src/lib/lock.svelte.ts';
   import Home from '../src/components/Home.svelte';
   import LockScreen from '../src/components/LockScreen.svelte';
+  import { ignoreStrayDrops } from '../src/lib/sharein.ts';
   import { demoLock } from './stubs/lock.svelte.ts';
   import { seed } from './fixtures.ts';
   import { TAIKA } from './people.ts';
@@ -19,6 +20,7 @@
   const rec: LockRecord = { v: 1, id: 'demo', pub: '', salt: new Uint8Array(16), pinWrap: new Uint8Array(0), after: 60_000 };
   demoLock.show = () => (locked = true);
 
+  onMount(ignoreStrayDrops); // as App.svelte does
   onMount(async () => {
     try {
       const id = await saveIdentity({ v: 1, seed: newSeed(), name: 'Alex', cert: '', admin: true, created: Date.now() - 120 * 86400_000, backedUpAt: Date.now() });

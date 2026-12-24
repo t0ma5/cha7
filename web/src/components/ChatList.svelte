@@ -8,6 +8,7 @@
   import { SEARCH_ALL_MAX, STARRED_MAX, anyStarred, kvGet, kvSet, listStarredAll, onMessagesChanged, searchAll, searchHit, type Contact, type Message } from '../lib/db.ts';
   import { inTab, isChatTab, isUnreadChat, tabsWanted, type ChatTab } from '../lib/chatfilter.ts';
   import { chatActs, type ChatAct } from '../lib/chatmenu.ts';
+  import { dragsFiles, takesFiles } from '../lib/sharein.ts';
   import { preview } from '../lib/batch.ts';
   import { shortLinks } from '../lib/text.ts';
   import { plainText } from '../lib/markdown.ts';
@@ -22,11 +23,14 @@
     onOpen,
     onOpenAt,
     onLeave,
+    onFiles,
   }: {
     chats: Chats;
     onOpen: (pub: string) => void;
     /** Close the open chat (back to the list): "Mark as unread" on the chat that is open. */
     onLeave: () => void;
+    /** Files dropped on a chat: it opens with them in the preview (nothing is sent before Send). */
+    onFiles: (pub: string, files: File[]) => void;
     /** Open a chat at one of its messages (a hit of the search across all chats). */
     onOpenAt: (pub: string, id: string) => void;
   } = $props();
@@ -256,6 +260,28 @@
     tab === 'starred' ? stars.filter((m) => byPub.has(m.peer) && !byPub.get(m.peer)!.group?.invite && (!q || searchHit(m, q))).map((m) => toHit(m, q)) : [],
   );
 
+  // ---------- Files dropped on a chat's row ----------
+  // (Dropped beside a chat, or on one that takes none: Home keeps the browser from opening them.)
+  /** The chat the files are held over. */
+  let dropOn = $state<string | null>(null);
+  function rowDragOver(e: DragEvent, c: Contact) {
+    if (!dragsFiles(e) || !takesFiles(c)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    dropOn = c.pub;
+  }
+  function rowDragLeave(e: DragEvent, c: Contact) {
+    // (Going over the row's own photo or name is not leaving it.)
+    if (dropOn === c.pub && !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) dropOn = null;
+  }
+  function rowDrop(e: DragEvent, c: Contact) {
+    dropOn = null;
+    if (!dragsFiles(e) || !takesFiles(c)) return;
+    e.preventDefault();
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (files.length) onFiles(c.pub, files);
+  }
+
   // ---------- The menu of a chat's row (ChatMenu.svelte, lib/chatmenu.ts) ----------
   // A right-click, a long press, or the menu key / Shift+F10 on a focused row:
   // Mute, Pin to top, Archive, Mark as unread, as the chat info page has them.
@@ -380,6 +406,7 @@
           class="row chat"
           class:active={chats.active === c.pub}
           class:held={menu?.pub === c.pub}
+          class:dropon={dropOn === c.pub}
           aria-current={chats.active === c.pub ? 'true' : undefined}
           aria-haspopup="menu"
           onclick={() => rowClick(c)}
@@ -387,7 +414,10 @@
           onpointermove={rowMove}
           onpointerup={rowUp}
           onpointercancel={rowUp}
-          oncontextmenu={(e) => rowContext(e, c)}>
+          oncontextmenu={(e) => rowContext(e, c)}
+          ondragover={(e) => rowDragOver(e, c)}
+          ondragleave={(e) => rowDragLeave(e, c)}
+          ondrop={(e) => rowDrop(e, c)}>
           <!-- A group chat shows the group icon, a contact their profile photo or their initial (my notes chat: its initial). -->
           <Avatar {chats} pub={c.pub} name={displayName(c)} icon={c.group ? 'group' : undefined} photo={!chats.isNotes(c.pub)} blocked={c.status === 'blocked'} />
           <span class="mid">
@@ -715,6 +745,12 @@
   /* The row whose menu is open. */
   .row.held {
     background: var(--panel);
+  }
+  /* Files are held over this chat: as the open chat shows it (its .drop). */
+  .row.dropon {
+    background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+    outline: 2px dashed var(--accent);
+    outline-offset: -2px;
   }
   @media (pointer: coarse) {
     /* A long press opens the row's menu. iPhone and iPad have no contextmenu event to cancel,

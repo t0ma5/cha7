@@ -4,7 +4,7 @@
   // files in the usual preview, or the text in the message box: nothing is
   // sent before Send is tapped there.
   import { displayName, type Chats } from '../lib/chats.svelte.ts';
-  import type { SharedIn } from '../lib/sharein.ts';
+  import { takesFiles, type SharedIn } from '../lib/sharein.ts';
   import { trapFocus } from '../lib/focus.ts';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -24,7 +24,7 @@
   /** Chats something can be sent to (contacts, Notes, groups I am in), as the chat list orders them. */
   const targets = $derived(
     chats.contacts
-      .filter((x) => x.status === 'accepted' && !x.group?.out)
+      .filter(takesFiles)
       .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastTs - a.lastTs),
   );
   let filter = $state('');

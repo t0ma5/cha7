@@ -13,7 +13,7 @@ import { batchNeeds, emptyState, planBatch, rowKey, type BatchCtx, type BatchPla
 import { cleanContacts, cleanMessages } from '../web/src/lib/backup.ts';
 import { newChain, open, rotatingKeys, seal } from '../web/src/lib/e2e.ts';
 import { groupTickText, receiptTimes, tickText } from '../web/src/lib/receipts.ts';
-import { SHARE_KEEP_MS, parseShareMeta, shareText } from '../web/src/lib/sharein.ts';
+import { SHARE_KEEP_MS, dragsFiles, parseShareMeta, shareText, takesFiles } from '../web/src/lib/sharein.ts';
 import type { Contact, Message } from '../web/src/lib/db.ts';
 import type { Incoming } from '../web/src/lib/inbox.ts';
 
@@ -309,6 +309,9 @@ const fx = (p: BatchPlan) => p.effects.map((e) => e.t).join(',');
 
 // ---------- shared into the app ----------
 {
+  check('files go to contacts, Notes and groups I am in', takesFiles({ status: 'accepted' }) && takesFiles({ status: 'accepted', group: {} }));
+  check('not to a request, a blocked contact, a group I left or have not joined', ![{ status: 'pending' }, { status: 'blocked' }, { status: 'accepted', group: { out: 'left' } }, { status: 'accepted', group: { invite: {} } }].some(takesFiles));
+  check('a dragged file is one, a dragged text or link is not', dragsFiles({ dataTransfer: { types: ['Files'] } }) && !dragsFiles({ dataTransfer: { types: ['text/plain', 'text/uri-list'] } }) && !dragsFiles({ dataTransfer: null }));
   check('a page shared from a browser: title, then the link', shareText('A page', '', 'https://a.example/x') === 'A page\nhttps://a.example/x');
   check('Android puts the link into the text: not twice', shareText('A page', 'https://a.example/x', 'https://a.example/x') === 'A page\nhttps://a.example/x');
   check('text that already has the title and the link stays as it is', shareText('A page', 'A page https://a.example/x', 'https://a.example/x') === 'A page https://a.example/x');

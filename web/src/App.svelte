@@ -6,7 +6,7 @@
   import { dropOldLocks, followOtherTabs, readLock, watchAutoLock, type LockRecord } from './lib/lock.svelte.ts';
   import { claimTab, tab, takeTab } from './lib/tab.svelte.ts';
   import { holdReload } from './lib/update.svelte.ts';
-  import { dropStaleShare, openedByShare } from './lib/sharein.ts';
+  import { dropStaleShare, ignoreStrayDrops, openedByShare } from './lib/sharein.ts';
   import { openedForNewNote } from './lib/pwa.ts';
   import LockScreen from './components/LockScreen.svelte';
   import Home from './components/Home.svelte';
@@ -32,6 +32,8 @@
   const byNewNote = openedForNewNote();
   if (byNewNote) history.replaceState(null, '', location.pathname);
   let newNote = $state(byNewNote);
+
+  onMount(ignoreStrayDrops);
 
   let me = $state<Identity | null>(null);
   /** True only if an account already existed when this link was opened. */

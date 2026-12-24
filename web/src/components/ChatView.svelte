@@ -655,7 +655,9 @@
   // svelte-ignore state_referenced_locally
   let sharedIn = chats.shareIn?.peer === chats.active ? chats.shareIn : null;
   // svelte-ignore state_referenced_locally
-  chats.shareIn = null;
+  // (Not while no chat is active: for a chat that was open already, this view is drawn once in between, and would drop the files.)
+  // svelte-ignore state_referenced_locally
+  if (chats.active) chats.shareIn = null;
   // "Reply privately" in a group brought me here: the quote of that message is waiting.
   // svelte-ignore state_referenced_locally
   const waitingReply = chats.replyDraft?.peer === chats.active ? chats.replyDraft.quote : null;
@@ -1852,6 +1854,7 @@
     draftPub = pub;
     draftReady = false;
     draft = '';
+    let given: File[] = [];
     if (sharedIn?.peer === pub) {
       // What was shared comes first: its text is the message (it takes the place of a draft saved for this chat).
       // With files, the text becomes their caption, which is one line.
@@ -1859,8 +1862,7 @@
       sharedIn = null;
       const text = cleanLinks(s.text);
       if (text) draft = s.files.length ? joinLines(text) : text;
-      // After this effect: preparing a file reads and sets state of its own.
-      if (s.files.length) void tick().then(() => takeFiles(s.files));
+      given = s.files;
     }
     // A voice message left here when the chat was closed: back in the small player.
     void takeVoiceDraft(pub)?.then((v) => {
@@ -1876,7 +1878,10 @@
       })
       .catch(() => {})
       .finally(() => {
-        if (draftPub === pub) draftReady = true;
+        if (gone || draftPub !== pub) return;
+        draftReady = true;
+        // Only now: the draft saved for this chat becomes their caption.
+        giveFiles(given);
       });
   });
 
@@ -1936,7 +1941,9 @@
       else void kvDel('scroll:' + scrollPub);
     }
     if (!draftPub || !draftReady || editing || chats.deletedChat === draftPub) return;
-    if (draft) void kvSet('draft:' + draftPub, draft);
+    // (Left with a file in the preview: its caption is what was typed.)
+    const typed = draft || caption;
+    if (typed) void kvSet('draft:' + draftPub, typed);
     else void kvDel('draft:' + draftPub);
   });
 
@@ -2064,7 +2071,7 @@
     else if (searching) closeSearch();
     else if (forwarding) forwarding = fwdBusy ? forwarding : null;
     else if (selecting) endSelect();
-    else if (pending || album) cancelPending();
+    else if (pending || album) discardPending();
     else if (voice) dropVoice();
     else if (editing) cancelEdit();
     else if (replyTo) replyTo = null;
@@ -3253,7 +3260,7 @@
     preparing = true;
     try {
       const a = await prepareFile(f, asFile);
-      cancelPending();
+      discardPending();
       pending = { a, url: URL.createObjectURL(a.data) };
       draftToCaption();
     } catch (err) {
@@ -3352,7 +3359,7 @@
       error = bad === 1 && why ? why : "Can't use those files.";
       return;
     }
-    cancelPending();
+    discardPending();
     if (n === 1) {
       const a = photos[0] ?? files[0];
       pending = { a, url: URL.createObjectURL(a.data) };
@@ -3366,7 +3373,7 @@
     if (!album) return;
     const next = { photos: [...album.photos], files: [...album.files] };
     next[kind].splice(k, 1);
-    if (next.photos.length + next.files.length === 0) return cancelPending();
+    if (next.photos.length + next.files.length === 0) return discardPending();
     album = next;
   }
 
@@ -3424,6 +3431,13 @@
     album = null;
     photoInEdit = null;
     caption = '';
+  }
+
+  /** Not sent after all: what was typed goes back into the message box (a new pick makes it the caption again). */
+  function discardPending() {
+    const typed = caption;
+    cancelPending();
+    if (typed && !draft && !editing) draft = typed;
   }
 
   async function sendPending() {
@@ -3495,8 +3509,16 @@
   function onDrop(e: DragEvent) {
     e.preventDefault();
     dragging = false;
-    const files = [...(e.dataTransfer?.files ?? [])];
-    if (files.length && !frozen && !editing) void takeFiles(files);
+    giveFiles([...(e.dataTransfer?.files ?? [])]);
+  }
+
+  /** Files dropped on this chat, or on its row in the list (Home.svelte), for the preview. */
+  export function giveFiles(files: File[]) {
+    if (!files.length || frozen) return;
+    if (editing) return say('Finish or cancel the edit first, then add files.');
+    // (The preview is the normal chat's: a P2P chat over it steps aside and stays connected.)
+    p2pOpen = false;
+    void takeFiles(files);
   }
 
   function onDragOver(e: DragEvent) {
@@ -4899,7 +4921,7 @@
               }
             }} />
           {@render onceToggle()}
-          <button type="button" class="icon-btn" aria-label="Cancel" title="Cancel" onmousedown={(e) => e.preventDefault()} onclick={cancelPending}><Icon name="close" /></button>
+          <button type="button" class="icon-btn" aria-label="Cancel" title="Cancel" onmousedown={(e) => e.preventDefault()} onclick={discardPending}><Icon name="close" /></button>
           <button type="button" class="icon-btn solid" aria-label="Send" title="Send" onmousedown={(e) => e.preventDefault()} onclick={sendAlbum}><Icon name="send" /></button>
         </div>
         {#if onceOn && canOnce}<span class="pinfo oncenote"><Icon name="eye" /> View once: each one is shown one time, then deleted (no album)</span>{/if}
@@ -4949,7 +4971,7 @@
               }
             }} />
           {@render onceToggle()}
-          <button type="button" class="icon-btn" aria-label="Cancel" title="Cancel" onmousedown={(e) => e.preventDefault()} onclick={cancelPending}><Icon name="close" /></button>
+          <button type="button" class="icon-btn" aria-label="Cancel" title="Cancel" onmousedown={(e) => e.preventDefault()} onclick={discardPending}><Icon name="close" /></button>
           <button type="button" class="icon-btn solid" aria-label="Send" title="Send" onmousedown={(e) => e.preventDefault()} onclick={sendPending}><Icon name="send" /></button>
         </div>
         {#if onceOn && canOnce}<span class="pinfo oncenote"><Icon name="eye" /> View once: shown one time, then deleted</span>{/if}

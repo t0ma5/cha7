@@ -1503,6 +1503,15 @@ signed envelopes along and deletes them once they're delivered.
   photo the browser can't read such as HEIC or a video the browser can't
   re-encode, each only when you choose "Send as a file") through the attach button, drag
   and drop or paste.
+  <a id="drop-on-chat"></a>*Dropped on a chat in the list* (a computer; photos and videos too): that
+  chat opens with the files in the usual preview, up to 10, and nothing is
+  sent before Send. Contacts, groups, Notes and archived chats take them;
+  blocked chats, requests and groups you left don't. Dropped anywhere else in
+  the app, nothing happens (the browser would open the file in place of cha7).
+  With a P2P chat open over that chat, the preview is the normal chat's: the
+  P2P chat steps aside and stays connected.
+  Text already typed becomes the caption; Cancel puts it back into the
+  message box (so it does for files picked any other way).
   <a id="unreadable-photo"></a>**A photo the browser can't read is never sent by itself:** a photo is
   normally re-encoded, which drops where and when it was taken and the
   camera. A picture this browser can't decode can't be re-encoded, and
