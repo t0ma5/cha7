@@ -168,13 +168,20 @@ and a GitHub account. Two ways; the first keeps itself up to date.
    later. The secret works once; you may delete `ADMIN_BOOTSTRAP` there
    afterwards.
 6. **Invite people:** Settings › Invite makes single-use links.
-7. **Turn on updates, once:** the build log (Workers & Pages › your Worker ›
-   Deployments) prints a link to add the "Update cha7" workflow. Open it,
-   signed in to GitHub, and press **Commit changes**. From then on your copy
-   updates itself every day, with nothing to click: it takes what has been
-   on cha7 for 2 days and Cloudflare deploys it
-   ([how](DOCS.md#updating-button)). If the log prints no link, your copy
-   has the workflow already.
+7. **Turn on updates, once.** On GitHub, open your copy (the repository step 3
+   made) and click **Actions**. Is **Update cha7** in the list on the left?
+   Then updates are on already. If not, add the file (2 minutes):
+   - Copy all the text of
+     [update-cha7.yml](https://raw.githubusercontent.com/t0ma5/cha7/main/scripts/update-cha7.yml).
+   - In your copy: **Add file › Create new file**, with exactly this name:
+     `.github/workflows/update-cha7.yml`
+   - Paste the text and press **Commit changes**.
+   - To try it at once: **Actions › Update cha7 › Run workflow**. A green
+     check means it works.
+
+   From then on your copy updates itself every day, with nothing to click: it
+   takes what has been on cha7 for 2 days and Cloudflare deploys it
+   ([how](DOCS.md#updating-button)).
 8. **Add the call relay** (optional, about 5 minutes, no card): neither way
    can set it up. Calls and P2P chats connect device to device; when a
    network blocks that (often on mobile data), the relay carries them

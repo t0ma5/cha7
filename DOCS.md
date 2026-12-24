@@ -7133,13 +7133,22 @@ every day.
 - Read the notes for versions that need care: [Deploy](#deploy).
 - To stop updates: Actions › Update cha7 › "Disable workflow".
 
-*Set it up, once (one step):* **the workflow file.** If your copy has
-`.github/workflows/update-cha7.yml`, it is there already and nothing is
-left to do. If not, the build log of every deploy says so and prints a
-link: open it signed in to GitHub and press "Commit changes". That is all.
-(By hand: make that file in your copy with the text of
-`scripts/update-cha7.yml`.) To try it at once: Actions › Update cha7 › Run
-workflow.
+*Set it up, once:* **the workflow file.** Open your copy on GitHub and click
+**Actions**. If **Update cha7** is in the list on the left, the file is there
+and nothing is left to do. If not:
+
+1. Copy all the text of
+   [`scripts/update-cha7.yml`](https://raw.githubusercontent.com/t0ma5/cha7/main/scripts/update-cha7.yml).
+2. In your copy: **Add file › Create new file**, with exactly this name, the
+   first dot and the slashes included: `.github/workflows/update-cha7.yml`
+3. Paste the text and press **Commit changes**.
+4. To try it at once: **Actions › Update cha7 › Run workflow**. A green check
+   means it works; Cloudflare then deploys what changed, if anything did.
+
+(A shortcut: while the file is missing, the build log of every deploy on
+Cloudflare ends with a link that opens this new file, filled in. No link there
+means the file is in place.) In a **fork** ("forked from t0ma5/cha7" under the
+repository's name) the workflow does nothing: press **Sync fork** instead.
 
 *What an update does to your files* (`scripts/update-copy.mjs`; your copy
 was seeded from cha7, not forked, so the two share no git history and this
