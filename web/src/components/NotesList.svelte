@@ -271,6 +271,11 @@
   .card:hover {
     background: var(--panel-2);
   }
+  /* "Empty trash": red, as in the chat view and on a note's page. */
+  .newbar button.danger {
+    background: var(--danger);
+    color: var(--accent-ink);
+  }
   .card:focus-visible {
     outline-offset: -2px;
   }

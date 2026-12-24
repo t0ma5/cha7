@@ -5628,6 +5628,11 @@
   .danger {
     color: var(--danger) !important;
   }
+  /* "Empty trash" in the trash's bar: a filled red button (red text on the usual green could not be read). As in NotePage and NotesList. */
+  .note button.danger {
+    background: var(--danger);
+    color: var(--accent-ink) !important;
+  }
   /* The info sheet grows with pin/mute/export/clear: scroll it instead of
      squeezing the log and composer off a phone screen. */
   /* Chat options panel: buttons in the same blue as the tab underlines. */
@@ -6001,6 +6006,10 @@
   }
   .tagchip:hover {
     color: var(--text);
+  }
+  /* The focus ring inside the pill: the row scrolls sideways, so it would cut off a ring around it. */
+  .tagchip:focus-visible {
+    outline-offset: -2px;
   }
   .tagchip[aria-pressed='true'] {
     background: color-mix(in srgb, var(--green) 22%, var(--panel-2));
