@@ -1953,7 +1953,12 @@ signed envelopes along and deletes them once they're delivered.
     the registry with one query per number to
     `api.cloudflare.com/client/v4/graphql` (subrequests, not billed
     requests), kept 5 minutes (30 s after **Refresh**, never across
-    00:00 UTC). The token never leaves the server. Datasets:
+    00:00 UTC). The token never leaves the server. Two traps of that API
+    (measured on another project, 24 December 2026): it repeats an old
+    answer to a query that is word for word the same, without saying so, so
+    every query gets another `limit` every 96 seconds (`queryStep`); and it
+    samples, so a few big events can be missing from a long period, so this
+    month's relay data is asked as "the days before" plus "today". Datasets:
     `workersInvocationsAdaptive` and `pagesFunctionsInvocationsAdaptiveGroups`
     (requests), `durableObjectsInvocationsAdaptiveGroups` (DO requests),
     `durableObjectsPeriodicGroups` (`rowsRead`, `rowsWritten`),

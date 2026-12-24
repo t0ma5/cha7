@@ -8,6 +8,7 @@ import {
   TURN_FREE_BYTES,
   parseRowsBy,
   parseTurnMonth,
+  queryStep,
   parseUsage,
   relayAllowanceUsed,
   sameUtcMonth,
@@ -43,7 +44,7 @@ check('queries: one per dataset', Object.keys(q).join() === 'workers,pages,pages
 check('queries: every one names the account', Object.values(q).every((s) => s.includes(`accounts(filter: {accountTag: "${account}"})`)));
 check(
   'workers: today from 00:00 UTC to now, by script',
-  q.workers.includes('workersInvocationsAdaptive(limit: 1000, filter: {datetime_geq: "2026-12-01T00:00:00Z", datetime_leq: "2026-12-01T15:30:12.000Z"})') &&
+  q.workers.includes('workersInvocationsAdaptive(limit: 681, filter: {datetime_geq: "2026-12-01T00:00:00Z", datetime_leq: "2026-12-01T15:30:12.000Z"})') &&
     q.workers.includes('sum { requests } dimensions { scriptName }'),
   q.workers,
 );
@@ -52,11 +53,11 @@ check(
   'pages by project: the same dataset, by script, as a query of its own',
   q.pagesScripts.includes('pagesFunctionsInvocationsAdaptiveGroups(') && q.pagesScripts.includes('sum { requests } dimensions { scriptName }') && !q.pages.includes('scriptName'),
 );
-check('doRequests: today by date', q.doRequests.includes('durableObjectsInvocationsAdaptiveGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { requests } }'));
-check('rows: read and written', q.rows.includes('durableObjectsPeriodicGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { rowsRead rowsWritten } }'));
-check('duration: active time, a query of its own', q.duration.includes('durableObjectsPeriodicGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { activeTime } }') && !q.rows.includes('activeTime'));
-check('storage: from yesterday on', q.sqlStorage.includes('durableObjectsSqlStorageGroups(limit: 1000, filter: {date_geq: "2026-11-30"}) { max { storedBytes } }'));
-check('storage: the documented dataset too', q.kvStorage.includes('durableObjectsStorageGroups(limit: 1000, filter: {date_geq: "2026-11-30"}) { max { storedBytes } }'));
+check('doRequests: today by date', q.doRequests.includes('durableObjectsInvocationsAdaptiveGroups(limit: 681, filter: {date_geq: "2026-12-01"}) { sum { requests } }'));
+check('rows: read and written', q.rows.includes('durableObjectsPeriodicGroups(limit: 681, filter: {date_geq: "2026-12-01"}) { sum { rowsRead rowsWritten } }'));
+check('duration: active time, a query of its own', q.duration.includes('durableObjectsPeriodicGroups(limit: 681, filter: {date_geq: "2026-12-01"}) { sum { activeTime } }') && !q.rows.includes('activeTime'));
+check('storage: from yesterday on', q.sqlStorage.includes('durableObjectsSqlStorageGroups(limit: 681, filter: {date_geq: "2026-11-30"}) { max { storedBytes } }'));
+check('storage: the documented dataset too', q.kvStorage.includes('durableObjectsStorageGroups(limit: 681, filter: {date_geq: "2026-11-30"}) { max { storedBytes } }'));
 check('queries: the day is UTC just before midnight', usageQueries(account, Date.UTC(2026, 11, 1, 23, 59, 59)).rows.includes('"2026-12-01"'));
 check('queries: and just after', usageQueries(account, Date.UTC(2026, 11, 2, 0, 0, 1)).rows.includes('"2026-12-02"'));
 for (const bad of ['', 'abc', account.toUpperCase(), `${account}"}) { x }`, account.slice(1) + '"']) {
@@ -67,6 +68,16 @@ for (const bad of ['', 'abc', account.toUpperCase(), `${account}"}) { x }`, acco
     threw = true;
   }
   check(`queries: account id ${JSON.stringify(bad.slice(0, 12))}… refused`, threw);
+}
+
+// Cloudflare repeats an old answer to a query that is word for word the same.
+{
+  const later = usageQueries(account, now + 96_000);
+  const same = (Object.keys(q) as (keyof typeof q)[]).filter((k) => q[k] === later[k]);
+  check('queries: 96 seconds later every one has another text', same.length === 0, same.join());
+  const day = Date.UTC(2026, 11, 1);
+  const steps = new Set(Array.from({ length: 900 }, (_, i) => queryStep(day + i * 96_000)));
+  check('queries: no text comes back within a day', steps.size === 900 && Math.min(...steps) === 0 && Math.max(...steps) === 899);
 }
 
 // ---------- answers ----------
@@ -212,13 +223,13 @@ check('loop: a missing number never warns', usageTurnedAway(null, 5) === null &&
 const mid = Date.UTC(2026, 11, 17, 9, 5, 3);
 check(
   'turn: since the 1st of the month 00:00 UTC, egress bytes, whole account',
-  turnMonthQuery(account, mid).includes('callsTurnUsageAdaptiveGroups(limit: 1000, filter: {date_geq: "2026-12-01", date_leq: "2026-12-17"}) { sum { egressBytes } }') &&
+  turnMonthQuery(account, mid).includes('before: callsTurnUsageAdaptiveGroups(limit: 440, filter: {date_geq: "2026-12-01", date_leq: "2026-12-16"}) { sum { egressBytes } } today: callsTurnUsageAdaptiveGroups(limit: 440, filter: {date_geq: "2026-12-17", date_leq: "2026-12-17"}) { sum { egressBytes } }') &&
     turnMonthQuery(account, mid).includes(`accounts(filter: {accountTag: "${account}"})`),
   turnMonthQuery(account, mid),
 );
 check('turn: the same query is among the card\'s', usageQueries(account, mid).turn === turnMonthQuery(account, mid));
-check('turn: the month is UTC just before it ends', turnMonthQuery(account, Date.UTC(2026, 11, 31, 23, 59, 59)).includes('date_geq: "2026-12-01", date_leq: "2026-12-31"'));
-check('turn: and just after', turnMonthQuery(account, Date.UTC(2027, 0, 1, 0, 0, 1)).includes('date_geq: "2027-01-01", date_leq: "2027-01-01"'));
+check('turn: the month is UTC just before it ends', turnMonthQuery(account, Date.UTC(2026, 11, 31, 23, 59, 59)).includes('date_geq: "2026-12-31", date_leq: "2026-12-31"'));
+check('turn: and just after', turnMonthQuery(account, Date.UTC(2027, 0, 1, 0, 0, 1)).includes('date_geq: "2027-01-01", date_leq: "2027-01-01"') && !turnMonthQuery(account, Date.UTC(2027, 0, 1, 0, 0, 1)).includes('before'));
 let turnThrew = false;
 try {
   turnMonthQuery('abc', mid);
@@ -226,7 +237,10 @@ try {
   turnThrew = true;
 }
 check('turn: a bad account id is refused', turnThrew);
-const turnAnswer = (groups: unknown[]) => answer('callsTurnUsageAdaptiveGroups', groups);
+const turnAnswer = (groups: unknown[]) => answer('today', groups);
+const turnParts = (before: unknown) => ({ data: { viewer: { accounts: [{ before, today: [{ sum: { egressBytes: 2_000 } }] }] } }, errors: null });
+check('turn: the days before and today are added', parseTurnMonth(turnParts([{ sum: { egressBytes: 5_000 } }])) === 7_000 && parseTurnMonth(turnParts([])) === 2_000);
+check('turn: the days before without a number -> no number, not a too low one', parseTurnMonth(turnParts([{ sum: {} }])) === null && parseTurnMonth(turnParts(null)) === null);
 check('turn: groups are added up', parseTurnMonth(turnAnswer([{ sum: { egressBytes: 40_000_000_000 } }, { sum: { egressBytes: 1_300_000_000 } }])) === 41_300_000_000);
 check('turn: nothing relayed this month -> 0', parseTurnMonth(turnAnswer([])) === 0);
 check('turn: query refused or missing -> no number', parseTurnMonth(failed) === null && parseTurnMonth(undefined) === null && parseTurnMonth(turnAnswer([{ sum: { ingressBytes: 5 } }])) === null);
@@ -315,7 +329,7 @@ check('by member: an old answer does not break the totals', sumStore(1, [{ ...em
 check('by member: nothing but counts, sizes and the owner', Object.keys(stBy?.members[0] ?? {}).sort().join() === 'fileBytes,files,idle,idleDays,msgBytes,msgs,pub');
 
 // ---------- rows written by who and by hour ----------
-check('rowsBy: by object and hour', q.rowsBy.includes('durableObjectsPeriodicGroups(limit: 1000, filter: {date_geq: "2026-12-01"}) { sum { rowsWritten } dimensions { objectId datetimeHour } }'));
+check('rowsBy: by object and hour', q.rowsBy.includes('durableObjectsPeriodicGroups(limit: 1581, filter: {date_geq: "2026-12-01"}) { sum { rowsWritten } dimensions { objectId datetimeHour } }'));
 const rowsAnswer = (groups: unknown[]) => ({ data: { viewer: { accounts: [{ durableObjectsPeriodicGroups: groups }] } } });
 const g = (objectId: string, hour: string, rowsWritten: number) => ({ sum: { rowsWritten }, dimensions: { objectId, datetimeHour: hour } });
 const inboxes = new Map([['in1', 'PUB1'], ['in2', 'PUB2'], ['in3', 'PUB3'], ['in4', 'PUB4']]);

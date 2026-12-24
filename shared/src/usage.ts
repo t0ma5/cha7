@@ -269,6 +269,16 @@ export type UsageQuery = 'workers' | 'pages' | 'pagesScripts' | 'doRequests' | '
 export const DO_GB_PER_ACTIVE_US = 0.125 / 1_000_000;
 
 /**
+ * A number that is another one every 96 seconds of the UTC day, 0 to 899.
+ * Cloudflare answers a query that is word for word the same from memory, for
+ * a quarter of an hour at least, and doesn't say so: a query with only the
+ * date in it showed the morning's number later in the day (measured on
+ * another project, 24 December 2026). A comment in the query doesn't help,
+ * another `limit` does. So this goes into every query's limit.
+ */
+export const queryStep = (now: number): number => Math.floor((now % 86_400_000) / 96_000);
+
+/**
  * One GraphQL query per dataset, not one for all: a field Cloudflare doesn't
  * know fails the whole query it is in, and then only that line is missing.
  * `accountTag` must match ACCOUNT_ID_RE (it goes into the query text).
@@ -279,7 +289,9 @@ export function usageQueries(accountTag: string, now: number): Record<UsageQuery
   const day = new Date(now).toISOString().slice(0, 10);
   const yesterday = new Date(now - 86_400_000).toISOString().slice(0, 10);
   const since = `datetime_geq: "${day}T00:00:00Z", datetime_leq: "${new Date(now).toISOString()}"`;
-  const q = (dataset: string, filter: string, fields: string) => usageQuery(accountTag, dataset, filter, fields);
+  // A sum over everything is one group, by script a few: 100 to 999 is room enough.
+  const step = queryStep(now);
+  const q = (dataset: string, filter: string, fields: string, limit = 100 + step) => usageQuery(accountTag, dataset, filter, fields, limit);
   return {
     workers: q('workersInvocationsAdaptive', since, 'sum { requests } dimensions { scriptName }'),
     pages: q('pagesFunctionsInvocationsAdaptiveGroups', since, 'sum { requests }'),
@@ -290,15 +302,16 @@ export function usageQueries(accountTag: string, now: number): Record<UsageQuery
     // The time the objects were running (microseconds), a query of its own: should Cloudflare not know the field, only the duration line is missing.
     duration: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { activeTime }'),
     // Rows written by Durable Object and hour, a query of its own: should Cloudflare not know a field, only the breakdown is missing.
-    rowsBy: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsWritten } dimensions { objectId datetimeHour }'),
+    rowsBy: q('durableObjectsPeriodicGroups', `date_geq: "${day}"`, 'sum { rowsWritten } dimensions { objectId datetimeHour }', 1000 + step), // (objects times hours: many groups)
     sqlStorage: q('durableObjectsSqlStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
     kvStorage: q('durableObjectsStorageGroups', `date_geq: "${yesterday}"`, 'max { storedBytes }'),
     turn: turnMonthQuery(accountTag, now),
   };
 }
 
-const usageQuery = (accountTag: string, dataset: string, filter: string, fields: string) =>
-  `{ viewer { accounts(filter: {accountTag: "${accountTag}"}) { ${dataset}(limit: 1000, filter: {${filter}}) { ${fields} } } } }`;
+const usageNode = (dataset: string, filter: string, fields: string, limit: number) => `${dataset}(limit: ${limit}, filter: {${filter}}) { ${fields} }`;
+const usageAccount = (accountTag: string, nodes: string) => `{ viewer { accounts(filter: {accountTag: "${accountTag}"}) { ${nodes} } } }`;
+const usageQuery = (accountTag: string, dataset: string, filter: string, fields: string, limit: number) => usageAccount(accountTag, usageNode(dataset, filter, fields, limit));
 
 const TURN_DATASET = 'callsTurnUsageAdaptiveGroups';
 
@@ -306,18 +319,33 @@ const TURN_DATASET = 'callsTurnUsageAdaptiveGroups';
  * TURN data sent out since the 1st of this month, 00:00 UTC (whole account).
  * A query of its own too: the registry asks it alone now and then, to know
  * whether the month's allowance is used up (see relayAllowanceUsed).
+ *
+ * Two parts in the one query, `before` (the days until yesterday; not on the
+ * 1st) and `today`: Cloudflare samples, and asked for a long time at once a
+ * few big events of today (a long video call) can be missing altogether.
  */
 export function turnMonthQuery(accountTag: string, now: number): string {
   if (!ACCOUNT_ID_RE.test(accountTag)) throw new Error('bad account id');
   // Whole days, as Cloudflare's own TURN examples filter (date_geq / date_leq).
   const today = new Date(now).toISOString().slice(0, 10);
-  return usageQuery(accountTag, TURN_DATASET, `date_geq: "${today.slice(0, 7)}-01", date_leq: "${today}"`, 'sum { egressBytes }');
+  const first = `${today.slice(0, 7)}-01`;
+  const yesterday = new Date(now - 86_400_000).toISOString().slice(0, 10);
+  const part = (name: string, from: string, to: string) => `${name}: ${usageNode(TURN_DATASET, `date_geq: "${from}", date_leq: "${to}"`, 'sum { egressBytes }', 100 + queryStep(now))}`;
+  return usageAccount(accountTag, (today === first ? '' : `${part('before', first, yesterday)} `) + part('today', today, today));
 }
 
 /** This month's TURN bytes from the answer to turnMonthQuery; null if Cloudflare gave no number. */
 export function parseTurnMonth(answer: unknown): number | null {
-  const groups = usageGroups(answer, TURN_DATASET);
-  return groups && total(groups, 'egressBytes');
+  const sum = (part: string) => {
+    const groups = usageGroups(answer, part);
+    return groups && total(groups, 'egressBytes');
+  };
+  const today = sum('today');
+  if (today === null) return null;
+  // (On the 1st there are no days before, and the query doesn't ask for them.)
+  if (!hasPart(answer, 'before')) return today;
+  const before = sum('before');
+  return before === null ? null : before + today;
 }
 
 /** Both times are in the same calendar month (UTC). */
@@ -346,6 +374,13 @@ export function usageGroups(answer: unknown, dataset: string): Obj[] | null {
   if (!Array.isArray(accounts) || !isObj(accounts[0])) return null;
   const groups = accounts[0][dataset];
   return Array.isArray(groups) && groups.every(isObj) ? groups : null;
+}
+
+/** The answer holds this part, whatever is in it. */
+function hasPart(answer: unknown, part: string): boolean {
+  const viewer = isObj(answer) && isObj(answer.data) ? answer.data.viewer : null;
+  const accounts = isObj(viewer) ? viewer.accounts : null;
+  return Array.isArray(accounts) && isObj(accounts[0]) && part in accounts[0];
 }
 
 /** Adds up `group.sum[field]` over the groups; null if a group has no such number. */
