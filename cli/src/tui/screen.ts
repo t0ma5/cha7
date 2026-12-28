@@ -20,14 +20,15 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { EMPTY, backspace, del, delWordLeft, delWordRight, editOf, end, home, insert, killToEnd, killToStart, left, moveRow, right, wordLeft, wordRight, type Edit } from './edit.ts';
-import { FileError, Opened, openCommand, safeName, saveBytes, saveTarget, shownName, typedPath, type SaveTarget, type Starter } from './files.ts';
+import { EMPTY, editOf, insert, moveRow, type Edit } from './edit.ts';
+import { FileError, Opened, openCommand, safeName, saveBytes, saveTarget, shownName, splitPaths, typedPath, type SaveTarget, type Starter } from './files.ts';
 import { Keys, type Ev } from './keys.ts';
 import { Painter, type Frame } from './paint.ts';
+import { Form, Picker, editKey, type FormOptions, type PickOptions, type PickRow } from './panes.ts';
 import { ReadRule } from './read.ts';
 import { HIDDEN_NOTE, planFile, sniff, type Plan } from './strip.ts';
 import { BOLD, DIM, RED, clean, cleanTyped, graphemes } from './text.ts';
-import { anchorAt, layout, resolveTop, reveal, type ChatModel, type Info, type ListItem, type LogItem, type Model, type Notice } from './view.ts';
+import { anchorAt, layout, resolveTop, reveal, type ChatModel, type Info, type ListItem, type LogItem, type Model, type Notice, type Page } from './view.ts';
 
 type Core = typeof import('./core.svelte.ts');
 type Chats = InstanceType<Core['Chats']>;
@@ -61,9 +62,14 @@ export interface ScreenHooks {
   files?: { openDir: string; start: Starter; downloads(): string };
 }
 
-/** A file that waits above the message box to be sent. */
+/** Files that wait above the message box to be sent (one, or several together). */
 interface Waiting {
   pub: string;
+  items: WaitingFile[];
+  at: number;
+}
+
+interface WaitingFile {
   plan: Plan;
   /** The file's own name (its last path part). */
   name: string;
@@ -71,7 +77,21 @@ interface Waiting {
   /** As the file was when it was read: checked again before it is sent. */
   size: number;
   mtime: number;
-  at: number;
+}
+
+/** One message on a page of its own: a long note in full, a checklist to tick. */
+interface Reader {
+  peer: string;
+  id: string;
+  top: number;
+  /** The task the keyboard is on. */
+  box: number;
+  follow: boolean;
+  /** The text as ticked here, while the app is still writing it (`writes`: how many of those are under way). */
+  text: string | null;
+  writes: number;
+  /** When text was last typed here: a space or an Enter in the rhythm of typing ticks nothing. */
+  typedAt: number;
 }
 
 interface Hit {
@@ -90,6 +110,8 @@ interface Found {
   sel: number;
   top: number;
   busy: boolean;
+  /** Not a search: the starred messages. */
+  stars?: boolean;
   /** The search stopped at its limit. */
   full: boolean;
   /** On screen (false: a result's chat is open; Esc brings the list back). */
@@ -113,6 +135,14 @@ const DRAFT_WAIT_MS = 400;
 const PATH_MS = 30_000;
 /** A search across all chats needs at least this many letters (as in the app). */
 const FIND_MIN = 2;
+/** What may wait to be sent together, in bytes (the app's own number for an album: ChatView.svelte ALBUM_MAX_BYTES). */
+const FILES_MAX_BYTES = 40 * 1024 * 1024;
+/** kv, on this device only: a short sound for new messages. */
+const SOUND_KEY = 'tui:sound';
+/** Messages that come together make one sound. */
+const SOUND_GAP_MS = 3000;
+const LIST_COMMANDS = ['help', 'quit', 'find', 'starred', 'scheduled', 'reminders', 'add', 'group', 'sound'];
+const TIME_EXAMPLES = '18:00, tomorrow 9:00, fri 14:30, 24.12. 9:00, in 2 hours';
 const ONCE_NO = 'A view once message is never saved or opened here. Open it on your phone.';
 
 const HELP: readonly string[] = [
@@ -126,6 +156,7 @@ const HELP: readonly string[] = [
   '  Enter          open it; on "Archived": show or hide the archived chats',
   '  letters        find a chat by name; Backspace changes it, Esc clears it',
   '  /words Enter   search the messages of all chats for these words',
+  '  /starred  /scheduled  /reminders  /add  /group  /sound    as below, also without an open chat',
   '  ?              this page',
   '',
   'Writing',
@@ -152,6 +183,8 @@ const HELP: readonly string[] = [
   '  s              star or unstar',
   '  p              pin or unpin the message, for everyone in the chat (asks; Enter confirms)',
   '  q              go to the message this one answers',
+  '  f              forward: type to find a chat, Tab ticks up to three, Enter; then Enter confirms',
+  '  v              read it on a page of its own: a long note in full; in your notes, tick a checklist (Space)',
   '  On a photo, a video, a sound or a file:',
   '  w              save it in your Downloads folder (asks; Enter confirms). Elsewhere: /save <path>',
   '  o              open a photo, a video or a sound with your computer\'s own program (asks; Enter confirms)',
@@ -168,7 +201,15 @@ const HELP: readonly string[] = [
   '  /unread        mark the chat as unread and close it',
   '  /receipts      read receipts on this device: /receipts on or off (off at first)',
   '                 in groups: /receipts groups on or off',
-  '  /file <path>   send a file: a photo goes without its hidden data (place, camera, time)',
+  '  /later <time>  write a message that is sent at that time: 18:00, tomorrow 9:00, fri 14:30, in 2 hours',
+  '  /scheduled     what waits to be sent later: send it now, change it, delete it',
+  '  /remind <time> remind me of the chosen message (it comes to your notes); /remind off takes it back',
+  '  /reminders     the reminders that are set: go to the message, change the time, remove',
+  '  /starred       the starred messages of this chat; /starred all: of every chat',
+  '  /add <link>    add a contact by their link; /add alone on a message with a shared contact adds that one',
+  '  /group <name>  make a group with your contacts',
+  '  /sound on      a short sound for new messages while nobody looks; /sound off (off at first)',
+  '  /file <path>   send a file, or several (at most ten): a photo goes without its hidden data (place, camera, time)',
   '                 the path may be typed, pasted or dragged into the window; then Enter sends, Esc cancels',
   '  /save <path>   save the chosen message\'s file in that folder, or under that name',
   '  /react <emoji> react to the chosen message with any one emoji; /react alone takes yours back',
@@ -190,12 +231,12 @@ const HELP: readonly string[] = [
   '',
   'Not in the terminal yet',
   '  View once messages stay closed: open them on your phone. They are never saved or opened here.',
-  '  Calls, P2P chats, voice recording, albums, Send later and settings: on your other devices.',
+  '  Calls, P2P chats, voice recording, changing a group and most settings: on your other devices.',
   '  Copying: select text with the mouse, as in any terminal.',
 ];
 
 /** The letters that do something on a chosen message. */
-const LOG_KEYS = 'rexdtspc';
+const LOG_KEYS = 'rexdtspcf';
 // Rows of a chat that are always the same (one object each: the layout keeps what it worked out for them).
 const NOTE_OLDER: LogItem = { kind: 'note', key: 'older', text: 'Earlier messages: PageUp' };
 const NOTE_OLDER_LOADING: LogItem = { kind: 'note', key: 'older', text: 'Loading earlier messages\u2026' };
@@ -256,6 +297,14 @@ export class ChatScreen {
   private flash: (Notice & { until: number; since: number }) | null = null;
   private asking: { text: string; keys: Map<string, () => void>; at: number } | null = null;
   private overlay: { title: string; lines: string[]; top: number } | null = null;
+  private picker: Picker | null = null;
+  private form: Form | null = null;
+  private reader: Reader | null = null;
+  private readerBlocks: { text: string; blocks: Block[] } | null = null;
+  private sound = false;
+  private soundAt = -Infinity;
+  /** Unread rows in my notes (reminders that came); null until the chats are known. */
+  private remindersCame: number | null = null;
   private ctrlCAt = -Infinity;
   private swallowUntil = -Infinity;
   private draftFor: string | null = null;
@@ -320,6 +369,9 @@ export class ChatScreen {
   start(): void {
     this.painter.enter();
     this.unwatch = this.core.watchScreen(this.chats, () => this.changed());
+    // The app says when a message came that nobody saw arrive (not in a muted chat). Only that it came is used.
+    this.chats.onNotify = () => this.beep();
+    void this.core.kvGet<boolean>(SOUND_KEY).then((on) => (this.sound = on === true)).catch(() => {});
     this.schedule();
   }
 
@@ -340,7 +392,12 @@ export class ChatScreen {
       this.leftCopies = this.opened?.clear() ?? [];
       this.openedOf.clear();
     };
-    for (const step of [copies, () => this.unwatch?.(), () => this.rule.off(), () => this.saveDraft()]) {
+    const form = () => {
+      // (A message for later that was not finished: its text is a draft like any other.)
+      this.closeForm();
+      this.chats.onNotify = null;
+    };
+    for (const step of [copies, form, () => this.unwatch?.(), () => this.rule.off(), () => this.saveDraft()]) {
       try {
         step();
       } catch {
@@ -416,6 +473,23 @@ export class ChatScreen {
       this.focus = 'list';
       this.rule.off();
     }
+    // A reminder that came is an unread row of my notes; nothing else there is ever unread.
+    const mine = ch.contacts.find((x) => ch.isNotes(x.pub));
+    const came = mine?.unread ?? 0;
+    if (mine) {
+      if (this.remindersCame !== null && came > this.remindersCame && !mine.muted) this.beep();
+      this.remindersCame = came;
+    }
+    // The message on its own page is gone (deleted, disappeared), or its chat is.
+    if (this.reader && !this.opening && !this.readerRow()) {
+      this.reader = null;
+      this.say('That message is no longer here.');
+    }
+    // So is the chat a message for later was being written to.
+    if (this.form?.o.pub && !this.form.busy && !this.contact(this.form.o.pub)) {
+      this.form = null;
+      this.say('That chat is no longer here.', true);
+    }
     if (this.open && ch.active === this.open) {
       const ms = ch.messages;
       const lastMsg = ms[ms.length - 1];
@@ -481,6 +555,51 @@ export class ChatScreen {
     this.asking = { text, keys: new Map(Object.entries(keys)), at: this.hooks.now() };
   }
 
+  private beep(): void {
+    const now = this.hooks.now();
+    if (!this.sound || this.stopped || now - this.soundAt < SOUND_GAP_MS) return;
+    this.soundAt = now;
+    this.painter.bell();
+  }
+
+  /** A page is over the chats: nothing of a chat is being looked at. */
+  private get covered(): boolean {
+    return !!(this.form || this.picker || this.reader || this.overlay || this.found?.shown);
+  }
+
+  private pickFrom(o: PickOptions): void {
+    this.picker = new Picker(o, this.hooks.now());
+  }
+
+  private askLine(o: FormOptions): void {
+    this.form = new Form(o, this.hooks.now());
+  }
+
+  /** Puts the typing line away; what was typed goes where its `cancel` says. */
+  private closeForm(): void {
+    const f = this.form;
+    if (!f) return;
+    this.form = null;
+    // (Also when the program ends while Enter is worked on: a draft too many is better than a text lost.)
+    f.o.cancel?.(f.edit.text);
+  }
+
+  /** Keeps a text that was typed for a chat as its draft: in its box if that is open and empty, else on the disk, if no other draft is there. */
+  private keepText(pub: string, text: string): void {
+    if (!text.trim() || !this.contact(pub)) return;
+    if (this.open === pub && !this.box.text && !this.editing) {
+      this.box = editOf(text);
+      this.touchDraft();
+      return;
+    }
+    const key = 'draft:' + pub;
+    this.draftWrite = this.draftWrite
+      .then(async () => {
+        if (!(await this.core.kvGet<string>(key))) await this.core.kvSet(key, text);
+      })
+      .catch(() => {});
+  }
+
   private contact(pub: string | null = this.open): Contact | undefined {
     return pub ? this.chats.contacts.find((x) => x.pub === pub) : undefined;
   }
@@ -538,11 +657,12 @@ export class ChatScreen {
     this.draftAt = null;
     this.tailWhole = false;
     this.attach = null;
+    this.reader = null;
   }
 
   private leaveChat(): void {
     if (!this.open) return;
-    if (this.attach) this.say('The file was not sent.');
+    if (this.attach) this.say(this.attach.items.length > 1 ? 'The files were not sent.' : 'The file was not sent.');
     this.saveDraft();
     this.rule.off();
     this.open = null;
@@ -595,6 +715,16 @@ export class ChatScreen {
       });
   }
 
+  /** Opens a message's chat at that message. (Opening a chat is a key in it: the read rule applies as for any chat.) */
+  private goTo(peer: string, id: string, now: number): void {
+    if (this.open === peer && !this.opening) {
+      this.focus = 'log';
+      return void this.jumpTo(id);
+    }
+    this.jump = { pub: peer, id };
+    if (this.open !== peer) this.openChat(peer, now);
+  }
+
   /** Shows the chat at one message (a search result, the pinned message, a quoted one), wherever it is in the history. */
   private async jumpTo(id: string): Promise<void> {
     const ch = this.chats;
@@ -643,15 +773,19 @@ export class ChatScreen {
     if (this.flash && now >= this.flash.since + FLASH_MIN_MS) this.flash = null;
     this.keyEv(ev, now);
     // The read rule: a key counts for the open chat only while the keyboard is in it.
-    const inChat = this.open !== null && !this.overlay && !this.found?.shown && (this.focus === 'box' || this.focus === 'log');
+    const inChat = this.open !== null && !this.covered && (this.focus === 'box' || this.focus === 'log');
     this.rule.key(inChat ? this.open : null, now, this.open !== wasOpen);
   }
 
   private keyEv(ev: Ev, now: number): void {
     if (ev.t === 'key' && ev.name === 'char' && ev.ctrl && ev.ch === 'c') {
       if (this.asking) this.asking = null;
+      // (A page whose Enter is being worked on stays until that is done; Ctrl+C twice still quits.)
+      else if (this.form && !this.form.busy) this.closeForm();
+      else if (this.picker && !this.picker.busy) this.picker = null;
+      else if (this.reader) this.reader = null;
       else if (this.overlay) this.overlay = null;
-      else if (this.found?.shown) this.closeFound(now);
+      else if (this.found?.shown && !this.form && !this.picker) this.closeFound(now);
       else if (now - this.ctrlCAt < QUIT_MS) this.finish('quit');
       else {
         this.ctrlCAt = now;
@@ -667,6 +801,10 @@ export class ChatScreen {
       this.swallowUntil = now + SWALLOW_MS;
       return;
     }
+    if (this.info?.small && this.covered) return;
+    if (this.form) return this.formKey(ev, this.form, now);
+    if (this.picker) return this.pickKey(ev, this.picker, now);
+    if (this.reader) return this.readerKey(ev, this.reader, now);
     if (this.overlay) return this.overlayKey(ev);
     if (this.found?.shown) return this.foundKey(ev, now);
     if (this.info?.small) return;
@@ -845,13 +983,15 @@ export class ChatScreen {
       }
       if (i >= 0) this.listKey = items[i].key;
     };
-    if (ev.t === 'paste') {
-      this.filter = (this.filter + c(ev.text)).slice(0, 80);
-      return;
-    }
+    // (A command may carry a contact's link, longer than any name.)
+    const add = (text: string) => {
+      const next = this.filter + c(text);
+      this.filter = next.slice(0, next.startsWith('/') ? 1000 : 80);
+    };
+    if (ev.t === 'paste') return add(ev.text);
     if (ev.t === 'text') {
       if (this.letter(ev) === '?' && !this.filter) return this.help();
-      this.filter = (this.filter + c(ev.text)).slice(0, 80);
+      add(ev.text);
       this.listKey = null;
       return;
     }
@@ -886,7 +1026,7 @@ export class ChatScreen {
     }
   }
 
-  /** A line that starts with / in the chat list: a search of all chats (/words or /find words), /help, /quit. */
+  /** A line that starts with / in the chat list: a search of all chats (/words or /find words), or a command that needs no open chat. */
   private listCommand(): void {
     const line = this.filter.trim();
     this.filter = '';
@@ -894,6 +1034,14 @@ export class ChatScreen {
     const name = line.slice(1).split(/\s+/)[0].toLowerCase();
     if (name === 'help') return this.help();
     if (name === 'quit') return this.finish('quit');
+    if (LIST_COMMANDS.includes(name) && name !== 'find') {
+      const rest = line.slice(1 + name.length).trim();
+      if (name === 'starred') return this.starred(null);
+      if (this.anywhere(name, rest)) return;
+      // (Not finished, "/sound maybe": it stays to be put right.)
+      this.filter = line;
+      return;
+    }
     this.find(name === 'find' ? line.slice(5) : line.slice(1), null);
   }
 
@@ -912,31 +1060,22 @@ export class ChatScreen {
 
   private boxKey(ev: Ev, now: number): void {
     const b = this.box;
-    if (ev.t === 'text') return this.setBox(insert(b, cleanTyped(ev.text)));
-    if (ev.t === 'paste') return this.setBox(insert(b, cleanTyped(ev.text)));
-    if (ev.t !== 'key') return;
     const w = this.info?.boxW ?? 40;
+    const other = () => {
+      const e = editKey(b, ev, w);
+      if (e) this.setBox(e);
+    };
+    if (ev.t !== 'key') return other();
     switch (ev.name) {
       case 'enter':
         // Alone, Enter sends. Together with other input it is a line break of a paste.
         if (ev.solo) return this.submit(now);
         return this.setBox(insert(b, '\n'));
       case 'newline': return this.setBox(insert(b, '\n'));
-      case 'left': return this.setBox(ev.ctrl || ev.alt ? wordLeft(b) : left(b));
-      case 'right': return this.setBox(ev.ctrl || ev.alt ? wordRight(b) : right(b));
-      case 'home': return this.setBox(home(b));
-      case 'end': return this.setBox(end(b));
-      case 'backspace': return this.setBox(ev.alt || ev.ctrl ? delWordLeft(b) : backspace(b));
-      case 'delete': return this.setBox(ev.alt || ev.ctrl ? delWordRight(b) : del(b));
       case 'up': {
         const e = moveRow(b, -1, w);
         if (e) return this.setBox(e);
         return this.toLog();
-      }
-      case 'down': {
-        const e = moveRow(b, 1, w);
-        if (e) this.setBox(e);
-        return;
       }
       case 'pageup': return this.scroll(-1);
       case 'pagedown': return this.scroll(1);
@@ -944,8 +1083,8 @@ export class ChatScreen {
       case 'esc':
         if (this.editing) return this.cancelEdit();
         if (this.attach) {
+          this.say(this.attach.items.length > 1 ? 'Cancelled: the files were not sent.' : 'Cancelled: the file was not sent.');
           this.attach = null;
-          this.say('Cancelled: the file was not sent.');
           return;
         }
         if (this.reply) {
@@ -957,29 +1096,10 @@ export class ChatScreen {
           return;
         }
         // Came here from a search result: back to the results.
-        if (this.found) {
-          this.found.shown = true;
-          return;
-        }
+        if (this.found) return this.backToFound();
         this.focus = 'list';
         return;
-      case 'char':
-        if (ev.ctrl) {
-          if (ev.ch === 'a') return this.setBox(home(b));
-          if (ev.ch === 'e') return this.setBox(end(b));
-          if (ev.ch === 'w') return this.setBox(delWordLeft(b));
-          if (ev.ch === 'u') return this.setBox(killToStart(b));
-          if (ev.ch === 'k') return this.setBox(killToEnd(b));
-          if (ev.ch === 'b') return this.setBox(left(b));
-          if (ev.ch === 'f') return this.setBox(right(b));
-          if (ev.ch === 'd') return this.setBox(del(b));
-        } else if (ev.alt) {
-          if (ev.ch === 'b') return this.setBox(wordLeft(b));
-          if (ev.ch === 'f') return this.setBox(wordRight(b));
-          if (ev.ch === 'd') return this.setBox(delWordRight(b));
-        }
-        return;
-      default:
+      default: return other();
     }
   }
 
@@ -1083,10 +1203,58 @@ export class ChatScreen {
     /** What follows the command's name, as it was typed (a path may hold spaces). */
     const rest = line.slice(1 + name.length).trim();
     switch (name.toLowerCase()) {
+      case 'later': {
+        const closed = this.closedWhy(x);
+        if (!need(!closed, closed)) return;
+        if (!need(ch.canSchedule(x), 'Send later works in a chat with one person, not in groups or your notes.')) return;
+        const at = this.timeOf(rest, 'later');
+        if (at === null) return;
+        done();
+        return this.writeLater(x, at);
+      }
+      case 'remind': {
+        const m = this.msgs().find((y) => y.id === this.sel);
+        if (!need(!!m, 'Choose the message first (Up from the box), then type /remind and a time.')) return;
+        const msg = m as Message;
+        const cur = ch.reminderOf(msg.peer, msg.id);
+        if (rest.toLowerCase() === 'off') {
+          if (!need(!!cur, 'No reminder is set for this message.')) return;
+          done();
+          return this.run(async () => {
+            await ch.removeReminder(msg.peer, msg.id);
+            this.say('The reminder is removed.');
+          }, 'Could not remove the reminder.');
+        }
+        if (!need(ch.canRemind(msg), 'No reminder can be set for this message.')) return;
+        const at = this.timeOf(rest, 'remind');
+        if (at === null) return;
+        done();
+        return this.setReminder(msg.peer, msg.id, at);
+      }
+      case 'starred':
+        if (!need(!rest || rest.toLowerCase() === 'all', 'Type /starred for this chat, or /starred all.')) return;
+        done();
+        return this.starred(rest ? null : pub);
+      case 'add': {
+        const m = this.msgs().find((y) => y.id === this.sel);
+        if (!rest && m?.card && !m.deleted) {
+          if (!need(m.card.pub !== this.me, "That's you.")) return;
+          done();
+          return this.nameContact({ pub: m.card.pub, name: m.card.name, home: m.card.h ?? '', key: m.card.hk ?? '' }, true);
+        }
+        if (this.anywhere('add', rest)) done();
+        return;
+      }
+      case 'scheduled':
+      case 'reminders':
+      case 'group':
+      case 'sound':
+        if (this.anywhere(name.toLowerCase(), rest)) done();
+        return;
       case 'file': {
         const closed = this.closedWhy(x);
         if (!need(!closed, closed)) return;
-        if (!need(!!rest, 'Type the path after /file (or type "/file " and drag the file into the window).')) return;
+        if (!need(!!rest, 'Type the path after /file (or type "/file " and drag the files into the window).')) return;
         done();
         return this.fileCmd(rest, pub);
       }
@@ -1406,7 +1574,7 @@ export class ChatScreen {
           return this.atBottom();
         case 'esc':
           // Came here from a search result: back to the results.
-          if (this.found) this.found.shown = true;
+          if (this.found) this.backToFound();
           else this.focus = 'box';
           return;
         case 'enter':
@@ -1423,6 +1591,7 @@ export class ChatScreen {
     // On a message with a file: save, open, load. On one that answers another: go there.
     if (l && FILE_KEYS.includes(l) && m.media && !m.deleted) return this.act(l, m);
     if (l === 'q' && m.reply && !m.deleted) return void this.jumpTo(m.reply.id);
+    if (l === 'v' && this.readable(m)) return this.read(m, now);
     // Anything else that is typed or pasted is meant for the box.
     if (ev.t === 'text' || ev.t === 'paste') {
       this.focus = 'box';
@@ -1500,6 +1669,8 @@ export class ChatScreen {
         ch.error = '';
         return this.acted(() => ch.retry(m), 'Send failed.');
       }
+      case 'f':
+        return this.forward(m);
       case 'c':
         return this.say('Copying: select the text with the mouse, as in any terminal.');
       case 'w':
@@ -1712,19 +1883,21 @@ export class ChatScreen {
   private fileCmd(raw: string, pub: string): void {
     const ch = this.chats;
     const mb = (n: number): string => (n / 1048576).toFixed(1);
-    const tooLarge = (n: number): FileError => new FileError(`Files can be at most ${Math.round(ch.maxFile / 1048576)} MB here (this one is ${mb(n)} MB).`);
-    const file = typedPath(raw);
-    this.run(async () => {
+    const parts = splitPaths(raw);
+    const most = this.core.MAX_ALBUM;
+    /** Reads one file and says what it goes as. With several, an error names the file it is about. */
+    const readOne = async (file: string): Promise<WaitingFile> => {
+      const about = parts.length > 1 ? `${shownName(safeName(path.basename(file)), 40)}: ` : '';
+      const tooLarge = (n: number): FileError => new FileError(`${about}Files can be at most ${Math.round(ch.maxFile / 1048576)} MB here (this one is ${mb(n)} MB).`);
       let st: fs.Stats;
       try {
         st = await fs.promises.stat(file);
       } catch {
-        // (Two paths at once look like one that is not there.)
-        throw new FileError(/^(["']).+\1\s+\S/.test(raw.trim()) ? 'One file at a time: type /file with one path.' : `There is no file ${file}.`);
+        throw new FileError(`There is no file ${file}.`);
       }
-      if (st.isDirectory()) throw new FileError('That is a folder. Files are sent one at a time: type the path of a file.');
-      if (!st.isFile()) throw new FileError('That is not a file.');
-      if (st.size === 0) throw new FileError('That file is empty.');
+      if (st.isDirectory()) throw new FileError(`${about}That is a folder. Type the path of a file.`);
+      if (!st.isFile()) throw new FileError(`${about}That is not a file.`);
+      if (st.size === 0) throw new FileError(`${about}That file is empty.`);
       if (st.size > ch.maxFile) throw tooLarge(st.size);
       // Read once: these bytes are what is looked at, shown in the question, and sent.
       let bytes: Uint8Array;
@@ -1735,29 +1908,59 @@ export class ChatScreen {
       }
       const plan = planFile(bytes, path.basename(file), this.core.MAX_IMAGE_PIXELS);
       if (plan.bytes.length > ch.maxFile) throw tooLarge(plan.bytes.length);
-      if (bytes.length !== st.size) throw new FileError('The file changed while it was read. Nothing was sent.');
+      if (bytes.length !== st.size) throw new FileError(`${about}The file changed while it was read. Nothing was sent.`);
+      return { plan, name: path.basename(file), file, size: st.size, mtime: st.mtimeMs };
+    };
+    this.run(async () => {
+      if (parts.length > most) throw new FileError(`At most ${most} files at a time (these are ${parts.length}).`);
+      const items: WaitingFile[] = [];
+      let sum = 0;
+      for (const p of parts) {
+        const file = typedPath(p);
+        if (items.some((i) => i.file === file)) continue;
+        const it = await readOne(file);
+        sum += it.plan.bytes.length;
+        if (sum > FILES_MAX_BYTES) throw new FileError(`Together these files are too large: at most ${FILES_MAX_BYTES / 1048576} MB at a time.`);
+        items.push(it);
+      }
       if (this.open !== pub) return;
       const wait = () => {
         if (this.open !== pub) return;
         this.cancelEdit();
-        this.attach = { pub, plan, name: path.basename(file), file, size: st.size, mtime: st.mtimeMs, at: this.hooks.now() };
+        this.attach = { pub, items, at: this.hooks.now() };
         this.focus = 'box';
       };
       // A picture, a film or a sound that can not be cleaned: never sent as it is without a clear yes.
-      if (plan.as === 'file' && plan.ask) {
-        this.ask(`${plan.why} Send it as a plain file, as it is? Hidden data such as the place it was taken may be inside.  y: yes, as a plain file   any other key: no`, { y: wait });
-      } else wait();
+      const dirty = items.filter((i) => i.plan.as === 'file' && i.plan.ask);
+      const why = (i: WaitingFile): string => (i.plan.as === 'file' ? i.plan.why : '');
+      if (!dirty.length) return wait();
+      if (items.length === 1) {
+        return this.ask(`${why(dirty[0])} Send it as a plain file, as it is? Hidden data such as the place it was taken may be inside.  y: yes, as a plain file   any other key: no`, { y: wait });
+      }
+      const names = dirty.slice(0, 3).map((i) => shownName(safeName(i.name), 32)).join(', ') + (dirty.length > 3 ? ` and ${dirty.length - 3} more` : '');
+      this.ask(`${dirty.length} of these ${items.length} files can not be cleaned of hidden data: ${names}. Send ${dirty.length === 1 ? 'it' : 'them'} as plain files, as they are? The place they were taken may be inside.  y: yes   any other key: no, send nothing`, { y: wait });
     }, 'Could not read the file.');
   }
 
-  /** The line above the box while a file waits: what goes, how large, to whom, and what goes with it. */
+  /** The line above the box while files wait: what goes, how large, to whom, and what goes with it. */
   private attachHead(a: Waiting, title: string): string {
-    const p = a.plan;
+    const end = 'Type a caption if you like \u00b7 Enter sends \u00b7 Esc cancels';
+    if (a.items.length > 1) {
+      const total = a.items.reduce((n, i) => n + i.plan.bytes.length, 0);
+      const names = a.items.map((i) => `${shownName(i.plan.as === 'file' ? this.core.cleanFileName(i.name) : safeName(i.name), 24)} (${i.plan.as === 'audio' ? 'sound' : i.plan.as})`).join(', ');
+      const n = a.items.filter((i) => i.plan.as === 'file').length;
+      // (What matters first: there is room for three rows, and many names fill them.)
+      const plain = n ? `${n} go${n === 1 ? 'es' : ''} as plain file${n === 1 ? '' : 's'} under ${n === 1 ? 'its name' : 'their names'}. ${HIDDEN_NOTE} ` : '';
+      const clean = n < a.items.length ? 'Photos and sounds go without hidden data and names. ' : '';
+      return `Send to ${title}: ${a.items.length} files \u00b7 ${size(total)}. ${plain}${clean}Enter sends \u00b7 Esc cancels \u00b7 ${names}`;
+    }
+    const it = a.items[0];
+    const p = it.plan;
     const what =
-      p.as === 'photo' ? `photo ${shownName(safeName(a.name), 32)} \u00b7 ${p.w} x ${p.h} \u00b7 ${size(p.bytes.length)} \u00b7 ${p.note} \u00b7 its name is not sent`
-        : p.as === 'audio' ? `sound ${shownName(safeName(a.name), 32)} \u00b7 ${this.core.fmtDur(p.dur)} \u00b7 ${size(p.bytes.length)} \u00b7 ${p.note} \u00b7 its name is not sent`
-          : `file ${shownName(this.core.cleanFileName(a.name), 40)} \u00b7 ${size(p.bytes.length)} \u00b7 sent under this name. ${HIDDEN_NOTE}`;
-    return `Send to ${title}: ${what}  \u00b7  Type a caption if you like \u00b7 Enter sends \u00b7 Esc cancels`;
+      p.as === 'photo' ? `photo ${shownName(safeName(it.name), 32)} \u00b7 ${p.w} x ${p.h} \u00b7 ${size(p.bytes.length)} \u00b7 ${p.note} \u00b7 its name is not sent`
+        : p.as === 'audio' ? `sound ${shownName(safeName(it.name), 32)} \u00b7 ${this.core.fmtDur(p.dur)} \u00b7 ${size(p.bytes.length)} \u00b7 ${p.note} \u00b7 its name is not sent`
+          : `file ${shownName(this.core.cleanFileName(it.name), 40)} \u00b7 ${size(p.bytes.length)} \u00b7 sent under this name. ${HIDDEN_NOTE}`;
+    return `Send to ${title}: ${what}  \u00b7  ${end}`;
   }
 
   private sendAttach(now: number): void {
@@ -1767,8 +1970,9 @@ export class ChatScreen {
     const pub = a.pub;
     const raw = this.box.text;
     const ch = this.chats;
+    const many = a.items.length > 1;
     if (raw.startsWith('/') && !raw.startsWith('//')) {
-      this.say('A file is waiting to be sent: Enter sends it, Esc cancels. (A caption that starts with / : type // instead.)', true);
+      this.say(`${many ? 'Files are' : 'A file is'} waiting to be sent: Enter sends ${many ? 'them' : 'it'}, Esc cancels. (A caption that starts with / : type // instead.)`, true);
       return;
     }
     // (An Enter in the rhythm of the one that ended "/file …" sends nothing.)
@@ -1797,27 +2001,50 @@ export class ChatScreen {
     this.draftAt = null;
     void this.core.kvDel('draft:' + pub).catch(() => {});
     this.run(async () => {
+      /** The caption has gone out with a file: it does not come back into the box. */
+      let gone = false;
       try {
-        // The file as it is now must be the one that was read: one that changed or went since is not sent.
-        let st: fs.Stats;
-        try {
-          st = await fs.promises.stat(a.file);
-        } catch {
-          throw new FileError('The file is no longer where it was. Nothing was sent.');
+        // The files as they are now must be the ones that were read: one that changed or went since, and none is sent.
+        for (const it of a.items) {
+          const which = many ? `${shownName(safeName(it.name), 40)}: ` : '';
+          let st: fs.Stats;
+          try {
+            st = await fs.promises.stat(it.file);
+          } catch {
+            throw new FileError(`${which}The file is no longer where it was. Nothing was sent.`);
+          }
+          if (st.size !== it.size || st.mtimeMs !== it.mtime) throw new FileError(`${which}The file was changed after you chose it. Nothing was sent: choose it again with /file.`);
         }
-        if (st.size !== a.size || st.mtimeMs !== a.mtime) throw new FileError('The file was changed after you chose it. Nothing was sent: choose it again with /file.');
-        const p = a.plan;
         const core = this.core;
-        const data = (type: string): Blob => new Blob([p.bytes as Uint8Array<ArrayBuffer>], { type });
-        const what: Attachment =
-          p.as === 'photo' ? { kind: 'image', data: data(p.mime), mime: p.mime, w: p.w, h: p.h }
+        const what = (it: WaitingFile): Attachment => {
+          const p = it.plan;
+          const data = (type: string): Blob => new Blob([p.bytes as Uint8Array<ArrayBuffer>], { type });
+          return p.as === 'photo' ? { kind: 'image', data: data(p.mime), mime: p.mime, w: p.w, h: p.h }
             : p.as === 'audio' ? { kind: 'audio', data: data(p.mime), mime: p.mime, dur: p.dur, fname: 'Audio' }
-              : { kind: 'file', data: data(core.FILE_MIME), mime: core.FILE_MIME, fname: core.cleanFileName(a.name) };
-        // The app's own way out: its limits and checks, its upload, its queue and its retry.
-        await ch.sendMedia(pub, what, caption, reply, false, named, false);
+              : { kind: 'file', data: data(core.FILE_MIME), mime: core.FILE_MIME, fname: core.cleanFileName(it.name) };
+        };
+        // The app's own way out: its limits and checks, its upload, its queue and its retry. As there, the photos go first,
+        // as one album, then the rest one by one; the caption and the quote go with the very first of them.
+        const photos = a.items.filter((i) => i.plan.as === 'photo');
+        const rest = photos.length > 1 ? a.items.filter((i) => i.plan.as !== 'photo') : [...photos, ...a.items.filter((i) => i.plan.as !== 'photo')];
+        if (photos.length > 1) {
+          const before = new Set(ch.messages.map((m) => m.id));
+          try {
+            await ch.sendAlbum(pub, photos.map(what), caption, reply, named);
+            gone = true;
+          } catch (e) {
+            // (Broken off after the first photo: the caption went with that one.)
+            gone = this.open === pub && ch.messages.some((m) => m.out && !before.has(m.id));
+            throw e;
+          }
+        }
+        for (const it of rest) {
+          await ch.sendMedia(pub, what(it), gone ? '' : caption, gone ? undefined : reply, false, gone ? undefined : named, false);
+          gone = true;
+        }
       } catch (e) {
         // Not sent: the caption comes back, where it was typed.
-        if (this.open === pub && !this.box.text && !this.editing && raw) {
+        if (!gone && this.open === pub && !this.box.text && !this.editing && raw) {
           this.box = editOf(raw);
           this.touchDraft();
         }
@@ -1900,7 +2127,56 @@ export class ChatScreen {
       });
   }
 
-  private foundOverlay(): Model['overlay'] {
+  /**
+   * The starred messages of one chat, or of all, as a list like the results of
+   * a search: Enter opens the chat at the message, Esc comes back. Read
+   * through the database's own index of stars. `keep`: the row chosen before.
+   */
+  private starred(scope: string | null, keep?: Found): void {
+    const ch = this.chats;
+    const run = ++this.findRun;
+    const back = this.found?.back ?? { open: this.open, focus: this.open && this.focus !== 'list' ? ('box' as const) : ('list' as const) };
+    const byPub = new Map(ch.contacts.filter((x) => !x.group?.invite).map((x) => [x.pub, x] as const));
+    const f: Found = { q: '', stars: true, scope, hits: [], sel: 0, top: 0, busy: true, full: false, shown: true, back };
+    this.found = f;
+    const now = this.hooks.now();
+    const limit = this.core.STARRED_MAX;
+    void this.core
+      .listStarredAll(limit, (peer) => (scope ? peer === scope : byPub.has(peer)))
+      .then((ms) => {
+        if (run !== this.findRun) return;
+        f.hits = ms.filter((m) => byPub.has(m.peer)).map((m) => {
+          const x = byPub.get(m.peer) as Contact;
+          const who = m.out ? 'You' : x.group && m.from ? c(ch.memberName(m.from, x.pub)) || '(no name)' : '';
+          const where = scope ? [] : [(x.group ? '# ' : '') + c(this.name(x))];
+          const line = ch.hidePreviews ? 'Message' : c(this.core.preview(m)).replace(/\s+/g, ' ');
+          return { peer: m.peer, id: m.id, text: `${[...where, ...(who ? [who] : []), c(when(m.ts, now))].join(' \u00b7 ')}  ${line}` };
+        });
+        f.full = ms.length >= limit;
+        if (keep) {
+          const was = keep.hits[keep.sel];
+          const i = was ? f.hits.findIndex((h) => h.peer === was.peer && h.id === was.id) : -1;
+          f.sel = i >= 0 ? i : Math.max(0, Math.min(f.hits.length - 1, keep.sel));
+          f.top = Math.min(keep.top, f.sel);
+        }
+      })
+      .catch(() => this.say('Could not read the starred messages.', true))
+      .then(() => {
+        if (run !== this.findRun) return;
+        f.busy = false;
+        this.schedule();
+      });
+  }
+
+  /** From a result's chat back to the list it was picked from. (A star may have been taken off meanwhile: that list is read again.) */
+  private backToFound(): void {
+    const f = this.found;
+    if (!f) return;
+    if (f.stars) this.starred(f.scope, f);
+    else f.shown = true;
+  }
+
+  private foundOverlay(): Page | null {
     const f = this.found;
     if (!f?.shown) return null;
     const x = f.scope ? this.contact(f.scope) : undefined;
@@ -1908,6 +2184,10 @@ export class ChatScreen {
     const n = f.hits.length;
     const count = f.busy ? `${n} so far, searching\u2026` : n ? `${n} found${f.full ? ' (the newest; there are more)' : ''}, newest first` : 'nothing found';
     const lines = n ? f.hits.map((h, i) => (i === f.sel ? '> ' : '  ') + h.text) : [f.busy ? '  Searching\u2026' : '  No message has these words. (View once and deleted messages are never searched.)'];
+    if (f.stars) {
+      const many = f.busy ? '' : n ? ` \u00b7 ${n}${f.full ? ' (the newest; there are more)' : ''}, newest first` : '';
+      return { title: `Starred in ${where}${many}`, lines: n ? lines : [f.busy ? '  Loading\u2026' : '  Nothing is starred here. s on a message stars it.'], top: f.top, ...(n ? { sel: f.sel } : {}) };
+    }
     return { title: `Search in ${where}: ${c(f.q)} \u00b7 ${count}`, lines, top: f.top, ...(n ? { sel: f.sel } : {}) };
   }
 
@@ -1931,15 +2211,8 @@ export class ChatScreen {
       case 'enter': {
         const hit = f.hits[f.sel];
         if (!ev.solo || !hit) return;
-        // The chat opens at that message. (Opening a chat is a key in it: the read rule applies as for any chat.)
         f.shown = false;
-        if (this.open === hit.peer && !this.opening) {
-          this.focus = 'log';
-          return void this.jumpTo(hit.id);
-        }
-        this.jump = { pub: hit.peer, id: hit.id };
-        if (this.open !== hit.peer) this.openChat(hit.peer, now);
-        return;
+        return this.goTo(hit.peer, hit.id, now);
       }
       default:
     }
@@ -1964,6 +2237,528 @@ export class ChatScreen {
       void this.chats.loadLatest().catch(() => {});
     }
     this.focus = this.open ? b.focus : 'list';
+  }
+
+  // ---------- Pages over the chats: a list to pick from, a line to type in, one message to read ----------
+
+  private pickKey(ev: Ev, p: Picker, now: number): void {
+    if (p.busy) return;
+    if (ev.t === 'key' && ev.name === 'esc') {
+      this.picker = null;
+      return;
+    }
+    if (ev.t === 'key' && ev.name === 'enter') {
+      // (An Enter of a paste, or in the rhythm of the one that brought the list up, picks nothing.)
+      if (!ev.solo || now - p.at < ASK_ENTER_MS) return;
+      const keys = p.chosen();
+      if (keys.length) p.o.pick(keys);
+      return;
+    }
+    if (p.handle(ev, this.info?.overlayH ?? 10) === 'full') this.say(`At most ${p.o.max}.`, true);
+  }
+
+  private formKey(ev: Ev, f: Form, now: number): void {
+    if (f.busy) return;
+    if (ev.t === 'key' && ev.name === 'esc') return this.closeForm();
+    if (ev.t === 'key' && ev.name === 'enter' && ev.solo) {
+      if (now - f.at < ASK_ENTER_MS) return;
+      f.busy = true;
+      this.run(async () => {
+        try {
+          await f.o.submit(f.edit.text);
+          // (Unless it led on to another line.)
+          if (this.form === f) this.form = null;
+        } finally {
+          f.busy = false;
+        }
+      }, 'That did not work.');
+      return;
+    }
+    f.handle(ev, this.info?.boxW ?? 40);
+  }
+
+  /** The commands that need no open chat. False: not run, what was typed stays. */
+  private anywhere(name: string, rest: string): boolean {
+    switch (name) {
+      case 'scheduled':
+        this.scheduledList();
+        return true;
+      case 'reminders':
+        this.remindersList();
+        return true;
+      case 'add':
+        return this.addContact(rest);
+      case 'group':
+        this.newGroup(rest);
+        return true;
+      case 'sound': {
+        const arg = rest.toLowerCase();
+        const what = (on: boolean): string => (on ? 'Sound: on. A new message makes the terminal\'s short sound while nobody looks at the chat, not in muted chats. Kept on this device.' : 'Sound: off. Kept on this device.');
+        if (!arg) {
+          this.say(`${what(this.sound)}  Change: /sound on, /sound off.`);
+          return true;
+        }
+        if (arg !== 'on' && arg !== 'off') {
+          this.say('Type /sound on or /sound off.', true);
+          return false;
+        }
+        this.run(async () => {
+          await this.core.kvSet(SOUND_KEY, arg === 'on');
+          this.sound = arg === 'on';
+          this.say(what(this.sound));
+          // (Once, to hear what it is, and whether this terminal makes one at all.)
+          if (this.sound) this.painter.bell();
+        }, 'Could not change it.');
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  // ---------- Forward ----------
+
+  private canForward(m: Message): boolean {
+    return !m.deleted && !m.sys && !m.once && !m.loc && !(m.media && !m.media.have) && !!(m.text || m.media || m.card);
+  }
+
+  private forward(m: Message): void {
+    if (m.media && !m.media.have && !m.deleted && !m.once) return this.say(`The file is not on this device. ${this.fileState(m, this.contact()).text}`, true);
+    if (!this.canForward(m)) return this.say('This message can not be forwarded.', true);
+    const ch = this.chats;
+    const most = this.core.MAX_FORWARD_CHATS;
+    this.pickFrom({
+      title: `Forward to \u00b7 up to ${most} chats \u00b7 who wrote it is not sent along`,
+      rows: () =>
+        ch.contacts
+          .filter((x) => this.core.takesFiles(x))
+          .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastTs - a.lastTs)
+          .map((x) => ({ key: x.pub, text: (x.group ? '# ' : '') + c(this.name(x)) })),
+      max: most,
+      empty: 'No chat to forward to.',
+      hint: 'Up/Down choose \u00b7 Tab ticks \u00b7 letters find a chat \u00b7 Enter goes on \u00b7 Esc cancels',
+      pick: (pubs) => {
+        this.picker = null;
+        const names = pubs.map((p) => this.contact(p)).filter((x): x is Contact => !!x).map((x) => c(this.name(x))).join(', ');
+        this.ask(`Forward this message to ${names}?  Enter: forward   any other key: no`, {
+          enter: () =>
+            this.acted(async () => {
+              // (As it is now: one that was deleted or has disappeared meanwhile goes nowhere.)
+              const row = await this.core.getMessage(m.peer, m.id);
+              if (!row || !this.canForward(row) || (row.exp && row.exp <= this.core.clockNow())) throw new Error('That message is no longer here. Nothing was forwarded.');
+              const { sent } = await ch.forwardMany([row], pubs);
+              if (!sent) throw new Error('Nothing was forwarded.');
+              this.say(`Forwarded to ${names}.`);
+            }, 'Forward failed.'),
+        });
+      },
+    });
+  }
+
+  // ---------- Send later, reminders ----------
+
+  /** A time that was typed, if one can be set for it; else what is wrong is said, and null. */
+  private timeOf(text: string, what: 'later' | 'remind'): number | null {
+    try {
+      return this.timeFor(text, what);
+    } catch (e) {
+      this.say(`${(e as Error).message}${text ? '' : ` After /${what}.`}`, true);
+      return null;
+    }
+  }
+
+  private timeFor(text: string, what: 'later' | 'remind'): number {
+    const core = this.core;
+    const now = core.clockNow();
+    const at = text ? core.parseWhen(text, now) : null;
+    if (at === null) throw new Error(`Type a time such as ${TIME_EXAMPLES}.`);
+    if (!(what === 'later' ? core.laterOk(at, now) : core.remindOk(at, now))) {
+      throw new Error(at > now + 3600_000 ? (what === 'later' ? core.LATER_TOO_FAR : core.REMIND_TOO_FAR) : 'That time has passed, or is less than a minute away.');
+    }
+    return at;
+  }
+
+  /** The line a message for later is typed in. Nothing of it can be sent at once by mistake: Enter there schedules. */
+  private writeLater(x: Contact, at: number): void {
+    const ch = this.chats;
+    const pub = x.pub;
+    const reply = this.reply ?? undefined;
+    this.askLine({
+      title: `To ${c(this.name(x))} \u00b7 sent ${this.core.whenText(at, this.core.clockNow())}`,
+      lines: [
+        '', ...(reply ? [`As a reply to ${this.quoteLine(reply, x)}`] : []),
+        'Your server keeps it, encrypted, and sends it at that time, also when this computer is off.', '/scheduled lists it: change it, send it now, delete it.',
+      ],
+      multi: true,
+      pub,
+      hint: 'Enter schedules it \u00b7 Ctrl+J new line \u00b7 Esc cancels (the text goes to the message box)',
+      submit: async (text) => {
+        if (!text.trim()) throw new Error('Type the message first, or Esc cancels.');
+        // (As the chat is now: removed or blocked on another device, and nothing goes there.)
+        const y = this.contact(pub);
+        const closed = this.closedWhy(y);
+        if (closed || !y || !ch.canSchedule(y)) throw new Error(closed || 'That chat is no longer here.');
+        const set = await ch.sendLater(pub, text, at, reply);
+        if (this.open === pub && this.reply === reply) this.reply = null;
+        this.say(`Scheduled: it is sent ${this.core.whenText(set, this.core.clockNow())}. /scheduled lists it.`);
+      },
+      cancel: (text) => this.keepText(pub, text),
+    });
+  }
+
+  private scheduledList(): void {
+    const ch = this.chats;
+    const core = this.core;
+    this.pickFrom({
+      title: 'Scheduled messages',
+      rows: () =>
+        ch.scheduled.map((it): PickRow => {
+          const x = this.contact(it.peer);
+          return { key: it.id, text: `${core.whenText(it.at, core.clockNow())} \u00b7 ${x ? c(this.name(x)) : '(no name)'}  ${ch.hidePreviews ? 'Message' : c(core.plainText((it.msg?.text ?? '').slice(0, 500))).replace(/\s+/g, ' ')}` };
+        }),
+      max: 1,
+      empty: 'Nothing is scheduled. /later and a time, in a chat, writes a message for later.',
+      hint: 'Up/Down choose \u00b7 Enter: send now, change or delete \u00b7 Esc closes',
+      pick: ([id]) => {
+        const it = ch.scheduled.find((y) => y.id === id);
+        if (!it?.msg) return;
+        const text = it.msg.text;
+        const x = this.contact(it.peer);
+        const to = x ? c(this.name(x)) : '(no name)';
+        const at = core.whenText(it.at, core.clockNow());
+        this.ask(`The message to ${to}, ${at}:  s: send it now   e: change the text   t: change the time   d: delete it   any other key: nothing`, {
+          s: () =>
+            this.ask(`Send it to ${to} now?  Enter: send   any other key: no`, {
+              enter: () =>
+                this.run(async () => {
+                  if (!ch.scheduled.some((y) => y.id === id)) throw new Error('It is no longer scheduled: it was sent or deleted already.');
+                  await ch.sendLaterNow(id);
+                  this.say(`Sent to ${to}.`);
+                }, 'Could not send it.'),
+            }),
+          d: () =>
+            this.ask(`Delete the message to ${to}? It is not sent then.  Enter: delete   any other key: no`, {
+              enter: () =>
+                this.run(async () => {
+                  this.say((await ch.cancelLater(id)) ? 'Deleted: it will not be sent.' : 'Too late: it was sent already.');
+                }, 'Could not delete it.'),
+            }),
+          e: () =>
+            this.askLine({
+              title: `To ${to} \u00b7 sent ${at} \u00b7 new text`,
+              lines: [],
+              text,
+              multi: true,
+              hint: 'Enter saves \u00b7 Ctrl+J new line \u00b7 Esc cancels, the message stays as it was',
+              submit: async (t) => {
+                await ch.changeLater(id, { text: t });
+                this.say('Changed.');
+              },
+            }),
+          t: () => this.newTime(`To ${to} \u00b7 now ${at} \u00b7 new time`, 'later', (when) => ch.changeLater(id, { minute: when })),
+        });
+      },
+    });
+  }
+
+  /** The line a new time is typed in. */
+  private newTime(title: string, what: 'later' | 'remind', set: (at: number) => Promise<number>): void {
+    this.askLine({
+      title,
+      lines: ['', `Such as ${TIME_EXAMPLES}.`],
+      hint: 'Enter sets it \u00b7 Esc cancels, the time stays as it was',
+      submit: async (t) => {
+        const at = await set(this.timeFor(t.trim(), what));
+        this.say(`Set for ${this.core.whenText(at, this.core.clockNow())}.`);
+      },
+    });
+  }
+
+  private async putReminder(peer: string, id: string, at: number): Promise<number> {
+    const q = await this.chats.quoteFor(peer, id);
+    if (!q) throw new Error('That message is no longer here.');
+    return this.chats.setReminder({ peer, id }, q, at);
+  }
+
+  private setReminder(peer: string, id: string, at: number): void {
+    this.run(async () => {
+      const set = await this.putReminder(peer, id, at);
+      this.say(`Reminder set for ${this.core.whenText(set, this.core.clockNow())}. It comes to your notes, on all your devices.`);
+    }, 'Could not set the reminder.');
+  }
+
+  private remindersList(): void {
+    const ch = this.chats;
+    const core = this.core;
+    const key = (x: { peer: string; id: string }): string => `${x.peer} ${x.id}`;
+    /** What each reminder is about, once it is read. */
+    const about = new Map<string, string>();
+    const read = async () => {
+      for (const l of await ch.reminderLines()) about.set(key(l.r), `${l.chat ? `${c(l.chat)}  ` : ''}${ch.hidePreviews ? 'Message' : c(l.line).replace(/\s+/g, ' ')}`);
+      this.schedule();
+    };
+    this.pickFrom({
+      title: 'Reminders',
+      rows: () => ch.reminders.map((x): PickRow => ({ key: key(x), text: `${core.whenText(x.at, core.clockNow())} \u00b7 ${about.get(key(x)) ?? '\u2026'}` })),
+      max: 1,
+      empty: 'No reminder is set. Choose a message (Up from the box) and type /remind and a time.',
+      hint: 'Up/Down choose \u00b7 Enter: go to the message, change or remove \u00b7 Esc closes',
+      pick: ([k]) => {
+        const x = ch.reminders.find((y) => key(y) === k);
+        if (!x) return;
+        const at = core.whenText(x.at, core.clockNow());
+        this.ask(`Reminder ${at}:  o: go to the message   t: change the time   r: remove the reminder   any other key: nothing`, {
+          o: () => {
+            this.picker = null;
+            this.found = null;
+            this.findRun++;
+            if (!this.contact(x.peer)) return this.say('That chat is no longer here.', true);
+            this.goTo(x.peer, x.id, this.hooks.now());
+          },
+          t: () => this.newTime(`Reminder \u00b7 now ${at} \u00b7 new time`, 'remind', (when) => this.putReminder(x.peer, x.id, when)),
+          r: () =>
+            this.ask(`Remove the reminder ${at}?  Enter: remove   any other key: no`, {
+              enter: () =>
+                this.run(async () => {
+                  await ch.removeReminder(x.peer, x.id);
+                  this.say('The reminder is removed.');
+                }, 'Could not remove the reminder.'),
+            }),
+        });
+      },
+    });
+    void read().catch(() => {});
+  }
+
+  // ---------- Contacts and groups ----------
+
+  private addContact(link: string): boolean {
+    if (!link) {
+      this.askLine({
+        title: 'Add a contact \u00b7 their cha7 link',
+        lines: ['', 'They find it in cha7 under Settings, "My contact link" (it holds "#c="). Paste it here.'],
+        hint: 'Enter goes on \u00b7 Esc cancels',
+        submit: (t) => this.nameContact(this.linkOf(t)),
+      });
+      return true;
+    }
+    try {
+      this.nameContact(this.linkOf(link));
+      return true;
+    } catch (e) {
+      this.say((e as Error).message, true);
+      return false;
+    }
+  }
+
+  private linkOf(text: string): { pub: string; name: string; home: string; key: string } {
+    const p = this.core.contactLink(text);
+    if (!p) throw new Error("That doesn't look like a cha7 contact link.");
+    return { ...p, key: '' };
+  }
+
+  /** The second step: the name they are shown under. Enter adds them and opens the chat. */
+  private nameContact(p: { pub: string; name: string; home: string; key: string }, shared = false): void {
+    if (p.pub === this.me) throw new Error("That's your own link.");
+    const had = this.chats.contacts.find((x) => x.pub === p.pub && !x.group && x.status === 'accepted');
+    if (had) {
+      this.form = null;
+      this.say(`${c(this.name(had))} is in your contacts already.`);
+      return this.openChat(p.pub, this.hooks.now());
+    }
+    const blocked = this.isBlocked(p.pub);
+    this.askLine({
+      title: shared ? `Add ${c(p.name) || '(no name)'}, shared in the chosen message \u00b7 the name you see them under` : 'Add a contact \u00b7 the name you see them under',
+      lines: [
+        '',
+        ...(p.home ? [`On another server: ${c(p.home)}. Your admin must have that server on the trusted list.`] : []),
+        ...(blocked ? ['You blocked this person: adding them ends that.'] : []),
+        'They get a message request until they add you too.',
+      ],
+      text: c(p.name),
+      hint: 'Enter adds them \u00b7 Esc cancels',
+      submit: async (name) => {
+        const pub = await this.chats.add(p.pub, this.core.cleanName(name), p.home, p.key);
+        if (this.stopped) return;
+        this.form = null;
+        this.openChat(pub, this.hooks.now());
+      },
+    });
+  }
+
+  private newGroup(raw: string): void {
+    const ch = this.chats;
+    const least = this.core.MIN_GROUP_CREATE - 1;
+    if (ch.people.length < least) return this.say(`A group needs at least ${least + 1} people: you and ${least} contacts.`, true);
+    const name = this.core.cleanName(raw);
+    if (!name) {
+      return this.askLine({
+        title: 'New group \u00b7 its name',
+        lines: ['', 'The members see it.'],
+        hint: 'Enter goes on \u00b7 Esc cancels',
+        submit: (t) => {
+          if (!this.core.cleanName(t)) throw new Error('Give the group a name.');
+          this.form = null;
+          this.newGroup(t);
+        },
+      });
+    }
+    const most = Math.max(least, ch.maxGroup - 1);
+    this.pickFrom({
+      title: `New group "${c(name)}" \u00b7 who is in it? (${least} to ${most} contacts)`,
+      rows: () => ch.people.map((x) => ({ key: x.pub, text: c(this.name(x)) + (x.home ? ` (on ${c(x.home)})` : '') })),
+      max: most,
+      empty: 'No contacts.',
+      hint: 'Tab ticks a contact \u00b7 letters find one \u00b7 Enter goes on \u00b7 Esc cancels',
+      pick: (pubs) => {
+        if (pubs.length < least) return this.say(`Tick at least ${least} contacts with Tab.`, true);
+        const names = pubs.map((p) => this.contact(p)).filter((x): x is Contact => !!x).map((x) => c(this.name(x))).join(', ');
+        this.ask(`Make the group "${c(name)}" with ${names}? They are told.  Enter: make it   any other key: no`, {
+          enter: () => {
+            // (The list stays until the server answered: what is typed meanwhile must not land in a chat, or in the new group.)
+            const p = this.picker;
+            if (!p) return;
+            p.busy = true;
+            this.run(async () => {
+              try {
+                const id = await ch.createGroup(name, pubs);
+                if (this.stopped) return;
+                this.picker = null;
+                this.openChat(id, this.hooks.now());
+              } finally {
+                p.busy = false;
+              }
+            }, 'Could not make the group.');
+          },
+        });
+      },
+    });
+  }
+
+  // ---------- One message on a page of its own ----------
+
+  private readable(m: Message): boolean {
+    return !!m.text && !m.deleted && !m.once && !m.sys;
+  }
+
+  /** A checklist of mine: its tasks can be ticked (in my notes, as in the app). */
+  private tickable(m: Message): boolean {
+    const ch = this.chats;
+    if (!ch.isNotes(m.peer) || !m.text.includes('[') || !ch.canEdit(m)) return false;
+    // (Worked out once per message: a long note is formatted whole for it.)
+    let is = this.tasksIn.get(m);
+    if (is === undefined) this.tasksIn.set(m, (is = this.core.toggleTask(m.text, 0, this.core.MAX_FORMAT_NOTE) !== null));
+    return is;
+  }
+  private tasksIn = new WeakMap<Message, boolean>();
+
+  private read(m: Message, now: number): void {
+    this.reader = { peer: m.peer, id: m.id, top: 0, box: 0, follow: false, text: null, writes: 0, typedAt: now };
+  }
+
+  private readerRow(): Message | undefined {
+    const o = this.reader;
+    const ch = this.chats;
+    if (!o || this.open !== o.peer || ch.active !== o.peer) return undefined;
+    const m = ch.messages.find((y) => y.id === o.id);
+    return m && this.readable(m) && !m.trash ? m : undefined;
+  }
+
+  private readerKey(ev: Ev, o: Reader, now: number): void {
+    const quick = now - o.typedAt < SWALLOW_MS;
+    if (ev.t !== 'key') {
+      o.typedAt = now;
+      const l = this.letter(ev);
+      if (l === 'q') this.reader = null;
+      // (A space between typed words ticks nothing.)
+      else if (l === ' ' && !quick) this.tickBox(o);
+      return;
+    }
+    const h = Math.max(1, this.info?.overlayH ?? 10);
+    const max = Math.max(0, (this.info?.overlayRows ?? 0) - h);
+    const m = this.readerRow();
+    const tasks = m && this.tickable(m) ? (this.info?.overlayBoxes ?? 0) : 0;
+    const box = (i: number) => {
+      o.box = Math.max(0, Math.min(tasks - 1, i));
+      o.follow = true;
+    };
+    switch (ev.name) {
+      case 'esc':
+        this.reader = null;
+        return;
+      case 'up':
+        if (tasks) return box(o.box - 1);
+        o.top = Math.max(0, o.top - 1);
+        return;
+      case 'down':
+        if (tasks) return box(o.box + 1);
+        o.top = Math.min(max, o.top + 1);
+        return;
+      case 'pageup':
+        o.top = Math.max(0, o.top - (h - 1));
+        return;
+      case 'pagedown':
+        o.top = Math.min(max, o.top + (h - 1));
+        return;
+      case 'home':
+        o.top = 0;
+        if (tasks) box(0);
+        return;
+      case 'end':
+        o.top = max;
+        if (tasks) box(tasks - 1);
+        return;
+      case 'enter':
+        if (ev.solo && !quick) this.tickBox(o);
+        return;
+      default:
+    }
+  }
+
+  /** Ticks or unticks the chosen task: an edit of the note, so it follows to my other devices. */
+  private tickBox(o: Reader): void {
+    const m = this.readerRow();
+    if (!m || !this.tickable(m)) return;
+    // (Two ticks right after each other: the second starts from the first, also while that one is still being written.)
+    const next = this.core.toggleTask(o.text ?? m.text, o.box, this.core.MAX_FORMAT_NOTE);
+    if (next === null) return this.say('This list can not be ticked here.', true);
+    o.text = next;
+    o.writes++;
+    this.run(async () => {
+      try {
+        await this.chats.edit(m, next);
+      } finally {
+        if (--o.writes === 0) o.text = null;
+      }
+    }, 'Could not change the list.');
+  }
+
+  /** The page that is on top, if it is one of these, and what the keys do on it. */
+  private page(): (Page & { hint: string }) | null {
+    const f = this.form;
+    if (f) return { title: f.o.title, lines: f.o.lines, top: 0, input: { label: '> ', edit: f.edit }, hint: f.busy ? 'One moment\u2026' : f.o.hint };
+    const p = this.picker;
+    if (p) {
+      const { lines, sel } = p.lines();
+      const top = p.scroll(sel, Math.max(1, this.info?.overlayH ?? 10));
+      return { title: p.o.title, lines, top, ...(sel >= 0 ? { sel } : {}), input: { label: 'Find: ', edit: editOf(c(p.filter)) }, hint: p.busy ? 'One moment\u2026' : p.o.hint };
+    }
+    const o = this.reader;
+    const m = o ? this.readerRow() : undefined;
+    if (!o || !m) return null;
+    const text = o.text ?? m.text;
+    if (this.readerBlocks?.text !== text) this.readerBlocks = { text, blocks: this.core.shownBlocks(text, this.core.MAX_FORMAT_NOTE) };
+    const ticks = this.tickable(m);
+    const now = this.hooks.now();
+    const x = this.contact();
+    const who = this.chats.isNotes(m.peer) ? 'Note' : m.out ? 'You' : x?.group && m.from ? c(this.chats.memberName(m.from, x.pub)) || '(no name)' : x ? c(this.name(x)) : '';
+    const missing = m.note ? ['', m.note.error ? 'The rest of this note is not here yet.' : 'The rest of this note is on its way.'] : [];
+    return {
+      title: `${who} \u00b7 ${dayText(m.ts, now)} ${hhmm(m.ts)}${m.edited ? ' \u00b7 edited' : ''}`,
+      lines: missing, top: o.top,
+      text: { blocks: this.readerBlocks.blocks, box: ticks ? o.box : -1, follow: o.follow },
+      hint: `${ticks ? 'Up/Down choose a task \u00b7 Space ticks it \u00b7 PageUp/PageDown scroll' : 'Up/Down, PageUp/PageDown scroll'} \u00b7 Esc closes`,
+    };
   }
 
   // ---------- The model ----------
@@ -2017,7 +2812,7 @@ export class ChatScreen {
     const today = new Date(now).toDateString();
     // What an item shows besides its own message: the contacts (names, who is blocked), this chat (its pin, its
     // members), the connection, the settings, the day. When any of it changes, every item is worked out anew.
-    const gen = [this.idOf(ch.contacts), this.idOf(x), ch.status, showRead, notes, today, ch.multi, ch.autoDownload, ch.retention].join('|');
+    const gen = [this.idOf(ch.contacts), this.idOf(x), ch.status, showRead, notes, today, ch.multi, ch.autoDownload, ch.retention, this.idOf(ch.reminders)].join('|');
     if (gen !== this.itemGen) {
       this.itemGen = gen;
       this.itemCache = new WeakMap();
@@ -2076,11 +2871,11 @@ export class ChatScreen {
         if (m.media) {
           extra.push(this.mediaLine(m, x));
         } else if (m.kind && m.kind !== 'text' && !m.card && !m.loc) extra.push(`[${c(core.preview(m))}]`);
-        if (m.card) extra.push(`[Contact: ${c(m.card.name) || 'no name'}${m.card.h ? ` on ${c(m.card.h)}` : ''}] add them on another device`);
+        if (m.card) extra.push(`[Contact: ${c(m.card.name) || 'no name'}${m.card.h ? ` on ${c(m.card.h)}` : ''}] choose this message and type /add`);
         if (m.loc) extra.push(`[Location: ${c(core.coordsText(m.loc))} \u00b7 ${c(core.accText(m.loc.acc))}]`);
         if (m.note) extra.push(m.note.error ? 'Long note \u00b7 its text is not here yet' : 'Long note \u00b7 its text is on its way');
         blocks = this.blocksOf(m, notes);
-        if (notes && m.text.length > core.NOTE_CUT) extra.push('(A long note: this is its start. The whole note is on your other devices.)');
+        if (notes && m.text.length > core.NOTE_CUT) extra.push('(A long note: this is its start. v on it reads all of it.)');
       }
     }
     const reacts: string[] = [];
@@ -2097,6 +2892,8 @@ export class ChatScreen {
     if (m.edited && !m.deleted) tail.push('edited');
     if (m.exp) tail.push('disappears');
     if (m.imported) tail.push(`from ${m.imported}`);
+    const rem = m.deleted ? undefined : ch.reminderOf(m.peer, m.id);
+    if (rem) tail.push(`reminder ${core.whenText(rem.at, now)}`);
     const shown = m.out && !m.deleted && !notes && !m.imported ? this.statusOf(m, x) : null;
     if (shown) {
       const cm = this.counts(m, x);
@@ -2190,6 +2987,8 @@ export class ChatScreen {
       }
       const pin = this.pinned(x);
       if (pin) notices.push({ text: `Pinned: ${pin}`, s: DIM });
+      const later = ch.scheduledFor(x.pub);
+      if (later.length) notices.push({ text: `${later.length === 1 ? 'One message is' : `${later.length} messages are`} scheduled, the next one ${core.whenText(later[0].at, now)}  /scheduled`, s: DIM });
       chat = {
         notices,
         items: ch.active === this.open ? this.logItems(x, now) : [{ kind: 'note', key: 'opening', text: 'Opening\u2026' }],
@@ -2202,15 +3001,17 @@ export class ChatScreen {
     else if (this.reply) boxHead = `Reply to ${this.quoteLine(this.reply, x)}  (Esc cancels)`;
     let hint = '';
     const back = this.found ? 'Esc back to the search results' : '';
-    if (this.overlay) hint = 'Up/Down, PageUp/PageDown scroll \u00b7 Esc closes';
+    const page = this.page();
+    if (page) hint = page.hint;
+    else if (this.overlay) hint = 'Up/Down, PageUp/PageDown scroll \u00b7 Esc closes';
     else if (this.found?.shown) hint = 'Up/Down choose \u00b7 Enter opens the chat at that message \u00b7 Esc back';
     else if (this.focus === 'list') {
       hint = this.filter.startsWith('/')
-        ? 'Enter searches the messages of all chats for these words \u00b7 Esc clears'
+        ? (LIST_COMMANDS.includes(this.filter.slice(1).split(/\s+/)[0].toLowerCase()) ? 'Enter runs this command \u00b7 Esc clears' : 'Enter searches the messages of all chats for these words \u00b7 Esc clears')
         : `Up/Down choose \u00b7 Enter open \u00b7 letters find a chat \u00b7 /words search messages \u00b7 ${this.open ? 'Tab to the chat \u00b7 ' : ''}? help \u00b7 Ctrl+C twice quits`;
     } else if (this.focus === 'box') {
       hint = this.attach
-        ? 'Enter sends the file \u00b7 Esc cancels \u00b7 what you type is its caption'
+        ? `Enter sends the ${this.attach.items.length > 1 ? 'files' : 'file'} \u00b7 Esc cancels \u00b7 what you type is ${this.attach.items.length > 1 ? 'the caption of the first' : 'its caption'}`
         : `Enter send \u00b7 Ctrl+J new line \u00b7 Up messages \u00b7 PgUp/PgDn scroll \u00b7 ${back || 'Esc chat list'} \u00b7 /help`;
     }
     else {
@@ -2232,6 +3033,8 @@ export class ChatScreen {
           if (st.canLoad) parts.push(md.error ? 'g try again' : 'g load');
           else if (st.canAsk) parts.push('g get it from my other devices');
         }
+        if (this.readable(m) && (m.text.length > this.core.NOTE_CUT || this.tickable(m))) parts.push(this.tickable(m) ? 'v read, tick' : 'v read all');
+        if (this.canForward(m)) parts.push('f forward');
         if (m.reply && !m.deleted) parts.push('q quoted');
         parts.push(m.out && md?.have && md.uploaded === false ? 'd delete (stops the upload)' : 'd delete');
       }
@@ -2243,7 +3046,7 @@ export class ChatScreen {
       chat, box: this.box, boxHead, alerts, hint,
       flash: this.flash ? { text: this.flash.text, s: this.flash.s } : null,
       ask: this.asking?.text ?? '',
-      overlay: this.overlay ?? this.foundOverlay(),
+      overlay: page ?? this.overlay ?? this.foundOverlay(),
     };
   }
 
@@ -2286,6 +3089,10 @@ export class ChatScreen {
     this.revealSel = false;
     this.info = out.info;
     this.listTop = out.info.listTop;
+    if (this.reader && m.overlay?.text) {
+      this.reader.top = out.info.overlayTop;
+      this.reader.follow = false;
+    }
     this.lastFrame = out.frame;
     this.painter.paint(out.frame, cols, rows);
   }

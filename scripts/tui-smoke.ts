@@ -676,6 +676,75 @@ async function screenPart(A: Peer, B: Peer, a1In: Conn, bcIn: Conn, idA: ReturnT
   await t.line('/timer off');
   check('/timer off', !!(await bc.take((p) => p.t === 'timer' && p.ttl === 0)) && (await t.gone('timer 1 day')));
 
+  // -- Forward, a message for later, a reminder, a note's checklist --
+  {
+    await fromB('please pass this on');
+    await t.see('please pass this on');
+    await t.key(K.up, 'f');
+    check('f: a list of chats to forward to', await t.see('Forward to'), t.screen);
+    await t.key('Bob');
+    await sleep(700);
+    await t.key(K.enter);
+    await t.see('Forward this message to Bob?');
+    await sleep(700);
+    check('nothing is forwarded before the Enter', bc.all((p) => p.t === 'text' && p.text === 'please pass this on').length === 0);
+    await t.key(K.enter);
+    const fwd = await bc.take((p) => p.t === 'text' && p.text === 'please pass this on');
+    check('Enter forwards it', fwd?.payload?.t === 'text' && (await t.see('Forwarded to Bob')), JSON.stringify(fwd?.payload));
+
+    await t.line('/later in 3 days');
+    check('/later: a line for the message', await t.see('Your server keeps it, encrypted'), t.screen);
+    await sleep(700);
+    await t.line('happy new week');
+    check('Enter schedules it with the server', (await t.see('Scheduled: it is sent')) && (await t.see('One message is scheduled')), t.screen);
+    await t.line('/scheduled');
+    check('/scheduled lists it', await t.see(/Bob +happy new week/), t.screen);
+    await sleep(700);
+    await t.key(K.enter);
+    await t.see('s: send it now');
+    await t.key('d');
+    await t.see('It is not sent then');
+    await sleep(700);
+    await t.key(K.enter);
+    check('d, Enter: the server gives it up', await t.see('Deleted: it will not be sent'), t.screen);
+    await t.key(K.esc);
+    check('the contact got nothing of it', bc.all((p) => p.t === 'text' && p.text === 'happy new week').length === 0 && (await t.gone('One message is scheduled')), t.screen);
+
+    await t.key(K.up);
+    await t.line('/remind in 2 days');
+    check('/remind for the chosen message: the row says when', (await t.see('Reminder set for')) && (await t.see(/reminder \w/)), t.screen);
+    await t.line('/reminders');
+    check('/reminders lists it, with its message', await t.see(/please pass this on/), t.screen);
+    await sleep(700);
+    await t.key(K.enter);
+    await t.see('r: remove the reminder');
+    await t.key('r');
+    await t.see('Remove the reminder');
+    await sleep(700);
+    await t.key(K.enter);
+    check('r, Enter removes it', await t.see('No reminder is set'), t.screen);
+    await t.key(K.esc);
+
+    await openChat(t, 'Notes');
+    await t.see(/Enter send/);
+    await t.key('Pack', '\n', '- [ ] tent', '\n', '- [ ] stove');
+    await sleep(700);
+    await t.key(K.enter);
+    check('a checklist in my notes', await t.see('[ ] stove'), t.screen);
+    await t.key(K.up, 'v');
+    await t.see('Space ticks it');
+    await sleep(900);
+    await t.key(K.down);
+    await t.key(' ');
+    check('v, Down, Space: the second task is ticked, the first is not', (await t.see('[x] stove')) && t.screen.includes('[ ] tent'), t.screen);
+    const ticked = await a1.take((p) => p.t === 'sync' && JSON.stringify(p).includes('- [x] stove'), 8000);
+    check('my other device gets it', !!ticked);
+    await t.key(K.esc, K.esc);
+    await openChat(t, 'Bob');
+    await t.see(/Enter send/);
+    await t.key(K.right);
+  }
+
   // -- What other people control never reaches the terminal as anything but letters --
   await fromB('evil \x1b]0;TITLE\x07\x1b[2J\x1b[?1049l\x9b31m \u202Etxt.exe e' + '\u0301'.repeat(40) + ' \u05e9\u05dc\u05d5\u05dd end of evil');
   check('a message full of escape sequences is shown as plain letters', (await t.see('\u05e9\u05dc\u05d5\u05dd end of')) && t.foreign() === '' && t.vt.altOn, t.foreign());

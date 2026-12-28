@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const TESTS = ['tui-text-test.ts', 'tui-keys-test.ts', 'tui-paint-test.ts', 'tui-screen-test.ts', 'tui-files-test.ts', 'tui-files-screen-test.ts', 'tui-db-test.ts', 'tui-test.ts', 'tui-fault-test.ts'];
+const TESTS = ['tui-text-test.ts', 'tui-keys-test.ts', 'tui-paint-test.ts', 'tui-screen-test.ts', 'tui-files-test.ts', 'tui-files-screen-test.ts', 'tui-pages-test.ts', 'tui-db-test.ts', 'tui-test.ts', 'tui-fault-test.ts'];
 
 const started = Date.now();
 const results = await Promise.all(

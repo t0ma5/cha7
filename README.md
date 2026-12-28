@@ -57,7 +57,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [Passkey backup](DOCS.md#passkey-backup): save the account to a passkey in iCloud Keychain, Google Password Manager or 1Password with one tap; on a new device, "Restore with passkey" brings back the account, contacts and groups (no messages). Opt-in; the server keeps only ciphertext.
 
 **AI agents & Scripts**
-- [`cha7 tui`](DOCS.md#tui): your own account in a terminal, as one more linked device: chats, groups, files and search, stored encrypted. Built from source, so the website can't change it.
+- [`cha7 tui`](DOCS.md#tui): your own account in a terminal, as one more linked device: chats, groups, files, notes, Send later, reminders and search, stored encrypted. Built from source, so the website can't change it.
 - [`cha7 send`](DOCS.md#cli): a command-line program with its own account (a bot, invited like a person), so a script or an agent can message you, end-to-end encrypted, that a job is done or failed: `cha7 send --to me "Backup OK"`, also `--file` and groups.
 - [Replies as orders](DOCS.md#cli-listen): `cha7 listen` starts a command (an agent) for each message from the bot's owner, and only for those; the result comes back as a message. The bot says when it starts and stops listening.
 - [`cli/SKILL.md`](cli/SKILL.md) tells AI agents how to use it.

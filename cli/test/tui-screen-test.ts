@@ -62,6 +62,7 @@ function world() {
     get unreadTotal() {
       return this.contacts.reduce((n, c) => n + c.unread, 0);
     },
+    reminders: [] as Row[], scheduled: [] as Row[], reminderOf: () => undefined, scheduledFor: () => [] as Row[],
     isNotes: () => false,
     readOn(group: boolean) {
       return this.readReceipts && (!group || this.groupReadReceipts);

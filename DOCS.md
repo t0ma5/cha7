@@ -5420,7 +5420,8 @@ job's process group gets SIGTERM, then SIGKILL after 5 s).
 
 `cha7 tui` makes a computer's terminal one more **linked device** of your own
 account, like a second browser. (The bot of [`cha7 send`](#cli) is the other
-way round: an account of its own.) Chats, groups, files and search work in it.
+way round: an account of its own.) Chats, groups, files, notes, Send later,
+reminders and search work in it.
 Since you build it from source, nobody can change it from the website.
 
 Needs Node 22.13 or newer (its built-in SQLite). Build it with
@@ -5467,12 +5468,15 @@ the list and on a message, shows all keys. `NO_COLOR` is respected; nothing is
 told by colour alone, and "sent", "delivered", "read" are words.
 
 - **Chat list.** Up/Down, Enter opens. Letters find a chat by its name or its
-  last line, `/words` and Enter searches the messages of all chats.
+  last line, `/words` and Enter searches the messages of all chats. `/starred`,
+  `/scheduled`, `/reminders`, `/add`, `/group`, `/sound`, `/help` and `/quit` run as commands
+  there too; to search for such a word, type `/find starred`.
 - **Writing.** Enter sends, Ctrl+J is a new line. Pasted text lands in the box
   and is never sent by itself, whatever line breaks it holds. What you typed is
   kept as a draft. Esc goes back to the list, Ctrl+C twice quits.
 - **Messages.** Up from the box chooses one: `r` reply, `e` edit, `x` react (one of the six),
-  `d` delete, `t` try again, `s` star, `p` pin, `q` go to the quoted message;
+  `d` delete, `t` try again, `s` star, `p` pin, `q` go to the quoted message,
+  `f` forward, `v` read on a page of its own;
   with a file also `w` save, `o` open, `g` load it. Deleting, pinning, saving
   and opening ask first and only Enter, half a second later at the earliest,
   says yes: any other key cancels and what is typed right behind it is
@@ -5480,7 +5484,8 @@ told by colour alone, and "sent", "delivered", "read" are words.
 - **Commands** in the box: `/info` (safety number), `/members`, `/timer`,
   `/mute`, `/pin`, `/archive` (and their `un` forms), `/unread`, `/receipts`,
   `/file`, `/save`, `/react` and any emoji for the chosen message (alone: takes
-  yours back), `/find`, `/pinned`, `/accept`, `/block`, `/decline`,
+  yours back), `/later`, `/scheduled`, `/remind`, `/reminders`, `/starred`, `/add`,
+  `/group`, `/sound`, `/find`, `/pinned`, `/accept`, `/block`, `/decline`,
   `/join`, `/ignore`, `/leave`, `/quit`. `//` starts a message with a slash.
 - **Message requests** can't be answered before `/accept` (the app lets you
   write, which accepts them).
@@ -5495,6 +5500,42 @@ was pressed in it within the last 60 seconds; not while the window is in the
 background (where the terminal says so). So a terminal left open marks nothing
 as read. Read receipts are off at first, as on every new device:
 `/receipts on`, and for groups `/receipts groups on`.
+
+### <a id="tui-more"></a>Forward, Send later, reminders, checklists, contacts, groups
+
+These use the app's own code and limits, and what they change shows on your
+other devices as if it had been done in the app.
+
+- **Forward** (`f` on a message): a list of chats. Letters find one, Tab ticks
+  up to three, Enter goes on, and a second Enter confirms the names. View once
+  messages, locations and files that aren't on this device can't be forwarded.
+- **Starred messages:** `/starred` in a chat lists that chat's, `/starred all`
+  (or `/starred` in the chat list) those of every chat, newest first, 500 at
+  most. Enter opens the chat at the message, Esc comes back.
+- **[Send later](#send-later):** `/later 18:00` opens a line for the message; a reply
+  you had started goes with it. Enter there schedules, Esc puts the text into the
+  message box. Only in chats with one person, 7 days ahead at most, as in the app.
+  `/scheduled` lists what waits: Enter on one, then `s` send now, `e` change the
+  text, `t` change the time, `d` delete.
+- **[Reminders](#remind-me):** choose a message, type `/remind tomorrow 9:00`; `/remind off` takes
+  it back. The message shows the time. `/reminders` lists them all: go to the
+  message, change the time, remove. Four weeks ahead at most.
+- **Times** for both: `18:00`, `9am`, `tomorrow 9:00`, `fri 14:30`, `24.12. 9:00`,
+  `in 2 hours`, `2h`. What isn't understood as a whole is refused, never guessed.
+- **Long notes and checklists:** `v` opens a message on a page of its own, a long
+  note in full. In your own notes, Up/Down goes from task to task and Space (or
+  Enter) ticks it. Letters do nothing there, and a space typed within a word or
+  sentence ticks nothing.
+- **Add a contact:** `/add` and their link (or `/add` alone, then paste it), then the
+  name you want to see. With a shared contact chosen, `/add` adds that one. A
+  contact on another server is named as such first.
+- **Make a group:** `/group Trip`, Tab ticks the contacts (two at least), Enter,
+  Enter. Changing a group later is done on another device.
+- **Sound:** `/sound on` makes the terminal's own short sound (the bell character)
+  for a new message nobody is looking at, and for a reminder; at most one in three
+  seconds, none for muted chats. It is **off at first**, kept per device, and shows
+  nothing: not who, not what. Some terminals turn it into a flash or keep it
+  silent; `/sound on` plays it once so you hear which.
 
 ### <a id="tui-files"></a>Files
 
@@ -5517,7 +5558,11 @@ as read. Read receipts are off at first, as on every new device:
 - **View once** is never shown, saved or opened here, so it can still be opened
   on a phone.
 - **Sending:** `/file <path>` (typed, pasted or dragged into the window) shows
-  what goes, takes a caption, and Enter sends. One file at a time. Deleting the
+  what goes, takes a caption, and Enter sends. **Several files:** drag them in
+  together, or put each path in quotes: at most ten, 40 MB together. Two or more
+  photos go as one album, first; then the other files one by one. The caption
+  and the reply go with the first. If one of them is missing, too large or
+  changed since you chose it, none is sent. Deleting the
   message stops a running upload. After quitting, an upload starts again from
   its beginning at the next start.
 
@@ -5589,9 +5634,9 @@ stand-ins that do nothing (`cli/src/tui/stubs`).
 
 ### Known limits of the terminal client
 
-- Not in it: calls, P2P chats, voice recording, view once, albums, Send later,
-  reminders, contacts to add, groups to make, settings. Do those on another
-  device. A long note shows only its start.
+- Not in it: calls, P2P chats, voice recording, view once, changing a group's
+  members or name, and most settings. Do those on another device.
+- In the chat itself a long note shows its start; `v` shows all of it.
 - Tried on Windows only so far, with Node 24. macOS, Linux and Node 22 are not
   tested.
 - The Windows console draws an emoji made of several parts (a family, a flag) as
@@ -6924,7 +6969,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `docs/plans/live-move.md` | The runbook of the live move: the switch of `cha7.boxtaiwan.com` to the Worker minute by minute, the way back, the message to members, and phase B. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (app lock and unlock token, per-sender read budget and the call push included). |
 | `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (`dist/cha7.mjs`, and `dist/cha7-tui.mjs` for [`cha7 tui`](#tui)), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
-| `cli/src/tui/` | [`cha7 tui`](#tui), the account in a terminal: `tui.ts` (the commands, a running session), `idb.ts` (the encrypted SQLite storage under the app's `db.ts`), `profile.ts` (folder, passphrase, lock), `shims.ts` (the browser globals the app's code needs), `core.svelte.ts` (what is taken from the app), `stubs/`; the screen: `screen.ts` (what keys do), `view.ts` (the layout), `paint.ts` (draws only what changed), `keys.ts`, `edit.ts` (the typing box), `text.ts` (cleaning and measuring text), `read.ts` (the read rule); `files.ts` (saving, opening), `strip.ts` (photos without hidden data). Tests: `cli/test/tui-*.ts` (`npm run test:tui`). |
+| `cli/src/tui/` | [`cha7 tui`](#tui), the account in a terminal: `tui.ts` (the commands, a running session), `idb.ts` (the encrypted SQLite storage under the app's `db.ts`), `profile.ts` (folder, passphrase, lock), `shims.ts` (the browser globals the app's code needs), `core.svelte.ts` (what is taken from the app), `stubs/`; the screen: `screen.ts` (what keys do), `view.ts` (the layout), `paint.ts` (draws only what changed), `keys.ts`, `edit.ts` (the typing box), `panes.ts` (a list to pick from, a line to type in), `text.ts` (cleaning and measuring text), `read.ts` (the read rule); `files.ts` (saving, opening), `strip.ts` (photos without hidden data). Tests: `cli/test/tui-*.ts` (`npm run test:tui`). |
 | `scripts/tui-smoke.ts` | End-to-end test of `cha7 tui`; starts and stops its own local server (`npm run smoke:tui`). |
 | `scripts/cli-smoke.ts` | End-to-end test of the command line against local dev servers (`npm run smoke:cli`). |
 | `scripts/fed-smoke.ts` | Federation end to end: starts two local servers and a made-up third, and stops them (`npm run smoke:fed`). |

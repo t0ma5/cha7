@@ -121,6 +121,26 @@ export function typedPath(raw: string, platform: NodeJS.Platform = process.platf
   return s ? p.resolve(s) : '';
 }
 
+/**
+ * What was typed after /file, as one path or several: files dragged into the
+ * window together stand one behind the other, those with spaces in quotes. A
+ * line that is a file as it stands is that one file, spaces and all. Several
+ * only when each piece is a file, or when quotes show that several are meant
+ * (one that is missing is then named). Each piece still goes through
+ * `typedPath`.
+ */
+export function splitPaths(raw: string, platform: NodeJS.Platform = process.platform, exists: (p: string) => boolean = fs.existsSync): string[] {
+  const s = raw.trim();
+  const isFile = (p: string): boolean => exists(typedPath(p, platform, os.homedir(), exists));
+  if (isFile(s)) return [s];
+  // (Not on Windows: a backslash before a space belongs to the name.)
+  const re = platform === 'win32' ? /"[^"]+"|'[^']+'|[^\s"']+/g : /"[^"]+"|'[^']+'|(?:\\.|[^\s"'\\])+/g;
+  const parts = (s.match(re) ?? []).filter((p) => p !== '&');
+  if (parts.length < 2) return [s];
+  const quoted = /^(?:&\s*)?(["']).+?\1\s+\S/.test(s);
+  return quoted || parts.every(isFile) ? parts : [s];
+}
+
 // ---------- The Downloads folder ----------
 
 export interface Sys {

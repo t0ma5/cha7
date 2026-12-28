@@ -95,6 +95,7 @@ function world() {
     get unreadTotal() {
       return this.contacts.reduce((n, x) => n + x.unread, 0);
     },
+    reminders: [] as Row[], scheduled: [] as Row[], reminderOf: () => undefined, scheduledFor: () => [] as Row[],
     isNotes: () => false, readOn: () => false, memberName: (p: string) => p, memberOwnName: (p: string) => p, canEdit: () => false, canDeleteForAll: () => false,
     autoOk: () => true,
     quoteOf: (m: Row) => ({ id: m.id, author: m.peer, text: m.text, kind: 'text' }),
@@ -146,6 +147,10 @@ function world() {
       this.sent.push({ pub, ...a, bytes, caption, reply });
       log.push(`sendMedia:${pub}:${a.kind}:${a.mime}:${bytes.length}:${JSON.stringify(caption)}${a.fname ? `:name=${a.fname}` : ''}${a.w ? `:${a.w}x${a.h}` : ''}${reply ? ':re' : ''}${fwd || once ? ':FWD-OR-ONCE' : ''}`);
     },
+    async sendAlbum(pub: string, photos: Row[], caption: string, reply?: Row) {
+      log.push(`sendAlbum:${pub}:${photos.length}:${JSON.stringify(caption)}${reply ? ':re' : ''}`);
+      for (const a of photos) this.sent.push({ pub, ...a, bytes: new Uint8Array(await a.data.arrayBuffer()), caption, reply });
+    },
     async send(pub: string, text: string) {
       log.push(`send:${pub}:${JSON.stringify(text)}`);
     },
@@ -181,7 +186,7 @@ function world() {
       return b ? new Blob([b as Uint8Array<ArrayBuffer>]) : undefined;
     },
     imageSize, tooManyPixels, HUGE_SHOWN, MAX_IMAGE_PIXELS, FILE_MIME, cleanFileName,
-    plainText: (t: string) => t, tagQuery: () => null, SEARCH_ALL_MAX: 500,
+    plainText: (t: string) => t, tagQuery: () => null, SEARCH_ALL_MAX: 500, MAX_ALBUM: 10,
     /** The app's search in small: newest first, one row per turn of the event loop, never view once or deleted rows. */
     async searchAll(q: string, onHit: (m: Row) => boolean | void, limit: number, inChat?: (peer: string) => boolean) {
       searching.now++;
@@ -571,7 +576,8 @@ const CLEAR = '\x15';
     ['a folder', w.src, 'That is a folder'],
     ['an empty file', empty, 'That file is empty'],
     ['a file over the server\'s limit', big, 'Files can be at most'],
-    ['two files at once', `"${photo}" "${doc}"`, 'One file at a time'],
+    ['two files, one of them missing', `"${photo}" "${path.join(w.src, 'nope.png')}"`, 'There is no file'],
+    ['eleven files', Array.from({ length: 11 }, () => `"${doc}"`).join(' '), 'At most 10 files'],
   ] as const) {
     await w.type('/file ');
     await w.paste(arg);
@@ -603,6 +609,39 @@ const CLEAR = '\x15';
   check('...the picture itself is in it, byte for byte', !!sent && Buffer.from(sent.bytes).includes(Buffer.from(PICTURE)));
   check('...and the turn of the picture survives (a 26-byte EXIF block that says 6)', !!sent && Buffer.from(sent.bytes).includes(Buffer.from([0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6])));
   check('...it was never offered as view once or as a forward', !log.join(' ').includes('FWD-OR-ONCE'));
+
+  // Several together.
+  {
+    const second = f('second.jpg', JPEG);
+    const before = w.chats.sent.length;
+    await w.type('/file ');
+    await w.paste(`"${doc}" "${photo}" "${second}" "${photo}"`);
+    await w.key(ENTER);
+    d = D(w).replace(/\s+/g, ' ');
+    check('several files: how many (the same one twice counts once) and what each goes as', d.includes('3 files') && d.includes('1 goes as plain file under its name') && d.includes('hidden data such as the place') && d.includes('second.jpg (photo)'), d);
+    check('...nothing is sent yet', !took().includes('send'));
+    await w.type('all of it');
+    await w.key(ENTER);
+    const said = took();
+    check('Enter: the photos as one album with the caption, then the file without it', said.includes('sendAlbum:ann:2:"all of it"') && /sendAlbum.*sendMedia:ann:file:[^ ]*:10:"":name=notes for Ann\.txt/.test(said), said);
+    check('...every photo without its hidden data', w.chats.sent.slice(before).filter((x) => x.kind === 'image').every((x) => !has(x.bytes, 'SECRET')) && w.chats.sent.length === before + 3);
+    await w.type('/file ');
+    await w.paste(`"${photo}" "${heic}"`);
+    await w.key(ENTER);
+    check('one that can not be cleaned: asked for all, by name', D(w).includes('IMG_0001.HEIC') && D(w).replace(/\s+/g, ' ').includes('1 of these 2 files can not be cleaned'), D(w));
+    await w.key('n');
+    check('...any other key: none of them waits, none is sent', !took().includes('send') && !D(w).includes('Send to Ann'), D(w));
+    await w.pass(2000);
+    await w.type('/file ');
+    await w.paste(`"${photo}" "${doc}"`);
+    await w.key(ENTER);
+    fs.writeFileSync(doc, 'other notes, longer');
+    await w.key(ENTER);
+    check('one of them was changed after the question: nothing at all is sent', D(w).includes('The file was changed after you chose it') && !took().includes('send'), D(w));
+    fs.writeFileSync(doc, 'some notes');
+    await w.key(CLEAR);
+    await w.pass(2000);
+  }
 
   // Esc cancels.
   await w.type('/file ');

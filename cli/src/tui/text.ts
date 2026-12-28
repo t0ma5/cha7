@@ -310,6 +310,8 @@ export interface Cell {
   g: string;
   w: number;
   s: number;
+  /** The first letter of a task's box: which box of the text it is (view.ts `richLines`). */
+  box?: number;
 }
 
 export function cellsOf(text: string, style = 0): Cell[] {

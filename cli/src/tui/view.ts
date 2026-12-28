@@ -108,8 +108,19 @@ export interface Model {
   flash: Notice | null;
   /** In place of both: a question that waits for a key. */
   ask: string;
-  /** A page over everything (help, members). */
-  overlay: { title: string; lines: string[]; top: number; sel?: number } | null;
+  /** A page over everything (help, members, a list to pick from, a line to type in, one message to read). */
+  overlay: Page | null;
+}
+
+export interface Page {
+  title: string;
+  lines: string[];
+  top: number;
+  sel?: number;
+  /** A line to type in, under the title. */
+  input?: { label: string; edit: Edit };
+  /** Formatted text in place of `lines` (they stand under it, dim). `box`: the task the keyboard is on (-1: none); `follow`: bring it into view. */
+  text?: { blocks: Block[]; box: number; follow: boolean };
 }
 
 /** What the layout worked out, for the keys that scroll and select. */
@@ -127,6 +138,9 @@ export interface Info {
   boxW: number;
   overlayH: number;
   overlayRows: number;
+  /** The page's first row after keeping the chosen task in view, and how many tasks its text has. */
+  overlayTop: number;
+  overlayBoxes: number;
 }
 
 // ---------- Formatted text ----------
@@ -160,7 +174,7 @@ function prefixed(lines: Cell[][], first: Cell[], rest: Cell[]): Cell[][] {
 }
 
 /** Formatted text as rows of cells, at most `width` columns wide. */
-export function richLines(blocks: readonly Block[], width: number, base = 0): Cell[][] {
+export function richLines(blocks: readonly Block[], width: number, base = 0, boxes = { n: 0 }): Cell[][] {
   const w = Math.max(4, width);
   const out: Cell[][] = [];
   for (const b of blocks) {
@@ -178,13 +192,16 @@ export function richLines(blocks: readonly Block[], width: number, base = 0): Ce
         out.push(cellsOf('\u2500'.repeat(Math.min(w, 12)), base | DIM));
         break;
       case 'quote':
-        out.push(...prefixed(richLines(b.blocks, w - 2, base), cellsOf('\u2502 ', DIM), cellsOf('\u2502 ', DIM)));
+        out.push(...prefixed(richLines(b.blocks, w - 2, base, boxes), cellsOf('\u2502 ', DIM), cellsOf('\u2502 ', DIM)));
         break;
       case 'list':
         for (const it of b.items) {
           const mark = it.box ? (it.box === 'done' ? '[x] ' : '[ ] ') : b.ordered ? `${it.num ?? 1}. ` : '\u2022 ';
-          const inner = richLines(it.blocks, w - textWidth(mark), base);
-          out.push(...prefixed(inner.length ? inner : [[]], cellsOf(mark, base), cellsOf(' '.repeat(textWidth(mark)))));
+          const cells = cellsOf(mark, base);
+          // (Boxes are counted in reading order, a task before the ones under it: the app's own order, lib/markdown.ts `boxesOf`.)
+          if (it.box) cells[0] = { ...cells[0], box: boxes.n++ };
+          const inner = richLines(it.blocks, w - textWidth(mark), base, boxes);
+          out.push(...prefixed(inner.length ? inner : [[]], cells, cellsOf(' '.repeat(textWidth(mark)))));
         }
         break;
       case 'table': {
@@ -242,6 +259,18 @@ function richOf(blocks: Block[], width: number): Cell[][] {
   if (!l) {
     if (m.size > 4) m.clear();
     m.set(width, (l = richLines(blocks, width)));
+  }
+  return l;
+}
+
+const boxCache = new WeakMap<Cell[][], number[]>();
+/** The row each task's box stands on. */
+function boxRowsOf(rich: Cell[][]): number[] {
+  let l = boxCache.get(rich);
+  if (!l) {
+    l = [];
+    for (let y = 0; y < rich.length; y++) for (const c of rich[y]) if (c.box !== undefined) l[c.box] = y;
+    boxCache.set(rich, l);
   }
   return l;
 }
@@ -417,7 +446,7 @@ const shift = (segs: readonly Seg[], dx: number, max: number): Seg[] =>
 export function layout(m: Model, cols: number, rows: number): { frame: Frame; info: Info } {
   // (A few rows more than the screen has: a row worked out past the end on a tiny screen is cut off below, not an error.)
   const frame: Frame = { rows: Array.from({ length: Math.max(1, rows) + 16 }, () => []), cursor: null };
-  const info: Info = { small: false, wide: cols >= WIDE_COLS, listH: 0, listTop: m.list.top, logKeys: [], logH: 0, logTop: 0, boxW: Math.max(4, cols - 3), overlayH: 0, overlayRows: 0 };
+  const info: Info = { small: false, wide: cols >= WIDE_COLS, listH: 0, listTop: m.list.top, logKeys: [], logH: 0, logTop: 0, boxW: Math.max(4, cols - 3), overlayH: 0, overlayRows: 0, overlayTop: 0, overlayBoxes: 0 };
   if (cols < MIN_COLS || rows < MIN_ROWS) {
     info.small = true;
     const text = `Too small: cha7 needs ${MIN_COLS} x ${MIN_ROWS}.`;
@@ -460,14 +489,59 @@ export function layout(m: Model, cols: number, rows: number): { frame: Frame; in
   for (const a of alertRows.slice(0, Math.max(1, Math.floor(rows / 3)))) R[y0++].push({ x: 1, text: a.text, s: a.s });
 
   if (m.overlay) {
-    const h = last - y0 - 1;
+    const o = m.overlay;
+    R[y0].push({ x: 1, text: fit(o.title, cols - 2), s: BOLD });
+    let y = y0 + 1;
+    if (o.input) {
+      const { label, edit } = o.input;
+      const lw = textWidth(label);
+      info.boxW = Math.max(4, cols - 3 - lw);
+      const br = boxRows(edit.text, info.boxW);
+      const at = caretAt(br, edit.caret);
+      const most = Math.max(1, Math.min(BOX_MAX, last - y - 2));
+      const from = Math.max(0, at.row - most + 1);
+      br.slice(from, from + most).forEach((r, i) => {
+        if (i === 0) R[y].push({ x: 1, text: label, s: BOLD });
+        R[y + i].push(...cellSegs(r.cells, 1 + lw, info.boxW));
+        if (i === at.row - from && !m.ask) frame.cursor = { x: Math.min(cols - 1, 1 + lw + at.col), y: y + i };
+      });
+      y += Math.min(most, br.length - from);
+    }
+    const h = Math.max(1, last - y);
     info.overlayH = h;
-    info.overlayRows = m.overlay.lines.length;
-    R[y0].push({ x: 1, text: fit(m.overlay.title, cols - 2), s: BOLD });
-    const top = Math.max(0, Math.min(m.overlay.top, m.overlay.lines.length - h));
-    for (let i = 0; i < h && top + i < m.overlay.lines.length; i++) {
-      // (A chosen row, in a list of search results: bold, and marked in the text itself.)
-      R[y0 + 1 + i].push({ x: 1, text: fit(m.overlay.lines[top + i], cols - 2), ...(top + i === m.overlay.sel ? { s: BOLD } : {}) });
+    if (o.text) {
+      const rich = richOf(o.text.blocks, cols - 4);
+      const boxes = boxRowsOf(rich);
+      const count = rich.length + o.lines.length;
+      let top = Math.max(0, Math.min(o.top, count - h));
+      const on = boxes[o.text.box] ?? -1;
+      if (o.text.follow && on >= 0) {
+        if (on < top) top = on;
+        else if (on >= top + h) top = on - h + 1;
+      }
+      info.overlayRows = count;
+      info.overlayTop = top;
+      info.overlayBoxes = boxes.length;
+      for (let i = 0; i < h && top + i < count; i++) {
+        const n = top + i;
+        if (n >= rich.length) R[y + i].push({ x: 2, text: fit(o.lines[n - rich.length], cols - 4), s: DIM });
+        else {
+          if (n === on) R[y + i].push({ x: 0, text: '>', s: BOLD });
+          R[y + i].push(...cellSegs(rich[n], 2, cols - 4));
+        }
+      }
+    } else {
+      // What is said under a line to type in is wrapped (and without its empty rows on a low screen): it must be read whole.
+      const lines = o.input && o.sel === undefined
+        ? o.lines.filter((l) => l || h > 6).flatMap((l) => (l ? wrapCells(cellsOf(l), cols - 2).map(cellsText) : ['']))
+        : o.lines;
+      info.overlayRows = lines.length;
+      const top = Math.max(0, Math.min(o.top, lines.length - h));
+      info.overlayTop = top;
+      for (let i = 0; i < h && top + i < lines.length; i++) {
+        // (A chosen row, in a list to pick from: bold, and marked in the text itself.)
+        R[y + i].push({ x: 1, text: fit(lines[top + i], cols - 2), ...(top + i === o.sel ? { s: BOLD } : {}) });
+      }
     }
     frame.rows.length = rows;
     return { frame, info };

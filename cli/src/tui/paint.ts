@@ -251,6 +251,11 @@ export class Painter {
     this.write(LEAVE);
   }
 
+  /** The terminal's own short sound (/sound on). Nothing is shown, and nothing says what it is for. */
+  bell(): void {
+    if (this.on) this.write('\x07');
+  }
+
   /** Everything is drawn again with the next frame (after a resize, or when the terminal may have lost its content). */
   reset(): void {
     this.prev = null;

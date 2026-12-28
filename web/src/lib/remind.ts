@@ -225,6 +225,17 @@ function whenOf(expr: string, now: number): number | null {
 }
 
 /**
+ * A time typed by itself ("18:00", "tomorrow 9:00", "in 2 hours", also "2h"),
+ * for the terminal client's /later and /remind: its moment, or null when it
+ * is not understood as a whole. It may lie in the past or too far ahead.
+ */
+export function parseWhen(expr: string, now: number): number | null {
+  const s = expr.trim();
+  if (!s || s.length > 60) return null;
+  return whenOf(s, now) ?? (/^\d/.test(s) ? whenOf(`in ${s}`, now) : null);
+}
+
+/**
  * The reminder a note's text asks for, or null (a plain note). Only the
  * first line counts; it must start with "remind me" and carry the time right
  * after that or at its end. A time in the past, `in 0 days`, a day that does
