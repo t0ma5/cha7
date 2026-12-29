@@ -9,6 +9,7 @@
 // The header (format, version, KDF params, salt) is authenticated as
 // associated data, so it cannot be altered to weaken the KDF.
 
+import { cleanUntil, muteFields, type MuteRow } from './mute.ts';
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { FILE_MIME, HOST_RE, MAX_GROUP_MEMBERS, MAX_MENTIONS, PUBKEY_RE, canonB64url, canonical, cleanDeviceNames, cleanFileName, cleanName, type DeviceNames, fromB64url, fromUtf8, isAvatar, isTtl, parseCard, parseGroupState, parseLoc, randomBytes, reactionOf, toB64url, utf8 } from '@cha7/shared';
@@ -351,8 +352,8 @@ export function cleanContacts(list: unknown): Contact[] {
   return (list as Contact[])
     .filter(validContact)
     .map((c) => {
-      const { ttl: _t, ttlAt: _ta, verified: _v, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, av: _av, avSent: _as, avWait: _aw, ...rest } = c;
-      return { ...rest, pub: canonB64url(c.pub, 32) ?? c.pub, name: cleanName(c.name), alias: cleanName(c.alias), ...chatFlags(c), ...(c.verified === true ? { verified: true } : {}), ...photoParts(c) };
+      const { ttl: _t, ttlAt: _ta, verified: _v, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, av: _av, avSent: _as, avWait: _aw, muted: _m, mutedUntil: _mu, ...rest } = c;
+      return { ...rest, pub: canonB64url(c.pub, 32) ?? c.pub, name: cleanName(c.name), alias: cleanName(c.alias), ...chatFlags(c), ...muteOf(c), ...(c.verified === true ? { verified: true } : {}), ...photoParts(c) };
     });
 }
 
@@ -373,6 +374,9 @@ function photoParts(c: Contact): Pick<Contact, 'av' | 'avSent' | 'avWait'> {
     ...(c.avWait === true ? { avWait: true } : {}),
   };
 }
+
+/** Muted, and until when. */
+const muteOf = (c: Contact): MuteRow => (c.muted === true ? muteFields(true, cleanUntil(c.mutedUntil)) : {});
 
 /** What a chat's row carries on top of the contact or group: pin, archive, the disappearing-messages timer and the pinned message. Checked. */
 function chatFlags(c: Contact): Pick<Contact, 'pinned' | 'archived' | 'ttl' | 'ttlAt' | 'pinMsg' | 'pinMsgAt'> {
@@ -432,7 +436,7 @@ export function cleanGroups(list: unknown): Contact[] {
       added: num(c.added), lastTs: num(c.lastTs), lastText: typeof c.lastText === 'string' ? c.lastText.slice(0, 200) : '',
       lastOut: c.lastOut === true, unread: Math.floor(num(c.unread)),
       ...chatFlags(c),
-      ...(c.muted === true ? { muted: true } : {}),
+      ...muteOf(c),
       group: {
         members: state.members, owner: state.owner, ver: state.ver, sig: state.sig,
         // Members on other servers: the servers' keys (signed with the state) and their addresses.

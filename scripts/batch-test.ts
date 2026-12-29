@@ -139,6 +139,11 @@ const fresh = (...cs: Contact[]) => {
   check('chat open but app hidden: unread, "delivered", and a pop-up with name and text', d.messages.get(rowKey(ANN, m2.id))?.status === 'received' && d.contacts.get(ANN)!.unread === 3 && eff(p2, 'receipt')[0].kind === 'delivered' && eff(p2, 'notify')[0]?.title === 'ann' && eff(p2, 'notify')[0]?.body === 'still there?');
   d.contacts.set(ANN, { ...d.contacts.get(ANN)!, muted: true });
   check('a muted chat makes no pop-up', eff(d.run([text(ANN, 'psst')]), 'notify').length === 0);
+  d.contacts.set(ANN, { ...d.contacts.get(ANN)!, muted: true, mutedUntil: d.ctx.now + 1 });
+  check('muted for a time: none until then', eff(d.run([text(ANN, 'psst 2')]), 'notify').length === 0);
+  const unread = d.contacts.get(ANN)!.unread;
+  d.ctx = { ...d.ctx, now: d.ctx.now + 1 };
+  check('... and a pop-up from then on, without anything having been unmuted', eff(d.run([text(ANN, 'hello again')]), 'notify').length === 1 && d.contacts.get(ANN)!.unread === unread + 1);
 }
 {
   const d = fresh(contact(ANN, 'accepted'));

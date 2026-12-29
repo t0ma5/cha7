@@ -17,6 +17,10 @@
   import Icon from './Icon.svelte';
   import Avatar from './Avatar.svelte';
   import ChatMenu from './ChatMenu.svelte';
+  import MuteSheet from './MuteSheet.svelte';
+  import { clockNow } from '../lib/clock.ts';
+  import { muteText } from '../lib/mute.ts';
+  import { openLayer } from '../lib/backstack.ts';
 
   let {
     chats,
@@ -306,7 +310,7 @@
     hold = null;
   }
   function openMenu(c: Contact, row: HTMLElement, x: number, y: number) {
-    const acts = chatActs(c, chats.isNotes(c.pub), true);
+    const acts = chatActs({ ...c, muted: chats.isMuted(c) }, chats.isNotes(c.pub), true);
     if (!acts.length) return;
     menu = { pub: c.pub, name: displayName(c), acts, x, y, row };
   }
@@ -372,14 +376,37 @@
     clearHold();
     closeMenu(false);
   }
+  /** "Mute" was picked: for how long (MuteSheet.svelte). */
+  let muteFor = $state.raw<{ pub: string; name: string; group: boolean; now: number } | null>(null);
+  // The phone's back closes the sheet, not the app (lib/backstack.ts).
+  $effect(() => {
+    if (muteFor) return openLayer(() => (muteFor = null));
+  });
+  async function mute(pub: string, until: number) {
+    muteFor = null;
+    try {
+      await chats.setMuted(pub, true, until);
+    } catch (err) {
+      sayMenuError(err);
+    }
+  }
+  function sayMenuError(err: unknown) {
+    clearTimeout(menuErrorTimer);
+    menuError = err instanceof Error && err.message ? err.message : 'That did not work.';
+    menuErrorTimer = setTimeout(() => (menuError = ''), 6000);
+  }
   async function pickAct(a: ChatAct) {
     const m = menu;
     if (!m) return;
     closeMenu(true);
+    if (a.id === 'mute' && !a.on) {
+      muteFor = { pub: m.pub, name: m.name, group: !!chats.contacts.find((x) => x.pub === m.pub)?.group, now: clockNow() };
+      return;
+    }
     menuError = '';
     clearTimeout(menuErrorTimer);
     try {
-      if (a.id === 'mute') await chats.setMuted(m.pub, !a.on);
+      if (a.id === 'mute') await chats.setMuted(m.pub, false);
       else if (a.id === 'pin') await chats.setPinned(m.pub, !a.on);
       else if (a.id === 'archive') await chats.setArchived(m.pub, !a.on);
       else if (a.id === 'read') await chats.markChatRead(m.pub);
@@ -389,8 +416,7 @@
         await chats.setMarked(m.pub, true);
       }
     } catch (err) {
-      menuError = err instanceof Error && err.message ? err.message : 'That did not work.';
-      menuErrorTimer = setTimeout(() => (menuError = ''), 6000);
+      sayMenuError(err);
     }
   }
   onDestroy(() => {
@@ -449,14 +475,14 @@
             <span class="time">
               {#if c.ttl}<Icon name="timer" label="Disappearing messages" />{/if}
               {#if c.pinned}<Icon name="pin" label="Pinned" />{/if}
-              {#if c.muted}<Icon name="mute" label="Muted" />{/if}
+              {#if chats.isMuted(c)}<Icon name="mute" label={(chats.isMuted(c) && muteText(c, clockNow())) || 'Muted'} />{/if}
               {when(c.lastTs)}
             </span>
             <span class="badges">
               <!-- Unread messages that mention me: shown even when the group is muted. -->
               {#if c.group?.mentions}<span class="badge at" title="You were mentioned"><Icon name="at" label="You were mentioned" /></span>{/if}
-              {#if c.unread && c.status !== 'blocked'}<span class="badge" class:quiet={c.muted}>{c.unread}</span>
-              {:else if c.marked && c.status !== 'blocked'}<span class="badge dot" class:quiet={c.muted} role="img" title="Marked as unread" aria-label="Marked as unread"></span>{/if}
+              {#if c.unread && c.status !== 'blocked'}<span class="badge" class:quiet={chats.isMuted(c)}>{c.unread}</span>
+              {:else if c.marked && c.status !== 'blocked'}<span class="badge dot" class:quiet={chats.isMuted(c)} role="img" title="Marked as unread" aria-label="Marked as unread"></span>{/if}
             </span>
           </span>
         </button>
@@ -615,6 +641,15 @@
 
 {#if menu}
   <ChatMenu name={menu.name} acts={menu.acts} x={menu.x} y={menu.y} onPick={pickAct} onClose={closeMenu} />
+{/if}
+
+{#if muteFor}
+  <MuteSheet
+    name={muteFor.name}
+    group={muteFor.group}
+    now={muteFor.now}
+    onPick={(until) => void mute(muteFor!.pub, until)}
+    onClose={() => (muteFor = null)} />
 {/if}
 
 <style>

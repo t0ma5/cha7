@@ -175,8 +175,10 @@ export interface Contact {
   pinMsg?: { id: string; by: string };
   /** When the pinned message was last changed (pinned or unpinned; the changer's clock): an older change that arrives late is ignored. */
   pinMsgAt?: number;
-  /** Muted chats make no notifications and don't count in the badge. */
+  /** Muted chats make no notifications and don't count in the badge. Asked through lib/mute.ts `isMuted`: it may have ended. */
   muted?: boolean;
+  /** When the mute ends (none: when it is taken off). */
+  mutedUntil?: number;
   /**
    * The server this person lives on, if it is another one than mine (a host,
    * shared/src/fed.ts). Set when they are added. What arrives in their name

@@ -197,7 +197,8 @@ const HELP: readonly string[] = [
   '  /info          the contact: safety number, verified, server',
   '  /members       who is in the group',
   '  /timer         disappearing messages: /timer off, 1h, 1d or 1w',
-  '  /mute  /unmute       /pin  /unpin       /archive  /unarchive',
+  '  /mute <time>   mute this chat for a time (/mute 8h, /mute tomorrow 9:00); /mute alone: until /unmute',
+  '  /unmute        /pin  /unpin       /archive  /unarchive',
   '  /unread        mark the chat as unread and close it',
   '  /receipts      read receipts on this device: /receipts on or off (off at first)',
   '                 in groups: /receipts groups on or off',
@@ -477,7 +478,7 @@ export class ChatScreen {
     const mine = ch.contacts.find((x) => ch.isNotes(x.pub));
     const came = mine?.unread ?? 0;
     if (mine) {
-      if (this.remindersCame !== null && came > this.remindersCame && !mine.muted) this.beep();
+      if (this.remindersCame !== null && came > this.remindersCame && !ch.isMuted(mine)) this.beep();
       this.remindersCame = came;
     }
     // The message on its own page is gone (deleted, disappeared), or its chat is.
@@ -916,7 +917,7 @@ export class ChatScreen {
       }
       const blocked = x.status === 'blocked';
       const marks = [
-        x.ttl ? 'timer' : '', x.pinned ? 'pin' : '', x.muted ? 'mute' : '', blocked ? 'blocked' : '', x.group?.mentions ? '@' : '',
+        x.ttl ? 'timer' : '', x.pinned ? 'pin' : '', ch.isMuted(x) ? 'mute' : '', blocked ? 'blocked' : '', x.group?.mentions ? '@' : '',
         x.unread && !blocked ? `(${x.unread})` : x.marked && !blocked ? '(new)' : '',
       ].filter(Boolean).join(' ');
       const preview =
@@ -1401,10 +1402,20 @@ export class ChatScreen {
           this.say(what(arg === 'on'));
         }, 'Could not change it.');
       }
-      case 'mute':
       case 'unmute':
         done();
-        return this.run(() => ch.setMuted(pub, name.toLowerCase() === 'mute'), 'Could not change it.');
+        return this.run(() => ch.setMuted(pub, false), 'Could not change it.');
+      case 'mute': {
+        const now = this.core.clockNow();
+        const always = !rest || rest.toLowerCase() === 'always';
+        const until = always ? 0 : this.core.parseWhen(rest, now);
+        if (!need(until === 0 || (until !== null && until > now), `Type /mute, or /mute and when it ends, such as ${TIME_EXAMPLES}.`)) return;
+        done();
+        return this.run(async () => {
+          await ch.setMuted(pub, true, until as number);
+          this.say(until ? `Muted until ${this.core.untilText(until, now)}, on this device.` : 'Muted until /unmute, on this device.');
+        }, 'Could not change it.');
+      }
       case 'pin':
       case 'unpin':
         done();
@@ -1463,7 +1474,7 @@ export class ChatScreen {
     }
     lines.push(`Disappearing messages: ${x.ttl ? this.core.ttlLabel(x.ttl) : 'off'}`);
     if (!ch.isNotes(x.pub)) lines.push(`Read receipts${x.group ? ' in groups' : ''}: ${ch.readOn(!!x.group) ? 'on' : 'off'} on this device${x.group ? ' (/receipts groups on, /receipts groups off)' : ' (/receipts on, /receipts off)'}`);
-    if (x.muted) lines.push('Muted.');
+    if (ch.isMuted(x)) lines.push(`${this.core.muteText(x, this.core.clockNow())}.`);
     this.overlay = { title: `${title} \u00b7 Esc closes`, lines, top: 0 };
     if (x.group || ch.isNotes(x.pub)) return;
     const o = this.overlay;
@@ -2973,7 +2984,7 @@ export class ChatScreen {
       else if (x.home) subs.push(`on ${c(x.home)}`);
       if (x.verified && !g) subs.push('verified');
       if (x.ttl && !g?.out) subs.push(`timer ${core.ttlLabel(x.ttl)}`);
-      if (x.muted) subs.push('muted');
+      if (ch.isMuted(x)) subs.push('muted');
       sub = subs.join(' \u00b7 ');
       if (x.status === 'request' && !g) {
         notices.push({ text: `Not in your contacts. ${title} is the name they typed themselves.  /accept   /block   /decline`, s: BOLD });

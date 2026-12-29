@@ -10,6 +10,7 @@ import { splitPaths } from '../src/tui/files.ts';
 import { richLines } from '../src/tui/view.ts';
 import { MAX_FORMAT_NOTE, boxesOf, plainText, shownBlocks, toggleTask } from '../../web/src/lib/markdown.ts';
 import { LATER_TOO_FAR, REMIND_TOO_FAR, laterOk, parseWhen, remindOk, whenText } from '../../web/src/lib/remind.ts';
+import { untilText } from '../../web/src/lib/mute.ts';
 import { takesFiles } from '../../web/src/lib/sharein.ts';
 import { canStar } from '../../web/src/lib/star.ts';
 import { cleanName, parseContactLink } from '../../shared/src/index.ts';
@@ -70,7 +71,7 @@ function world(cols = 110) {
     hasOlder: false, loadingOlder: false, hasNewer: false, canTrim: false, unreadFrom: null as string | null,
     active: null as string | null, messages: [] as Row[], readReceipts: false, groupReadReceipts: false, multi: true, retention: 30 * DAY, maxFile: 1e7, autoDownload: 'always', maxGroup: 5,
     onNotify: null as null | ((t: string, b: string, p: string) => void),
-    reminders: [] as Row[], scheduled: [] as Row[],
+    reminders: [] as Row[], scheduled: [] as Row[], isMuted: (x: Row) => !!x.muted && !(x.mutedUntil <= now),
     contacts: [
       person('ann', 'Ann'), person('bo', 'Bo'), person('cy', 'Cy'), person(ME, 'Notes'), person('eve', 'Eve', { status: 'request' }), person('dan', 'Dan', { status: 'blocked' }),
       person('G', 'The group', { group: { members: [ME, 'ann'], owner: 'ann' } }), person('L', 'Left group', { group: { members: [], owner: 'ann', out: 'left' } }),
@@ -175,6 +176,11 @@ function world(cols = 110) {
       this.contacts = [...this.contacts, person(pub, name)];
       return pub;
     },
+    async setMuted(pub: string, on: boolean, until = 0) {
+      log.push(`mute:${pub}:${on}:${until && until - START}`);
+      this.contacts = this.contacts.map((x) => (x.pub === pub ? { ...x, muted: on, mutedUntil: until || undefined } : x));
+      changed();
+    },
     slowGroup: null as null | Promise<void>,
     async createGroup(name: string, pubs: string[]) {
       if (this.slowGroup) await this.slowGroup;
@@ -193,7 +199,7 @@ function world(cols = 110) {
     preview: (m: Row) => m.text, quoteText: (q: Row) => q.text, pinnable: () => true, canStar, mentionsIn: () => [], activeMembers: () => [],
     ttlLabel: String, TTL_CHOICES: [], REACTIONS: ['A'], onceLabel: () => 'View once', canOpenOnce: () => true, clockNow: () => now,
     getMessage: async (peer: string, id: string) => rows[peer]?.find((m) => m.id === id),
-    laterOk, remindOk, parseWhen, whenText, LATER_TOO_FAR, REMIND_TOO_FAR, takesFiles, MAX_FORWARD_CHATS: 3, MIN_GROUP_CREATE: 3, STARRED_MAX: 500, cleanName, MAX_ALBUM: 10,
+    laterOk, remindOk, parseWhen, whenText, LATER_TOO_FAR, REMIND_TOO_FAR, untilText, takesFiles, MAX_FORWARD_CHATS: 3, MIN_GROUP_CREATE: 3, STARRED_MAX: 500, cleanName, MAX_ALBUM: 10,
     contactLink: (s: string) => parseContactLink(s, 'my.example'),
     listStarredAll: async (_n: number, inChat: (p: string) => boolean) => Object.values(rows).flat().filter((m) => m.starred && canStar(m) && inChat(m.peer)).sort((a, b) => b.ts - a.ts),
     searchAll: async () => (log.push('search'), 0), tagQuery: () => null, SEARCH_ALL_MAX: 500,
@@ -494,6 +500,27 @@ const CLEAR = '\x15';
   await settle();
   await w.key('\x1b[C');
   check('Enter makes it and opens it', took() === 'group:Trip:ann,bo' && w.chats.active === 'NG', w.D());
+  w.screen.stop();
+}
+
+// ---------- Mute for a time ----------
+{
+  const w = world();
+  w.screen.start();
+  await settle();
+  await w.open('Bo');
+  await w.line('/mute 8h');
+  check('/mute 8h: muted, and until when is said', /^mute:bo:true:\d+$/.test(took()) && w.D().includes('Muted until today, 20:') && w.D().includes('mute'), w.D());
+  await w.line('/mute whenever');
+  check('/mute with no time in it: said, nothing changes', took() === '' && w.D().includes('/mute and when it ends'), w.D());
+  await w.key(CLEAR);
+  await w.line('/mute 21.12.2025');
+  check('...nor with one that has passed', took() === '' && w.D().includes('/mute and when it ends'), w.D());
+  await w.key(CLEAR);
+  await w.line('/mute');
+  check('/mute alone: until /unmute', took() === 'mute:bo:true:0' && w.D().includes('until /unmute'), w.D());
+  await w.line('/unmute');
+  check('/unmute', took() === 'mute:bo:false:0');
   w.screen.stop();
 }
 

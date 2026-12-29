@@ -1369,12 +1369,24 @@ signed envelopes along and deletes them once they're delivered.
   - A star doesn't keep a message that disappears or is deleted for everyone.
     It does keep its file when [old files are cleaned up](#media).
 - <a id="chat-menu"></a>**Menu on a chat in the list:** right-click, a long press
-  on a touch screen, or the menu key / Shift+F10 opens **Mute**, **Pin to top**,
+  on a touch screen, or the menu key / Shift+F10 opens [**Mute**](#mute), **Pin to top**,
   **Archive** and **Mark as unread** (on an unread chat **Mark as read**,
   which does what opening it does, read receipts too). The same entries and
   rules as on the chat info page (`web/src/lib/chatmenu.ts`), so Notes has
   only Pin. Chats in **Archived** have it too; requests, invitations, search
   hits and starred messages don't. Esc, a tap elsewhere or scrolling closes it.
+- <a id="mute"></a>**Mute** ([menu in the chat list](#chat-menu) or chat info page) asks for how
+  long: **1 hour**, **8 hours**, **until tomorrow, 9:00** (before 5 in the
+  morning: until 9:00 the same day) or **always**. A muted chat makes no
+  pop-ups and doesn't count on the app badge; messages in a group that mention me
+  with @ still do. The end is shown on the chat info page and
+  when pointing at the crossed bell. When it is over, new messages notify again at
+  once, and the icon and the badge follow within about half a minute; what came
+  in meanwhile makes no pop-ups afterwards. **Unmute** ends it earlier. It is kept on
+  this device only. The end is stored on the chat's row (`mutedUntil`) and compared
+  with the clock (`web/src/lib/mute.ts`); nothing is written when it passes. The
+  server isn't told, so with cha7 closed the general "New message" alert can still come. In the
+  [terminal client](#tui): `/mute 8h`, `/mute tomorrow 9:00`, `/mute`, `/unmute`.
 - <a id="pin-archive"></a>**Pinned and archived chats** ([menu in the chat list](#chat-menu) or chat info page): **Pin to top** keeps a chat
   above the rest of the list (at most 5; Notes is pinned the first
   time and counts). **Archive** moves a chat out of the list into
@@ -5482,7 +5494,7 @@ told by colour alone, and "sent", "delivered", "read" are words.
   says yes: any other key cancels and what is typed right behind it is
   dropped. So a word typed there by mistake ("delivery") changes nothing.
 - **Commands** in the box: `/info` (safety number), `/members`, `/timer`,
-  `/mute`, `/pin`, `/archive` (and their `un` forms), `/unread`, `/receipts`,
+  `/mute` (with a time: `/mute 8h`), `/pin`, `/archive` (and their `un` forms), `/unread`, `/receipts`,
   `/file`, `/save`, `/react` and any emoji for the chosen message (alone: takes
   yours back), `/later`, `/scheduled`, `/remind`, `/reminders`, `/starred`, `/add`,
   `/group`, `/sound`, `/find`, `/pinned`, `/accept`, `/block`, `/decline`,

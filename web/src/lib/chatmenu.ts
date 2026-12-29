@@ -11,6 +11,7 @@ export type ActChat = {
   status: string;
   unread: number;
   marked?: boolean;
+  /** Muted now (a mute for a time may have ended: lib/mute.ts). */
   muted?: boolean;
   pinned?: boolean;
   archived?: boolean;

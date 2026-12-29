@@ -95,7 +95,7 @@ function world() {
     get unreadTotal() {
       return this.contacts.reduce((n, x) => n + x.unread, 0);
     },
-    reminders: [] as Row[], scheduled: [] as Row[], reminderOf: () => undefined, scheduledFor: () => [] as Row[],
+    reminders: [] as Row[], scheduled: [] as Row[], isMuted: (x: Row) => !!x.muted && !(x.mutedUntil <= now), reminderOf: () => undefined, scheduledFor: () => [] as Row[],
     isNotes: () => false, readOn: () => false, memberName: (p: string) => p, memberOwnName: (p: string) => p, canEdit: () => false, canDeleteForAll: () => false,
     autoOk: () => true,
     quoteOf: (m: Row) => ({ id: m.id, author: m.peer, text: m.text, kind: 'text' }),

@@ -143,6 +143,7 @@ import { RANK, batchNeeds, blankContact, chatLine, displayName, fileDone, fileDo
 import { OLD_STAR_AT, STARS_TOLD_KEY, applyStar } from './star.ts';
 import { diag } from './diag.ts';
 import { serverKeyHint } from './serverkey.ts';
+import { isMuted, muteFields } from './mute.ts';
 import { clockKnown, clockNow, clockOffset, clockRestore, clockTell, heldDump, heldRestore, heldText, heldTill, onClock, resumeSigned, signedRefusals, sweepDump, sweepNow, sweepRestore, syncClock } from './clock.ts';
 import { GoneError, downloadFile, encryptChunks, newBlobRef, uploadChunks } from './media.ts';
 import { HUGE_IMAGE, isHugeImage } from './imagesize.ts';
@@ -575,12 +576,28 @@ export class Chats {
     const at = (c: Contact) => c.group?.invite?.at ?? c.lastTs;
     return [...this.contacts].filter((c) => c.status === 'request' || !!c.group?.invite).sort((a, b) => at(b) - at(a));
   }
+  /** Goes up when a mute ended, and with a new day ("until tomorrow" is "until today" then): what asks `isMuted` is drawn again. */
+  muteEnded = $state(0);
+  private muteLooked = 0;
+  /** Is this chat muted now? (A mute for a time ends by itself, lib/mute.ts.) */
+  isMuted(c: Contact): boolean {
+    void this.muteEnded;
+    return isMuted(c, clockNow());
+  }
+  /** Did a mute end since the last look? Then the badge and the icons follow. */
+  private lookMutes(): void {
+    const now = clockNow();
+    const from = this.muteLooked;
+    this.muteLooked = now;
+    // (Either way: a corrected clock may run back over an end.)
+    if (this.contacts.some((c) => c.muted && c.mutedUntil && c.mutedUntil > Math.min(from, now) && c.mutedUntil <= Math.max(from, now)) || new Date(from).toDateString() !== new Date(now).toDateString()) this.muteEnded++;
+  }
   get unreadTotal(): number {
     // A muted chat still shows its own badge; it just doesn't nag from outside.
     // (A muted group still counts the messages that mention me.)
     // A group that waits for my Join or Ignore counts as one; so does a chat I marked as unread.
     return this.contacts.reduce(
-      (n, c) => n + (c.status === 'blocked' ? 0 : c.muted ? (c.group?.mentions ?? 0) : c.unread + (c.group?.invite ? 1 : 0) + (c.marked && !c.unread ? 1 : 0)),
+      (n, c) => n + (c.status === 'blocked' ? 0 : this.isMuted(c) ? (c.group?.mentions ?? 0) : c.unread + (c.group?.invite ? 1 : 0) + (c.marked && !c.unread ? 1 : 0)),
       0,
     );
   }
@@ -683,6 +700,7 @@ export class Chats {
     // Disappearing messages that ran out while the app was closed go before anything is shown.
     await this.sweepExpired().catch(() => {});
     this.expireTimer = setInterval(() => {
+      this.lookMutes();
       void this.sweepExpired().catch(() => {});
       void this.sweepOldMedia().catch(() => {}); // looks once an hour
     }, EXPIRE_SWEEP_MS);
@@ -2819,10 +2837,12 @@ export class Chats {
     await this.readAll(pub);
   }
 
-  /** Mutes a chat: no notifications, and it stops counting in the badge (this device only). */
-  async setMuted(pub: string, muted: boolean): Promise<void> {
+  /** Mutes a chat: no notifications, and it stops counting in the badge (this device only). `until`: when that ends by itself (0: never). */
+  async setMuted(pub: string, muted: boolean, until = 0): Promise<void> {
     const c = await getContact(pub);
-    if (c) await this.save({ ...c, muted });
+    if (!c) return;
+    const { muted: _m, mutedUntil: _mu, ...rest } = c;
+    await this.save({ ...rest, ...muteFields(muted, until) });
   }
 
   /**

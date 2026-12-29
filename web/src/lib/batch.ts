@@ -64,6 +64,7 @@ import {
 } from './groups.ts';
 import { MISSING_QUOTE, ONCE_PREVIEW, missingQuote, onceKindOf, onceQuote, onceScrub } from './once.ts';
 import { EXP_PREVIEW, expQuote, expiryOf } from './expire.ts';
+import { isMuted } from './mute.ts';
 import { applyStar } from './star.ts';
 import { receiptTimes } from './receipts.ts';
 import { LATER_KEY, REMINDERS_KEY, applyLater, applyRemind, cleanLater, cleanReminders, remKey, reminderFired } from './held.ts';
@@ -765,7 +766,7 @@ class Planner {
     if (accepted) this.receiptEffect(m, viewing);
     // Photos, audio and files from contacts download by themselves (if the setting allows); requests wait for a tap.
     if (msg.media && accepted && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
-    if (hidden && !c.muted) {
+    if (hidden && !isMuted(c, this.ctx.now)) {
       // Strangers don't get to choose what pops up on your screen.
       this.effects.push({ t: 'notify', title: accepted ? displayName(c) : 'cha7', body: accepted ? preview(msg) : '', pub: m.from });
     }
@@ -930,7 +931,7 @@ class Planner {
     this.receiptEffect(m, viewing, gid);
     if (msg.media && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
     // A muted group stays quiet, except when the message mentions me.
-    if (hidden && (!c.muted || mine)) {
+    if (hidden && (!isMuted(c, this.ctx.now) || mine)) {
       const who = memberName(m.from, this.s.contacts.get(m.from), c.group);
       this.effects.push({ t: 'notify', title: displayName(c), body: `${who}: ${preview(msg)}`, pub: gid });
     }
@@ -1034,7 +1035,7 @@ class Planner {
           group: { members: next.members, owner: next.owner, ver: next.ver, sig: next.sig, ...(next.homes ? { homes: next.homes } : {}), out: 'invited', invite },
         };
     this.save(row);
-    if (this.ctx.hidden && !row.muted) {
+    if (this.ctx.hidden && !isMuted(row, this.ctx.now)) {
       const who = memberName(m.from, this.s.contacts.get(m.from), { names: p.names });
       this.effects.push({ t: 'notify', title: next.name, body: `${who} added you${back ? ' back' : ''}. Join?`, pub: next.id });
     }
@@ -1349,7 +1350,7 @@ class Planner {
     if (existing?.status !== 'accepted') this.effects.push({ t: 'started', pub: from });
     // They know me (they joined with my invite): my profile photo goes to them.
     this.effects.push({ t: 'avatar' });
-    if (this.ctx.hidden && !c.muted) this.effects.push({ t: 'notify', title: displayName(c), body: 'Joined with your invite', pub: from });
+    if (this.ctx.hidden && !isMuted(c, this.ctx.now)) this.effects.push({ t: 'notify', title: displayName(c), body: 'Joined with your invite', pub: from });
   }
 
   /** Something I did on another device of mine. `m`: the envelope it came in. */
@@ -1610,7 +1611,7 @@ class Planner {
     this.store(msg);
     this.save(c);
     this.held(REMINDERS_KEY, reminderFired(cleanReminders(this.s.kv.get(REMINDERS_KEY)), p.peer, p.id, m.id, m.ts));
-    if (hidden && !c.muted) this.effects.push({ t: 'notify', title: REMINDER_TITLE, body: quoteLine(q).slice(0, 140) || REMINDER_TITLE, pub: me });
+    if (hidden && !isMuted(c, this.ctx.now)) this.effects.push({ t: 'notify', title: REMINDER_TITLE, body: quoteLine(q).slice(0, 140) || REMINDER_TITLE, pub: me });
   }
 
   /**

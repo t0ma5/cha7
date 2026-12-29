@@ -30,6 +30,22 @@ const local = (t: number) => {
 const zoneOk = new Date(2026, 0, 15, 12).getTimezoneOffset() === -120 && new Date(2026, 6, 15, 12).getTimezoneOffset() === -180;
 check('the test runs in a zone with summer time (TZ is honoured)', zoneOk);
 
+// ---------- mute for a time (web/src/lib/mute.ts) ----------
+{
+  const { cleanUntil, muteUntil, isMuted, muteChoices, muteFields, muteText } = await import('../web/src/lib/mute.ts');
+  const now = at(2026, 12, 17, 10, 20, 31);
+  const p = muteChoices(now);
+  check('mute: 1 hour, 8 hours, tomorrow 9:00, always', p.map((x) => (x.until ? local(x.until) : 'always')).join() === '2026-12-17 11:20,2026-12-17 18:20,2026-12-18 9:00,always');
+  const night = muteChoices(at(2026, 12, 18, 1, 30))[2];
+  check('mute at night: until this morning, not a day later', local(night.until) === '2026-12-18 9:00' && night.label === 'Until this morning, 9:00');
+  check('a sheet left open for hours: the hour starts at the tap', muteUntil('hour', now + 5 * HOUR) === toMinute(now + 6 * HOUR) && muteUntil('always', now) === 0);
+  check('muted until its end, not at it', isMuted({ muted: true, mutedUntil: now + 1 }, now) && !isMuted({ muted: true, mutedUntil: now }, now));
+  check('muted without an end stays; an end without a mute is none', isMuted({ muted: true }, now) && !isMuted({ mutedUntil: now + 1 }, now));
+  check('the row: an end only with a mute', JSON.stringify([muteFields(true, 5), muteFields(true), muteFields(false, 5)]) === '[{"muted":true,"mutedUntil":5},{"muted":true},{"muted":false}]');
+  check('in words', muteText({ muted: true, mutedUntil: p[2].until }, now) === 'Muted until tomorrow, 9:00' && muteText({ muted: true }, now) === 'Muted' && muteText({ muted: true, mutedUntil: 1 }, now) === '');
+  check('an end from a backup is a time or none', cleanUntil(7.5) === 7 && [NaN, Infinity, -1, 0, '9', null, {}].every((x) => cleanUntil(x) === 0));
+}
+
 // ---------- the presets ----------
 {
   // Thursday 17 Dec 2026, 10:20 and a few seconds.

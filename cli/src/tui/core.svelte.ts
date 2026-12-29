@@ -77,6 +77,7 @@ export function watchScreen(chats: Chats, changed: () => void): () => void {
       void chats.retention;
       void chats.devices;
       void chats.reminders;
+      void chats.muteEnded;
       void chats.scheduled;
       changed();
     });
@@ -102,6 +103,7 @@ export { MAX_FORWARD_CHATS } from '../../../web/src/lib/chats.svelte.ts';
 export { STARRED_MAX, listStarredAll } from '../../../web/src/lib/db.ts';
 export { MAX_FORMAT_NOTE, toggleTask } from '../../../web/src/lib/markdown.ts';
 export { LATER_TOO_FAR, REMIND_TOO_FAR, laterOk, parseWhen, remindOk, whenText } from '../../../web/src/lib/remind.ts';
+export { muteText, untilText } from '../../../web/src/lib/mute.ts';
 export { takesFiles } from '../../../web/src/lib/sharein.ts';
 /** A contact link as it was typed or pasted; `home` is the server it names, '' for the one this profile is on. */
 export const contactLink = (text: string): ReturnType<typeof parseContactLink> => parseContactLink(text, location.host);

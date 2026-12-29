@@ -30,6 +30,8 @@
   import { parseRemind, whenText } from '../lib/remind.ts';
   import type { Reminder } from '../lib/held.ts';
   import TimeSheet from './TimeSheet.svelte';
+  import MuteSheet from './MuteSheet.svelte';
+  import { muteText } from '../lib/mute.ts';
   import HeldList from './HeldList.svelte';
   import { MAX_FORMAT_NOTE, todoText, toggleTask } from '../lib/markdown.ts';
   import { NOTE_CUT, isNote, rowOnShelf, shelfCards, sortCards, tagCounts, type NoteFilter, type NotesShelf } from '../lib/notes.ts';
@@ -2019,15 +2021,19 @@
     }
   });
 
+  /** "Mute" was pressed: for how long (MuteSheet.svelte). */
+  let muteFor = $state.raw<{ pub: string; now: number } | null>(null);
+
   // ---------- The phone's back gesture over the chat (lib/backstack.ts) ----------
   // A page open over the chat (a photo, a note, the gallery, the chat's info,
   // the P2P pages) is one more step in the browser's history: back closes the
   // top one, in the same order as Esc, and the chat stays open. Something
   // still open under it (or a note that could not be saved) gets a step again.
-  const overChat = $derived(!!(onceShown || (p2pHere && p2pOpen && !nearSetup) || viewer || notePage || gallery || p2pNear || p2pInfo || menu));
+  const overChat = $derived(!!(onceShown || (p2pHere && p2pOpen && !nearSetup) || viewer || notePage || gallery || p2pNear || p2pInfo || menu || muteFor));
   let layerGen = $state(0);
   function closeTop() {
-    if (onceShown) onceShown = null;
+    if (muteFor) muteFor = null;
+    else if (onceShown) onceShown = null;
     else if (p2pHere && p2pOpen && !nearSetup) p2pOpen = false;
     else if (viewer) viewer = null;
     else if (notePage) notePageEl?.requestClose(); // (saves what is being typed first)
@@ -2598,11 +2604,17 @@
     }
   }
 
-  /** A button of the chat info page's first row (lib/chatmenu.ts `chatActs`). */
+  const muted = $derived(!!c && chats.isMuted(c));
+  const muteLine = $derived((void chats.muteEnded, c ? muteText(c, clockNow()) : ''));
+  /** The chat info page's first row, as the chat is now. */
+  const infoActs = $derived(c ? chatActs({ ...c, muted }, notes) : []);
+
+  /** A button of that row (lib/chatmenu.ts `chatActs`). */
   function doAct(a: ChatAct) {
     if (!c) return;
     const pub = c.pub;
-    if (a.id === 'mute') void chats.setMuted(pub, !a.on);
+    if (a.id === 'mute' && !a.on) muteFor = { pub, now: clockNow() };
+    else if (a.id === 'mute') void chats.setMuted(pub, false);
     else if (a.id === 'pin') void gDo(() => chats.setPinned(pub, !a.on));
     else if (a.id === 'archive') void gDo(() => chats.setArchived(pub, !a.on));
     else if (a.id === 'unread') void markUnread();
@@ -3838,8 +3850,9 @@
       <div class="panel chatmenu">
         <div class="sect">
           <div class="seg">
-            {#each chatActs(c, notes) as a (a.id)}{@render actBtn(a)}{/each}
+            {#each infoActs as a (a.id)}{@render actBtn(a)}{/each}
           </div>
+          {#if muted && c.mutedUntil}<p class="small" role="status">{muteLine}.</p>{/if}
           <p class="muted small">
             A muted group sends no pop-ups or badge count, except for messages that mention you with @. An archived chat
             moves under “Archived” in the chat list and stays there when new messages come. Mute applies to this device
@@ -3978,18 +3991,19 @@
         {/if}
         <!-- Notes: no mute, archive or "Mark as unread" (nothing comes in from anyone, and it should stay first);
              Pin sits beside Export notes below. Only a Notes chat muted or archived before still gets the way back. -->
-        {#if notes && (c.muted || c.archived)}
+        {#if notes && (muted || c.archived)}
         <div class="sect">
           <div class="seg">
-            {#each chatActs(c, notes).filter((a) => a.id !== 'pin') as a (a.id)}{@render actBtn(a)}{/each}
+            {#each infoActs.filter((a) => a.id !== 'pin') as a (a.id)}{@render actBtn(a)}{/each}
           </div>
         </div>
         {/if}
         {#if !notes}
         <div class="sect">
           <div class="seg">
-            {#each chatActs(c, notes) as a (a.id)}{@render actBtn(a)}{/each}
+            {#each infoActs as a (a.id)}{@render actBtn(a)}{/each}
           </div>
+          {#if muted && c.mutedUntil}<p class="small" role="status">{muteLine}.</p>{/if}
           <p class="muted small">
             Muted chats send no pop-ups or badge count. If cha7 is closed, a general “New message” alert can still
             arrive: for privacy, it doesn't say which chat it's from. An archived chat moves under “Archived” in the
@@ -3998,7 +4012,7 @@
           </p>
         </div>
         {/if}
-        <div class="sect" class:topline={!notes || c.muted || c.archived}>
+        <div class="sect" class:topline={!notes || muted || c.archived}>
           <label for="alias">Rename “{notes ? displayName(c) : c.name || displayName(c)}” on this device</label>
           <div class="row namerow">
             <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
@@ -4024,7 +4038,7 @@
           <span class="label"><Icon name="note" /> Notes</span>
           <div class="row">
             <button type="button" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes'}</button>
-            {#each chatActs(c, notes).filter((a) => a.id === 'pin') as a (a.id)}{@render actBtn(a)}{/each}
+            {#each infoActs.filter((a) => a.id === 'pin') as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           <p class="muted small">
             One Markdown file per note, named after its title, with date and tags; photos and files in a “media” folder.
@@ -5280,6 +5294,19 @@
 
 {#if heldList && c}
   <HeldList {chats} peer={heldList === 'later' ? c.pub : null} onOpen={(r) => ((heldList = null), goTo(r.peer, r.id))} onTime={heldTime} onClose={() => (heldList = null)} />
+{/if}
+
+{#if muteFor && c && muteFor.pub === c.pub}
+  <MuteSheet
+    name={displayName(c)}
+    group={!!grp}
+    now={muteFor.now}
+    onPick={(until) => {
+      const pub = muteFor!.pub;
+      muteFor = null;
+      void gDo(() => chats.setMuted(pub, true, until));
+    }}
+    onClose={() => (muteFor = null)} />
 {/if}
 
 {#if timeSheet && c}
