@@ -88,7 +88,7 @@ class Db {
 function canon(p: BatchPlan): string {
   const sort = <T>(xs: T[]) => xs.map((x) => JSON.stringify(x)).sort();
   const w = p.writes;
-  return JSON.stringify([sort(w.files), sort(w.cleared), sort(w.rows), sort(w.seen), sort(w.gone), sort(w.contacts), w.kv, p.unknown, p.closed, p.effects]);
+  return JSON.stringify([sort(w.files), sort(w.cleared), sort(w.rows), sort(w.seen), sort(w.gone), sort(w.contacts), w.kv, p.unknown, p.quiet, p.closed, p.effects]);
 }
 
 const contact = (pub: string, status: Contact['status'], more: Partial<Contact> = {}): Contact => ({
@@ -126,6 +126,15 @@ const fresh = (...cs: Contact[]) => {
   check('a contact gets "delivered", and no pop-up while the app is in front', kinds(p) === 'receipt' && eff(p, 'receipt')[0].kind === 'delivered');
   check('one row, one seen marker, one contact written', p.writes.rows.length === 1 && p.writes.seen.length === 1 && p.writes.contacts.length === 1);
   check('nothing is of an unknown type', p.unknown.join() === 'false');
+}
+{
+  // A muted chat asks for no push either: said per message, only where the mute is what kept a pop-up away.
+  const d = fresh(contact(ANN, 'accepted', { muted: true }), contact(BOB, 'accepted'));
+  check('app in front: nothing is marked quiet', d.run([text(ANN, 'a')]).quiet.join() === 'false');
+  d.ctx = { ...d.ctx, hidden: true };
+  const seen = text(ANN, 'c');
+  check('app hidden: only the muted chat\'s message is quiet, in its place in the batch', d.run([text(BOB, 'b'), seen, text(BOB, 'd')]).quiet.join() === 'false,true,false');
+  check('a call from a muted contact is not quiet', d.run([env(ANN, { t: 'p2p', kind: 'ring' } as unknown as Payload)]).quiet.join() === 'false');
 }
 {
   const d = fresh(contact(ANN, 'accepted', { unread: 2 }));

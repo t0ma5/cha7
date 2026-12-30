@@ -1385,7 +1385,9 @@ signed envelopes along and deletes them once they're delivered.
   in meanwhile makes no pop-ups afterwards. **Unmute** ends it earlier. It is kept on
   this device only. The end is stored on the chat's row (`mutedUntil`) and compared
   with the clock (`web/src/lib/mute.ts`); nothing is written when it passes. The
-  server isn't told, so with cha7 closed the general "New message" alert can still come. In the
+  server has no list of muted chats. With cha7 running but hidden, the app says with its
+  [ack](#web-push) that a message needs no alert, so none comes. With cha7 closed, or put to sleep
+  by the browser or phone, the general "New message" alert can still come. In the
   [terminal client](#tui): `/mute 8h`, `/mute tomorrow 9:00`, `/mute`, `/unmute`.
 - <a id="pin-archive"></a>**Pinned and archived chats** ([menu in the chat list](#chat-menu) or chat info page): **Pin to top** keeps a chat
   above the rest of the list (at most 5; Notes is pinned the first
@@ -3633,7 +3635,14 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
 - <a id="web-push"></a>**Web Push:** one subscription per device, only real push services allowed.
   Real messages wake devices that are closed, away (also when the hidden app
   took the message and nothing had to be stored), or
-  didn't ack a live delivery (at most once every 15 s). That push has no
+  didn't ack a live delivery (at most once every 15 s). A hidden app that
+  took a live message in a [muted](#mute) chat marks its ack (`q: 1` on the
+  key), and that device isn't pushed for it. The mark goes out only while the
+  app is hidden with pop-ups off; from it the server learns that this one
+  message (whose sender it knows) was muted there, not in which chat, and
+  stores nothing. A call, or a group message that mentions me, is never
+  marked. An app that is closed or asleep can't answer in time, so there the
+  push comes. That push has no
   payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
   secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
   - <a id="push-contact"></a>*The contact the push services see (`sub`)* is

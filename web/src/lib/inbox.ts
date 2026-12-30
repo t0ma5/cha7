@@ -124,10 +124,12 @@ export interface Incoming {
 
 /**
  * What became of one received message: `done` = stored, or dropped for good
- * (ack it); `wait` = left on the server for a newer app; `failed` = could not
- * be stored (no ack, it comes again).
+ * (ack it); `quiet` = the same, in a chat that is muted here (a hidden app says
+ * so with the ack, and the server doesn't push this device for it); `wait` =
+ * left on the server for a newer app; `failed` = could not be stored (no ack,
+ * it comes again).
  */
-export type Taken = 'done' | 'wait' | 'failed';
+export type Taken = 'done' | 'quiet' | 'wait' | 'failed';
 
 export interface InboxOptions {
   onStatus(s: Status): void;
@@ -945,7 +947,7 @@ export class Inbox {
 
     // First verify and decrypt the whole frame (nothing is stored yet), then
     // hand it over as one batch: one database transaction for all of it.
-    type AckKey = { from: string; id: string; k?: number };
+    type AckKey = { from: string; id: string; k?: number; q?: 1 };
     /** Per envelope of the frame: its ack, or null while it must stay on the server. */
     const acks: (AckKey | null)[] = [];
     const items: Incoming[] = [];
@@ -1017,6 +1019,8 @@ export class Inbox {
       slots.forEach((s, i) => {
         // `wait`: from a newer app, not acked, so it stays on the server until this app updates.
         if (taken[i] === 'done') acks[s.n] = s.key;
+        // The mark only where it matters: a live one, while the server thinks of this device as hidden.
+        else if (taken[i] === 'quiet') acks[s.n] = this.away && !s.key.k ? { ...s.key, q: 1 } : s.key;
         else if (taken[i] !== 'wait') failed++;
       });
     }

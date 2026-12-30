@@ -410,6 +410,8 @@ export interface BatchPlan {
    * limits). Everything else is done with once the writes are committed.
    */
   unknown: boolean[];
+  /** Per message: it would have made a pop-up, but its chat is muted here (so no push for it either). */
+  quiet: boolean[];
   /** Rows written, as they are at the end, in the order they were first touched (for the open chat). */
   rows: Message[];
   /** Contacts written, and removed, for the chat list. */
@@ -536,8 +538,14 @@ export function batchNeeds(items: Incoming[], ctx: BatchCtx): BatchNeeds {
  */
 export function planBatch(state: BatchState, items: Incoming[], ctx: BatchCtx): BatchPlan {
   const plan = new Planner(state, ctx);
-  const unknown = items.map((m) => plan.take(m));
-  return plan.finish(unknown);
+  const quiet: boolean[] = [];
+  const unknown = items.map((m) => {
+    plan.hushed = false;
+    const u = plan.take(m);
+    quiet.push(plan.hushed);
+    return u;
+  });
+  return plan.finish(unknown, quiet);
 }
 
 /** The rules of each message type. They read and change the planned state, never the database. */
@@ -557,6 +565,8 @@ class Planner {
   private seen: BatchWrites['seen'] = [];
   private kv = new Set<string>();
   private effects: Effect[] = [];
+  /** The message being taken makes no pop-up because its chat is muted (see `popUp`). */
+  hushed = false;
 
   constructor(s: BatchState, ctx: BatchCtx) {
     this.s = s;
@@ -612,6 +622,13 @@ class Planner {
     const s = this.s.contacts.get(m.from);
     const home = m.from === this.ctx.me ? '' : (m.home ?? '');
     return cardHomeFor(p, home, home && s?.home === home ? s.hk : undefined, this.ctx.selfHost, this.ctx.selfKey);
+  }
+
+  /** A pop-up for something new in the chat `c`, if the app is in the background: not while the chat is muted, unless `always` (a mention). */
+  private popUp(c: Contact, title: string, body: string, always = false): void {
+    if (!this.ctx.hidden) return;
+    if (isMuted(c, this.ctx.now) && !always) this.hushed = true;
+    else this.effects.push({ t: 'notify', title, body, pub: c.pub });
   }
 
   /** One received message. Returns true if it is of an unknown type from someone I trust. */
@@ -766,10 +783,8 @@ class Planner {
     if (accepted) this.receiptEffect(m, viewing);
     // Photos, audio and files from contacts download by themselves (if the setting allows); requests wait for a tap.
     if (msg.media && accepted && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
-    if (hidden && !isMuted(c, this.ctx.now)) {
-      // Strangers don't get to choose what pops up on your screen.
-      this.effects.push({ t: 'notify', title: accepted ? displayName(c) : 'cha7', body: accepted ? preview(msg) : '', pub: m.from });
-    }
+    // Strangers don't get to choose what pops up on your screen.
+    this.popUp(c, accepted ? displayName(c) : 'cha7', accepted ? preview(msg) : '');
   }
 
   /**
@@ -931,10 +946,7 @@ class Planner {
     this.receiptEffect(m, viewing, gid);
     if (msg.media && this.ctx.autoOk(msg.media)) this.effects.push({ t: 'fetch', msg });
     // A muted group stays quiet, except when the message mentions me.
-    if (hidden && (!isMuted(c, this.ctx.now) || mine)) {
-      const who = memberName(m.from, this.s.contacts.get(m.from), c.group);
-      this.effects.push({ t: 'notify', title: displayName(c), body: `${who}: ${preview(msg)}`, pub: gid });
-    }
+    this.popUp(c, displayName(c), `${memberName(m.from, this.s.contacts.get(m.from), c.group)}: ${preview(msg)}`, mine);
   }
 
   /** Another member's reaction in a group chat (one per member and message; '' takes it back). */
@@ -1035,10 +1047,7 @@ class Planner {
           group: { members: next.members, owner: next.owner, ver: next.ver, sig: next.sig, ...(next.homes ? { homes: next.homes } : {}), out: 'invited', invite },
         };
     this.save(row);
-    if (this.ctx.hidden && !isMuted(row, this.ctx.now)) {
-      const who = memberName(m.from, this.s.contacts.get(m.from), { names: p.names });
-      this.effects.push({ t: 'notify', title: next.name, body: `${who} added you${back ? ' back' : ''}. Join?`, pub: next.id });
-    }
+    this.popUp(row, next.name, `${memberName(m.from, this.s.contacts.get(m.from), { names: p.names })} added you${back ? ' back' : ''}. Join?`);
   }
 
   /** An invitation is gone (taken back, or ignored on another device of mine). A row that was only the invitation goes with it. */
@@ -1350,7 +1359,7 @@ class Planner {
     if (existing?.status !== 'accepted') this.effects.push({ t: 'started', pub: from });
     // They know me (they joined with my invite): my profile photo goes to them.
     this.effects.push({ t: 'avatar' });
-    if (this.ctx.hidden && !isMuted(c, this.ctx.now)) this.effects.push({ t: 'notify', title: displayName(c), body: 'Joined with your invite', pub: from });
+    this.popUp(c, displayName(c), 'Joined with your invite');
   }
 
   /** Something I did on another device of mine. `m`: the envelope it came in. */
@@ -1611,7 +1620,7 @@ class Planner {
     this.store(msg);
     this.save(c);
     this.held(REMINDERS_KEY, reminderFired(cleanReminders(this.s.kv.get(REMINDERS_KEY)), p.peer, p.id, m.id, m.ts));
-    if (hidden && !isMuted(c, this.ctx.now)) this.effects.push({ t: 'notify', title: REMINDER_TITLE, body: quoteLine(q).slice(0, 140) || REMINDER_TITLE, pub: me });
+    this.popUp(c, REMINDER_TITLE, quoteLine(q).slice(0, 140) || REMINDER_TITLE);
   }
 
   /**
@@ -1659,7 +1668,7 @@ class Planner {
     }
   }
 
-  finish(unknown: boolean[]): BatchPlan {
+  finish(unknown: boolean[], quiet: boolean[]): BatchPlan {
     const rows = [...this.rows].map((k) => this.s.messages.get(k)!);
     const contacts = [...this.contacts].map((pub) => this.s.contacts.get(pub)!);
     const effects: Effect[] = [];
@@ -1684,6 +1693,7 @@ class Planner {
         kv: [...this.kv].map((k) => [k, this.s.kv.get(k)]),
       },
       unknown,
+      quiet,
       rows,
       contacts,
       gone: [...this.gone],

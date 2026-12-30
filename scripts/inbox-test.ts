@@ -191,6 +191,26 @@ check('a first try is not marked as a retry', FakeWS.last!.sent.filter((f) => f.
   await new Promise((r) => setTimeout(r, 20));
   const live = ws.sent.filter((f) => f.t === 'ack');
   check('a live message is a batch of one, acked without a key', batches.length === 1 && batches[0].length === 1 && live[0]?.keys?.length === 1 && live[0].keys[0].k === undefined && live[0].keys[0].id === third.id);
+  // A message in a muted chat: the ack asks for no push, only from a hidden app and only for a live one.
+  {
+    onBatch = async (items) => items.map(() => 'quiet');
+    const ackOf = async (f: object) => {
+      ws.sent.length = 0;
+      ws.onmessage?.({ data: JSON.stringify({ t: 'msgs', envs: [third], ...f }) });
+      await new Promise((r) => setTimeout(r, 20));
+      const k = ws.sent.filter((x) => x.t === 'ack')[0]?.keys?.[0] as { id: string; k?: number; q?: number } | undefined;
+      return k?.id === third.id ? `${k.k ?? '-'}/${k.q ?? '-'}` : 'no ack';
+    };
+    check('muted, app in front: a plain ack', (await ackOf({})) === '-/-');
+    inbox.setAway(true);
+    check('muted, app hidden: the ack asks for no push', (await ackOf({})) === '-/1');
+    check('... not for one that waited on the server', (await ackOf({ ks: [5000] })) === '5000/-');
+    onBatch = async (items) => items.map(() => 'done');
+    check('not muted, app hidden: a plain ack', (await ackOf({})) === '-/-');
+    inbox.setAway(false);
+    const parsed = (q: unknown) => JSON.stringify(parseClientFrame(JSON.stringify({ t: 'ack', keys: [{ from: pub, id: third.id, q }] })));
+    check('the server takes the mark, and nothing else in its place', parsed(1).includes('"q":1') && !parsed(2).includes('"q"') && !parsed('1').includes('"q"') && !parsed(undefined).includes('"q"'));
+  }
   ws.sent.length = 0;
 }
 

@@ -1356,7 +1356,7 @@ export class Chats {
     }
     // How long received messages take to store (a slow chat opening may be waiting for this).
     if (items.length > 1) diag(`batch: ${items.length} messages stored in ${Math.round(performance.now() - t0)} ms`);
-    return plan.unknown.map((trusted, i) => (trusted && this.mayWait(items[i]) ? 'wait' : 'done'));
+    return plan.unknown.map((trusted, i) => (trusted && this.mayWait(items[i]) ? 'wait' : plan.quiet[i] ? 'quiet' : 'done'));
   }
 
   /**

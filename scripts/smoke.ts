@@ -153,6 +153,8 @@ const ackKey = (e: Got) => (e.seq ? { from: e.from, id: e.id, k: e.seq } : { fro
  * answered with the key the URL was made with), or rejects with the HTTP
  * status, or with `closed <code>` when the socket was closed before a hello.
  */
+/** The acks of `open` say "muted here, no push" (a hidden app, a muted chat). */
+let quietAcks = false;
 function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, { headers: { Origin: origin } });
@@ -167,7 +169,7 @@ function open(url: string, origin = ORIGIN, autoAck = true): Promise<Conn> {
         // Like the app: remember each stored seq and echo it in the ack.
         const got: Got[] = f.envs.map((e: Envelope, i: number) => ({ ...e, seq: f.ks?.[i] || undefined }));
         received.push(...got);
-        if (autoAck) ws.send(JSON.stringify({ t: 'ack', keys: got.map(ackKey) }));
+        if (autoAck) ws.send(JSON.stringify({ t: 'ack', keys: got.map((g) => ({ ...ackKey(g), ...(quietAcks ? { q: 1 } : {}) })) }));
         waiters.forEach((w) => w());
       }
     });
@@ -1593,6 +1595,11 @@ async function main() {
       check('device in front that acks: nothing stored, no push', front.ms < 700 && hits === 0, `${front.ms} ms, ${hits} push(es)`);
       one.ws.send(JSON.stringify({ t: 'away' }));
       await wait(200);
+      quietAcks = true;
+      const hush = await timed(x, 'hidden, muted', { [PUSH_HEADER]: '1' });
+      await wait(1000);
+      quietAcks = false;
+      check('device in the background that acks a message as muted: nothing stored, no push', hush.ms < 700 && hits === 0, `${hush.ms} ms, ${hits} push(es)`);
       const s = await timed(x, 'hidden, acked', { [PUSH_HEADER]: '1' });
       await wait(1000);
       check('device in the background that acks: nothing stored, but pushed', s.ms < 700 && hits === 1, `${s.ms} ms, ${hits} push(es)`);

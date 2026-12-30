@@ -480,7 +480,7 @@ export class InboxDO extends DurableObject<Env> {
    * Live deliveries waiting for acks, by "<sender> <id>". `ack`: a device has
    * it. `drop`: a device's last socket closed, its ack won't come.
    */
-  private inflight = new Map<string, { ack: (device: string) => void; drop: (device: string) => void }>();
+  private inflight = new Map<string, { ack: (device: string, quiet: boolean) => void; drop: (device: string) => void }>();
   /** Live deliveries still being decided (held, then maybe stored), by "<sender> <id>". */
   private accepting = new Map<string, Promise<number>>();
   private members = new Map<string, { ok: boolean; exp: number }>();
@@ -1993,21 +1993,21 @@ export class InboxDO extends DurableObject<Env> {
   }
 
   /**
-   * Pushes to devices that are not connected-and-here (closed, hidden, or a
-   * socket that didn't ack a live delivery: `missed`), throttled per device.
+   * Pushes to the devices in `to` that have a subscription, throttled per
+   * device: those that are not connected-and-here (closed, hidden, or a
+   * socket that didn't ack a live delivery), as `holdThenStore` found them.
    * `ring`: a call is ringing. Devices whose subscription keys are known get
    * the push with the "Incoming call" payload, whatever was pushed a moment
    * ago (the sender's rings are limited instead). The others get the usual
    * empty push. Nothing is written for either.
    */
-  private async pushAll(now: number, missed?: Set<string>, ring = false): Promise<void> {
-    const here = this.hereDevices();
+  private async pushAll(now: number, to: Set<string>, ring = false): Promise<void> {
     // The gap between two pushes is kept in memory (`pushed`): no row is written for a push.
     // (`push.last` is no longer used; the column stays, a row is only written when a subscription changes.)
     const rows = this.sql
       .exec<{ device: string; endpoint: string; p256dh: string | null; auth: string | null; origin: string | null }>('SELECT device, endpoint, p256dh, auth, origin FROM push')
       .toArray()
-      .filter((r) => !here.has(r.device) || missed?.has(r.device));
+      .filter((r) => to.has(r.device));
     for (const r of rows) {
       const keys = ring && r.p256dh !== null && r.auth !== null ? { p256dh: r.p256dh, auth: r.auth } : undefined;
       if (!keys) {
@@ -2211,7 +2211,7 @@ export class InboxDO extends DurableObject<Env> {
         const key = `${k.from} ${k.id}`;
         const live = this.inflight.get(key);
         if (live) {
-          live.ack(device);
+          live.ack(device, k.q === 1);
           continue;
         }
         // Stored ones carry their seq; a late ack for one stored this wake is looked up.
@@ -2599,9 +2599,8 @@ export class InboxDO extends DurableObject<Env> {
       if (over) return over;
     }
     // Accepted ones run together (in order), so live deliveries share one ack wait.
-    // `wake`: some device isn't in front, or didn't ack (`missed`): worth a push, stored or not.
-    let wake = false;
-    const missed = new Set<string>();
+    // `wake`: the devices worth a push, stored or not: not in front, or no ack from them.
+    const wake = new Set<string>();
     // Over the sender's sends per minute: the answer says to wait for the next minute. (A full inbox answers 429 too,
     // without a wait: nobody knows when the owner opens the app.)
     let fast = false;
@@ -2609,9 +2608,8 @@ export class InboxDO extends DurableObject<Env> {
     const started = this.as(who, () =>
       envs.map((env, i) => {
         if (checks[i] || !env) return checks[i] || 400;
-        const onWake = (m: Set<string>) => {
-          wake = true;
-          for (const d of m) missed.add(d);
+        const onWake = (to: Set<string>) => {
+          for (const d of to) wake.add(d);
         };
         // From another server: the envelope is kept and handed out with that server's address (`h`),
         // so the owner's app knows where an answer goes. The sender can't set it (parseEnvelope takes no such field).
@@ -2632,14 +2630,15 @@ export class InboxDO extends DurableObject<Env> {
     // a member of a group the owner is in (a group call rings every member),
     // and a few times a minute; anything else marked so is pushed as a message.
     const ring =
-      push && wake && mark === PUSH_RING && !batch &&
+      push && wake.size > 0 && mark === PUSH_RING && !batch &&
       ['accepted', 'group'].includes(this.as(who, () => this.contactState(from)) ?? '') &&
       this.rateOk(`ring:${from}`, RINGS_PER_MINUTE);
     // Wake apps for real messages: closed or hidden devices (a hidden one is
     // pushed even when it acked and nothing was stored: nobody is looking at
-    // it), and connected ones that didn't ack in time (frozen phones). The
-    // sender marks real messages; receipts, edits and self-sync don't push.
-    if (push && wake) this.ctx.waitUntil(this.pushAll(now, missed, ring));
+    // it, unless its ack said the chat is muted there), and connected ones
+    // that didn't ack in time (frozen phones). The sender marks real
+    // messages; receipts, edits and self-sync don't push.
+    if (push && wake.size) this.ctx.waitUntil(this.pushAll(now, wake, ring));
     const wait = fast ? untilNextMinute(Date.now()) : undefined;
     return batch ? json(200, { s: out }, wait) : text(out[0], '', out[0] === 429 ? wait : undefined);
   }
@@ -2654,8 +2653,8 @@ export class InboxDO extends DurableObject<Env> {
     env: Envelope,
     now: number,
     except?: string,
-    /** Called when some device isn't in front, or didn't ack the live delivery (`missed`): the caller may push. */
-    onWake?: (missed: Set<string>) => void,
+    /** Called with the devices that aren't in front, or didn't ack the live delivery (without those that said "muted here"): the caller may push. */
+    onWake?: (to: Set<string>) => void,
     /** The sender's app tried to send this envelope before (RETRY_HEADER, or `retry` on a `self` frame). */
     retry = false,
     /** The sender's row on the owner's list, if the caller reads it once for several envelopes. */
@@ -2728,11 +2727,12 @@ export class InboxDO extends DurableObject<Env> {
     now: number,
     key: string,
     except: string | undefined,
-    onWake?: (missed: Set<string>) => void,
+    onWake?: (to: Set<string>) => void,
   ): Promise<number> {
     const hold = holdSet(this.holdSockets(), this.deviceIds(), except);
+    const quiet = new Set<string>();
     const got = hold.size
-      ? await this.deliverLive(key, hold, JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame))
+      ? await this.deliverLive(key, hold, JSON.stringify({ t: 'msgs', envs: [env] } satisfies ServerFrame), quiet)
       : new Set<string>();
     // After the wait, again one synchronous piece counted for the sender. The
     // seq is only taken now, so nothing stored meanwhile can end up behind it.
@@ -2740,9 +2740,10 @@ export class InboxDO extends DurableObject<Env> {
       const devs = this.deviceIds();
       if (onWake) {
         // Held for and no ack (a frozen phone, a dead socket): pushed, like the devices that aren't in front.
-        const missed = new Set([...hold.keys()].filter((d) => !got.has(d)));
+        // Not one that took it and said the chat is muted there.
         const here = this.hereDevices();
-        if (missed.size || [...devs].some((d) => !here.has(d))) onWake(missed);
+        const to = new Set([...devs].filter((d) => !quiet.has(d) && (!here.has(d) || (hold.has(d) && !got.has(d)))));
+        if (to.size) onWake(to);
       }
       const have = haveAdd(haveOf(got), except ?? '');
       if (haveAll(have, devs)) return false; // every device has it: zero writes
@@ -2853,9 +2854,10 @@ export class InboxDO extends DurableObject<Env> {
    * their acks: LIVE_ACK_WAIT_MS for devices in front, AWAY_ACK_WAIT_MS for
    * hidden ones. The sockets of a device that misses its wait are marked
    * `lag`. Ends as soon as nobody is waited for any more (acked, timed out,
-   * or its last socket closed). Returns the devices that acked.
+   * or its last socket closed). Returns the devices that acked; `quiet` gets
+   * those among them that asked for no push (the chat is muted there).
    */
-  private deliverLive(key: string, hold: Map<string, HoldKind>, frame: string): Promise<Set<string>> {
+  private deliverLive(key: string, hold: Map<string, HoldKind>, frame: string, quiet: Set<string>): Promise<Set<string>> {
     return new Promise((resolve) => {
       const got = new Set<string>();
       /** Devices whose ack is still waited for. */
@@ -2872,8 +2874,9 @@ export class InboxDO extends DurableObject<Env> {
         resolve(got);
       };
       const entry = {
-        ack: (device: string) => {
+        ack: (device: string, hush: boolean) => {
           got.add(device);
+          if (hush) quiet.add(device);
           wait.delete(device);
           if (!wait.size) finish();
         },
@@ -3051,11 +3054,9 @@ export class InboxDO extends DurableObject<Env> {
       res.left = true;
     }
     if (!rows.length) return res;
-    let wake = false;
-    const missed = new Set<string>();
-    const onWake = (m: Set<string>) => {
-      wake = true;
-      for (const d of m) missed.add(d);
+    const wake = new Set<string>();
+    const onWake = (to: Set<string>) => {
+      for (const d of to) wake.add(d);
     };
     const gone = (r: LaterRow) => this.sql.exec('DELETE FROM later WHERE at = ? AND dest = ? AND id = ?', r.at, r.dest, r.id);
     /** Tried again at `at` (the key moves, so the row is written anew). */
@@ -3128,7 +3129,7 @@ export class InboxDO extends DurableObject<Env> {
       jobs.push(one(r).finally(() => this.firing.delete(key)));
     }
     await Promise.all(jobs);
-    if (wake) this.ctx.waitUntil(this.pushAll(now, missed));
+    if (wake.size) this.ctx.waitUntil(this.pushAll(now, wake));
     return res;
   }
 

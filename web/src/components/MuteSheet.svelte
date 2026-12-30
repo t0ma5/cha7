@@ -49,6 +49,7 @@
       {/each}
     </div>
     <p class="muted small">No pop-ups and no badge count{group ? ', except for messages that mention you with @' : ''}. On this device only.</p>
+    <p class="muted small">With cha7 closed or asleep, a “New message” alert without a name can still come: the server doesn't know which chats you muted.</p>
   </div>
 </div>
 

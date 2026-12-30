@@ -363,7 +363,8 @@ export type ContactState = 'accepted' | 'blocked' | 'group';
 export type ClientFrame =
   /** The answer to the socket's `challenge`: `s` is the signature over challengeSigningBytes. The first frame an app sends. */
   | { t: 'auth'; s: string }
-  | { t: 'ack'; keys: { from: string; id: string; k?: number }[] }
+  /** `q`: said by a hidden app about a live message in a chat that is muted on this device: no push for it here. */
+  | { t: 'ack'; keys: { from: string; id: string; k?: number; q?: 1 }[] }
   /** The app went to the background / came back: hidden devices are pushed, and waited for only a short time. */
   | { t: 'away' }
   | { t: 'here' }
@@ -526,14 +527,14 @@ export function parseClientFrame(raw: string): ClientFrame | null {
   if (o.t === 'auth') return typeof o.s === 'string' && SIG_RE.test(o.s) ? { t: 'auth', s: o.s } : null;
   if (o.t === 'ack') {
     if (!Array.isArray(o.keys) || o.keys.length > MAX_ACK_KEYS) return null;
-    const keys: { from: string; id: string; k?: number }[] = [];
+    const keys: { from: string; id: string; k?: number; q?: 1 }[] = [];
     for (const key of o.keys) {
       if (typeof key !== 'object' || key === null) return null;
-      const { from, id, k } = key as Record<string, unknown>;
+      const { from, id, k, q } = key as Record<string, unknown>;
       if (typeof from !== 'string' || !PUBKEY_RE.test(from)) return null;
       if (typeof id !== 'string' || !MSG_ID_RE.test(id)) return null;
       if (k !== undefined && (typeof k !== 'number' || !Number.isSafeInteger(k) || k < 0)) return null;
-      keys.push(k ? { from, id, k } : { from, id });
+      keys.push({ from, id, ...(k ? { k } : {}), ...(q === 1 ? { q } : {}) });
     }
     return { t: 'ack', keys };
   }
