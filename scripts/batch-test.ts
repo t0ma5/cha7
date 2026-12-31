@@ -123,7 +123,7 @@ const fresh = (...cs: Contact[]) => {
   check('the chat entry gets time, preview and one unread', c.unread === 1 && c.lastTs === m.at && c.lastText === 'hello you' && c.lastOut === false);
   check('an accepted contact keeps the name I know', c.name === 'ann');
   check('its id is remembered as seen', d.seen.has(rowKey(ANN, m.id)));
-  check('a contact gets "delivered", and no pop-up while the app is in front', kinds(p) === 'receipt' && eff(p, 'receipt')[0].kind === 'delivered');
+  check('a contact gets "delivered", and no pop-up while the app is in front', kinds(p) === 'avatarAsk,receipt' && eff(p, 'receipt')[0].kind === 'delivered');
   check('one row, one seen marker, one contact written', p.writes.rows.length === 1 && p.writes.seen.length === 1 && p.writes.contacts.length === 1);
   check('nothing is of an unknown type', p.unknown.join() === 'false');
 }

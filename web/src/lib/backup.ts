@@ -352,7 +352,7 @@ export function cleanContacts(list: unknown): Contact[] {
   return (list as Contact[])
     .filter(validContact)
     .map((c) => {
-      const { ttl: _t, ttlAt: _ta, verified: _v, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, av: _av, avSent: _as, avWait: _aw, muted: _m, mutedUntil: _mu, ...rest } = c;
+      const { ttl: _t, ttlAt: _ta, verified: _v, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, av: _av, avSent: _as, avWait: _aw, avAsk: _aa, avTold: _at, muted: _m, mutedUntil: _mu, ...rest } = c;
       return { ...rest, pub: canonB64url(c.pub, 32) ?? c.pub, name: cleanName(c.name), alias: cleanName(c.alias), ...chatFlags(c), ...muteOf(c), ...(c.verified === true ? { verified: true } : {}), ...photoParts(c) };
     });
 }

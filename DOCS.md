@@ -1682,7 +1682,19 @@ signed envelopes along and deletes them once they're delivered.
     one to my own other devices, only when it changes. A new contact gets it
     once: on accepting a request, on unblocking, when someone joins with my
     invite, and, for a contact I added by link, once anything of theirs
-    arrives (so once they accepted me: `avWait`).
+    arrives (so once they accepted me: `avWait`). My other devices are told
+    that it still waits (`aw` in the contact's sync copy), so it goes from
+    whichever of them hears from that contact.
+    **A photo that got lost is asked for:** a contact writes or sends a
+    receipt, and this device has no photo of theirs, not even a removed one.
+    Then it sends them `{at: 1, img: '', ask: true}`: not at the first sign
+    of life from them, 10 minutes after they became a contact at the
+    earliest, and once a week at most. Their app
+    sends the photo again, at most once an hour, and only to an accepted
+    contact. Someone without a photo doesn't answer. An app from before
+    January 2027 takes the question for a photo removed long ago and does
+    nothing. (This covers a contact who deleted me and added me again, and
+    photos that went out in December 2026 before I was accepted.)
     Never to a message request I haven't accepted, never to someone I
     blocked, never to a group as such. The server sees only one more
     envelope.

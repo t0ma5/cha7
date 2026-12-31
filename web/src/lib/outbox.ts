@@ -86,7 +86,8 @@ export function replacesQueued(newer: Payload, older: Payload | undefined | null
   if (newer.t === 'react') return older.t === 'react' && older.id === newer.id && older.g === newer.g;
   if (newer.t === 'sync' && newer.op === 'react')
     return older.t === 'sync' && older.op === 'react' && older.peer === newer.peer && older.id === newer.id;
-  if (newer.t === 'avatar') return older.t === 'avatar';
+  // (Asking for theirs and sending mine are two things.)
+  if (newer.t === 'avatar') return older.t === 'avatar' && !newer.ask === !older.ask;
   // A device's name: only the newest of its kind (typed, or the device's own) goes to my other devices.
   if (newer.t === 'sync' && newer.op === 'devname')
     return older.t === 'sync' && older.op === 'devname' && older.dev === newer.dev && older.auto === newer.auto;

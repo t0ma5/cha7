@@ -28,16 +28,24 @@
         android:id="@+id/open"
         android:layout_width="match_parent"
         android:layout_height="64dp"
+        android:background="@drawable/button"
+        android:fontFamily="sans-serif-medium"
+        android:stateListAnimator="@null"
         android:text="@string/open"
         android:textAllCaps="false"
+        android:textColor="@color/button_text"
         android:textSize="18sp" />
 
     <Button
         android:id="@+id/silence"
         android:layout_width="match_parent"
         android:layout_height="64dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="12dp"
+        android:background="@drawable/button_quiet"
+        android:fontFamily="sans-serif-medium"
+        android:stateListAnimator="@null"
         android:text="@string/silence"
         android:textAllCaps="false"
+        android:textColor="@color/text"
         android:textSize="18sp" />
 </LinearLayout>

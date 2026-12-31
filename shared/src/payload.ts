@@ -383,7 +383,7 @@ export type SyncPayload =
   | { t: 'sync'; op: 'react'; peer: string; id: string; e: Reaction | '' }
   | { t: 'sync'; op: 'read'; peer: string }
   /** `h`: the server the contact lives on, if it is another one than mine (shared/src/fed.ts); `hk`: that server's key, if known. */
-  | { t: 'sync'; op: 'contact'; peer: string; status: 'accepted' | 'blocked'; name: string; alias: string; h?: string; hk?: string }
+  | { t: 'sync'; op: 'contact'; peer: string; status: 'accepted' | 'blocked'; name: string; alias: string; h?: string; hk?: string; /** My profile photo has not gone to them yet: it waits until they show they know me. */ aw?: true }
   | { t: 'sync'; op: 'remove'; peer: string }
   /** A device without this message's file asks my other devices to put it on the server again. */
   | { t: 'sync'; op: 'want'; peer: string; id: string }
@@ -551,11 +551,15 @@ export type KeysPayload = { t: 'keys'; op: 'ask'; hx: string; hm: string } | { t
  * (shared/src/avatar.ts says what passes); empty: the photo was removed.
  * `at`: when it was changed (the sender's clock); the newest change wins.
  * Never stored as a message, never receipted.
+ * `ask`: no photo at all, but "I have none of yours, send it" (`img` empty,
+ * `at` 1: an app that doesn't know `ask` takes it for a photo removed long
+ * ago, which changes nothing).
  */
 export interface AvatarPayload {
   t: 'avatar';
   at: number;
   img: string;
+  ask?: true;
 }
 
 export type Payload =
@@ -874,6 +878,7 @@ export function decodePayload(bytes: Uint8Array): Payload | null {
     if (typeof o.at !== 'number' || !Number.isSafeInteger(o.at) || o.at <= 0) return null;
     // No picture (removed), or one that passes the check: its first bytes, its size in bytes and in pixels.
     if (o.img !== '' && !isAvatar(o.img)) return null;
+    if (o.ask === true) return o.img === '' ? { t: 'avatar', at: o.at, img: '', ask: true } : null;
     return { t: 'avatar', at: o.at, img: o.img };
   }
   if (o.t === 'edit') {
@@ -1075,7 +1080,7 @@ function parseSync(o: Record<string, unknown>): SyncPayload | null {
       if (typeof o.name !== 'string' || typeof o.alias !== 'string') return null;
       if (o.h !== undefined && (typeof o.h !== 'string' || !HOST_RE.test(o.h))) return null;
       if (o.hk !== undefined && (!o.h || typeof o.hk !== 'string' || !PUBKEY_RE.test(o.hk))) return null;
-      return { t: 'sync', op: 'contact', peer, status: o.status, name: cleanName(o.name), alias: cleanName(o.alias), ...(o.h ? { h: o.h } : {}), ...(o.hk ? { hk: o.hk as string } : {}) };
+      return { t: 'sync', op: 'contact', peer, status: o.status, name: cleanName(o.name), alias: cleanName(o.alias), ...(o.h ? { h: o.h } : {}), ...(o.hk ? { hk: o.hk as string } : {}), ...(o.aw === true ? { aw: true as const } : {}) };
     case 'remove':
       return { t: 'sync', op: 'remove', peer };
     case 'want':

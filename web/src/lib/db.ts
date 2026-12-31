@@ -212,6 +212,10 @@ export interface Contact {
    * (they know me). Then it also goes right behind my next message to them.
    */
   avKeys?: boolean;
+  /** When I last asked them for their profile photo, because I have none (batch.ts `wantAvatar`). */
+  avAsk?: number;
+  /** When I last sent them mine because they asked. */
+  avTold?: number;
   /** Set on a group chat. */
   group?: GroupInfo;
 }

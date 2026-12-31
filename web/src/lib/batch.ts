@@ -73,6 +73,11 @@ import { LATER_KEY, REMINDERS_KEY, applyLater, applyRemind, cleanLater, cleanRem
 export const RANK: Record<string, number> = { sending: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
 /** Slack for clock differences when checking edit/delete windows. */
 export const WINDOW_SLACK_MS = 60_000;
+/** A contact's missing profile photo (see `wantAvatar`): how long after they became one it is asked for, and how often. */
+export const AVATAR_ASK_AFTER_MS = 10 * 60_000;
+export const AVATAR_ASK_EVERY_MS = 7 * 86_400_000;
+/** One contact is sent mine again at most this often when they ask. */
+export const AVATAR_TELL_EVERY_MS = 60 * 60_000;
 
 export const displayName = (c: Pick<Contact, 'alias' | 'name' | 'pub'>) =>
   c.alias || c.name || `${c.pub.slice(0, 6)}…${c.pub.slice(-4)}`;
@@ -387,6 +392,8 @@ export type Effect =
   | { t: 'started'; pub: string }
   /** Someone may be missing my profile photo (a new contact, or one I added who now knows me): send it where it is due. */
   | { t: 'avatar' }
+  /** I have no profile photo of this contact: ask for it. */
+  | { t: 'avatarAsk'; pub: string }
   /**
    * Signaling of a P2P chat or a voice call. `age`: how long ago the server took it, ms.
    * `late`: too old to act on, passed on only so a call that rang while this
@@ -639,7 +646,7 @@ class Planner {
     if (!p) return m.from === me || this.s.contacts.get(m.from)?.status === 'accepted';
     if (p.t === 'keys') return false; // key handoff between my devices: inbox.ts answers it, nothing is stored
     if (p.t === 'receipt') {
-      this.receipt(m.from, p.kind, p.ids, p.g, Math.min(m.at, now));
+      this.receipt(m, p.kind, p.ids, p.g, Math.min(m.at, now));
       return false;
     }
     // Replays: the server refuses old envelopes, but don't trust it. (The
@@ -704,7 +711,7 @@ class Planner {
     }
     if (p.t === 'avatar') {
       // A profile photo: a contact's, or my own, changed on another device of mine.
-      this.avatar(m.from, p);
+      this.avatar(m, p);
       this.markSeen(m);
       return false;
     }
@@ -752,7 +759,10 @@ class Planner {
     if (p.name && c.status === 'request') c.name = p.name;
     const viewing = this.active === m.from && !hidden;
     const accepted = c.status === 'accepted';
-    if (accepted) this.heard(c);
+    if (accepted) {
+      this.wantAvatar(c, m);
+      this.heard(c);
+    }
     // Ordered by arrival time at the SERVER (its queue key; "now" for a live
     // delivery): a sender can't backdate a message into the past, and a device
     // catching up after a while places the waiting messages where they belong
@@ -1255,15 +1265,17 @@ class Planner {
    * message's one status is worked out from all of them. In a 1:1 chat the
    * times go into the row's `rc`.
    */
-  private receipt(peer: string, kind: ReceiptKind, ids: string[], g: string | undefined, at: number): void {
+  private receipt(m: Incoming, kind: ReceiptKind, ids: string[], g: string | undefined, at: number): void {
+    const peer = m.from;
     // Out of the group: its receipts are dropped like everything else.
     if (g && this.s.contacts.get(g)?.group?.out !== undefined) return;
     // A receipt in a 1:1 chat only comes from someone who accepted me.
     const who = g ? undefined : this.s.contacts.get(peer);
-    if (who?.avWait && who.status === 'accepted') {
+    if (who?.status === 'accepted') {
       const c = { ...who };
+      this.wantAvatar(c, m);
       this.heard(c);
-      this.save(c);
+      if (c.avWait !== who.avWait || c.avAsk !== who.avAsk) this.save(c);
     }
     for (const id of ids) {
       const msg = this.row(g ?? peer, id);
@@ -1299,6 +1311,22 @@ class Planner {
   }
 
   /**
+   * This contact knows me, and I have no photo of theirs, not even a removed
+   * one: they may have none, or it got lost on the way (they think I have it).
+   * Their app is asked, once a week at most. Not right after they became a
+   * contact, nor at the first sign that they know me (`avWait`, so before
+   * `heard`): then it is on its way by itself. Changes `c` in place.
+   */
+  private wantAvatar(c: Contact, m: Incoming): void {
+    const { now } = this.ctx;
+    // (`got`: another device of mine has this one already, and asks if needed.)
+    if (c.av || c.avWait || m.got || now - c.added < AVATAR_ASK_AFTER_MS) return;
+    if (c.avAsk !== undefined && c.avAsk <= now && now - c.avAsk < AVATAR_ASK_EVERY_MS) return;
+    c.avAsk = now;
+    this.effects.push({ t: 'avatarAsk', pub: c.pub });
+  }
+
+  /**
    * A profile photo was set or removed (`img` empty). Taken only from a
    * contact I accepted, and kept on their row: nothing of it is stored from
    * a request, a blocked person or someone without a row here. (Whoever adds
@@ -1307,13 +1335,25 @@ class Planner {
    * device of mine, is kept on the row of the chat with myself; that device
    * sends it to my contacts, so here they count as sent. The newest change
    * wins (`at`, never one from this device's future).
+   * `ask`: a contact has no photo of mine. It is sent again, once an hour at most.
    */
-  private avatar(from: string, p: AvatarPayload): void {
+  private avatar(m: Incoming, p: AvatarPayload): void {
+    const from = m.from;
     const { me, now } = this.ctx;
     const had = this.s.contacts.get(from);
     if (!had || had.group || had.status !== 'accepted') return;
     const c = { ...had };
     if (from !== me) this.heard(c);
+    if (p.ask) {
+      if (from === me) return;
+      const again = c.avTold === undefined || c.avTold > now || now - c.avTold >= AVATAR_TELL_EVERY_MS;
+      if (again && !m.got) {
+        c.avTold = now;
+        delete c.avSent;
+        this.effects.push({ t: 'avatar' });
+      }
+      return this.save(c);
+    }
     const at = Math.min(p.at, now);
     if ((c.av?.at ?? 0) >= at) {
       if (c.avWait !== had.avWait) this.save(c);
@@ -1479,7 +1519,9 @@ class Planner {
       const c = had ?? blankContact(peer, p.name, p.status, now);
       // Newly a contact, on another device of mine: that device sends them my profile photo, this one counts it as sent.
       const mine = this.s.contacts.get(me)?.av?.at;
-      const sent = p.status === 'accepted' && had?.status !== 'accepted' && mine !== undefined ? { avSent: mine } : {};
+      // (`aw`: it hasn't yet, they may not know me. Then it waits here too, and goes from whichever of my devices hears from them.)
+      const fresh = p.status === 'accepted' && had?.status !== 'accepted';
+      const sent = !fresh ? {} : p.aw ? { avWait: true } : mine !== undefined ? { avSent: mine } : {};
       // The server they live on, if another one than mine: taken from my own device for a contact
       // new here; one this device has already keeps the server it has (see shared/src/fed.ts `homeMatches`).
       // (Its key, once one device learned it, is taken for the same server.)

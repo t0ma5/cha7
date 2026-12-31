@@ -4,6 +4,7 @@
 // times (lib/receipts.ts) and lib/sharein.ts.
 // Run: node scripts/avatar-test.ts
 
+import { replacesQueued } from '../web/src/lib/outbox.ts';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
   MAX_AVATAR_BYTES, MAX_AVATAR_CHARS, MAX_AVATAR_SIDE, MAX_BODY_BYTES, MAX_PAYLOAD_BYTES, PAYLOAD_TYPES, PROTOCOL_VERSION,
@@ -252,6 +253,54 @@ const fx = (p: BatchPlan) => p.effects.map((e) => e.t).join(',');
   const e = new Db(contact(ME, 'accepted'), contact(BOB, 'request'));
   e.run([env(ME, { t: 'sync', op: 'contact', peer: BOB, status: 'accepted', name: 'Bob', alias: '' })]);
   check('without a photo of mine there is nothing to count', e.c(BOB).avSent === undefined);
+}
+{
+  // Added on another device of mine, and they may not know me: my photo hasn't gone to them.
+  const d = new Db(contact(ME, 'accepted', { av: { at: 7, img: IMG } }));
+  d.run([env(ME, { t: 'sync', op: 'contact', peer: ANN, status: 'accepted', name: 'Ann', alias: '', aw: true })]);
+  check('added on another device: my photo waits here too, and does not count as sent', d.c(ANN).avWait === true && d.c(ANN).avSent === undefined);
+  const p = d.run([env(ANN, { t: 'text', text: 'hi', name: 'Ann' })]);
+  check('once they write, this device sends it', d.c(ANN).avWait === undefined && fx(p).split(',').includes('avatar'));
+  const s = dec({ t: 'sync', op: 'contact', peer: ANN, status: 'accepted', name: 'Ann', alias: '', aw: true });
+  check('the note about it round-trips; anything but true is dropped', s?.t === 'sync' && s.op === 'contact' && s.aw === true && !('aw' in (dec({ t: 'sync', op: 'contact', peer: ANN, status: 'accepted', name: 'Ann', alias: '', aw: 1 }) ?? { aw: 1 })));
+}
+{
+  // A contact's photo is missing here: it is asked for.
+  const DAY = 86_400_000;
+  const ask: Payload = { t: 'avatar', at: 1, img: '', ask: true };
+  const asks = (p: BatchPlan) => p.effects.filter((e) => e.t === 'avatarAsk').length;
+  const text = () => env(ANN, { t: 'text', text: 'hi', name: 'Ann' });
+  let d = new Db(contact(ME, 'accepted'), contact(ANN, 'accepted'));
+  check('a message from a contact without a photo: asked for, once for the batch', asks(d.run([text(), text()])) === 1 && d.c(ANN).avAsk === NOW);
+  check('not again with the next one', asks(d.run([text()])) === 0);
+  d.c(ANN).avAsk = NOW - 8 * DAY;
+  check('a week later it is', asks(d.run([text()])) === 1);
+  d.c(ANN).avAsk = NOW + DAY;
+  check('a clock that was set back does not stop it', asks(d.run([text()])) === 1);
+  d = new Db(contact(ME, 'accepted'), contact(ANN, 'accepted'));
+  check('a receipt does it too', asks(d.run([env(ANN, { t: 'receipt', kind: 'delivered', ids: ['s1'] })])) === 1 && d.c(ANN).avAsk === NOW);
+  check('not when another device of mine has the message already', asks(new Db(contact(ANN, 'accepted')).run([env(ANN, { t: 'text', text: 'hi', name: 'Ann' }, { got: true })])) === 0);
+  check('not at the first sign that they know me', asks(new Db(contact(ANN, 'accepted', { avWait: true })).run([text()])) === 0);
+  check('not right after they became a contact: it is on its way', asks(new Db(contact(ANN, 'accepted', { added: NOW - 60_000 })).run([text()])) === 0);
+  check('not with a photo, nor when they removed theirs', asks(new Db(contact(ANN, 'accepted', { av: { at: 5, img: IMG } })).run([text()])) === 0 && asks(new Db(contact(ANN, 'accepted', { av: { at: 5 } })).run([text()])) === 0);
+  check('never a request, a blocked person or a group', asks(new Db(contact(ANN, 'request')).run([text()])) === 0 && asks(new Db(contact(ANN, 'blocked')).run([text()])) === 0
+    && asks(new Db(contact(ANN, 'accepted'), contact(GID, 'accepted', { group: { members: [ME, ANN], owner: ME, ver: 1, sig: 's' } })).run([env(ANN, { t: 'text', text: 'x', name: 'Ann', g: GID })])) === 0);
+
+  // And the other side: a contact asks for mine.
+  d = new Db(contact(ME, 'accepted', { av: { at: 7, img: IMG } }), contact(ANN, 'accepted', { avSent: 7, av: { at: 5, img: IMG } }), contact(BOB, 'request'), contact(CAT, 'blocked'));
+  let p = d.run([env(ANN, ask)]);
+  check('a contact asks: mine is due again, theirs stays', fx(p) === 'avatar' && d.c(ANN).avSent === undefined && d.c(ANN).av?.img === IMG && d.c(ANN).av?.at === 5);
+  d.c(ANN).avSent = 7;
+  p = d.run([env(ANN, ask)]);
+  check('asked again within the hour: nothing', fx(p) === '' && d.c(ANN).avSent === 7);
+  d.c(ANN).avTold = NOW - 2 * 3_600_000;
+  check('later it goes again', fx(d.run([env(ANN, ask)])) === 'avatar' && d.c(ANN).avSent === undefined);
+  p = d.run([env(BOB, ask), env(CAT, ask), env('dan'.padEnd(43, 'D'), ask)]);
+  check('a request, a blocked person and a stranger get nothing', fx(p) === '' && p.writes.contacts.length === 0);
+  check('the ask round-trips', JSON.stringify(dec(ask)) === JSON.stringify(ask));
+  check('with a picture, or a mark that is not true, it is none', dec({ ...ask, img: IMG }) === null && !('ask' in (dec({ ...ask, ask: 1 }) ?? { ask: 1 })));
+  const mine: Payload = { t: 'avatar', at: 7, img: IMG };
+  check('in the outbox an ask and my photo don\'t replace each other', !replacesQueued(ask, mine) && !replacesQueued(mine, ask) && replacesQueued(ask, ask) && replacesQueued(mine, mine));
 }
 {
   // Someone joins with my invite.

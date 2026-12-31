@@ -1471,6 +1471,7 @@ export class Chats {
         else if (e.t === 'gtimer') this.later(() => this.tellTimer(e.g, e.who));
         else if (e.t === 'started') this.later(() => this.startTimer(e.pub, true));
         else if (e.t === 'avatar') this.later(() => this.shareAvatar());
+        else if (e.t === 'avatarAsk') this.later(() => this.queueControl(e.pub, { t: 'avatar', at: 1, img: '', ask: true }));
         else if (e.t === 'devnames') this.deviceNames = e.names;
         else if (e.t === 'held') this.later(() => this.loadHeld());
         else if (e.t === 'unquote') this.later(() => this.unquoteReminders(e.peer, e.id));
@@ -1553,7 +1554,7 @@ export class Chats {
   private async syncContact(pub: string): Promise<void> {
     const c = await getContact(pub);
     if (c && c.status !== 'request') {
-      await this.syncOut({ t: 'sync', op: 'contact', peer: pub, status: c.status, name: c.name, alias: c.alias, ...(c.home ? { h: c.home, ...(c.hk ? { hk: c.hk } : {}) } : {}) });
+      await this.syncOut({ t: 'sync', op: 'contact', peer: pub, status: c.status, name: c.name, alias: c.alias, ...(c.home ? { h: c.home, ...(c.hk ? { hk: c.hk } : {}) } : {}), ...(c.avWait && !c.avKeys ? { aw: true as const } : {}) });
     }
   }
 
@@ -2959,7 +2960,7 @@ export class Chats {
     if (c?.status === 'blocked') {
       // The block stays; what I knew of them as a contact (verified, the timer, pin, archive, the pinned message) goes.
       // (Their profile photo goes too, and what I knew of mine on their side.)
-      const { verified: _v, ttl: _t, ttlAt: _ta, ttlTell: _tt, marked: _mk, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, av: _av, avSent: _as, avWait: _aw, ...rest } = c;
+      const { verified: _v, ttl: _t, ttlAt: _ta, ttlTell: _tt, marked: _mk, pinned: _p, archived: _a, pinMsg: _pm, pinMsgAt: _pa, av: _av, avSent: _as, avWait: _aw, avAsk: _aa, avTold: _at, ...rest } = c;
       await this.save({ ...rest, lastText: '', lastTs: 0, lastOut: false, unread: 0 });
     } else {
       await deleteContact(pub);
@@ -5280,7 +5281,7 @@ ${missingLabel(r.media.kind)}` : missingLabel(r.media.kind);
           ? {
               waiting: async () => {
                 await finish();
-                await this.avatarWaits(peer);
+                if (!pl.ask) await this.avatarWaits(peer);
               },
             }
           : {}),
