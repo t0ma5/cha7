@@ -7028,8 +7028,8 @@ tried on emulators (Android 15 and 17), not on a phone.
   why [a message's push has one](#web-push): **a server from before that change
   sends this app no "New message"**. A push that this phone's key doesn't open
   is ignored.
-- **A phone without Google Play services** (`Line.kt`, `PushKey.kt`) needs no
-  other app. cha7 keeps **its own connection to Mozilla's push service** open,
+- **A phone without Google Play services**, or where they are switched off or
+  don't answer within 8 s (`Line.kt`, `PushKey.kt`), needs no other app. cha7 keeps **its own connection to Mozilla's push service** open,
   the one Firefox uses, and gets an address there
   (`updates.push.services.mozilla.com`). It opens the pushes itself.
   - Android only lets a connection live on in a service with a **notification
@@ -7042,6 +7042,9 @@ tried on emulators (Android 15 and 17), not on a phone.
     minutes; at once when a network appears). Every 15 minutes it is checked. It
     comes back by itself after the phone starts, after an update of the app, and
     when Android ended the app.
+  - If neither works, a box names the cause for each and the app's version. Once
+    a phone uses the line, Google is only tried again after alerts were turned
+    off and on.
   - Mozilla learns what Google learns otherwise: that a push came, and when.
     What it says is encrypted, and it is only "a message" or "a call".
   - **Force stop** in Android's settings ends it until cha7 is opened again. Some

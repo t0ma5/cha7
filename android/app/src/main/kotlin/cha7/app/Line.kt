@@ -47,7 +47,7 @@ class LineService : Service() {
     private var lastPing = 0L
     private var network: Network? = null
     private val connectAgain = Runnable { connect() }
-    private val noAnswer = Runnable { fail() }
+    private val noAnswer = Runnable { fail("no answer") }
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -79,8 +79,9 @@ class LineService : Service() {
                 this, Alerts.ID_LINE, Alerts.line(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
             true
-        } catch (_: RuntimeException) {
+        } catch (e: RuntimeException) {
             // Not right now. The next start of the app tries again.
+            problem = e.javaClass.simpleName
             false
         }
         if (!allowed || line.vapid == null) {
@@ -117,12 +118,14 @@ class LineService : Service() {
     private fun connect() {
         drop()
         if (line.vapid == null) return
+        if (failures == 0) problem = "no connection yet"
         socket = client.newWebSocket(Request.Builder().url(URL).build(), Listener())
         main.postDelayed(noAnswer, ANSWER_MS)
     }
 
     /** Not connected, or not any more: again, later each time. */
-    private fun fail() {
+    private fun fail(why: String) {
+        problem = why
         drop()
         val wait = minOf(RETRY_MS shl minOf(failures, 10), RETRY_MAX_MS)
         failures++
@@ -157,8 +160,9 @@ class LineService : Service() {
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) = here(webSocket) { onText(text) }
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = here(webSocket) { fail() }
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = here(webSocket) { fail() }
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = here(webSocket) { fail("closed, $code") }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+            here(webSocket) { fail(response?.code?.toString() ?: t.javaClass.simpleName) }
     }
 
     private fun onText(text: String) {
@@ -185,7 +189,7 @@ class LineService : Service() {
         if (message.optInt("status") != 200 || uaid.isEmpty()) {
             // It doesn't know this phone (any more): as a new one
             line.uaid = null
-            return fail()
+            return fail("hello ${message.optInt("status")}")
         }
         main.removeCallbacks(noAnswer)
         ready = true
@@ -211,7 +215,11 @@ class LineService : Service() {
     private fun onRegister(message: JSONObject) {
         if (message.optString("channelID") != line.channel) return
         val endpoint = message.optString("pushEndpoint")
-        if (message.optInt("status") != 200 || !endpoint.startsWith("https://")) return Push.answer(null)
+        if (message.optInt("status") != 200 || !endpoint.startsWith("https://")) {
+            // (Push.kt gives up after a while, and says this)
+            problem = "register ${message.optInt("status")}"
+            return
+        }
         line.endpoint = endpoint
         Push.answer(line.subscription())
     }
@@ -253,6 +261,11 @@ class LineService : Service() {
             OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(2, TimeUnit.MINUTES).build()
         }
 
+        /** What went wrong last, for the message when alerts can't be turned on. */
+        @Volatile
+        var problem = "no network"
+            private set
+
         /** Main thread only. */
         private var running: LineService? = null
 
@@ -262,7 +275,8 @@ class LineService : Service() {
             if (now != null) return now.askAddress()
             try {
                 ContextCompat.startForegroundService(context, Intent(context, LineService::class.java))
-            } catch (_: IllegalStateException) {
+            } catch (e: IllegalStateException) {
+                problem = e.javaClass.simpleName
                 // Not from the background right now. The next start of the app tries again.
             }
         }

@@ -389,6 +389,20 @@ await part('A new version', async () => {
   if (noGoogle) check('and its line comes back by itself', !!(await until(lineRuns, 60)));
 });
 
+await part('Google switched off', async () => {
+  if (noGoogle) return;
+  sh('pm disable-user --user 0 com.google.android.gms');
+  await openApp();
+  await until(() => inPage('typeof cha7Shell === "object"').catch(() => null), 30);
+  await tell({ t: 'unpush' });
+  const got = await until(() => port({ t: 'push', vapid: env.VAPID_PUBLIC }, 'sub').then((s) => (s?.endpoint ? s : null)), 90);
+  if (!check('the app takes its own line instead', !!got && new URL(got.endpoint).hostname === 'updates.push.services.mozilla.com', JSON.stringify(got))) return;
+  sub = got;
+  await home();
+  await push(false);
+  check('"New message" shows', !!(await until(() => shows('New message'), 60)));
+});
+
 await part('No crash', async () => {
   const log = adb('logcat', '-d', '-b', 'crash');
   writeFileSync(join(OUT, 'crash.txt'), log);

@@ -2,6 +2,7 @@ package cha7.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -130,7 +131,7 @@ class MainActivity : ComponentActivity() {
         Alerts.clear(this)
         if (inCall) CallService.start(this) else Updates.look(this)
         // Android may have ended it
-        if (!Push.hasGoogle(this) && Line(this).vapid != null) LineService.start(this)
+        if (Line(this).vapid != null) LineService.start(this)
     }
 
     override fun onPause() {
@@ -285,7 +286,9 @@ class MainActivity : ComponentActivity() {
                 val answer = JSONObject().put("t", "sub")
                 if (sub != null) answer.put("endpoint", sub.endpoint).put("p256dh", sub.p256dh).put("auth", sub.auth)
                 reply.postMessage(answer.toString())
-                if (sub != null && turningOn && !isFinishing) askBattery()
+                if (turningOn && !isFinishing) {
+                    if (sub != null) askBattery() else explainPush()
+                }
                 turningOn = false
             }
             "unpush" -> Push.unregister(applicationContext)
@@ -306,13 +309,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** What went wrong, in the words of whoever can fix it: the page only knows that it failed. */
+    private fun explainPush() {
+        AlertDialog.Builder(this)
+            .setMessage(getString(R.string.no_push, Push.problem, BuildConfig.VERSION_NAME))
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
     /**
      * On a phone without Google this app waits for the pushes itself. Android must not put it to sleep for that. Asked
      * once, when alerts are turned on.
      */
     @SuppressLint("BatteryLife")
     private fun askBattery() {
-        if (Push.hasGoogle(this) || getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) return
+        if (Line(this).vapid == null || getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) return
         start(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri()))
     }
 

@@ -18,6 +18,7 @@
     <string name="in_call">In a call</string>
     <string name="open">Open</string>
     <string name="silence">Silence</string>
+    <string name="no_push">Alerts for when cha7 is closed could not be turned on. (%1$s, version %2$s)</string>
     <string name="channel_line">Waiting for messages</string>
     <string name="line_open">Waiting for messages</string>
     <string name="saved">Saved in Download/cha7</string>
