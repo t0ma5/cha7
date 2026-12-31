@@ -57,10 +57,22 @@ const picture = (name) => writeFileSync(join(OUT, `${String(++shots).padStart(2,
 /** The middle of the view with this id or text, or null. */
 function find(want) {
   sh('uiautomator dump /sdcard/ui.xml');
-  for (const [node] of sh('cat /sdcard/ui.xml').matchAll(/<node [^>]*>/g)) {
+  const ui = sh('cat /sdcard/ui.xml');
+  // A just started emulator is slow, and "Quickstep isn't responding" (its home screen) lies over the app: away with it.
+  // The same about cha7 stays, and is a failure.
+  const stuck = /text="([^"]*) isn(?:'|&apos;|&#39;)t responding"/.exec(ui)?.[1];
+  if (stuck && stuck !== 'cha7' && want !== 'aerr_close') {
+    console.log(`     (${stuck} hangs: closed)`);
+    want = 'aerr_close';
+  }
+  for (const [node] of ui.matchAll(/<node [^>]*>/g)) {
     if (!node.includes(`:id/${want}"`) && !node.includes(`text="${want}"`)) continue;
     const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
-    if (b) return [(+b[1] + +b[3]) >> 1, (+b[2] + +b[4]) >> 1];
+    if (!b) continue;
+    const at = [(+b[1] + +b[3]) >> 1, (+b[2] + +b[4]) >> 1];
+    if (want !== 'aerr_close') return at;
+    sh(`input tap ${at[0]} ${at[1]}`);
+    return null; // looked for again
   }
   return null;
 }
