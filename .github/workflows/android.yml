@@ -80,7 +80,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        android: ["34", "37.0"]
+        # (The emulator of 34 itself goes offline as soon as a WebView draws)
+        android: ["35", "37.0"]
     defaults:
       run:
         working-directory: .

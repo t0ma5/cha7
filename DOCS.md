@@ -7003,7 +7003,8 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 
 <a id="android-app"></a>`android/` is a small Android app around the web app, installed from
 an APK, not from Google Play. It is a **test**: it is there to find out whether
-push and ringing work well enough on real phones. Not tried on a phone yet.
+push and ringing work well enough on real phones. So far it has only been
+tried on emulators (Android 15 and 17), not on a phone.
 
 - **What it adds** to cha7 in Chrome on the same phone: a call **rings** with
   the phone's own ring tone, for up to a minute, over the lock screen; a call
@@ -7021,7 +7022,7 @@ push and ringing work well enough on real phones. Not tried on a phone yet.
   with its built-in Google part. It subscribes with the server's VAPID key and
   gets the same kind of endpoint a browser gets (`fcm.googleapis.com`), so the
   server treats it like any browser. No Firebase project, no key of ours in the
-  app. The library drops a push without a payload, which is why
+  app. The library drops a push without a payload (seen on the emulator), which is why
   [a message's push has one](#web-push): **a server from before that change
   sends this app no "New message"**. A push that this phone's key doesn't open
   is ignored.

@@ -7,7 +7,9 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Button
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.ContextCompat
 
 /**
  * "Incoming call" over the lock screen. It doesn't know who calls. Open unlocks the phone and opens cha7, which shows
@@ -18,7 +20,8 @@ class RingActivity : ComponentActivity() {
     private val close = Runnable { finish() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        val dark = SystemBarStyle.dark(ContextCompat.getColor(this, R.color.background))
+        enableEdgeToEdge(dark, dark)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.ring)
         findViewById<Button>(R.id.silence).setOnClickListener { Alerts.endRing(this) }
