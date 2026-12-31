@@ -19,6 +19,11 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+    <!-- To open Sunup. (That it can deliver pushes, the library asks for itself.) -->
+    <queries>
+        <package android:name="org.unifiedpush.distributor.sunup" />
+    </queries>
+
     <application
         android:name=".Cha7App"
         android:allowBackup="false"

@@ -1,11 +1,13 @@
 // Tries the Android app on an emulator (GitHub › Actions › Android). Run from the
 // repository root, with the app built (npm run build) and one emulator running:
 //
-//   node android/emulator/check.mjs <app.apk> <server key.pem> <server cert.pem>
+//   node android/emulator/check.mjs <app.apk> <server key.pem> <server cert.pem> [sunup.apk]
+//
+// With sunup.apk: an emulator without Google, where Sunup delivers the pushes.
 //
 // It serves web/dist over https to the emulator, opens it in the app, and talks to
 // the page through the WebView's debugging port. Pushes are real ones: made with the
-// server's own code (worker/src/push.ts), sent to Google, delivered to the emulator.
+// server's own code (worker/src/push.ts), sent to Google or Mozilla, delivered to the emulator.
 // Not covered: an account, a real call, a phone's own battery rules.
 
 import { execFileSync } from 'node:child_process';
@@ -15,7 +17,7 @@ import { extname, join, normalize } from 'node:path';
 import WebSocket from 'ws';
 import { sendPush } from '../../worker/src/push.ts';
 
-const [apk, keyFile, certFile] = process.argv.slice(2);
+const [apk, keyFile, certFile, sunup] = process.argv.slice(2);
 const APP = 'cha7.app.debug';
 const PORT = 8443;
 const DEBUG_PORT = 9333;
@@ -203,8 +205,23 @@ await part('Set up', async () => {
 await part('Subscribe', async () => {
   const perm = await port({ t: 'perm' }, 'perm');
   check('notifications are allowed', perm?.on === true, JSON.stringify(perm));
+  if (sunup) {
+    const none = await port({ t: 'push', vapid: env.VAPID_PUBLIC }, 'sub');
+    check('without Google and Sunup there is no subscription', none !== null && !none.endpoint, JSON.stringify(none));
+    check('and the app says what is needed', !!(await until(() => find('button1'), 15)));
+    picture('needs-sunup');
+    sh('input keyevent KEYCODE_BACK');
+    adb('install', '-r', sunup);
+    sh('pm grant org.unifiedpush.distributor.sunup android.permission.POST_NOTIFICATIONS');
+    sh('dumpsys deviceidle whitelist +org.unifiedpush.distributor.sunup');
+    sh('monkey -p org.unifiedpush.distributor.sunup -c android.intent.category.LAUNCHER 1');
+    await sleep(8000);
+    picture('sunup');
+    await openApp();
+  }
   const got = await until(() => port({ t: 'push', vapid: env.VAPID_PUBLIC }, 'sub').then((s) => (s?.endpoint ? s : null)), 180);
-  if (check('Google gives a subscription', /^https:\/\/fcm\.googleapis\.com\//.test(got?.endpoint ?? ''), JSON.stringify(got))) sub = got;
+  const host = got ? new URL(got.endpoint).hostname : '';
+  if (check(`${sunup ? 'Mozilla' : 'Google'} gives a subscription`, host === (sunup ? 'updates.push.services.mozilla.com' : 'fcm.googleapis.com'), JSON.stringify(got))) sub = got;
 });
 
 await part('Message in the background', async () => {
@@ -214,12 +231,13 @@ await part('Message in the background', async () => {
   check('nothing shows while the app is in front', !shows('New message'));
   await home();
   const status = await push(false);
-  check('Google takes the push', status === 201, String(status));
+  check('the push service takes it', status === 201, String(status));
   check('"New message" shows', !!(await until(() => shows('New message'), 60)));
 });
 
 await part('Empty push', async () => {
   needSub();
+  if (sunup) return;
   await openApp();
   await sleep(3000);
   check('opening the app takes "New message" away', !shows('New message'));
@@ -247,7 +265,7 @@ await part('Call on the lock screen, app closed', async () => {
   sh('input keyevent KEYCODE_SLEEP');
   await sleep(3000);
   const status = await push(true);
-  check('Google takes the push', status === 201, String(status));
+  check('the push service takes it', status === 201, String(status));
   check('"Incoming call" rings', !!(await until(() => shows('Incoming call'), 45)));
   check('the ringing screen is over the lock screen', !!(await until(() => inFront('RingActivity'), 15)));
   await until(() => find('silence'), 20);

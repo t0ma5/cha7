@@ -7009,7 +7009,7 @@ tried on emulators (Android 15 and 17), not on a phone.
 - **What it adds** to cha7 in Chrome on the same phone: a call **rings** with
   the phone's own ring tone, for up to a minute, over the lock screen; a call
   goes on, microphone included, while another app is in front; and push works
-  without Chrome or Firefox installed (Google Play services are needed).
+  without Chrome or Firefox installed.
 - **What is in it:** a WebView that opens my server, whose address is typed in
   once (an invite link works too; `/version.json` must answer as a cha7 server).
   The screens come from the server as in a browser, so **a deploy updates
@@ -7021,7 +7021,16 @@ tried on emulators (Android 15 and 17), not on a phone.
   [UnifiedPush](https://unifiedpush.org/kdoc/embedded_fcm_distributor/) library
   with its built-in Google part. It subscribes with the server's VAPID key and
   gets the same kind of endpoint a browser gets (`fcm.googleapis.com`), so the
-  server treats it like any browser. No Firebase project, no key of ours in the
+  server treats it like any browser.
+  - *A phone without Google Play services* needs one more app,
+    [Sunup](https://unifiedpush.org/users/distributors/sunup/) (free, on
+    F-Droid): it keeps a connection to Mozilla's push service, the one Firefox
+    uses, and hands the pushes to cha7. Install it, open it once, let it run in
+    the background, then turn on "Notify me when the app is closed". Without it
+    the app says so. Mozilla then learns what Google learns otherwise: that a
+    push came, and when. Other apps of this kind (ntfy) don't work: the server
+    only pushes to the big push services.
+  No Firebase project, no key of ours in the
   app. The library drops a push without a payload (seen on the emulator), which is why
   [a message's push has one](#web-push): **a server from before that change
   sends this app no "New message"**. A push that this phone's key doesn't open
@@ -7054,7 +7063,8 @@ tried on emulators (Android 15 and 17), not on a phone.
   before has to be uninstalled first.
 - **Tests:** the same workflow tries the app on emulators
   (`android/emulator/check.mjs`): typing in the address, the page and its port,
-  real pushes through Google with the app in the background and closed, the
+  real pushes through Google, and on an emulator without Google through Sunup,
+  with the app in the background and closed, the
   ringing screen over a locked screen, and staying alive during a call. It
   serves only the app's files, over https with a certificate made for that run,
   which only the APK of that test trusts. Not covered: an account, a real call,

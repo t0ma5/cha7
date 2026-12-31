@@ -12,8 +12,9 @@ import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
 
 /**
- * Web push without a browser. The cha7 server sends exactly what it sends to Chrome (VAPID, RFC 8291), Google
- * delivers it, and UnifiedPush opens it with this phone's key. There is no Firebase project behind this.
+ * Web push without a browser. The cha7 server sends exactly what it sends to a browser (VAPID, RFC 8291), and
+ * UnifiedPush opens it with this phone's key. Google delivers it (there is no Firebase project behind this), or on a
+ * phone without Google the app Sunup, through Mozilla's push service.
  */
 class Push : PushService() {
     override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
@@ -54,11 +55,20 @@ class Push : PushService() {
             }
         }
 
+        const val SUNUP = "org.unifiedpush.distributor.sunup"
+
+        /** What can deliver here. No other app of this kind: the server only pushes to the big push services. */
+        fun deliverer(context: Context): String? {
+            // This app itself is only among them on a phone with Google Play services
+            val all = UnifiedPush.getDistributors(context)
+            return listOf(context.packageName, SUNUP).firstOrNull { it in all }
+        }
+
         fun register(context: Context, vapid: String, done: (Subscription?) -> Unit) {
+            val deliverer = deliverer(context) ?: return done(null)
             waiting = done
             try {
-                // Always the one inside this app: the server only pushes to the big push services
-                UnifiedPush.saveDistributor(context, context.packageName)
+                UnifiedPush.saveDistributor(context, deliverer)
                 UnifiedPush.register(context, vapid = vapid)
             } catch (_: UnifiedPush.VapidNotValidException) {
                 answer(null)

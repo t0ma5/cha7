@@ -1183,7 +1183,7 @@
             </p>
           {:else}
             <p class="muted small">
-              Shows only “New message” or “Incoming call”: no name, no text. The push goes through {inShell ? "Google's" : "your browser maker's"} push service:
+              Shows only “New message” or “Incoming call”: no name, no text. The push goes through {inShell ? "Google's (without Google on the phone: Mozilla's)" : "your browser maker's"} push service:
               it sees when you get messages or a call, never what or from whom.
             </p>
           {/if}

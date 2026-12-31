@@ -2,6 +2,7 @@ package cha7.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -62,6 +63,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var setup: View
     private var web: WebView? = null
     private var inCall = false
+
+    /** The person just turned alerts on: a failure gets a box. Later the page registers by itself, and nothing is said. */
+    private var turningOn = false
 
     private var onPermissions: (() -> Unit)? = null
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -242,6 +246,7 @@ class MainActivity : ComponentActivity() {
         when (message.optString("t")) {
             "perm" -> withPermissions(notificationPermission()) {
                 val allowed = getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+                turningOn = allowed
                 reply.postMessage(JSONObject().put("t", "perm").put("on", allowed).toString())
                 if (allowed) askFullScreen()
             }
@@ -249,6 +254,8 @@ class MainActivity : ComponentActivity() {
                 val answer = JSONObject().put("t", "sub")
                 if (sub != null) answer.put("endpoint", sub.endpoint).put("p256dh", sub.p256dh).put("auth", sub.auth)
                 reply.postMessage(answer.toString())
+                if (sub == null && turningOn && !isFinishing) explainPush()
+                turningOn = false
             }
             "unpush" -> Push.unregister(applicationContext)
             "ring" -> if (message.optBoolean("on")) Alerts.ring(this) else Alerts.endRing(this)
@@ -257,6 +264,21 @@ class MainActivity : ComponentActivity() {
                 if (inCall) CallService.start(this) else CallService.stop(this)
             }
         }
+    }
+
+    /** No alerts: on a phone without Google that is about Sunup. (With Google, the page says what there is to say.) */
+    private fun explainPush() {
+        val box = AlertDialog.Builder(this).setNegativeButton(android.R.string.cancel, null)
+        when (Push.deliverer(this)) {
+            null -> box.setMessage(R.string.needs_sunup).setPositiveButton(R.string.get_sunup) { _, _ ->
+                start(Intent(Intent.ACTION_VIEW, "https://f-droid.org/packages/${Push.SUNUP}/".toUri()))
+            }
+            Push.SUNUP -> box.setMessage(R.string.sunup_silent).setPositiveButton(R.string.open_sunup) { _, _ ->
+                packageManager.getLaunchIntentForPackage(Push.SUNUP)?.let(::start)
+            }
+            else -> return
+        }
+        box.show()
     }
 
     // ---------- Permissions ----------

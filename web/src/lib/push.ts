@@ -35,7 +35,7 @@ export async function subscribePush(vapid: string): Promise<PushSub> {
   if (!key || key.length !== 65) throw new Error('Push is not set up on the server.');
   if (inShell) {
     const sub = await shellPush(vapid);
-    if (!sub) throw new Error('Push setup failed. It needs Google Play services and a connection on this phone.');
+    if (!sub) throw new Error('Push setup failed. This phone needs a connection, and Google Play services or the app Sunup.');
     return sub;
   }
   const reg = await navigator.serviceWorker.ready;
