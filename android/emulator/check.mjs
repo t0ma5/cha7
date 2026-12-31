@@ -77,7 +77,13 @@ function find(want) {
   return null;
 }
 async function tap(want) {
-  const at = await until(() => find(want), 30);
+  let at = await until(() => find(want), 30);
+  // The keyboard slides in and moves what is on the screen: tapped only once it stays where it is
+  for (let i = 0; at && i < 5; i++) {
+    const was = at;
+    at = find(want) ?? was;
+    if (String(at) === String(was)) break;
+  }
   if (!at) return check(`"${want}" is on the screen`, false);
   sh(`input tap ${at[0]} ${at[1]}`);
   return true;
@@ -275,7 +281,8 @@ async function end() {
   const back = await until(() => {
     const now = sh(`pidof ${APP}`).trim();
     return now && now !== was && lineRuns();
-  }, 60);
+    // Android waits longer each time an app ends again soon: 1 s, 4 s, 16 s, 64 s, 256 s
+  }, 290);
   return check('the app was ended, and its line comes back', !!back);
 }
 
@@ -404,7 +411,9 @@ await part('Names from the page', async () => {
   check('the ring tone goes on with the name', sounds().includes(APP), sounds());
   await tell({ t: 'ring', on: false });
   await until(() => !shows('Ann Caller'), 10);
-  // As the page does it: the name right behind the ring
+  // As the page does it: the name right behind the ring. (A minute later: Android turns the sound down, then off, for an
+  // app that alerts again and again within one, calls included.)
+  await sleep(61_000);
   await inPage(`(cha7Shell.postMessage('{"t":"ring","on":true}'), cha7Shell.postMessage('{"t":"ring","on":true,"name":"Ann Caller"}'), true)`);
   check('ring and name at once: it shows the name', !!(await until(() => shows('Ann Caller'), 10)));
   await sleep(3000);

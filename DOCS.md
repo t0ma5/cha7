@@ -7164,6 +7164,10 @@ tried on emulators (Android 15 and 17), not on a phone.
   - If the caller hangs up while cha7 is closed, it stops only if the caller's
     app and both servers [know how to say so](#call-over); else it rings on until
     the minute is over.
+  - Newer Android (15 and later) quiets an app that alerts again and again
+    (**Notification cooldown** in Android's settings), and calls are not exempt:
+    a second alert within a minute can be quieter, and one more within 10 s of
+    that silent. So a call right after a few messages may only show, not ring.
   - [Muted](#mute) chats: as with web push, a closed app still says "New
     message".
   - A battery saver or a phone maker's own rules can hold pushes back.
