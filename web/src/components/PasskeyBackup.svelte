@@ -197,15 +197,17 @@
                 </span>
               {/if}
             </span>
-            {#if confirmRemove === r.id}
-              <button type="button" class="ghost danger" disabled={!!busy} onclick={() => remove(r)}>Yes, remove</button>
-              <button type="button" class="ghost" onclick={() => (confirmRemove = null)}>Keep</button>
-            {:else}
-              <button type="button" class="ghost" disabled={!!busy || !here} title={here ? '' : `Open cha7 on ${r.meta?.host} to check this one`} onclick={() => check(r)}>
-                {busy === `check:${r.id}` ? 'Checking…' : 'Check passkey'}
-              </button>
-              <button type="button" class="ghost" disabled={!!busy} onclick={() => (confirmRemove = r.id)}>Remove</button>
-            {/if}
+            <span class="acts">
+              {#if confirmRemove === r.id}
+                <button type="button" class="ghost danger" disabled={!!busy} onclick={() => remove(r)}>Yes, remove</button>
+                <button type="button" class="ghost" onclick={() => (confirmRemove = null)}>Keep</button>
+              {:else}
+                <button type="button" class="ghost" disabled={!!busy || !here} title={here ? '' : `Open cha7 on ${r.meta?.host} to check this one`} onclick={() => check(r)}>
+                  {busy === `check:${r.id}` ? 'Checking…' : 'Check passkey'}
+                </button>
+                <button type="button" class="ghost" disabled={!!busy} onclick={() => (confirmRemove = r.id)}>Remove</button>
+              {/if}
+            </span>
           </li>
         {/each}
       </ul>
@@ -284,10 +286,17 @@
     gap: 8px;
     flex-wrap: wrap;
   }
+  /* Where the text would get less than this (a phone), the buttons go on a line of their own, together. */
   .kname {
-    flex: 1;
+    flex: 1 1 14rem;
     min-width: 0;
     font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
   .res {
     display: block;
