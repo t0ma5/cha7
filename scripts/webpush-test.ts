@@ -3,7 +3,7 @@
 // parts of the per-sender read budget (shared/src/config.ts).
 // Run: npm run test:webpush
 
-import { DEFAULT_CONFIG, RING_PAYLOAD, budgetCharge, budgetStep, parseClientFrame, parseConfig, senderBudget } from '../shared/src/index.ts';
+import { DEFAULT_CONFIG, OVER_PAYLOAD, PUSH_OVER, PUSH_RING, RING_PAYLOAD, budgetCharge, budgetStep, parseClientFrame, parseConfig, pushMark, senderBudget } from '../shared/src/index.ts';
 import { MAX_PUSH_PLAIN, decryptPush, encryptPush } from '../worker/src/webpush.ts';
 
 let failures = 0;
@@ -59,6 +59,8 @@ const ring = new TextEncoder().encode(RING_PAYLOAD);
 const one = await encryptPush(ring, mine);
 const two = await encryptPush(ring, mine);
 check('the ring payload is exactly {"t":"call"}', RING_PAYLOAD === '{"t":"call"}' && JSON.parse(RING_PAYLOAD).t === 'call');
+check('the payload of a call that is over is exactly {"t":"over"}', OVER_PAYLOAD === '{"t":"over"}');
+check('the push mark: the three known ones pass, anything else is no push', ['1', PUSH_RING, PUSH_OVER].every((x) => pushMark(x) === x) && ['0', '', 'ring', null].every((x) => pushMark(x) === '0'));
 check('round trip with random keys', new TextDecoder().decode(await decryptPush(one, pair.privateKey, mine)) === RING_PAYLOAD);
 check('a new salt and a new one-time key each time', out64(one.subarray(0, 16)) !== out64(two.subarray(0, 16)) && out64(one.subarray(21, 86)) !== out64(two.subarray(21, 86)));
 check('the payload is not readable in the body', !Buffer.from(one).includes(Buffer.from('call')));

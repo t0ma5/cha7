@@ -76,6 +76,9 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var shared: Shared? = null
     private var offered = false
+
+    /** The chat whose notification was tapped, until the page takes it. */
+    private var chat: String? = null
     private var shareTo: JavaScriptReplyProxy? = null
 
     private var onPermissions: (() -> Unit)? = null
@@ -108,6 +111,7 @@ class MainActivity : ComponentActivity() {
 
         val address = findViewById<EditText>(R.id.address)
         findViewById<Button>(R.id.connect).setOnClickListener { connect(address.text.toString()) }
+        findViewById<View>(R.id.github).setOnClickListener { start(Intent(Intent.ACTION_VIEW, REPO.toUri())) }
         address.setOnEditorActionListener { _, action, _ ->
             (action == EditorInfo.IME_ACTION_GO).also { if (it) connect(address.text.toString()) }
         }
@@ -286,7 +290,7 @@ class MainActivity : ComponentActivity() {
                 val answer = JSONObject().put("t", "sub")
                 if (sub != null) answer.put("endpoint", sub.endpoint).put("p256dh", sub.p256dh).put("auth", sub.auth)
                 reply.postMessage(answer.toString())
-                if (turningOn && !isFinishing) {
+                if (turningOn && !isFinishing && !isDestroyed) {
                     if (sub != null) askBattery() else explainPush()
                 }
                 turningOn = false
@@ -300,14 +304,55 @@ class MainActivity : ComponentActivity() {
             "share" -> {
                 shareTo = if (message.optBoolean("on")) reply else null
                 offerShared()
+                offerChat()
             }
-            "ring" -> if (message.optBoolean("on")) Alerts.ring(this) else Alerts.endRing(this)
+            "ring" -> {
+                val name = message.optString("name").take(MAX_NAME).ifEmpty { null }
+                if (message.optBoolean("on")) Alerts.ring(this, fromPage = true, name = name) else Alerts.endRing(this)
+            }
+            "notify" -> {
+                val (pub, title) = message.optString("pub") to message.optString("title").take(MAX_NAME)
+                if (pub.isNotEmpty() && pub.length <= MAX_NAME) Alerts.from(this, pub, title, message.optString("body").take(MAX_BODY))
+            }
+            "unnotify" -> Alerts.clear(this)
+            "checks" -> reply.postMessage(checks().toString())
+            "setting" -> openSetting(message.optString("what"))
             "call" -> {
                 inCall = message.optBoolean("on")
                 if (inCall) CallService.start(this) else CallService.stop(this)
             }
         }
     }
+
+    /** What alerts need on this phone, for the page's "Check alerts". */
+    private fun checks(): JSONObject {
+        val manager = getSystemService(NotificationManager::class.java)
+        return JSONObject()
+            .put("t", "checks")
+            .put("version", BuildConfig.VERSION_NAME)
+            .put("notify", manager.areNotificationsEnabled() && Alerts.channelsOn(this))
+            .put("full", Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || manager.canUseFullScreenIntent())
+            .put("battery", getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName))
+            .put("via", Push.via(this))
+            .put("up", LineService.up)
+            .put("problem", LineService.problem)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun openSetting(what: String) = start(
+        when (what) {
+            "notify" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            "full" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, "package:$packageName".toUri())
+            } else {
+                appSettings()
+            }
+            "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri())
+            else -> appSettings()
+        },
+    )
+
+    private fun appSettings() = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())
 
     /** What went wrong, in the words of whoever can fix it: the page only knows that it failed. */
     private fun explainPush() {
@@ -327,13 +372,24 @@ class MainActivity : ComponentActivity() {
         start(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri()))
     }
 
-    // ---------- Shared from another app ----------
+    // ---------- Shared from another app, and a tapped notification ----------
 
     private fun take(intent: Intent) {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (intent.action == Alerts.ACTION_CHAT) {
+            chat = intent.getStringExtra(Alerts.EXTRA_CHAT)
+            return offerChat()
+        }
         shared = Shared.from(this, intent) ?: return
         offered = false
         offerShared()
+    }
+
+    private fun offerChat() {
+        val page = shareTo ?: return
+        val tapped = chat ?: return
+        chat = null
+        page.postMessage(JSONObject().put("t", "open").put("pub", tapped).toString())
     }
 
     /** Once, to the page that asks "which chat?". Until there is one (no account yet, locked) it waits. */
@@ -405,6 +461,7 @@ class MainActivity : ComponentActivity() {
             shareTo = null
             saver.cancel()
             inCall = false
+            turningOn = false
             CallService.stop(this@MainActivity)
         }
 
@@ -451,7 +508,10 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val MAX_VERSION_BYTES = 4096L
+        const val REPO = "https://github.com/t0ma5/cha7"
         const val TRIES = 3
+        const val MAX_NAME = 100
+        const val MAX_BODY = 200
 
         /** Tries a host's addresses side by side, as a browser does: one that doesn't answer (often IPv6) holds nothing up. */
         val client by lazy {

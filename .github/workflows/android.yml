@@ -63,7 +63,7 @@ jobs:
         run: |
           mkdir dist
           if [ "$KIND" = release ]; then END=""; else END="-test"; fi
-          cp "app/build/outputs/apk/$KIND/app-$KIND.apk" "dist/cha7_0.1.${GITHUB_RUN_NUMBER}$END.apk"
+          cp "app/build/outputs/apk/$KIND/app-$KIND.apk" "dist/cha7_0.2.${GITHUB_RUN_NUMBER}$END.apk"
       - name: Check the signature
         if: env.KIND == 'release'
         run: |
@@ -73,7 +73,7 @@ jobs:
       - name: Upload the APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: cha7_0.1.${{ github.run_number }}
+          name: cha7_0.2.${{ github.run_number }}
           path: android/dist/*.apk
           if-no-files-found: error
       - name: Upload the lint report
@@ -191,7 +191,7 @@ jobs:
           fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: cha7_0.1.${{ github.run_number }}
+          name: cha7_0.2.${{ github.run_number }}
           path: files
       - name: Check the signature
         run: |
@@ -203,6 +203,6 @@ jobs:
           # From another branch than main only a draft
           KIND: ${{ github.ref == 'refs/heads/main' && '--latest' || '--draft' }}
         run: |
-          version="0.1.$GITHUB_RUN_NUMBER"
+          version="0.2.$GITHUB_RUN_NUMBER"
           sed "s/VERSION/$version/g" android/RELEASE.md > text.md
           gh release create "android-$version" files/*.apk --target "$GITHUB_SHA" --title "cha7 for Android $version" --notes-file text.md "$KIND"

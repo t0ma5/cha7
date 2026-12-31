@@ -14,14 +14,38 @@ type ToShell =
   /** Register with the push service for this server key. Answer: `sub`. */
   | { t: 'push'; vapid: string }
   | { t: 'unpush' }
-  /** A call rings while the app is in the background: ring there (false: it ended, or was answered elsewhere). */
-  | { t: 'ring'; on: boolean }
+  /** A call rings while the app is in the background: ring there (false: it ended, or was answered elsewhere). `name`: who calls, said a moment later and only with pop-ups on. */
+  | { t: 'ring'; on: boolean; name?: string }
+  /** Show this while the app is in the background. Tapped: `open`. */
+  | { t: 'notify'; pub: string; title: string; body: string }
+  /** Take all of those away (this device is being logged out). */
+  | { t: 'unnotify' }
+  /** What alerts need on this phone. Answer: `checks`. */
+  | { t: 'checks' }
+  | { t: 'setting'; what: ShellSetting }
   /** I am in a call: the app must go on in the background, microphone included. */
   | { t: 'call'; on: boolean }
   /** Save a file on the phone. Answer: `save`, then one more for each piece sent after it. */
   | { t: 'save'; name: string; type: string; size: number }
   /** I can take what another app shares now (false: not any more, it waits). Answer: `shared`, whenever there is something. */
   | { t: 'share'; on: boolean };
+
+/** The pages of Android's settings the app can open. */
+export type ShellSetting = 'notify' | 'full' | 'battery' | 'app';
+
+/** What alerts for a closed app need, as Android says it right now. */
+export interface ShellChecks {
+  version: string;
+  notify: boolean;
+  /** Calls may show over the lock screen. */
+  full: boolean;
+  /** The app may go on in the background (only its own line needs that). */
+  battery: boolean;
+  via: 'google' | 'mozilla' | '';
+  /** The line to Mozilla is open; if not, `problem` is the cause. */
+  up: boolean;
+  problem: string;
+}
 
 /** What another app shared. `url`: where this page can fetch the file; it never leaves the phone. */
 export interface ShellShare {
@@ -31,7 +55,7 @@ export interface ShellShare {
   more: number;
 }
 
-type FromShell = { t: 'perm'; on: boolean } | ({ t: 'sub' } & Partial<PushSub>) | { t: 'save'; ok: boolean } | ({ t: 'shared' } & ShellShare);
+type FromShell = { t: 'perm'; on: boolean } | ({ t: 'sub' } & Partial<PushSub>) | { t: 'save'; ok: boolean } | ({ t: 'shared' } & ShellShare) | { t: 'open'; pub: string } | ({ t: 'checks' } & ShellChecks);
 
 interface Port {
   postMessage(message: string | ArrayBuffer): void;
@@ -44,6 +68,7 @@ const port = typeof window === 'undefined' ? undefined : (window as { cha7Shell?
 export const inShell = port !== undefined;
 
 let onShare: ((s: ShellShare) => void) | null = null;
+let onOpen: ((pub: string) => void) | null = null;
 const waiting = new Map<string, Set<(m: FromShell) => void>>();
 if (port) {
   port.onmessage = (ev) => {
@@ -54,6 +79,7 @@ if (port) {
       return;
     }
     if (m.t === 'shared') return onShare?.(m);
+    if (m.t === 'open') return onOpen?.(m.pub);
     const all = waiting.get(m.t);
     waiting.delete(m.t);
     all?.forEach((done) => done(m));
@@ -100,6 +126,22 @@ export function takeShellShares(fn: (s: ShellShare) => void): () => void {
     tellShell({ t: 'share', on: false });
   };
 }
+
+/**
+ * A tap on one of the app's notifications: that chat opens. (One tapped while
+ * the page was gone or locked comes when the page takes shares again.)
+ */
+export function onShellOpen(fn: (pub: string) => void): () => void {
+  onOpen = fn;
+  return () => {
+    if (onOpen === fn) onOpen = null;
+  };
+}
+
+/** Null: in a browser, or an app from before this. */
+export const shellChecks = async (): Promise<ShellChecks | null> => (inShell ? ask({ t: 'checks' }, 'checks', 3_000) : null);
+
+export const openShellSetting = (what: ShellSetting): void => tellShell({ t: 'setting', what });
 
 // ---------- Saving a file ----------
 

@@ -5,7 +5,7 @@
 // server sends only a contentless wake-up, never names or text.
 
 import { kvGet, kvSet } from './db.ts';
-import { askShellPermission, inShell } from './shell.ts';
+import { askShellPermission, inShell, onShellOpen, tellShell } from './shell.ts';
 
 export interface NotifySettings {
   enabled: boolean;
@@ -37,6 +37,8 @@ export async function requestNotifyPermission(): Promise<boolean> {
  * Android); `onOpen` runs when the user clicks a page-created notification.
  */
 export async function showNotification(title: string, body: string, pub: string, onOpen: (pub: string) => void, tag = `chat-${pub}`) {
+  // The Android app: its own notifications. A call already rings there (lib/ring.ts), and now it gets its name.
+  if (inShell) return tellShell(tag === CALL_TAG ? { t: 'ring', on: true, name: title } : { t: 'notify', pub, title, body });
   if (!notifySupported() || notifyPermission() !== 'granted') return;
   const opts: NotificationOptions = { body, tag, icon: '/icon-192.png', data: { pub } };
   const reg = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
@@ -52,11 +54,15 @@ export async function showNotification(title: string, body: string, pub: string,
   };
 }
 
+/** A contact's key, or a group's id. */
+const CHAT_RE = /^[A-Za-z0-9_-]{43}$|^[A-Za-z0-9_-]{22}$/;
+
 /** Clicks on service-worker notifications arrive here as messages. */
 export function onNotificationClick(fn: (pub: string) => void): () => void {
+  if (inShell) return onShellOpen((pub) => CHAT_RE.test(pub) && fn(pub));
   const handler = (ev: MessageEvent) => {
     const d = ev.data as { t?: string; pub?: string };
-    if (d?.t === 'open' && typeof d.pub === 'string' && /^[A-Za-z0-9_-]{43}$/.test(d.pub)) fn(d.pub);
+    if (d?.t === 'open' && typeof d.pub === 'string' && CHAT_RE.test(d.pub)) fn(d.pub);
   };
   navigator.serviceWorker?.addEventListener('message', handler);
   return () => navigator.serviceWorker?.removeEventListener('message', handler);
@@ -64,6 +70,7 @@ export function onNotificationClick(fn: (pub: string) => void): () => void {
 
 /** Every notification of the app goes, whatever it says (this device is being logged out). */
 export async function clearAllNotifications(): Promise<void> {
+  if (inShell) return tellShell({ t: 'unnotify' });
   const reg = await navigator.serviceWorker?.getRegistration();
   for (const n of (await reg?.getNotifications()) ?? []) n.close();
 }

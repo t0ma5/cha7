@@ -39,7 +39,8 @@
   import { TEXT_SIZES, loadTextSize, setTextSize, type TextSize } from '../lib/textsize.ts';
   import { applyUpdate, holdReload, keepOpenChat, takeReopen, update } from '../lib/update.svelte.ts';
   import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
-  import { inShell, tellShell } from '../lib/shell.ts';
+  import AlertChecks from './AlertChecks.svelte';
+  import { inShell, shellChecks, tellShell } from '../lib/shell.ts';
   import {
     loadNotifySettings,
     notifyPermission,
@@ -687,6 +688,10 @@
     void showNotification(title, text, pub, openChat);
   };
 
+  /** The Android app shows pop-ups itself (one from before it could doesn't answer, and gets no switch for them). */
+  let shellPopups = $state(false);
+  void shellChecks().then((c) => (shellPopups = c !== null));
+
   // A call ringing while the tab is hidden: a pop-up, if pop-ups are on.
   chats.onCallNotify = (name, pub) => {
     if (notify.enabled) void showNotification(name, 'Incoming call', pub, openChat, CALL_TAG);
@@ -1206,7 +1211,8 @@
               {/if}
             </div>
           {/if}
-          {#if notifySupported()}
+          {#if inShell}<AlertChecks {pushOn} />{/if}
+          {#if inShell ? shellPopups : notifySupported()}
             <label class="check">
               <input
                 type="checkbox"
@@ -1217,7 +1223,7 @@
                   el.checked = notify.enabled; // the browser may have refused
                 }}
               />
-              Pop-ups while the app is open in the background
+              {inShell ? 'Show who wrote or calls, while cha7 still runs in the background' : 'Pop-ups while the app is open in the background'}
             </label>
             <label class="check">
               <input
@@ -1229,8 +1235,13 @@
               Show message text in notifications
             </label>
             <p class="muted small">
-              Works while cha7 is open (also minimized or in a background tab). When the app is fully closed,
-              nothing arrives until you open it. Text preview is off by default.
+              {#if inShell}
+                Names also show on the lock screen, if yours shows notifications. cha7 itself puts them there; no push
+                service sees them. Once Android has closed cha7 it is “New message” or “Incoming call” again.
+              {:else}
+                Works while cha7 is open (also minimized or in a background tab). When the app is fully closed,
+                nothing arrives until you open it. Text preview is off by default.
+              {/if}
             </p>
             {#if notifyMsg}<p class="error small">{notifyMsg}</p>{/if}
           {:else if !inShell}

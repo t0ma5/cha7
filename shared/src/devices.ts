@@ -13,7 +13,8 @@ export const DEVICE_RE = /^[A-Za-z0-9_-]{22}$/;
 
 /**
  * Request header on /send: "1" when the message should wake closed apps
- * (texts, media); PUSH_RING when it is a call that should ring there. The
+ * (texts, media); PUSH_RING when it is a call that should ring there;
+ * PUSH_OVER when that call is over. The
  * server can't read envelopes, so the sender's app says which it is.
  */
 export const PUSH_HEADER = 'Cha7-Push';
@@ -36,6 +37,16 @@ export const PUSH_RING = 'call';
 export const RING_PAYLOAD = '{"t":"call"}';
 /** All a message's push says ("something new"). It is there because the Android app's push library drops a push without a payload. */
 export const MESSAGE_PAYLOAD = '{"t":"msg"}';
+/**
+ * The ringing is over: the caller hung up or gave up, or someone answered.
+ * Only the devices that got this sender's ring a moment ago get a push for it
+ * (OVER_PAYLOAD), once; without such a ring the mark does nothing. From one of
+ * my own devices (I answered or declined there): the same for every ring.
+ */
+export const PUSH_OVER = 'over';
+export const OVER_PAYLOAD = '{"t":"over"}';
+/** The mark as it goes on to the inbox: anything unknown counts as "no push". */
+export const pushMark = (raw: string | null): string => (raw === '1' || raw === PUSH_RING || raw === PUSH_OVER ? raw : '0');
 export const RINGS_PER_MINUTE = 4;
 /** Minimum gap between two pushes to the same device. */
 export const PUSH_MIN_GAP_MS = 15_000;

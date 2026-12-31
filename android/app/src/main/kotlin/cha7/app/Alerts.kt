@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import androidx.core.net.toUri
 
 class Cha7App : Application() {
     override fun onCreate() {
@@ -25,8 +26,8 @@ class Cha7App : Application() {
 }
 
 /**
- * "New message", "Incoming call", "In a call" and "Waiting for messages". None of them says who: this app doesn't know,
- * only the page does.
+ * "New message", "Incoming call", "In a call" and "Waiting for messages". This app itself never knows who: a push doesn't
+ * say it. Names come from the page, while it still runs and if the person wants them ([from], and `name` in [ring]).
  */
 object Alerts {
     private const val MESSAGES = "messages"
@@ -39,12 +40,18 @@ object Alerts {
     const val ID_ONGOING = 3
     const val ID_LINE = 4
 
+    /** One per chat, told apart by the chat's key as tag. */
+    private const val ID_CHAT = 5
+    const val ACTION_CHAT = "cha7.app.CHAT"
+    const val EXTRA_CHAT = "chat"
+
     /** As long as a call can ring (CALL_RING_MS in shared/src/payload.ts). */
     const val RING_MS = 60_000L
 
     /** The push and the page can both tell of one call: the second one doesn't start the ringing again. */
     private const val SAME_RING_MS = 15_000L
 
+    private const val SAME_MESSAGE_MS = 10_000L
     private const val WAKE_AFTER_MS = 2_000L
     private const val SCREEN_MS = 30_000L
 
@@ -54,8 +61,21 @@ object Alerts {
 
     private var lastRing = -SAME_RING_MS
 
+    /** The person tapped Silence on it. */
+    private var silenced = false
+
     /** Closes the ringing screen, if there is one. */
     var onRingEnd: (() -> Unit)? = null
+
+    /** Who calls, if the page said so. */
+    var caller: String? = null
+        private set
+
+    /** The ringing screen, while there is one: the name came. */
+    var onCaller: (() -> Unit)? = null
+
+    /** When the page last told of a message by name: the push about the same one says nothing new then. */
+    private var lastNamed = -SAME_MESSAGE_MS
 
     private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
 
@@ -85,6 +105,11 @@ object Alerts {
         manager(context).createNotificationChannels(listOf(messages, calls, ongoing, line))
     }
 
+    /** Neither messages nor calls were switched off in Android's settings. */
+    fun channelsOn(context: Context) = listOf(MESSAGES, CALLS).all {
+        manager(context).getNotificationChannel(it)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
         context, 0,
         Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -99,7 +124,7 @@ object Alerts {
             .setContentIntent(openApp(context))
 
     fun message(context: Context) {
-        if (inFront) return
+        if (inFront || SystemClock.elapsedRealtime() - lastNamed < SAME_MESSAGE_MS) return
         manager(context).notify(
             ID_MESSAGE,
             base(context, MESSAGES, R.drawable.ic_message, R.string.new_message)
@@ -109,14 +134,64 @@ object Alerts {
         )
     }
 
+    /** From the page: who wrote, or in which group. On a lock screen that hides contents it is "New message". */
+    fun from(context: Context, chat: String, title: String, text: String) {
+        if (inFront) return
+        lastNamed = SystemClock.elapsedRealtime()
+        manager(context).cancel(ID_MESSAGE)
+        val open = PendingIntent.getActivity(
+            context, 0,
+            Intent(context, MainActivity::class.java).setAction(ACTION_CHAT).setData("cha7:$chat".toUri())
+                .putExtra(EXTRA_CHAT, chat).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        manager(context).notify(
+            chat, ID_CHAT,
+            base(context, MESSAGES, R.drawable.ic_message, R.string.new_message)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(open)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(base(context, MESSAGES, R.drawable.ic_message, R.string.new_message).build())
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    fun clearNames(context: Context) =
+        manager(context).activeNotifications.filter { it.id == ID_CHAT }.forEach { manager(context).cancel(it.tag, it.id) }
+
+    private fun rings(context: Context) = manager(context).activeNotifications.any { it.id == ID_RING }
+
     /** Rings until it is opened, silenced or over. Over the lock screen where Android lets this app do that. */
-    @SuppressLint("FullScreenIntentPolicy")
     @Synchronized
-    fun ring(context: Context) {
+    fun ring(context: Context, fromPage: Boolean = false, name: String? = null) {
         if (inFront) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastRing < SAME_RING_MS) return
+        val since = now - lastRing
+        if (since < RING_MS && rings(context)) {
+            if (name != null && name != caller) {
+                // It rings already, and now the page says who: only the text changes
+                caller = name
+                manager(context).notify(ID_RING, ringing(context, RING_MS - since))
+                onCaller?.invoke()
+            }
+            if (fromPage || since < SAME_RING_MS) return
+        } else if (since < SAME_RING_MS && (!fromPage || silenced)) {
+            // A late push about a call that is over (the page knows better), or one that was silenced
+            return
+        }
+        silenced = false
         lastRing = now
+        caller = name
+        onCaller?.invoke()
+        manager(context).notify(ID_RING, ringing(context, RING_MS))
+        wake(context)
+    }
+
+    @SuppressLint("FullScreenIntentPolicy")
+    private fun ringing(context: Context, left: Long): Notification {
         val screen = PendingIntent.getActivity(
             context, 1,
             Intent(context, RingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -130,15 +205,16 @@ object Alerts {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
-            .setTimeoutAfter(RING_MS)
+            .setTimeoutAfter(left)
+            .setOnlyAlertOnce(true)
             .setFullScreenIntent(screen, true)
             .addAction(0, context.getString(R.string.silence), silence)
             .addAction(0, context.getString(R.string.open), openApp(context))
+            .apply { caller?.let { setContentTitle(it) } }
             .build()
         // The sound goes on until the notification is gone
         ring.flags = ring.flags or Notification.FLAG_INSISTENT
-        manager(context).notify(ID_RING, ring)
-        wake(context)
+        return ring
     }
 
     /**
@@ -151,8 +227,7 @@ object Alerts {
         if (power.isInteractive) return
         power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cha7:ring").acquire(WAKE_AFTER_MS + 1000)
         Handler(Looper.getMainLooper()).postDelayed({
-            val rings = manager(context).activeNotifications.any { it.id == ID_RING }
-            if (rings && !power.isInteractive) {
+            if (rings(context) && !power.isInteractive) {
                 power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "cha7:screen")
                     .acquire(SCREEN_MS)
             }
@@ -161,12 +236,26 @@ object Alerts {
 
     fun endRing(context: Context) {
         manager(context).cancel(ID_RING)
+        caller = null
         onRingEnd?.invoke()
+    }
+
+    fun silence(context: Context) {
+        silenced = true
+        endRing(context)
+    }
+
+    /** A push says that the call is over. The next one rings at once, even if it is the same person trying again. */
+    @Synchronized
+    fun callOver(context: Context) {
+        endRing(context)
+        lastRing = -SAME_RING_MS
     }
 
     /** The app is opened: what these said is on the screen now. */
     fun clear(context: Context) {
         manager(context).cancel(ID_MESSAGE)
+        clearNames(context)
         endRing(context)
     }
 
@@ -188,5 +277,5 @@ object Alerts {
 
 /** "Silence" on the notification of a call. The caller isn't told: only the page could do that. */
 class SilenceReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) = Alerts.endRing(context)
+    override fun onReceive(context: Context, intent: Intent) = Alerts.silence(context)
 }

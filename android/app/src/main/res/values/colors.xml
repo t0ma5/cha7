@@ -3,4 +3,9 @@
     <color name="background">#0b0d12</color>
     <color name="text">#e9ebf1</color>
     <color name="muted">#8b92a4</color>
+    <!-- Buttons and fields as in the web app (web/src/app.css) -->
+    <color name="green">#22b26a</color>
+    <color name="on_green">#0b0d12</color>
+    <color name="panel">#191d26</color>
+    <color name="field_border">#5c6479</color>
 </resources>

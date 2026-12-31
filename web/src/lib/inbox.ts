@@ -36,6 +36,7 @@ import {
   MSG_ID_RE,
   PROTOCOL_VERSION,
   PUSH_HEADER,
+  PUSH_OVER,
   PUSH_RING,
   PUBKEY_RE,
   DEVICE_RE,
@@ -212,16 +213,19 @@ export type KeyState = 'ready' | 'starting' | 'waiting';
 /** Rotating keys to seal to (or to announce): their epoch and the two public keys. */
 type RKey = EpochKeys;
 
+export type Ring = boolean | 'over';
+
 /**
  * One envelope to send. `push`: wake the recipient's closed apps (real messages only).
- * `ring`: a voice call's offer; their closed apps show "Incoming call" (only ever set for that payload).
+ * `ring`: a call's offer; their closed apps show "Incoming call" (only ever set for that payload). 'over': that
+ * call no longer rings, and they stop.
  */
 export interface Outgoing {
   id: string;
   ts: number;
   payload: Payload;
   push?: boolean;
-  ring?: boolean;
+  ring?: Ring;
 }
 
 /** Under Cloudflare's ~100 s idle cutoff; fewer pings, fewer billed frames. */
@@ -1287,7 +1291,7 @@ export class Inbox {
   }
 
   /** One envelope. Throws SendError with a user-facing reason on failure. */
-  async send(to: string, id: string, ts: number, payload: Payload, push = false, ring = false): Promise<void> {
+  async send(to: string, id: string, ts: number, payload: Payload, push = false, ring: Ring = false): Promise<void> {
     const [r] = await this.sendMany(to, [{ id, ts, payload, push, ring }]);
     if (r) throw r;
   }
@@ -1303,7 +1307,7 @@ export class Inbox {
     // (Not for my own inbox while its socket is open: sync copies go over that.)
     const held = to === this.me.pub && this.live ? 0 : this.held(to);
     if (held) return items.map(() => heldError(held));
-    const envs: { i: number; env: Envelope; push: boolean; ring: boolean }[] = [];
+    const envs: { i: number; env: Envelope; push: boolean; ring: Ring }[] = [];
     // Sealed now, to the newest key known for them: nothing sealed earlier waits in the outbox.
     let keys: { their: RKey; mine: RKey };
     try {
@@ -1316,13 +1320,14 @@ export class Inbox {
     const tell = this.keys.untold(to, keys.mine.e);
     items.forEach((o, i) => {
       try {
-        envs.push({ i, env: this.seal(to, o, keys, tell && !envs.length), push: !!o.push, ring: !!o.ring });
+        envs.push({ i, env: this.seal(to, o, keys, tell && !envs.length), push: !!o.push, ring: o.ring ?? false });
       } catch (e) {
         out[i] = e instanceof SendError ? e : new SendError('Could not send.', false);
       }
     });
     let rest = envs;
-    if (to === this.me.pub && this.live) {
+    // ("My other devices stop ringing" goes by HTTP: a frame has no mark for it.)
+    if (to === this.me.pub && this.live && !envs.some((e) => e.ring)) {
       const res = await Promise.all(envs.map((e) => this.sendSelf(e.env, this.retried(to, e.env))));
       rest = envs.filter((_, k) => res[k] === 0); // no answer: try HTTP
       envs.forEach((e, k) => {
@@ -1340,7 +1345,7 @@ export class Inbox {
       // A ring goes alone (the server takes the mark only for a single envelope).
       // Every one is counted as tried (no short cut), and one retry marks the request.
       const retry = part.map((p) => this.retried(to, p.env)).some(Boolean);
-      const res = await this.post(to, part.map((p) => p.env), part.some((p) => p.push), part.length === 1 && part[0].ring, retry);
+      const res = await this.post(to, part.map((p) => p.env), part.some((p) => p.push), part.length === 1 ? part[0].ring : false, retry);
       part.forEach((p, k) => (out[p.i] = res[k]));
     };
     for (const e of rest) {
@@ -1527,7 +1532,7 @@ export class Inbox {
   }
 
   /** One POST: a single envelope as before, several as a JSON array. */
-  private async post(to: string, envs: Envelope[], push: boolean, ring = false, retry = false): Promise<(SendError | null)[]> {
+  private async post(to: string, envs: Envelope[], push: boolean, ring: Ring = false, retry = false): Promise<(SendError | null)[]> {
     const all = (e: SendError | null) => envs.map(() => e);
     if (this.ended) return all(new SendError('Account removed, sorry.', false, 403));
     let res: Response;
@@ -1542,7 +1547,7 @@ export class Inbox {
           [MEMBER_HEADER]: cert,
           // Someone on another server: my server passes the envelopes on.
           ...routeHeaders(far),
-          [PUSH_HEADER]: ring ? PUSH_RING : push ? '1' : '0',
+          [PUSH_HEADER]: ring === 'over' ? PUSH_OVER : ring ? PUSH_RING : push ? '1' : '0',
           ...(retry ? { [RETRY_HEADER]: '1' } : {}),
         },
         body: JSON.stringify(envs.length === 1 ? envs[0] : envs),

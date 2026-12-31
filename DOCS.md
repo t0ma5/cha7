@@ -1616,7 +1616,8 @@ signed envelopes along and deletes them once they're delivered.
   service. Once the app is fully closed (or the phone has frozen it), only
   a push can wake the device, and that one says just "New message" with
   the title "cha7". Brave on Android has no push at all: there, only these
-  pop-ups.
+  pop-ups. The [Android app](#android-app) shows them itself, under the name
+  "Show who wrote or calls, while cha7 still runs in the background".
 - <a id="app-lock"></a>**App lock** (Settings › General › Privacy, off by default): cha7 asks
   for a PIN, or Face ID / a fingerprint, when it is opened, and what it
   keeps on the device is encrypted. How it is built:
@@ -2949,6 +2950,24 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     A modified app can mark any envelope as a call: all it gains is that
     an accepted contact's phone says "Incoming call" instead of "New
     message", at most 4 times a minute.
+  - <a id="call-over"></a>**The ringing stops when the call is over.** The
+    caller's app marks the envelope that ends a call (`end`: hung up, gave
+    up, or declined; `taken`: answered) with `Cha7-Push: over`. For each
+    ring the inbox notes who rang and on which devices (one row, `rang`,
+    dropped after 60 s). On `over` from that same person those devices, and
+    no others, get one push `{"t":"over"}`, with the ring's `Topic` and
+    `TTL`: a ring the push service hasn't delivered yet is replaced by it.
+    Without such a ring the mark does nothing. A device that still rings for
+    someone else is left alone. In a group call the one who rang says it when
+    nobody came; and when I answer or decline a group call on one device,
+    that device tells my inbox, for all my others. Pushes about calls leave
+    one after the other, so "over" can't overtake its "call".
+    - *What it needs:* the caller's app and both servers from January 2027
+      or later. With an older one it rings for its minute, as before. A
+      browser that hasn't opened cha7 since still has the old service worker:
+      until it does, that one shows "New message" for the end of a call.
+    - *What the server learns:* when a call stopped ringing (not why). It
+      could already guess that from the envelopes.
   - **Timing** (`CALL_RING_MS` and friends in `shared/src/payload.ts`).
     Before, an offer rang for 30 s from when it reached a device and the
     caller gave up after 40 s; an offer older than 60 s was dropped. That is
@@ -3683,9 +3702,10 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
       the next time that device connects: one row written per device, once.
     - Neither: the push names no contact. No instance ever names another
       instance's address (the fixed `https://cha7.pages.dev` is gone).
-  - *A push says one of two things:* `{"t":"msg"}` for a message, or
+  - *A push says one of three things:* `{"t":"msg"}` for a message,
     `{"t":"call"}` for a call that rings (see
-    [Ringing when the app is closed](#call-ring)), and nothing else. Until
+    [Ringing when the app is closed](#call-ring)), or `{"t":"over"}` when it
+    [no longer does](#call-over), and nothing else. Until
     December 2026 a message's push was empty; it has these 11 bytes because
     the push library of the [Android app](#android-app) drops an empty one.
     They are encrypted for the device as RFC 8291 says
@@ -3696,7 +3716,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     text plus the one-byte record delimiter; in front, the `aes128gcm`
     header (salt, record size 4096, the one-time public key). One record,
     no padding. Sent with `Content-Encoding: aes128gcm` and `Urgency: high`;
-    a call with `TTL: 60` and `Topic: cha7-call`, a message with a TTL of a
+    a call and its end with `TTL: 60` and `Topic: cha7-call`, a message with a TTL of a
     day and `Topic: cha7-new`. The unit test
     (`scripts/webpush-test.ts`) checks the output against the example in
     the RFC, byte for byte. For this the inbox now keeps each
@@ -6886,12 +6906,14 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     real call screen ring, silently until the first tap on the page
     (browser rule for sound). All of that within 60 seconds of the call
     being made, or it is a missed call. On a slow phone that is tight.
-  - **The notification doesn't go away by itself** when the caller gives
-    up or another device of mine answers: nothing tells a closed app. It
-    goes when cha7 is opened. So "Incoming call" on a lock screen can be
-    minutes old; tapping it then shows "Missed call" (or nothing, if the
-    call was answered on another device of mine; a call I *declined* on
-    another device shows as missed on the one that opens later).
+  - **The notification changes, it doesn't go away,** when the caller gives
+    up or another device of mine answers: it then says "The call is over"
+    ([how](#call-over)). A browser can't be told to just remove it. If that
+    push is late or lost, or the caller's app is an old one, "Incoming
+    call" stays until cha7 is opened; tapping it then shows "Missed call"
+    (or nothing, if the call was answered on another device of mine; a call
+    I *declined* on another device shows as missed on the one that opens
+    later).
   - **How long it took to arrive is up to the push service.** Google,
     Apple and Mozilla deliver when they deliver; phones in battery-saving
     modes hold pushes back. The push is dropped by the service after 60
@@ -7013,6 +7035,7 @@ tried on emulators (Android 15 and 17), not on a phone.
 - **What is in it:** a WebView that opens my server, whose address is typed in
   once (an invite link works too; `/version.json` must answer as a cha7 server;
   a failed try is repeated twice, and the message names the cause in brackets).
+  That start screen has the logo on top and a link to this repo at the bottom.
   The screens come from the server as in a browser, so **a deploy updates
   them**. A new APK is only needed when the ringing, the push or a permission
   changes. Links to other places open in the browser.
@@ -7060,35 +7083,52 @@ tried on emulators (Android 15 and 17), not on a phone.
   `/shell-shared/…`, which the app answers itself: the server is never asked.
   While cha7 is locked the share waits, for 15 minutes at most.
 - **New versions** (`Updates.kt`): once a day, while cha7 is open, the app looks at
-  this repo's releases on GitHub (`android-0.1.N`) and offers a newer one:
+  this repo's releases on GitHub (`android-0.2.N`) and offers a newer one:
   **Install** or **Later**. The first time, Android asks whether cha7 may install
   apps. Android only takes a file signed with the same key as the installed one.
   GitHub learns the phone's IP address and that it runs cha7 for Android, not
   which server. A test version doesn't look.
 - **Ringing** (`Alerts.kt`, `RingActivity.kt`): "Incoming call" with **Open** and
-  **Silence**. It can't say who calls, as in a browser. Open unlocks the phone
+  **Silence**. A push doesn't say who calls, so neither does this (see **Names**
+  for when it does). Open unlocks the phone
   and opens cha7, which shows who it is and has Accept and Decline. Silence only
   stops the sound here; the caller isn't told. While the page still runs in the
   background, it starts and stops this ringing; a push for the same call within
-  15 s doesn't start it again.
+  15 s doesn't start it again. With cha7 closed, a push [ends it](#call-over).
   - Where the phone doesn't let cha7 show over the lock screen, it rings and,
     2 s later, turns the screen on, so the notification with its buttons can be
     seen. What allows the full screen: Android 14 and later, **Special app access
     › Full screen notifications**; on some makers' phones also permissions of
     their own, such as "Show on lock screen" and "Open windows while in the
     background" in the app's settings.
+- <a id="android-names"></a>**Names** (Settings › Notifications › **Show who wrote or calls, while cha7
+  still runs in the background**, off by default): while Android lets the page
+  run on, it has the keys and hands the app the name (and with **Show message
+  text** the text) for a notification of its own, one per chat; a tap opens that
+  chat. A call then says "Ann is calling", also over the lock screen. A lock
+  screen set to hide contents shows "New message". They go when cha7 is opened
+  or this device is logged out. Once Android has closed or frozen the page, only
+  a push can say something, and that has no name. On a phone where cha7 keeps
+  its own line, the page tends to run longer.
+- <a id="android-checks"></a>**Check alerts** (Settings › Notifications, `AlertChecks.svelte`): what alerts
+  need on this phone, each with a tick or a cross and a button to Android's
+  setting: notifications allowed, calls over the lock screen, running in the
+  background and the line to Mozilla (or: through Google), and the app's version.
+  Switches that only a phone's maker has can't be read; a line there says so.
 - **The port to the page** (`cha7Shell`, `web/src/lib/shell.ts`): JSON texts for
   the notification permission, the subscription, ringing, "I am in a call",
-  saving and sharing (a file to save comes in pieces).
+  notifications with names, what Android allows, saving and sharing (a file to
+  save comes in pieces).
   The app listens only to the server's own address, and only to the page
   itself, not to a frame in it. In a browser it isn't there.
 - **Safety:** no cleartext, no file access, no Android backup of the app's
   data, camera and microphone only for the server's own page. As in a browser,
   the server supplies the code that runs: this app doesn't change that.
 - **Limits:**
-  - No pop-ups with names, no location, no passkeys, no screen sharing.
-  - If the caller hangs up while cha7 is closed, it rings on until the minute
-    is over.
+  - No location, no passkeys, no screen sharing.
+  - If the caller hangs up while cha7 is closed, it stops only if the caller's
+    app and both servers [know how to say so](#call-over); else it rings on until
+    the minute is over.
   - [Muted](#mute) chats: as with web push, a closed app still says "New
     message".
   - A battery saver or a phone maker's own rules can hold pushes back.
@@ -7098,14 +7138,15 @@ tried on emulators (Android 15 and 17), not on a phone.
   is a test version, `cha7.app.debug`, signed with a new key each time: the one
   before has to be uninstalled first.
 - **Release:** the same workflow, started with **release** ticked, publishes the
-  signed APK as `android-0.1.N` once the emulators pass, with the text of
+  signed APK as `android-0.2.N` once the emulators pass, with the text of
   `android/RELEASE.md`. It stops if that text is the last release's. From another
   branch than main it only makes a draft.
 - **Tests:** the same workflow tries the app on emulators
   (`android/emulator/check.mjs`): typing in the address, the page and its port,
   real pushes with the app in the background and closed (through Google, and on
   an emulator without Google through Mozilla), the ringing screen over a locked
-  screen, staying alive during a call, saving a file, taking a shared one, and
+  screen, a caller who gives up, names and the tap on one, staying alive during
+  a call, saving a file, taking a shared one, and
   installing a newer version over itself. The page's side of saving and sharing
   has a unit test too (`scripts/shell-test.ts`, `npm run test:shell`). It
   serves only the app's files, over https with a certificate made for that run,

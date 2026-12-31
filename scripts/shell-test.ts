@@ -1,6 +1,6 @@
 // Unit test for the page's side of the Android app (web/src/lib/shell.ts):
-// saving a file in pieces and taking what another app shared, against a made-up
-// port. The real one is tried on an emulator (android/emulator/check.mjs).
+// saving a file in pieces, taking what another app shared, notifications with
+// names and "Check alerts", against a made-up port. The real one is tried on an emulator (android/emulator/check.mjs).
 // Run: node scripts/shell-test.ts
 
 let failures = 0;
@@ -41,7 +41,7 @@ class FakeElement {
 const clicks: ((e: unknown) => void)[] = [];
 const alerts: string[] = [];
 Object.assign(globalThis, {
-  window: { cha7Shell: port },
+  window: { cha7Shell: port, addEventListener() {} },
   Element: FakeElement,
   addEventListener: (type: string, fn: (e: unknown) => void) => type === 'click' && clicks.push(fn),
   alert: (s: string) => alerts.push(s),
@@ -120,6 +120,38 @@ check('the app hears when the page takes no more', JSON.stringify(got) === '[{"t
 tell({ t: 'shared', files: [], title: '', text: 'late', more: 0 });
 await settle();
 check('and nothing is taken then', shared.length === 1);
+
+// ---------- Notifications ----------
+
+// (lib/db.ts, which notify.ts uses, notes how the page was loaded)
+Object.assign(globalThis, { document: { hidden: false, addEventListener() {} }, matchMedia: () => ({ matches: false }) });
+const { CALL_TAG, clearAllNotifications, onNotificationClick, showNotification } = await import('../web/src/lib/notify.ts');
+const { openShellSetting, shellChecks } = await import('../web/src/lib/shell.ts');
+const ANN = 'A'.repeat(43);
+const GROUP = 'g'.repeat(22);
+got.length = 0;
+await showNotification('Ann', 'New message', ANN, () => {});
+await showNotification('Ann', 'Incoming call', ANN, () => {}, CALL_TAG);
+await clearAllNotifications();
+openShellSetting('full');
+check(
+  'the app shows them: a message, a call by name, and all away at logout',
+  JSON.stringify(got) ===
+    JSON.stringify([{ t: 'notify', pub: ANN, title: 'Ann', body: 'New message' }, { t: 'ring', on: true, name: 'Ann' }, { t: 'unnotify' }, { t: 'setting', what: 'full' }]),
+  JSON.stringify(got),
+);
+const opened: string[] = [];
+const noClicks = onNotificationClick((pub) => opened.push(pub));
+tell({ t: 'open', pub: ANN });
+tell({ t: 'open', pub: GROUP });
+tell({ t: 'open', pub: 'javascript:x' });
+noClicks();
+tell({ t: 'open', pub: ANN });
+check('a tapped one opens its chat or group, nothing else', opened.join() === `${ANN},${GROUP}`, opened.join());
+const asked = shellChecks();
+tell({ t: 'checks', version: '0.1.10', notify: true, full: false, battery: true, via: 'google', up: false, problem: '' });
+check('"Check alerts" gets the answer', (await asked)?.version === '0.1.10');
+check('an app from before it does not answer: null', (await shellChecks()) === null);
 
 console.log(failures ? `\n${failures} failed` : '\nAll passed');
 process.exit(failures ? 1 : 0);

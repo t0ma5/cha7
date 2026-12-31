@@ -59,6 +59,9 @@ import {
   unlinkSigningBytes,
   PUSH_HEADER,
   PUSH_MIN_GAP_MS,
+  CALL_RING_MS,
+  PUSH_OVER,
+  pushMark,
   PUSH_RING,
   RETRY_HEADER,
   RINGS_PER_MINUTE,
@@ -164,7 +167,7 @@ import {
   type ClientFrame,
 } from '@cha7/shared';
 import { SAFE_HEADERS, certRefused, issueCert, json, noContent, readBodyCapped, readBytesCapped, serverKey, sha256b64, stale, text, verifyEd25519 } from './util.ts';
-import { pushEndpointOk, sendPush } from './push.ts';
+import { pushEndpointOk, sendPush, type PushKind } from './push.ts';
 import { meteredSql, type Metered } from './meter.ts';
 import { fedSendHeld } from './fed.ts';
 
@@ -1996,12 +1999,13 @@ export class InboxDO extends DurableObject<Env> {
    * Pushes to the devices in `to` that have a subscription, throttled per
    * device: those that are not connected-and-here (closed, hidden, or a
    * socket that didn't ack a live delivery), as `holdThenStore` found them.
-   * `ring`: a call is ringing. Devices whose subscription keys are known get
+   * `kind` 'call': a call is ringing. Devices whose subscription keys are known get
    * the push that says "Incoming call", whatever was pushed a moment
    * ago (the sender's rings are limited instead). The others get a message's
-   * push. Nothing is written for either.
+   * push. 'over': it no longer rings; only for those whose keys are known.
+   * Nothing is written for any of them.
    */
-  private async pushAll(now: number, to: Set<string>, ring = false): Promise<void> {
+  private async pushAll(now: number, to: Set<string>, kind: PushKind = 'msg'): Promise<void> {
     // The gap between two pushes is kept in memory (`pushed`): no row is written for a push.
     // (`push.last` is no longer used; the column stays, a row is only written when a subscription changes.)
     const rows = this.sql
@@ -2009,17 +2013,58 @@ export class InboxDO extends DurableObject<Env> {
       .toArray()
       .filter((r) => to.has(r.device));
     for (const r of rows) {
-      const call = ring && r.p256dh !== null && r.auth !== null;
-      if (!call) {
+      const keyed = r.p256dh !== null && r.auth !== null;
+      if (kind === 'over' && !keyed) continue;
+      const as: PushKind = keyed ? kind : 'msg';
+      if (as === 'msg') {
         if ((this.pushed.get(r.device) ?? 0) > now - PUSH_MIN_GAP_MS) continue;
         this.pushed.set(r.device, now);
       }
-      const status = await sendPush(this.env, r.endpoint, r.origin, r, call).catch((e: unknown) => {
+      const status = await sendPush(this.env, r.endpoint, r.origin, r, as).catch((e: unknown) => {
         console.error('push failed', e instanceof Error ? e.message : e);
         return 0;
       });
       this.pushResult(r.device, r.endpoint, status);
     }
+  }
+
+  /** Pushes about calls, one after the other: "it is over" must not overtake "it rings". (A push service that hangs holds up the next one for 10 s at most.) */
+  private callPushes: Promise<void> = Promise.resolve();
+
+  private pushCall(to: Set<string>, kind: 'call' | 'over'): Promise<void> {
+    this.callPushes = this.callPushes
+      .then(() => Promise.race([this.pushAll(Date.now(), to, kind), new Promise<void>((r) => setTimeout(r, 10_000))]))
+      .catch(() => {});
+    return this.callPushes;
+  }
+
+  /** Who rings here right now, and on which devices (those that got the push). One row, written per ring and when it ends. */
+  private rang(now: number, saved = this.kv.get<Record<string, { at: number; to: string[] }>>('rang')): Record<string, { at: number; to: string[] }> {
+    const all = saved ?? {};
+    for (const [from, r] of Object.entries(all)) if (r.at <= now - CALL_RING_MS || r.at > now) delete all[from];
+    return all;
+  }
+
+  private noteRing(from: string, to: Set<string>, now: number): void {
+    this.kv.put('rang', { ...this.rang(now), [from]: { at: now, to: [...to] } });
+  }
+
+  /**
+   * The ringing of `from` is over (null: one of my own devices answered or
+   * declined, so nothing rings any more). The devices to tell: those it rang
+   * on, but not one that still rings for someone else.
+   */
+  private endRing(from: string | null, now: number): Set<string> {
+    const saved = this.kv.get<Record<string, { at: number; to: string[] }>>('rang');
+    if (saved === undefined) return new Set();
+    const all = this.rang(now, saved);
+    const over = new Set(Object.entries(all).filter(([f]) => from === null || f === from).flatMap(([, r]) => r.to));
+    if (from === null) for (const f of Object.keys(all)) delete all[f];
+    else delete all[from];
+    if (Object.keys(all).length) this.kv.put('rang', all);
+    else this.kv.delete('rang');
+    for (const r of Object.values(all)) for (const d of r.to) over.delete(d);
+    return over;
   }
 
   /**
@@ -2444,8 +2489,8 @@ export class InboxDO extends DurableObject<Env> {
       // That server is over today's limit for everyone, known to the owner or not: nothing is looked at.
       if (this.fedOver(`fed:${peer.key}`) && this.fedOver(`fedk:${peer.key}`)) return text(429, '', untilMidnight(Date.now()));
       // The per-server limits are applied in takeSend, once it is known whether the owner knows the sender.
-      // `mark`: '1' wakes the owner's devices, 'ring' is a call's offer (takeSend decides if it may ring).
-      return await this.takeSend(inbox, body, mark === PUSH_RING || mark === '1' ? mark : '0', retry, null, peer);
+      // `mark`: '1' wakes the owner's devices, PUSH_RING is a call's offer (takeSend decides if it may ring), PUSH_OVER its end.
+      return await this.takeSend(inbox, body, pushMark(mark), retry, null, peer);
     } finally {
       this.settle('inbox:fedsend');
     }
@@ -2639,7 +2684,15 @@ export class InboxDO extends DurableObject<Env> {
     // it, unless its ack said the chat is muted there), and connected ones
     // that didn't ack in time (frozen phones). The sender marks real
     // messages; receipts, edits and self-sync don't push.
-    if (push && wake.size) this.ctx.waitUntil(this.pushAll(now, wake, ring));
+    if (ring) {
+      this.as(who, () => this.noteRing(from, wake, now));
+      this.ctx.waitUntil(this.pushCall(wake, 'call'));
+    } else if (push && wake.size) this.ctx.waitUntil(this.pushAll(now, wake));
+    // The call that rang is over: the devices it rang on stop. (The envelope itself is for the open ones.)
+    if (mark === PUSH_OVER && !batch && out[0] === 202) {
+      const over = this.as(who, () => this.endRing(from === inbox ? null : from, now));
+      if (over.size) this.ctx.waitUntil(this.pushCall(over, 'over'));
+    }
     const wait = fast ? untilNextMinute(Date.now()) : undefined;
     return batch ? json(200, { s: out }, wait) : text(out[0], '', out[0] === 429 ? wait : undefined);
   }

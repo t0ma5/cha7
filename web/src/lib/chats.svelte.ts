@@ -136,7 +136,7 @@ import {
 import { MY_INVITES_KEY, relayAllowanceGone, turnServers } from './api.ts';
 import { verify, type Identity, type StoredIdentity } from './identity.ts';
 import { certInit, certIntoIdentity } from './cert.ts';
-import { Inbox, SendError, heldError, type Incoming, type Outgoing, type Status, type Taken } from './inbox.ts';
+import { Inbox, SendError, heldError, type Incoming, type Outgoing, type Ring, type Status, type Taken } from './inbox.ts';
 import { KeyRing, kvKeys } from './keys.ts';
 import { passkeyStale } from './passkey.ts';
 import { RANK, batchNeeds, blankContact, chatLine, displayName, fileDone, fileDoneBy, lastLine, pinnable, planBatch, preview, quoteOfRow, type BatchCtx, type BatchPlan } from './batch.ts';
@@ -445,11 +445,14 @@ export class Chats {
 
   constructor(private me: Identity) {
     // A call's offer is marked as one: the other side's closed apps then show "Incoming call" (a push that says only that).
-    const signal = (peer: string, payload: P2pPayload) =>
-      this.inbox.send(peer, toB64url(randomBytes(16)), clockNow(), payload, false, payload.kind === 'call');
+    // Its end is too: they stop ringing.
+    const send = (peer: string, payload: P2pPayload, ring: Ring) => this.inbox.send(peer, toB64url(randomBytes(16)), clockNow(), payload, false, ring);
+    const signal = (peer: string, payload: P2pPayload) => send(peer, payload, false);
+    const callSignal = (peer: string, payload: P2pPayload) =>
+      send(peer, payload, payload.kind === 'call' ? true : payload.kind === 'end' || payload.kind === 'taken' ? 'over' : false);
     const relays = (fresh: boolean) => turnServers(me, fresh);
     this.p2p = new P2p(me.pub, signal, relays, (peer) => this.nearKeyFor(peer));
-    this.calls = new Calls(me.pub, signal, relays, () => this.p2p.relayOnly, relayAllowanceGone, () => this.gcalls.call !== null);
+    this.calls = new Calls(me.pub, callSignal, relays, () => this.p2p.relayOnly, relayAllowanceGone, () => this.gcalls.call !== null);
     this.calls.onRing = (peer) => {
       const c = this.contacts.find((x) => x.pub === peer);
       if (c && typeof document !== 'undefined' && document.hidden) this.onCallNotify?.(displayName(c), peer);
@@ -458,7 +461,9 @@ export class Chats {
       me.pub,
       // To my own key: only my other devices care (a call rings there too), so nothing goes with one device.
       (to, payload, ring) =>
-        to === me.pub && !this.multi ? Promise.resolve() : this.inbox.send(to, toB64url(randomBytes(16)), clockNow(), payload, false, ring),
+        to === me.pub && !this.multi ? Promise.resolve() : this.inbox.send(to, toB64url(randomBytes(16)), clockNow(), payload, false,
+          // The call is over, or I answered or declined it here: devices that still ring stop.
+          ring || (payload.kind === 'end' || (to === me.pub && (payload.kind === 'join' || payload.kind === 'leave')) ? 'over' : false)),
       relays,
       () => this.p2p.relayOnly,
       (g) => this.groupCallMembers(g),

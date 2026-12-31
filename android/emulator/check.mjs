@@ -179,7 +179,8 @@ const env = {
   VAPID_PRIVATE_JWK: JSON.stringify(await crypto.subtle.exportKey('jwk', keys.privateKey)),
 };
 let sub = null;
-const push = (ring) => sendPush(env, sub.endpoint, 'https://example.com', sub, ring);
+/** `kind`: 'msg', 'call' or 'over'. */
+const push = (kind = 'msg') => sendPush(env, sub.endpoint, 'https://example.com', sub, kind);
 const lineRuns = () => /isForeground=true/.test(sh(`dumpsys activity services ${APP}/cha7.app.LineService`));
 const needSub = () => {
   if (!sub) throw new Error('no subscription to push to');
@@ -193,6 +194,8 @@ for (const p of ['POST_NOTIFICATIONS', 'RECORD_AUDIO']) sh(`pm grant ${APP} andr
 
 await part('Set up', async () => {
   await openApp();
+  check('the start screen has the link to GitHub', !!(await until(() => find('github'), 20)));
+  picture('start');
   await tap('address');
   sh('input text localhost:1');
   await tap('connect');
@@ -240,11 +243,11 @@ await part('Subscribe', async () => {
 
 await part('Message in the background', async () => {
   needSub();
-  await push(false);
+  await push();
   await sleep(10_000);
   check('nothing shows while the app is in front', !shows('New message'));
   await home();
-  const status = await push(false);
+  const status = await push();
   check('the push service takes it', status === 201, String(status));
   check('"New message" shows', !!(await until(() => shows('New message'), 60)));
 });
@@ -281,7 +284,7 @@ await part('Message when closed', async () => {
   await openApp();
   await home();
   await end();
-  await push(false);
+  await push();
   check('"New message" shows', !!(await until(() => shows('New message'), 60)));
 });
 
@@ -291,7 +294,7 @@ await part('Call on the lock screen, app closed', async () => {
   await end();
   sh('input keyevent KEYCODE_SLEEP');
   await sleep(3000);
-  const status = await push(true);
+  const status = await push('call');
   check('the push service takes it', status === 201, String(status));
   check('"Incoming call" rings', !!(await until(() => shows('Incoming call'), 45)));
   check('the ringing screen is over the lock screen', !!(await until(() => inFront('RingActivity'), 15)));
@@ -314,12 +317,102 @@ await part('Call with a dark screen, no full screen allowed', async () => {
   sh('input keyevent KEYCODE_SLEEP');
   await sleep(3000);
   check('the screen is dark', !awake());
-  await push(true);
+  await push('call');
   check('"Incoming call" rings', !!(await until(() => shows('Incoming call'), 45)));
   check('the screen goes on', !!(await until(awake, 10)));
   check('without the ringing screen', !inFront('RingActivity'));
   picture('ringing-no-full-screen');
   sh(`appops set ${APP} USE_FULL_SCREEN_INTENT allow`);
+});
+
+await part('The caller gives up, app closed', async () => {
+  needSub();
+  await openApp();
+  await sleep(16_000);
+  await home();
+  await end();
+  await push('call');
+  check('"Incoming call" rings', !!(await until(() => shows('Incoming call'), 45)));
+  await push('over');
+  check('it stops when the call is over', !!(await until(() => !shows('Incoming call'), 30)));
+  await push('call');
+  check('the next call rings at once', !!(await until(() => shows('Incoming call'), 30)));
+  await push('over');
+  await until(() => !shows('Incoming call'), 30);
+});
+
+await part('The caller gives up, ringing screen', async () => {
+  needSub();
+  await openApp();
+  await sleep(16_000);
+  sh('locksettings set-pin 1234');
+  await home();
+  await end();
+  sh('input keyevent KEYCODE_SLEEP');
+  await sleep(3000);
+  await push('call');
+  check('the ringing screen shows', !!(await until(() => inFront('RingActivity'), 45)));
+  await push('over');
+  check('it closes when the call is over', !!(await until(() => !inFront('RingActivity') && !shows('Incoming call'), 30)));
+  await push('call');
+  check('the next call gets one too', !!(await until(() => inFront('RingActivity'), 30)));
+  // By now Android has cleared away the first one: the second must still listen
+  await sleep(12_000);
+  await push('over');
+  check('and that one closes as well', !!(await until(() => !inFront('RingActivity') && !shows('Incoming call'), 30)));
+  sh('locksettings clear --old 1234');
+});
+
+await part('Names from the page', async () => {
+  const chat = 'A'.repeat(43);
+  await openApp();
+  await sleep(16_000); // the call before is over by then
+  await until(() => inPage('typeof cha7Shell === "object"').catch(() => null), 30);
+  await tell({ t: 'notify', pub: chat, title: 'Ann in front', body: 'New message' });
+  await sleep(2000);
+  check('nothing shows while the app is in front', !shows('Ann in front'));
+  await home();
+  await tell({ t: 'notify', pub: chat, title: 'Ann Example', body: 'New message' });
+  check('the name shows', !!(await until(() => shows('Ann Example'), 15)));
+  await inPage(`(() => {
+    const before = cha7Shell.onmessage;
+    window.opened = [];
+    cha7Shell.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t === 'open') window.opened.push(m.pub); else before?.(e); };
+    return true;
+  })()`);
+  await tell({ t: 'share', on: true });
+  sh('cmd statusbar expand-notifications');
+  await tap('Ann Example');
+  sh('cmd statusbar collapse');
+  check('a tap opens the app', !!(await until(() => inFront('MainActivity'), 15)));
+  check('and the notification is gone', !!(await until(() => !shows('Ann Example'), 10)));
+  check('the page hears which chat was tapped', (await until(() => inPage('window.opened.join()'), 10)) === chat);
+  // The page went to the front with its chat to open. Asked before anyone listens, it comes when the page is ready.
+  await tell({ t: 'share', on: false });
+  sh(`am start -W -n ${APP}/cha7.app.MainActivity -a cha7.app.CHAT --es chat ${chat}`);
+  const open = await port({ t: 'share', on: true }, 'open');
+  check('also when it was not ready yet', open?.pub === chat, JSON.stringify(open));
+  await tell({ t: 'share', on: false });
+  await home();
+  await tell({ t: 'ring', on: true });
+  check('a call rings without a name', !!(await until(() => shows('Incoming call'), 10)) && !shows('Ann Caller'));
+  await tell({ t: 'ring', on: true, name: 'Ann Caller' });
+  check('then with one', !!(await until(() => shows('Ann Caller'), 10)));
+  console.log(`     (the sound goes on: ${/mSoundNotificationKey=(.*)/.exec(notifications())?.[1] ?? '?'})`);
+  await tell({ t: 'ring', on: false });
+  check('it stops', !!(await until(() => !shows('Ann Caller'), 10)));
+  await openApp();
+  await home();
+  sh('input keyevent KEYCODE_SLEEP');
+  await sleep(2000);
+  await tell({ t: 'ring', on: true, name: 'Ann Caller' });
+  check('the ringing screen says who', !!(await until(() => inFront('RingActivity') && find('Ann Caller is calling'), 25)));
+  picture('ringing-name');
+  await tell({ t: 'ring', on: false });
+  check('and closes', !!(await until(() => !inFront('RingActivity'), 10)));
+  await openApp();
+  const c = await port({ t: 'checks' }, 'checks');
+  check('"Check alerts" gets its answers', c?.notify === true && c.full === true && c.via === (noGoogle ? 'mozilla' : 'google') && /^0\.2\./.test(c.version) && (!noGoogle || (c.battery && c.up)), JSON.stringify(c));
 });
 
 await part('Ringing from the page', async () => {
@@ -391,12 +484,12 @@ await part('A new version', async () => {
   check('version 1 is installed', version() === '1', version());
   releases = [
     { tag_name: 'v9', draft: false, prerelease: false, assets: [{ browser_download_url: `https://localhost:${PORT}/other.apk` }] },
-    { tag_name: 'android-0.1.2', draft: false, prerelease: false, assets: [{ browser_download_url: `https://localhost:${PORT}/newer.apk` }] },
+    { tag_name: 'android-0.3.2', draft: false, prerelease: false, assets: [{ browser_download_url: `https://localhost:${PORT}/newer.apk` }] },
   ];
   sh(`appops set ${APP} REQUEST_INSTALL_PACKAGES allow`);
   await home();
   await openApp();
-  await until(() => find('cha7 for Android 0.1.2 is out.'), 30);
+  await until(() => find('cha7 for Android 0.3.2 is out.'), 30);
   picture('update');
   await tap('button1');
   // Android's own question. (Its button has another name in each version.)
@@ -417,7 +510,7 @@ await part('Google switched off', async () => {
   if (!check('the app takes its own line instead', !!got && new URL(got.endpoint).hostname === 'updates.push.services.mozilla.com', JSON.stringify(got))) return;
   sub = got;
   await home();
-  await push(false);
+  await push();
   check('"New message" shows', !!(await until(() => shows('New message'), 60)));
 });
 

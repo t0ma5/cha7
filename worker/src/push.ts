@@ -1,14 +1,15 @@
-// Web Push. A push says one of two things: MESSAGE_PAYLOAD ({"t":"msg"},
-// shown as "New message") or RING_PAYLOAD ({"t":"call"}, "Incoming call").
-// No sender, no text, no key. Either is encrypted for the device (RFC 8291,
+// Web Push. A push says one of three things: MESSAGE_PAYLOAD ({"t":"msg"},
+// shown as "New message"), RING_PAYLOAD ({"t":"call"}, "Incoming call") or
+// OVER_PAYLOAD ({"t":"over"}: that call no longer rings).
+// No sender, no text, no key. Each is encrypted for the device (RFC 8291,
 // webpush.ts): the push service (Google/Mozilla/Apple/Microsoft) only learns
-// "this device has something new". It can't read which of the two it is, but
+// "this device has something new". It can't read which of them it is, but
 // it can tell them apart by size and headers.
 //
 // A device whose subscription keys are missing or no good gets an empty push,
 // which its service worker shows as "New message".
 
-import { CALL_RING_MS, PUSH_HOSTS, MESSAGE_PAYLOAD, RING_PAYLOAD, fromB64url, pushContact, toB64url, utf8 } from '@cha7/shared';
+import { CALL_RING_MS, PUSH_HOSTS, MESSAGE_PAYLOAD, OVER_PAYLOAD, RING_PAYLOAD, fromB64url, pushContact, toB64url, utf8 } from '@cha7/shared';
 import { encryptPush } from './webpush.ts';
 
 let keyPromise: Promise<CryptoKey> | null = null;
@@ -61,18 +62,24 @@ async function sealed(text: string, keys: { p256dh: string | null; auth: string 
   return encryptPush(utf8(text), { p256dh, auth }).catch(() => null);
 }
 
+export type PushKind = 'msg' | 'call' | 'over';
+const PAYLOAD: Record<PushKind, string> = { msg: MESSAGE_PAYLOAD, call: RING_PAYLOAD, over: OVER_PAYLOAD };
+
 /**
  * Sends a push. Returns the HTTP status (404/410 = subscription gone).
  * A message: kept by the push service for a day, and a newer one replaces it
- * (Topic). `ring`, a call is ringing: dropped by the push service if it can't
- * be delivered while the call still rings. `keys`: the subscription's own
- * (base64url). Without usable ones the push is empty, and always a message's.
+ * (Topic). `call`, a call is ringing: dropped by the push service if it can't
+ * be delivered while the call still rings. `over`, it no longer does: the same,
+ * and it replaces the call's push if that was not delivered yet. `keys`: the subscription's own
+ * (base64url). Without usable ones the push is empty, and always a message's (and none is sent for `over`).
  */
-export async function sendPush(env: Env, endpoint: string, origin: string | null, keys: { p256dh: string | null; auth: string | null }, ring = false): Promise<number> {
+export async function sendPush(env: Env, endpoint: string, origin: string | null, keys: { p256dh: string | null; auth: string | null }, kind: PushKind = 'msg'): Promise<number> {
   const jwt = await vapidJwt(env, new URL(endpoint).origin, origin);
   try {
-    const body = await sealed(ring ? RING_PAYLOAD : MESSAGE_PAYLOAD, keys);
-    const call = ring && body !== null;
+    const body = await sealed(PAYLOAD[kind], keys);
+    // Without a payload it would say "New message": rather nothing
+    if (kind === 'over' && !body) return 204;
+    const call = kind !== 'msg' && body !== null;
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {

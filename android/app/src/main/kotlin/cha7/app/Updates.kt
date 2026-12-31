@@ -26,11 +26,12 @@ import kotlin.concurrent.thread
  */
 object Updates {
     private const val EVERY_MS = 24 * 60 * 60_000L
-    private const val TAG = "android-0.1."
+    /** The last number counts the builds and is the version code; the ones before it are only a name. */
+    private val TAG = Regex("""android-(\d+\.\d+\.(\d+))""")
     private const val MAX_LIST = 2_000_000
     private const val MAX_APK = 100_000_000L
 
-    private class Release(val code: Int, val url: String)
+    private class Release(val code: Int, val name: String, val url: String)
 
     @Volatile
     private var busy = false
@@ -49,7 +50,7 @@ object Updates {
                 busy = false
                 if (newest == null) return@runOnUiThread
                 prefs.edit { putLong("lookedForUpdate", now) }
-                if (newest.code > BuildConfig.VERSION_CODE && Alerts.inFront && !activity.isFinishing) offer(activity, newest)
+                if (newest.code > BuildConfig.VERSION_CODE && Alerts.inFront && !activity.isFinishing && !activity.isDestroyed) offer(activity, newest)
             }
         }
     }
@@ -89,12 +90,13 @@ object Updates {
 
     private fun find(releases: JSONArray): Release = (0 until releases.length())
         .map(releases::getJSONObject)
-        .filter { !it.optBoolean("draft") && !it.optBoolean("prerelease") && it.optString("tag_name").startsWith(TAG) }
+        .filter { !it.optBoolean("draft") && !it.optBoolean("prerelease") }
         .mapNotNull { release ->
-            val code = release.getString("tag_name").removePrefix(TAG).toIntOrNull() ?: return@mapNotNull null
-            apk(release)?.let { Release(code, it) }
+            val (name, number) = TAG.matchEntire(release.optString("tag_name"))?.destructured ?: return@mapNotNull null
+            val code = number.toIntOrNull() ?: return@mapNotNull null
+            apk(release)?.let { Release(code, name, it) }
         }
-        .maxByOrNull { it.code } ?: Release(0, "")
+        .maxByOrNull { it.code } ?: Release(0, "", "")
 
     private fun apk(release: JSONObject): String? {
         val assets = release.optJSONArray("assets") ?: return null
@@ -104,7 +106,7 @@ object Updates {
 
     private fun offer(activity: Activity, release: Release) {
         AlertDialog.Builder(activity)
-            .setMessage(activity.getString(R.string.update_ready, "0.1.${release.code}"))
+            .setMessage(activity.getString(R.string.update_ready, release.name))
             .setPositiveButton(R.string.update_install) { _, _ -> install(activity.applicationContext, release) }
             .setNegativeButton(R.string.update_later, null)
             .show()

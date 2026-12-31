@@ -104,16 +104,19 @@ class Push : PushService() {
 
         private var wanted: String? = null
 
-        /** What a push says: a message, or a call. */
+        /** What a push says: a message, a call, or that the call no longer rings. */
         fun show(context: Context, content: ByteArray) {
             val kind = try {
                 JSONObject(content.decodeToString()).optString("t")
             } catch (_: JSONException) {
                 return
             }
-            when (kind) {
-                "call" -> Alerts.ring(context)
-                "msg" -> Alerts.message(context)
+            main.post {
+                when (kind) {
+                    "call" -> Alerts.ring(context)
+                    "over" -> Alerts.callOver(context)
+                    "msg" -> Alerts.message(context)
+                }
             }
         }
 
@@ -141,6 +144,13 @@ class Push : PushService() {
             } catch (_: UnifiedPush.VapidNotValidException) {
                 onGoogle(context, null, "the server's key")
             }
+        }
+
+        /** Which way the pushes come: "google", "mozilla", or none. */
+        fun via(context: Context) = when {
+            Line(context).vapid != null -> "mozilla"
+            UnifiedPush.getAckDistributor(context) == context.packageName -> "google"
+            else -> ""
         }
 
         fun unregister(context: Context) {

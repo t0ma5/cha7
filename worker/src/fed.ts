@@ -45,7 +45,7 @@
 import {
   AUTH_SKEW_MS, BLOB_ID_RE, CHUNK_BYTES, FED_CHUNKS_PER_MINUTE, FED_CHUNK_TIMEOUT_MS, FED_KEY_HEADER, FED_OUT_CHUNKS_PER_MINUTE_PER_MEMBER, FED_OUT_PER_MINUTE_PER_MEMBER, FED_REASON_HEADER,
   FED_REQUESTS_PER_MINUTE, FED_SIG_HEADER, FED_TIMEOUT_MS, FED_TS_HEADER, FED_V_HEADER, FedKept, FedMembers, FedSuspects, HOME_HEADER, HOME_KEY_HEADER, H_FROM, H_READERS, H_SIG, H_TS,
-  MAX_BATCH, MAX_BATCH_BODY_BYTES, MAX_CHUNKS, MAX_CHUNK_BODY, MEMBER_HEADER, PROTOCOL_VERSION, PUBKEY_RE, PUSH_HEADER, PUSH_RING, RETRY_HEADER, SIG_RE, WAIT_HEADER,
+  MAX_BATCH, MAX_BATCH_BODY_BYTES, MAX_CHUNKS, MAX_CHUNK_BODY, MEMBER_HEADER, PROTOCOL_VERSION, PUBKEY_RE, PUSH_HEADER, RETRY_HEADER, SIG_RE, WAIT_HEADER, pushMark,
   blobPutSigningBytes, cleanHost, envelopeSigningBytes, fedAnswerBytes, fedBlocked, fedCount, fedOrigin, fedResolve, fedSigningBytes, fedStatus, moveBody, parseEnvelope, parseInboxPath, parseMove, prefilterInbox, randomBytes, readVersion, refuse,
   rkeyGetSigningBytes, signServer, splitPath, toB64url, utf8, verifyCert, verifyInstance, verifyServer,
   type Envelope, type FedPeer, type FedReason, type InboxRoute, type ServerKey,
@@ -370,9 +370,9 @@ async function takeInbound(request: Request, env: Env): Promise<Response> {
   }
   // Every envelope must be from that member (the inbox checks their signatures).
   if (!sameSender(body, from)) return refuse(400);
-  // The sender's mark goes along: '1' wakes the owner's devices, 'ring' is a call's offer ("Incoming call").
+  // The sender's mark goes along: '1' wakes the owner's devices, PUSH_RING is a call's offer ("Incoming call"), PUSH_OVER ends that ringing.
   const mark = request.headers.get(PUSH_HEADER);
-  return (await inbox.fedSend(route.inbox, body, mark === PUSH_RING ? PUSH_RING : mark === '1' ? '1' : '0', request.headers.get(RETRY_HEADER) === '1', who)) as unknown as Response;
+  return (await inbox.fedSend(route.inbox, body, pushMark(mark), request.headers.get(RETRY_HEADER) === '1', who)) as unknown as Response;
 }
 
 /** One chunk of a file for one of this server's members, passed on by a trusted server for one of its members. */
@@ -604,7 +604,7 @@ export async function fedOutbound(request: Request, env: Env): Promise<Response 
     if (!signedAll.every(Boolean)) return refuse(400);
     // A message wakes the other side's devices as usual; a call's offer rings there ("Incoming call").
     const mark = request.headers.get(PUSH_HEADER);
-    const sent = await sendOut(env, key, peer, from, cert, route.inbox, body, hash, mark === PUSH_RING ? PUSH_RING : mark === '1' ? '1' : '0', request.headers.get(RETRY_HEADER) === '1');
+    const sent = await sendOut(env, key, peer, from, cert, route.inbox, body, hash, pushMark(mark), request.headers.get(RETRY_HEADER) === '1');
     return typeof sent === 'string' ? fedRefuse(sent, undefined, peer) : passOn(sent, peer);
   }
   const headers: Record<string, string> = { [H_FROM]: from, [MEMBER_HEADER]: cert };

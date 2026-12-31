@@ -43,6 +43,8 @@ import {
   utf8,
   LOCK_MAX_TRIES,
   PUSH_HEADER,
+  OVER_PAYLOAD,
+  PUSH_OVER,
   PUSH_RING,
   MESSAGE_PAYLOAD,
   RING_PAYLOAD,
@@ -1096,10 +1098,10 @@ async function main() {
     check('open device gets no push (only B was pushed)', hits.length === 1);
 
     // ---------- A call ringing: a push of its own ----------
-    const markedPost = (from: User, body: unknown) =>
+    const markedPost = (from: User, body: unknown, mark = PUSH_RING) =>
       fetch(`${BASE}/inbox/${m.pub}/send`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: from.cert, [PUSH_HEADER]: PUSH_RING },
+        headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: from.cert, [PUSH_HEADER]: mark },
         body: JSON.stringify(body),
       }).then(async (r) => (await r.arrayBuffer(), r.status));
     const payloads = () => hits.filter((h) => h.topic === 'cha7-call').length;
@@ -1117,14 +1119,32 @@ async function main() {
     check('the payload opens with the subscription keys and says only {"t":"call"}', ringText === RING_PAYLOAD && RING_PAYLOAD === '{"t":"call"}', ringText);
     check('ring push: aes128gcm, a TTL of the ringing time, its own topic, VAPID as usual', ringHit?.enc === 'aes128gcm' && ringHit.ttl === '60' && ringHit.topic === 'cha7-call' && /^vapid t=/.test(ringHit.auth));
     check('no caller key and no message text in the request', !!ringHit && !Buffer.from(ringHit.body).includes(Buffer.from(a.pub)) && !Buffer.from(ringHit.body).includes(Buffer.from('call')));
+    // The call is over: the device it rang on is told, once.
+    await markedPost(b, envelope(b, m.pub, 'over, from someone who never rang'), PUSH_OVER);
+    await new Promise((r) => setTimeout(r, 800));
+    check('"over" from someone who did not ring pushes nothing', hits.length === 2, String(hits.length));
+    await markedPost(a, envelope(a, m.pub, 'over'), PUSH_OVER);
+    await new Promise((r) => setTimeout(r, 1000));
+    const overText = await opened(hits[2]);
+    check('the device that rang is told the call is over', hits.length === 3 && overText === OVER_PAYLOAD && OVER_PAYLOAD === '{"t":"over"}', `${hits.length} ${overText}`);
+    check('that push replaces the ring if it still waits: same topic and TTL', hits[2]?.topic === 'cha7-call' && hits[2].ttl === '60');
+    await markedPost(a, envelope(a, m.pub, 'over again'), PUSH_OVER);
+    await new Promise((r) => setTimeout(r, 800));
+    check('only once', hits.length === 3, String(hits.length));
+    // Answered or declined on another device of mine: that one says it.
+    await markedPost(a, envelope(a, m.pub, 'second call'));
+    await markedPost(m, envelope(m, m.pub, 'answered here'), PUSH_OVER);
+    await new Promise((r) => setTimeout(r, 1500));
+    check('my own other device ends the ringing too, after the ring itself', hits.length === 5 && (await opened(hits[3])) === RING_PAYLOAD && (await opened(hits[4])) === OVER_PAYLOAD, String(hits.length));
     await markedPost(a, [envelope(a, m.pub, 'one'), envelope(a, m.pub, 'two')]);
     await new Promise((r) => setTimeout(r, 800));
-    check('several envelopes marked as a call do not ring', payloads() === 1 && hits.length === 2, `${payloads()} / ${hits.length}`);
-    // At most 4 rings a minute from one sender (1 so far). 6 more: some must be refused, unless a new
+    // (Pushed as a message, if the last one is 15 s ago by now.)
+    check('several envelopes marked as a call do not ring', payloads() === 4 && hits.filter((h) => h.topic === 'cha7-new').length <= 2, `${payloads()} / ${hits.length}`);
+    // At most 4 rings a minute from one sender (2 so far, and 2 pushes that say "over"). 6 more: some must be refused, unless a new
     // minute begins right inside this burst (fixed windows).
     for (let i = 0; i < 6; i++) await markedPost(a, envelope(a, m.pub, `ring ${i}`));
     await new Promise((r) => setTimeout(r, 1500));
-    check('rings from one sender are limited per minute', payloads() >= 4 && payloads() < 7, String(payloads()));
+    check('rings from one sender are limited per minute', payloads() >= 6 && payloads() < 10, String(payloads()));
     srv.close();
     const errFrame = new Promise<string>((r) => {
       const t = setTimeout(() => r(''), 1500);

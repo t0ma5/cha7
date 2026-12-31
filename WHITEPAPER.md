@@ -117,8 +117,8 @@ shapes most decisions:
 - **RegistryDO**, one per instance: the admin, invites, members, removals,
   device-link drops.
 - **Web Push** wakes a closed app. A push says only "a message"
-  (`{"t":"msg"}`) or "a call" (`{"t":"call"}`), encrypted for the device: no
-  sender, no text, no key. The app fetches the envelope itself.
+  (`{"t":"msg"}`), "a call" (`{"t":"call"}`) or "that call no longer rings"
+  (`{"t":"over"}`), encrypted for the device: no sender, no text, no key. The app fetches the envelope itself.
 
 Details: [How it works](DOCS.md#how-it-works), [Delivery](DOCS.md#delivery).
 
@@ -455,7 +455,7 @@ instance (with access to its Cloudflare account) and Cloudflare itself.
 | When a device is online | Disappearing timers, view-once flags, pins, verified marks |
 | Who invited whom (shown to the admin) | Invite tokens, link codes, backup passphrases |
 | Group traffic patterns (one sender to M − 1 inboxes at once) and group-file readers | Call audio and P2P chat data (TURN relays see encrypted packets and IPs) |
-| Whether a push is a message or a call | The account key or any message key |
+| Whether an envelope is a message, a call, or the end of its ringing (the sender's app says so, for the push) | The account key or any message key |
 
 - **Stored:** only envelopes still waiting for a device, encrypted file
   chunks still waiting, public keys, signed rotating keys, membership and

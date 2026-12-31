@@ -109,6 +109,7 @@ class LineService : Service() {
 
     private fun drop() {
         ready = false
+        up = false
         main.removeCallbacks(noAnswer)
         main.removeCallbacks(connectAgain)
         socket?.cancel()
@@ -129,6 +130,8 @@ class LineService : Service() {
         drop()
         val wait = minOf(RETRY_MS shl minOf(failures, 10), RETRY_MAX_MS)
         failures++
+        // This clock stops while the phone sleeps: the first tries happen anyway
+        if (wait <= AWAKE_RETRY_MS) awake(this, wait + ANSWER_MS)
         main.postDelayed(connectAgain, wait)
     }
 
@@ -138,7 +141,10 @@ class LineService : Service() {
 
     /** From time to time, also while the phone sleeps: is the connection still alive? */
     private fun check() {
-        if (!ready) return connect()
+        if (!ready) {
+            awake(this, ANSWER_MS + 2_000)
+            return connect()
+        }
         val now = SystemClock.elapsedRealtime()
         // The service hangs up on those who ask too often
         if (now - lastPing < PING_GAP_MS) return
@@ -193,6 +199,7 @@ class LineService : Service() {
         }
         main.removeCallbacks(noAnswer)
         ready = true
+        up = true
         failures = 0
         if (uaid != line.uaid) {
             line.uaid = uaid
@@ -244,6 +251,7 @@ class LineService : Service() {
         // What was just sent still goes out
         socket?.close(1000, null)
         socket = null
+        up = false
         running = null
         stopSelf()
     }
@@ -254,6 +262,7 @@ class LineService : Service() {
         private const val ANSWER_MS = 15_000L
         private const val PING_GAP_MS = 60_000L
         private const val RETRY_MS = 5_000L
+        private const val AWAKE_RETRY_MS = 30_000L
         private const val RETRY_MAX_MS = 15 * 60_000L
         private const val CHECK_EVERY_MS = 15 * 60_000L
 
@@ -264,6 +273,11 @@ class LineService : Service() {
         /** What went wrong last, for the message when alerts can't be turned on. */
         @Volatile
         var problem = "no network"
+            private set
+
+        /** The service said hello and has not gone since. */
+        @Volatile
+        var up = false
             private set
 
         /** Main thread only. */

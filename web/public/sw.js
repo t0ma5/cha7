@@ -263,10 +263,10 @@ self.addEventListener('notificationclick', (event) => {
 });
 
 // Web Push from the server carries no data (no sender, no text) by design,
-// with one exception: a call ringing. That push has a payload, encrypted for
-// this device, that says only {"t":"call"}: no caller, no key. It shows
-// "Incoming call"; a tap opens the app, which gets the waiting call the usual
-// way and rings if it still does.
+// but for one word, encrypted for this device: {"t":"msg"}, {"t":"call"} (a
+// call rings) or {"t":"over"} (it no longer does). No caller, no key. A call
+// shows "Incoming call"; a tap opens the app, which gets the waiting call the
+// usual way and rings if it still does.
 
 /**
  * Safari (and every browser on an iPhone or iPad, all WebKit; the installed
@@ -280,12 +280,13 @@ const SHOW_EVERY_PUSH = (() => {
 })();
 
 self.addEventListener('push', (event) => {
-  let call = false;
+  let kind = '';
   try {
-    call = event.data?.json()?.t === 'call';
+    kind = event.data?.json()?.t;
   } catch {
     // an empty push, or not ours: a message
   }
+  const call = kind === 'call';
   event.waitUntil(
     (async () => {
       // App already open and visible: the live connection shows the message (or the call).
@@ -299,8 +300,15 @@ self.addEventListener('push', (event) => {
         // and a "New message" stayed for a message already read).
         if (!SHOW_EVERY_PUSH) return;
         // Its own tag: a notification already there for an earlier message stays as it is.
-        await self.registration.showNotification('cha7', { body: call ? 'Incoming call' : 'New message', tag: 'cha7-seen', silent: true, icon: '/icon-192.png', badge: '/icon-192.png' });
+        await self.registration.showNotification('cha7', { body: call ? 'Incoming call' : kind === 'over' ? 'The call is over' : 'New message', tag: 'cha7-seen', silent: true, icon: '/icon-192.png', badge: '/icon-192.png' });
         for (const n of await self.registration.getNotifications({ tag: 'cha7-seen' })) n.close();
+        return;
+      }
+      if (kind === 'over') {
+        // The caller gave up, or it was answered on another device. An "Incoming call" still shown says so now
+        // (in place, without a sound). None there: nothing to say, but Safari wants something shown.
+        if ((await self.registration.getNotifications({ tag: 'cha7-call' })).length || SHOW_EVERY_PUSH)
+          await self.registration.showNotification('cha7', { body: 'The call is over', tag: 'cha7-call', silent: true, icon: '/icon-192.png', badge: '/icon-192.png' });
         return;
       }
       if (call) {
