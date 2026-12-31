@@ -112,7 +112,7 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=cha7 test CA" -addext "basicConstraints=critical,CA:TRUE" -keyout tls/ca.key -out android/app/src/debug/res/raw/test_ca.pem
           openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout tls/server.key -out tls/server.csr
           printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > tls/ext
-          openssl x509 -req -in tls/server.csr -CA android/app/src/debug/res/raw/test_ca.pem -CAkey tls/ca.key -CAcreateserial -days 2 -extfile tls/ext -out tls/server.crt
+          openssl x509 -req -in tls/server.csr -CA android/app/src/debug/res/raw/test_ca.pem -CAkey tls/ca.key -set_serial 2 -days 2 -extfile tls/ext -out tls/server.crt
           cd android && ./gradlew assembleDebug --no-daemon
       # Without it the emulator is far too slow
       - name: Allow hardware acceleration
