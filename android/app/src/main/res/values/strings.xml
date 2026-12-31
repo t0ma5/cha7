@@ -17,8 +17,12 @@
     <string name="in_call">In a call</string>
     <string name="open">Open</string>
     <string name="silence">Silence</string>
-    <string name="needs_sunup">This phone has no Google services, which usually deliver alerts. Sunup can do it instead: a small free app that uses Mozilla’s push service. Install it, open it once, and let it run in the background. Then turn this on again.</string>
-    <string name="get_sunup">Get Sunup</string>
-    <string name="sunup_silent">Sunup did not answer. Open it once, see that it is connected, then turn this on again.</string>
-    <string name="open_sunup">Open Sunup</string>
+    <string name="channel_line">Waiting for messages</string>
+    <string name="line_open">Waiting for messages</string>
+    <string name="saved">Saved in Download/cha7</string>
+    <string name="update_ready">cha7 for Android %1$s is out.</string>
+    <string name="update_install">Install</string>
+    <string name="update_later">Later</string>
+    <string name="update_loading">Getting the new version…</string>
+    <string name="update_failed">The new version could not be installed.</string>
 </resources>

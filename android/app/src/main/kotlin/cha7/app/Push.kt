@@ -12,9 +12,9 @@ import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
 
 /**
- * Web push without a browser. The cha7 server sends exactly what it sends to a browser (VAPID, RFC 8291), and
- * UnifiedPush opens it with this phone's key. Google delivers it (there is no Firebase project behind this), or on a
- * phone without Google the app Sunup, through Mozilla's push service.
+ * Web push without a browser. The cha7 server sends exactly what it sends to a browser (VAPID, RFC 8291), and it is
+ * opened with this phone's key. Google delivers it, through the UnifiedPush library (there is no Firebase project
+ * behind this). On a phone without Google it comes through Mozilla's push service: see Line.kt.
  */
 class Push : PushService() {
     override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
@@ -24,16 +24,7 @@ class Push : PushService() {
 
     override fun onMessage(message: PushMessage, instance: String) {
         // One this phone's key doesn't open didn't come from the server
-        if (!message.decrypted) return
-        val kind = try {
-            JSONObject(message.content.decodeToString()).optString("t")
-        } catch (_: JSONException) {
-            return
-        }
-        when (kind) {
-            "call" -> Alerts.ring(this)
-            "msg" -> Alerts.message(this)
-        }
+        if (message.decrypted) show(this, message.content)
     }
 
     override fun onRegistrationFailed(reason: FailedReason, instance: String) = answer(null)
@@ -43,38 +34,61 @@ class Push : PushService() {
     class Subscription(val endpoint: String, val p256dh: String, val auth: String)
 
     companion object {
+        private const val WAIT_MS = 20_000L
+
         private val main = Handler(Looper.getMainLooper())
 
         /** The page, while it waits for its subscription. Main thread only. */
         private var waiting: ((Subscription?) -> Unit)? = null
+        private val tooLate = Runnable { give(null) }
 
-        private fun answer(subscription: Subscription?) {
-            main.post {
-                waiting?.invoke(subscription)
-                waiting = null
+        private fun give(subscription: Subscription?) {
+            main.removeCallbacks(tooLate)
+            val done = waiting
+            waiting = null
+            done?.invoke(subscription)
+        }
+
+        fun answer(subscription: Subscription?) {
+            main.post { give(subscription) }
+        }
+
+        /** What a push says: a message, or a call. */
+        fun show(context: Context, content: ByteArray) {
+            val kind = try {
+                JSONObject(content.decodeToString()).optString("t")
+            } catch (_: JSONException) {
+                return
+            }
+            when (kind) {
+                "call" -> Alerts.ring(context)
+                "msg" -> Alerts.message(context)
             }
         }
 
-        const val SUNUP = "org.unifiedpush.distributor.sunup"
-
-        /** What can deliver here. No other app of this kind: the server only pushes to the big push services. */
-        fun deliverer(context: Context): String? {
-            // This app itself is only among them on a phone with Google Play services
-            val all = UnifiedPush.getDistributors(context)
-            return listOf(context.packageName, SUNUP).firstOrNull { it in all }
-        }
+        /** This app is only among those that can deliver on a phone with Google Play services. */
+        fun hasGoogle(context: Context) = context.packageName in UnifiedPush.getDistributors(context)
 
         fun register(context: Context, vapid: String, done: (Subscription?) -> Unit) {
-            val deliverer = deliverer(context) ?: return done(null)
             waiting = done
+            main.removeCallbacks(tooLate)
+            main.postDelayed(tooLate, WAIT_MS)
+            if (!hasGoogle(context)) {
+                Line(context).turnOn(vapid)
+                return LineService.start(context)
+            }
             try {
-                UnifiedPush.saveDistributor(context, deliverer)
+                UnifiedPush.saveDistributor(context, context.packageName)
                 UnifiedPush.register(context, vapid = vapid)
             } catch (_: UnifiedPush.VapidNotValidException) {
-                answer(null)
+                give(null)
             }
         }
 
-        fun unregister(context: Context) = UnifiedPush.unregister(context)
+        fun unregister(context: Context) {
+            LineService.stop(context)
+            Line(context).turnOff()
+            if (hasGoogle(context)) UnifiedPush.unregister(context)
+        }
     }
 }

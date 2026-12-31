@@ -152,7 +152,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   // What was shared is read from its cache by the app itself, never served as a page or a file.
   if (url.pathname.startsWith('/share-data/')) return event.respondWith(new Response(null, { status: 404 }));
-  if (url.pathname.startsWith('/inbox/') || url.pathname.startsWith('/api/') || url.pathname === '/version.json') return;
+  // (/shell-shared/: what another app shared into the Android app, answered by that app.)
+  if (url.pathname.startsWith('/shell-shared/') || url.pathname.startsWith('/inbox/') || url.pathname.startsWith('/api/') || url.pathname === '/version.json') return;
 
   if (req.mode === 'navigate') {
     let saving = Promise.resolve();

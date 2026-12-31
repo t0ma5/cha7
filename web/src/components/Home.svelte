@@ -25,7 +25,7 @@
   import Avatar from './Avatar.svelte';
   import PhotoEditor from './PhotoEditor.svelte';
   import ShareTo from './ShareTo.svelte';
-  import { takeShared, type SharedIn } from '../lib/sharein.ts';
+  import { takeShared, watchShellShares, type SharedIn } from '../lib/sharein.ts';
   import { fmtDur, isImageFile } from '../lib/media.ts';
   import { cancelVoiceRec, voiceRec } from '../lib/voicerec.svelte.ts';
   import Devices from './Devices.svelte';
@@ -704,6 +704,7 @@
     // Something shared into cha7 from another app waits for a chat to be picked. (Home is only
     // there once the app lock is open and this tab is the app: nothing of it shows before.)
     void takeShared().then((s) => (shared = s));
+    const offShares = watchShellShares((s) => (shared = s));
     // Opened from an "Incoming call" notification, or anyway: the app is on screen now.
     if (!document.hidden) void clearNotifications();
     loadNotifySettings().then((s) => (notify = { ...s, enabled: s.enabled && notifyPermission() === 'granted' }));
@@ -741,6 +742,7 @@
       off();
       offClick();
       offCover();
+      offShares();
       clearTimeout(autoFirst);
       clearInterval(autoEvery);
     };

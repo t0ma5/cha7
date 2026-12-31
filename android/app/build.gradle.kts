@@ -35,12 +35,19 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // A test version has no newer one. (The emulator test gives an address of its own.)
+            buildConfigField("String", "UPDATES", "\"${providers.gradleProperty("updates").getOrElse("")}\"")
         }
         release {
+            buildConfigField("String", "UPDATES", "\"https://api.github.com/repos/t0ma5/cha7/releases?per_page=20\"")
             // Off until the push library has been tried on a phone: it finds parts of itself by name
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {
@@ -53,6 +60,7 @@ dependencies {
     implementation(libs.androidx.activity)
     implementation(libs.androidx.core)
     implementation(libs.androidx.webkit)
+    implementation(libs.okhttp)
     implementation(libs.unifiedpush.connector)
     implementation(libs.unifiedpush.fcm)
 }

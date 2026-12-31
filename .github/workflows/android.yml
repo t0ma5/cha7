@@ -4,10 +4,15 @@
 name: Android
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish it as a release, with the text of android/RELEASE.md (from another branch than main: only a draft)"
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: android-${{ github.ref }}
+  group: android-${{ github.ref }}-${{ inputs.release }}
   cancel-in-progress: true
 defaults:
   run:
@@ -78,7 +83,7 @@ jobs:
           name: lint
           path: android/app/build/reports
 
-  # The app on pretend phones, with real pushes through Google
+  # The app on pretend phones, with real pushes through Google and Mozilla
   emulator:
     if: github.repository == 't0ma5/cha7'
     runs-on: ubuntu-latest
@@ -90,7 +95,7 @@ jobs:
         include:
           - { android: "35", target: google_apis }
           - { android: "37.0", target: google_apis }
-          # A phone without Google: pushes come through Sunup
+          # A phone without Google: the app keeps its own line to Mozilla's push service
           - { android: "35", target: default }
     defaults:
       run:
@@ -124,12 +129,13 @@ jobs:
           openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout tls/server.key -out tls/server.csr
           printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > tls/ext
           openssl x509 -req -in tls/server.csr -CA android/app/src/debug/res/raw/test_ca.pem -CAkey tls/ca.key -set_serial 2 -days 2 -extfile tls/ext -out tls/server.crt
-          cd android && ./gradlew assembleDebug --no-daemon
-      - name: Get Sunup
-        if: matrix.target == 'default'
-        run: |
-          curl -fsSL -o sunup.apk https://f-droid.org/repo/org.unifiedpush.distributor.sunup_26.apk
-          echo "74b1787b28b73fc9c0624fbe28a25a5cd77ddb3f12a35a9fd0605e592830f489  sunup.apk" | sha256sum -c
+          cd android
+          # Twice: the second one is the "new version" the first one finds
+          for n in 1 2; do
+            GITHUB_RUN_NUMBER=$n ./gradlew assembleDebug -Pupdates=https://localhost:8443/releases.json
+            cp app/build/outputs/apk/debug/app-debug.apk ../test-$n.apk
+          done
+          ./gradlew --stop
       # Without it the emulator is far too slow
       - name: Allow hardware acceleration
         run: |
@@ -137,7 +143,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Check on the emulator
-        timeout-minutes: 20
+        timeout-minutes: 25
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ matrix.android }}
@@ -148,7 +154,7 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           disable-spellchecker: true
-          script: node android/emulator/check.mjs android/app/build/outputs/apk/debug/app-debug.apk tls/server.key tls/server.crt ${{ matrix.target == 'default' && 'sunup.apk' || '' }}
+          script: node android/emulator/check.mjs test-1.apk test-2.apk tls/server.key tls/server.crt ${{ matrix.target == 'default' && 'no-google' || '' }}
       - name: Upload the pictures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -156,3 +162,47 @@ jobs:
           name: emulator-${{ matrix.android }}-${{ matrix.target }}
           path: emulator-results
           overwrite: true
+
+  # Only when started by hand with "release". The app looks for these (Updates.kt).
+  release:
+    if: inputs.release && github.repository == 't0ma5/cha7'
+    needs: [build, emulator]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check the text
+        run: |
+          # Empty before the first release
+          last=$(gh release list --exclude-drafts --limit 50 --json tagName -q '[.[].tagName | select(startswith("android-"))][0] // empty')
+          if [ -n "$last" ]; then
+            git fetch -q --depth=1 origin "refs/tags/$last:refs/tags/$last"
+          fi
+          if grep -q TODO android/RELEASE.md || { [ -n "$last" ] && git diff --quiet "$last" HEAD -- android/RELEASE.md; }; then
+            echo "::error::android/RELEASE.md still needs the text for this release"
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: cha7_0.1.${{ github.run_number }}
+          path: files
+      - name: Check the signature
+        run: |
+          # The owner's key, or phones refuse the app as an update
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs files/*.apk > signature.txt
+          grep -q "SHA-256 digest: ec4bf8316be22ed88d2308fa4707e6744dc35456131c05f72500571394f2573f" signature.txt
+      - name: Publish
+        env:
+          # From another branch than main only a draft
+          KIND: ${{ github.ref == 'refs/heads/main' && '--latest' || '--draft' }}
+        run: |
+          version="0.1.$GITHUB_RUN_NUMBER"
+          sed "s/VERSION/$version/g" android/RELEASE.md > text.md
+          gh release create "android-$version" files/*.apk --target "$GITHUB_SHA" --title "cha7 for Android $version" --notes-file text.md "$KIND"

@@ -9,6 +9,11 @@
 // lock: the service worker has no key). It is gone once taken, and after
 // SHARE_KEEP_MS if it never is.
 
+// The Android app (lib/shell.ts) has no share target of that kind: there the
+// app itself hands over what was shared, also while cha7 is already open.
+
+import { takeShellShares } from './shell.ts';
+
 /** The service worker's cache and keys (the same names as in public/sw.js). */
 const SHARE_CACHE = 'cha7-share';
 const SHARE_META = '/share-data/meta';
@@ -155,4 +160,23 @@ export async function dropStaleShare(): Promise<void> {
   } catch {
     // nothing to do
   }
+}
+
+/** Android app: what other apps share, as it comes. Read into memory, as above. Returns what ends that. */
+export function watchShellShares(fn: (s: SharedIn) => void): () => void {
+  return takeShellShares(async (s) => {
+    const files: File[] = [];
+    let lost = 0;
+    for (const f of s.files) {
+      try {
+        const res = await fetch(f.url);
+        if (!res.ok) throw new Error(String(res.status));
+        files.push(new File([await res.blob()], f.name || 'file', { type: f.type }));
+      } catch {
+        lost++; // the other app took it back, or it is too big for the memory
+      }
+    }
+    const text = shareText(s.title, s.text, '');
+    if (files.length || text) fn({ files, text, more: s.more + lost });
+  });
 }

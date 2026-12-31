@@ -1,0 +1,125 @@
+// Unit test for the page's side of the Android app (web/src/lib/shell.ts):
+// saving a file in pieces and taking what another app shared, against a made-up
+// port. The real one is tried on an emulator (android/emulator/check.mjs).
+// Run: node scripts/shell-test.ts
+
+let failures = 0;
+const check = (name: string, ok: boolean, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !detail ? '' : `  (${detail})`}`);
+  if (!ok) failures++;
+};
+
+// ---------- A made-up app and page ----------
+
+const got: (Record<string, unknown> | ArrayBuffer)[] = [];
+/** What the app says to the next piece or file. */
+let room = true;
+const port = {
+  onmessage: null as ((ev: { data: string }) => void) | null,
+  postMessage(m: string | ArrayBuffer) {
+    const v = typeof m === 'string' ? (JSON.parse(m) as Record<string, unknown>) : m;
+    got.push(v);
+    if (v instanceof ArrayBuffer || v.t === 'save') setTimeout(() => tell({ t: 'save', ok: room }), 1);
+  },
+};
+const tell = (m: unknown) => port.onmessage?.({ data: JSON.stringify(m) });
+
+class FakeElement {
+  attrs: Record<string, string>;
+  constructor(attrs: Record<string, string>) {
+    this.attrs = attrs;
+  }
+  closest = () => (this.attrs.href ? this : null);
+  hasAttribute = (n: string) => n in this.attrs;
+  get href() {
+    return this.attrs.href;
+  }
+  get download() {
+    return this.attrs.download ?? '';
+  }
+}
+const clicks: ((e: unknown) => void)[] = [];
+const alerts: string[] = [];
+Object.assign(globalThis, {
+  window: { cha7Shell: port },
+  Element: FakeElement,
+  addEventListener: (type: string, fn: (e: unknown) => void) => type === 'click' && clicks.push(fn),
+  alert: (s: string) => alerts.push(s),
+});
+/** Clicks a link. Was the browser's own download stopped? */
+const click = (attrs: Record<string, string>) => {
+  let stopped = false;
+  for (const fn of clicks) fn({ target: new FakeElement(attrs), preventDefault: () => (stopped = true) });
+  return stopped;
+};
+const settle = () => new Promise((r) => setTimeout(r, 100));
+
+const { saveThroughShell } = await import('../web/src/lib/shell.ts');
+const { watchShellShares } = await import('../web/src/lib/sharein.ts');
+
+// ---------- Saving ----------
+
+saveThroughShell();
+const MB = 1024 * 1024;
+const bytes = new Uint8Array(2.5 * MB).map((_, i) => (i * 7) >> 3);
+const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+check('a Save link goes to the app', click({ href: url, download: 'a.png' }));
+await settle();
+const [head, ...pieces] = got as [Record<string, unknown>, ...ArrayBuffer[]];
+check('the app hears name, type and size', JSON.stringify(head) === JSON.stringify({ t: 'save', name: 'a.png', type: 'image/png', size: bytes.length }), JSON.stringify(head));
+check('then the pieces, 1 MB each', pieces.map((p) => p.byteLength).join() === [MB, MB, MB / 2].join(), pieces.map((p) => p.byteLength).join());
+check('together they are the file', Buffer.concat(pieces.map((p) => Buffer.from(p))).equals(Buffer.from(bytes)));
+
+got.length = 0;
+click({ href: URL.createObjectURL(new Blob(['one'])), download: 'one.txt' });
+click({ href: URL.createObjectURL(new Blob(['two'])), download: 'two.txt' });
+await settle();
+check('two files go one after the other', got.map((m) => (m instanceof ArrayBuffer ? Buffer.from(m).toString() : m.name)).join() === 'one.txt,one,two.txt,two');
+
+check('a link without download is left alone', !click({ href: url }));
+check('a download from an address is left alone', !click({ href: 'https://example.com/x', download: 'x' }));
+URL.revokeObjectURL(url);
+check('a file whose address was dropped is forgotten', !click({ href: url, download: 'a.png' }));
+
+got.length = 0;
+room = false;
+click({ href: URL.createObjectURL(new Blob([bytes])), download: 'big' });
+await settle();
+check('no room: nothing more is sent, and the person is told', got.length === 1 && alerts.length === 1, `${got.length} ${alerts.length}`);
+room = true;
+got.length = 0;
+click({ href: URL.createObjectURL(new Blob(['x'])), download: 'x' });
+await settle();
+check('the next file is saved again', got.length === 2 && alerts.length === 1);
+
+// ---------- Shared from another app ----------
+
+const shared: { files: File[]; text: string; more: number }[] = [];
+globalThis.fetch = (async (u: string) => (u.endsWith('/1') ? new Response(null, { status: 404 }) : new Response(`file ${u}`))) as typeof fetch;
+got.length = 0;
+const off = watchShellShares((s) => shared.push(s));
+check('the app hears that the page takes shares', JSON.stringify(got) === '[{"t":"share","on":true}]', JSON.stringify(got));
+tell({
+  t: 'shared',
+  files: [{ name: 'a.jpg', type: 'image/jpeg', url: '/shell-shared/k/0' }, { name: 'gone', type: '', url: '/shell-shared/k/1' }],
+  title: 'Title',
+  text: 'https://example.com',
+  more: 2,
+});
+await settle();
+const s = shared[0];
+check('the file arrives with name, type and content', s?.files.length === 1 && s.files[0].name === 'a.jpg' && s.files[0].type === 'image/jpeg' && (await s.files[0].text()) === 'file /shell-shared/k/0');
+check('title and text become the message', s?.text === 'Title\nhttps://example.com', s?.text);
+check('one that can not be read counts as left out', s?.more === 3, String(s?.more));
+tell({ t: 'shared', files: [], title: '', text: '', more: 0 });
+await settle();
+check('an empty share asks nothing', shared.length === 1);
+got.length = 0;
+off();
+check('the app hears when the page takes no more', JSON.stringify(got) === '[{"t":"share","on":false}]');
+tell({ t: 'shared', files: [], title: '', text: 'late', more: 0 });
+await settle();
+check('and nothing is taken then', shared.length === 1);
+
+console.log(failures ? `\n${failures} failed` : '\nAll passed');
+process.exit(failures ? 1 : 0);

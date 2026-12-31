@@ -21,15 +21,20 @@ class Cha7App : Application() {
     }
 }
 
-/** "New message", "Incoming call" and "In a call". None of them says who: this app doesn't know, only the page does. */
+/**
+ * "New message", "Incoming call", "In a call" and "Waiting for messages". None of them says who: this app doesn't know,
+ * only the page does.
+ */
 object Alerts {
     private const val MESSAGES = "messages"
     private const val CALLS = "calls"
     private const val ONGOING = "ongoing"
+    private const val LINE = "line"
 
     private const val ID_MESSAGE = 1
     private const val ID_RING = 2
     const val ID_ONGOING = 3
+    const val ID_LINE = 4
 
     /** As long as a call can ring (CALL_RING_MS in shared/src/payload.ts). */
     const val RING_MS = 60_000L
@@ -69,7 +74,9 @@ object Alerts {
         val ongoing = NotificationChannel(
             ONGOING, context.getString(R.string.channel_ongoing), NotificationManager.IMPORTANCE_LOW,
         )
-        manager(context).createNotificationChannels(listOf(messages, calls, ongoing))
+        // No sound and no icon in the status bar: it is only there because Android wants it
+        val line = NotificationChannel(LINE, context.getString(R.string.channel_line), NotificationManager.IMPORTANCE_MIN)
+        manager(context).createNotificationChannels(listOf(messages, calls, ongoing, line))
     }
 
     fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
@@ -137,6 +144,14 @@ object Alerts {
         manager(context).cancel(ID_MESSAGE)
         endRing(context)
     }
+
+    /** While this phone's own line to the push service is open (Line.kt). */
+    fun line(context: Context): Notification =
+        base(context, LINE, R.drawable.ic_message, R.string.line_open)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .build()
 
     fun ongoing(context: Context): Notification =
         base(context, ONGOING, R.drawable.ic_call, R.string.in_call)

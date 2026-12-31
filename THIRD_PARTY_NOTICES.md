@@ -22,6 +22,7 @@ Only in the Android app (`android/`), fetched by its build:
 | Component | Version | License | Used for |
 |---|---|---|---|
 | [UnifiedPush connector](https://unifiedpush.org) and embedded FCM distributor | 3.3.6, 3.1.0 | Apache-2.0 | Web push without a browser |
+| [OkHttp](https://github.com/square/okhttp) (with Okio) | 5.5.1 | Apache-2.0 | The connection to Mozilla's push service on a phone without Google |
 | [Tink](https://github.com/tink-crypto/tink-java) | 1.24.0 | Apache-2.0 | Opening a push (used by UnifiedPush) |
 | [AndroidX](https://developer.android.com/jetpack/androidx) activity, core, webkit | 1.13.1, 1.20.0, 1.18.0 | Apache-2.0 | The app's window and its WebView |
 | [Font Awesome Free](https://fontawesome.com) icons | 7.3.1 | CC BY 4.0 | The icons of its notifications |

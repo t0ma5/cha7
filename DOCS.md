@@ -7021,20 +7021,46 @@ tried on emulators (Android 15 and 17), not on a phone.
   [UnifiedPush](https://unifiedpush.org/kdoc/embedded_fcm_distributor/) library
   with its built-in Google part. It subscribes with the server's VAPID key and
   gets the same kind of endpoint a browser gets (`fcm.googleapis.com`), so the
-  server treats it like any browser.
-  - *A phone without Google Play services* needs one more app,
-    [Sunup](https://unifiedpush.org/users/distributors/sunup/) (free, on
-    F-Droid): it keeps a connection to Mozilla's push service, the one Firefox
-    uses, and hands the pushes to cha7. Install it, open it once, let it run in
-    the background, then turn on "Notify me when the app is closed". Without it
-    the app says so. Mozilla then learns what Google learns otherwise: that a
-    push came, and when. Other apps of this kind (ntfy) don't work: the server
-    only pushes to the big push services.
-  No Firebase project, no key of ours in the
-  app. The library drops a push without a payload (seen on the emulator), which is why
-  [a message's push has one](#web-push): **a server from before that change
+  server treats it like any browser. There is no Firebase project and no key of
+  ours in the app.
+  The library drops a push without a payload (seen on the emulator), which is
+  why [a message's push has one](#web-push): **a server from before that change
   sends this app no "New message"**. A push that this phone's key doesn't open
   is ignored.
+- **A phone without Google Play services** (`Line.kt`, `PushKey.kt`) needs no
+  other app. cha7 keeps **its own connection to Mozilla's push service** open,
+  the one Firefox uses, and gets an address there
+  (`updates.push.services.mozilla.com`). It opens the pushes itself.
+  - Android only lets a connection live on in a service with a **notification
+    that stays**: "Waiting for messages", silent, without an icon in the status
+    bar. Its channel can be turned off in Android's settings.
+  - When alerts are turned on, Android asks once whether cha7 may **always run
+    in the background**. Without a yes, pushes can come late or not at all while
+    the phone sleeps.
+  - A lost connection is made again (after 5 s, then longer each time, up to 15
+    minutes; at once when a network appears). Every 15 minutes it is checked. It
+    comes back by itself after the phone starts, after an update of the app, and
+    when Android ended the app.
+  - Mozilla learns what Google learns otherwise: that a push came, and when.
+    What it says is encrypted, and it is only "a message" or "a call".
+  - **Force stop** in Android's settings ends it until cha7 is opened again. Some
+    phone makers' battery rules do the same.
+- **Saving** (`Saver` in `Files.kt`, `saveThroughShell` in `shell.ts`): every
+  **Save**, chat export and backup file goes to **Download/cha7**. The page hands
+  the file over in pieces of 1 MB; it shows up there once it is complete. A
+  picture saved there is outside cha7: other apps can read it.
+- **Sharing into cha7** (`Shared` in `Files.kt`, `watchShellShares` in
+  `web/src/lib/sharein.ts`): cha7 is in the phone's share sheet, for up to 20
+  files, or text. It then asks "Send to…", as
+  [the web app does](#share-in). The page reads the files from
+  `/shell-shared/…`, which the app answers itself: the server is never asked.
+  While cha7 is locked the share waits, for 15 minutes at most.
+- **New versions** (`Updates.kt`): once a day, while cha7 is open, the app looks at
+  this repo's releases on GitHub (`android-0.1.N`) and offers a newer one:
+  **Install** or **Later**. The first time, Android asks whether cha7 may install
+  apps. Android only takes a file signed with the same key as the installed one.
+  GitHub learns the phone's IP address and that it runs cha7 for Android, not
+  which server. A test version doesn't look.
 - **Ringing** (`Alerts.kt`, `RingActivity.kt`): "Incoming call" with **Open** and
   **Silence**. It can't say who calls, as in a browser. Open unlocks the phone
   and opens cha7, which shows who it is and has Accept and Decline. Silence only
@@ -7042,15 +7068,15 @@ tried on emulators (Android 15 and 17), not on a phone.
   background, it starts and stops this ringing; a push for the same call within
   15 s doesn't start it again.
 - **The port to the page** (`cha7Shell`, `web/src/lib/shell.ts`): JSON texts for
-  the notification permission, the subscription, ringing, and "I am in a call".
+  the notification permission, the subscription, ringing, "I am in a call",
+  saving and sharing (a file to save comes in pieces).
   The app listens only to the server's own address, and only to the page
   itself, not to a frame in it. In a browser it isn't there.
 - **Safety:** no cleartext, no file access, no Android backup of the app's
   data, camera and microphone only for the server's own page. As in a browser,
   the server supplies the code that runs: this app doesn't change that.
 - **Limits:**
-  - No pop-ups with names, no saving of files to the phone, no sharing into
-    cha7 from other apps, no location, no passkeys, no screen sharing.
+  - No pop-ups with names, no location, no passkeys, no screen sharing.
   - If the caller hangs up while cha7 is closed, it rings on until the minute
     is over.
   - [Muted](#mute) chats: as with web push, a closed app still says "New
@@ -7061,11 +7087,17 @@ tried on emulators (Android 15 and 17), not on a phone.
   GitHub login). With the four signing secrets it is `cha7.app`. Without them it
   is a test version, `cha7.app.debug`, signed with a new key each time: the one
   before has to be uninstalled first.
+- **Release:** the same workflow, started with **release** ticked, publishes the
+  signed APK as `android-0.1.N` once the emulators pass, with the text of
+  `android/RELEASE.md`. It stops if that text is the last release's. From another
+  branch than main it only makes a draft.
 - **Tests:** the same workflow tries the app on emulators
   (`android/emulator/check.mjs`): typing in the address, the page and its port,
-  real pushes through Google, and on an emulator without Google through Sunup,
-  with the app in the background and closed, the
-  ringing screen over a locked screen, and staying alive during a call. It
+  real pushes with the app in the background and closed (through Google, and on
+  an emulator without Google through Mozilla), the ringing screen over a locked
+  screen, staying alive during a call, saving a file, taking a shared one, and
+  installing a newer version over itself. The page's side of saving and sharing
+  has a unit test too (`scripts/shell-test.ts`, `npm run test:shell`). It
   serves only the app's files, over https with a certificate made for that run,
   which only the APK of that test trusts. Not covered: an account, a real call,
   and how a real phone's battery rules treat it.
@@ -7089,8 +7121,8 @@ tried on emulators (Android 15 and 17), not on a phone.
 | `scripts/instance-config.mjs` | Turns `worker/wrangler.jsonc` (the live config) into the config of someone else's Pages-plus-Worker instance: their address and push key in, the live address and the app files out. Used by `setup-instance.mjs`, tested in `config-test.ts`. |
 | `docs/plans/live-move.md` | The runbook of the live move: the switch of `cha7.boxtaiwan.com` to the Worker minute by minute, the way back, the message to members, and phase B. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (app lock and unlock token, per-sender read budget and the call push included). |
-| `android/`, `.github/workflows/android.yml` | The [Android app](#android-app) (test version): a WebView, push, ringing, calls in the background. Kotlin, no Compose. Built on GitHub only, by hand. |
-| `web/src/lib/shell.ts` | The page's side of the [Android app](#android-app)'s port. In a browser it does nothing. |
+| `android/`, `.github/workflows/android.yml` | The [Android app](#android-app) (test version): a WebView, push, ringing, calls in the background, saving, sharing, its own updates. Kotlin, no Compose. Built on GitHub only, by hand. `RELEASE.md`: the text of the next release. |
+| `web/src/lib/shell.ts` | The page's side of the [Android app](#android-app)'s port. In a browser it does nothing. Test: `scripts/shell-test.ts`. |
 | `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (`dist/cha7.mjs`, and `dist/cha7-tui.mjs` for [`cha7 tui`](#tui)), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
 | `cli/src/tui/` | [`cha7 tui`](#tui), the account in a terminal: `tui.ts` (the commands, a running session), `idb.ts` (the encrypted SQLite storage under the app's `db.ts`), `profile.ts` (folder, passphrase, lock), `shims.ts` (the browser globals the app's code needs), `core.svelte.ts` (what is taken from the app), `stubs/`; the screen: `screen.ts` (what keys do), `view.ts` (the layout), `paint.ts` (draws only what changed), `keys.ts`, `edit.ts` (the typing box), `panes.ts` (a list to pick from, a line to type in), `text.ts` (cleaning and measuring text), `read.ts` (the read rule); `files.ts` (saving, opening), `strip.ts` (photos without hidden data). Tests: `cli/test/tui-*.ts` (`npm run test:tui`). |
 | `scripts/tui-smoke.ts` | End-to-end test of `cha7 tui`; starts and stops its own local server (`npm run smoke:tui`). |

@@ -1,9 +1,9 @@
 // Tries the Android app on an emulator (GitHub › Actions › Android). Run from the
 // repository root, with the app built (npm run build) and one emulator running:
 //
-//   node android/emulator/check.mjs <app.apk> <server key.pem> <server cert.pem> [sunup.apk]
+//   node android/emulator/check.mjs <app.apk> <newer app.apk> <server key.pem> <server cert.pem> [no-google]
 //
-// With sunup.apk: an emulator without Google, where Sunup delivers the pushes.
+// no-google: an emulator without Google, where the app keeps its own line to Mozilla's push service.
 //
 // It serves web/dist over https to the emulator, opens it in the app, and talks to
 // the page through the WebView's debugging port. Pushes are real ones: made with the
@@ -11,13 +11,15 @@
 // Not covered: an account, a real call, a phone's own battery rules.
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { extname, join, normalize } from 'node:path';
 import WebSocket from 'ws';
 import { sendPush } from '../../worker/src/push.ts';
 
-const [apk, keyFile, certFile, sunup] = process.argv.slice(2);
+const [apk, newerApk, keyFile, certFile, mode] = process.argv.slice(2);
+const noGoogle = mode === 'no-google';
 const APP = 'cha7.app.debug';
 const PORT = 8443;
 const DEBUG_PORT = 9333;
@@ -87,9 +89,13 @@ async function openApp() {
 // ---------- The server: only the app's files ----------
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
+/** The "releases on GitHub" the app looks at: none, until the last part. */
+let releases = [];
 const server = createServer({ key: readFileSync(keyFile), cert: readFileSync(certFile) }, (req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, 'https://localhost').pathname)).replaceAll('\\', '/');
   const file = join('web/dist', path === '/' ? 'index.html' : path);
+  if (path === '/releases.json') return res.end(JSON.stringify(releases));
+  if (path === '/newer.apk') return res.end(readFileSync(newerApk));
   if (path.includes('..') || !existsSync(file) || !extname(file)) {
     res.statusCode = 404;
     return res.end();
@@ -162,6 +168,7 @@ const env = {
 };
 let sub = null;
 const push = (ring) => sendPush(env, sub.endpoint, 'https://example.com', sub, ring);
+const lineRuns = () => /isForeground=true/.test(sh(`dumpsys activity services ${APP}/cha7.app.LineService`));
 const needSub = () => {
   if (!sub) throw new Error('no subscription to push to');
 };
@@ -205,23 +212,18 @@ await part('Set up', async () => {
 await part('Subscribe', async () => {
   const perm = await port({ t: 'perm' }, 'perm');
   check('notifications are allowed', perm?.on === true, JSON.stringify(perm));
-  if (sunup) {
-    const none = await port({ t: 'push', vapid: env.VAPID_PUBLIC }, 'sub');
-    check('without Google and Sunup there is no subscription', none !== null && !none.endpoint, JSON.stringify(none));
-    check('and the app says what is needed', !!(await until(() => find('button1'), 15)));
-    picture('needs-sunup');
-    sh('input keyevent KEYCODE_BACK');
-    adb('install', '-r', sunup);
-    sh('pm grant org.unifiedpush.distributor.sunup android.permission.POST_NOTIFICATIONS');
-    sh('dumpsys deviceidle whitelist +org.unifiedpush.distributor.sunup');
-    sh('monkey -p org.unifiedpush.distributor.sunup -c android.intent.category.LAUNCHER 1');
-    await sleep(8000);
-    picture('sunup');
-    await openApp();
-  }
   const got = await until(() => port({ t: 'push', vapid: env.VAPID_PUBLIC }, 'sub').then((s) => (s?.endpoint ? s : null)), 180);
   const host = got ? new URL(got.endpoint).hostname : '';
-  if (check(`${sunup ? 'Mozilla' : 'Google'} gives a subscription`, host === (sunup ? 'updates.push.services.mozilla.com' : 'fcm.googleapis.com'), JSON.stringify(got))) sub = got;
+  if (check(`${noGoogle ? 'Mozilla' : 'Google'} gives a subscription`, host === (noGoogle ? 'updates.push.services.mozilla.com' : 'fcm.googleapis.com'), JSON.stringify(got))) sub = got;
+  if (!noGoogle) return;
+  // Android's own box: may the app go on in the background?
+  await until(() => find('button1'), 20);
+  picture('battery');
+  await tap('button1');
+  check('Android lets the app stay awake', !!(await until(() => sh('dumpsys deviceidle whitelist').includes(APP), 10)));
+  check('the line is open', lineRuns());
+  const again = await port({ t: 'push', vapid: env.VAPID_PUBLIC }, 'sub');
+  check('asked again, it is the same address', again?.endpoint === got?.endpoint && again?.auth === got?.auth, JSON.stringify(again));
 });
 
 await part('Message in the background', async () => {
@@ -237,7 +239,6 @@ await part('Message in the background', async () => {
 
 await part('Empty push', async () => {
   needSub();
-  if (sunup) return;
   await openApp();
   await sleep(3000);
   check('opening the app takes "New message" away', !shows('New message'));
@@ -247,13 +248,27 @@ await part('Empty push', async () => {
   console.log(`     (for the docs: an empty push was answered with ${status} and ${shown ? 'shown' : 'not shown'})`);
 });
 
+/** Ends the app, as Android does when it needs the memory. With a line of its own it comes back by itself, without a page. */
+async function end() {
+  const was = sh(`pidof ${APP}`).trim();
+  if (!noGoogle) {
+    sh(`am kill ${APP}`);
+    await sleep(2000);
+    return check('the app is closed', sh(`pidof ${APP}`).trim() === '');
+  }
+  sh(`run-as ${APP} kill -9 ${was}`);
+  const back = await until(() => {
+    const now = sh(`pidof ${APP}`).trim();
+    return now && now !== was && lineRuns();
+  }, 60);
+  return check('the app was ended, and its line comes back', !!back);
+}
+
 await part('Message when closed', async () => {
   needSub();
   await openApp();
   await home();
-  sh(`am kill ${APP}`);
-  await sleep(2000);
-  check('the app is closed', sh(`pidof ${APP}`).trim() === '');
+  await end();
   await push(false);
   check('"New message" shows', !!(await until(() => shows('New message'), 60)));
 });
@@ -261,7 +276,7 @@ await part('Message when closed', async () => {
 await part('Call on the lock screen, app closed', async () => {
   needSub();
   sh('locksettings set-pin 1234');
-  sh(`am kill ${APP}`);
+  await end();
   sh('input keyevent KEYCODE_SLEEP');
   await sleep(3000);
   const status = await push(true);
@@ -300,6 +315,66 @@ await part('In a call', async () => {
   check('and the page still answers', (await inPage('1 + 1')) === 2);
   await tell({ t: 'call', on: false });
   check('it ends with the call', !!(await until(() => !running(), 10)));
+});
+
+// 2.5 MB: more than two pieces
+const SIZE = 2_500_000;
+const hash = createHash('sha256').update(new Uint8Array(SIZE).map((_, i) => (i * 7) >> 3)).digest('hex');
+
+await part('Save a file', async () => {
+  await openApp();
+  await sleep(3000);
+  await inPage(`(() => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([new Uint8Array(${SIZE}).map((_, i) => (i * 7) >> 3)], { type: 'image/png' }));
+    a.download = 'emulator test.png';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    return true;
+  })()`);
+  const saved = () => sh('sha256sum "/sdcard/Download/cha7/emulator test.png"').split(' ')[0];
+  check('it is in Download/cha7, whole', !!(await until(() => saved() === hash, 30)), saved());
+});
+
+await part('Share into cha7', async () => {
+  const share = (rest) => sh(`am start -W -n ${APP}/cha7.app.MainActivity -a android.intent.action.SEND ${rest}`);
+  share(`-t text/plain --es android.intent.extra.TEXT hello`);
+  const text = await port({ t: 'share', on: true }, 'shared');
+  check('a text reaches the page', text?.text === 'hello' && text.files.length === 0, JSON.stringify(text));
+  // The file saved above: the one file here this app may read without another app's help
+  const row = sh('content query --uri content://media/external/downloads --projection _id:_display_name').split('\n').find((l) => l.includes('emulator test.png'));
+  const id = /_id=(\d+)/.exec(row ?? '')?.[1];
+  await tell({ t: 'share', on: false });
+  share(`-t image/png --eu android.intent.extra.STREAM content://media/external/downloads/${id}`);
+  const file = await port({ t: 'share', on: true }, 'shared');
+  check('a file is offered with its name', file?.files?.[0]?.name === 'emulator test.png', JSON.stringify(file));
+  const read = (url) => inPage(`fetch(${JSON.stringify(url)}).then(async (r) => r.status + ' ' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', await r.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join(''))`);
+  const url = file?.files?.[0]?.url ?? '/shell-shared/none/0';
+  const answer = await read(url);
+  check('the page reads it, whole', answer === `200 ${hash}`, answer);
+  check('not from another address', (await read(url.replace(/shared\/./, 'shared/_'))).startsWith('404'));
+});
+
+await part('A new version', async () => {
+  const version = () => /versionCode=(\d+)/.exec(sh(`dumpsys package ${APP}`))?.[1];
+  check('version 1 is installed', version() === '1', version());
+  releases = [
+    { tag_name: 'v9', draft: false, prerelease: false, assets: [{ browser_download_url: `https://localhost:${PORT}/other.apk` }] },
+    { tag_name: 'android-0.1.2', draft: false, prerelease: false, assets: [{ browser_download_url: `https://localhost:${PORT}/newer.apk` }] },
+  ];
+  sh(`appops set ${APP} REQUEST_INSTALL_PACKAGES allow`);
+  await home();
+  await openApp();
+  await until(() => find('cha7 for Android 0.1.2 is out.'), 30);
+  picture('update');
+  await tap('button1');
+  // Android's own question. (Its button has another name in each version.)
+  const yes = await until(() => version() === '2' || find('Update') || find('Install') || find('button1'), 60);
+  picture('update-android');
+  if (Array.isArray(yes)) sh(`input tap ${yes[0]} ${yes[1]}`);
+  check('version 2 is installed', !!(await until(() => version() === '2', 60)), version());
+  if (noGoogle) check('and its line comes back by itself', !!(await until(lineRuns, 60)));
 });
 
 await part('No crash', async () => {

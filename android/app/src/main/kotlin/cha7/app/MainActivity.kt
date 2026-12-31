@@ -2,7 +2,6 @@ package cha7.app
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -11,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -21,6 +21,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -40,6 +41,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONException
@@ -64,8 +66,16 @@ class MainActivity : ComponentActivity() {
     private var web: WebView? = null
     private var inCall = false
 
-    /** The person just turned alerts on: a failure gets a box. Later the page registers by itself, and nothing is said. */
+    /** The person just turned alerts on: Android's box about the battery may come. Later the page registers by itself. */
     private var turningOn = false
+
+    private val saver by lazy { Saver(applicationContext) }
+
+    /** What another app shared, and the page that takes it. */
+    @Volatile
+    private var shared: Shared? = null
+    private var offered = false
+    private var shareTo: JavaScriptReplyProxy? = null
 
     private var onPermissions: (() -> Unit)? = null
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -105,14 +115,22 @@ class MainActivity : ComponentActivity() {
             if (page != null && setup.visibility != View.VISIBLE && page.canGoBack()) page.goBack() else moveTaskToBack(true)
         }
 
+        if (savedInstanceState == null) take(intent)
         if (server.isEmpty()) showSetup("") else openPage("$server/")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        take(intent)
     }
 
     override fun onResume() {
         super.onResume()
         Alerts.inFront = true
         Alerts.clear(this)
-        if (inCall) CallService.start(this)
+        if (inCall) CallService.start(this) else Updates.look(this)
+        // Android may have ended it
+        if (!Push.hasGoogle(this) && Line(this).vapid != null) LineService.start(this)
     }
 
     override fun onPause() {
@@ -230,12 +248,20 @@ class MainActivity : ComponentActivity() {
         page.webChromeClient = Chrome()
         // Only this server's own page gets the port, and only the page itself, not a frame in it
         WebViewCompat.addWebMessageListener(page, "cha7Shell", setOf(server)) { _, message, _, isMainFrame, reply ->
-            if (isMainFrame) message.data?.let { onPageMessage(it, reply) }
+            if (!isMainFrame) return@addWebMessageListener
+            if (message.type == WebMessageCompat.TYPE_ARRAY_BUFFER) {
+                saver.piece(message.arrayBuffer) { answerSave(reply, it) }
+            } else {
+                message.data?.let { onPageMessage(it, reply) }
+            }
         }
         root.addView(page, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         web = page
         return page
     }
+
+    private fun answerSave(reply: JavaScriptReplyProxy, ok: Boolean) =
+        reply.postMessage(JSONObject().put("t", "save").put("ok", ok).toString())
 
     private fun onPageMessage(text: String, reply: JavaScriptReplyProxy) {
         val message = try {
@@ -254,10 +280,19 @@ class MainActivity : ComponentActivity() {
                 val answer = JSONObject().put("t", "sub")
                 if (sub != null) answer.put("endpoint", sub.endpoint).put("p256dh", sub.p256dh).put("auth", sub.auth)
                 reply.postMessage(answer.toString())
-                if (sub == null && turningOn && !isFinishing) explainPush()
+                if (sub != null && turningOn && !isFinishing) askBattery()
                 turningOn = false
             }
             "unpush" -> Push.unregister(applicationContext)
+            "save" -> {
+                val canTake = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+                if (!canTake) return answerSave(reply, false)
+                saver.begin(message.optString("name"), message.optString("type"), message.optLong("size")) { answerSave(reply, it) }
+            }
+            "share" -> {
+                shareTo = if (message.optBoolean("on")) reply else null
+                offerShared()
+            }
             "ring" -> if (message.optBoolean("on")) Alerts.ring(this) else Alerts.endRing(this)
             "call" -> {
                 inCall = message.optBoolean("on")
@@ -266,19 +301,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** No alerts: on a phone without Google that is about Sunup. (With Google, the page says what there is to say.) */
-    private fun explainPush() {
-        val box = AlertDialog.Builder(this).setNegativeButton(android.R.string.cancel, null)
-        when (Push.deliverer(this)) {
-            null -> box.setMessage(R.string.needs_sunup).setPositiveButton(R.string.get_sunup) { _, _ ->
-                start(Intent(Intent.ACTION_VIEW, "https://f-droid.org/packages/${Push.SUNUP}/".toUri()))
-            }
-            Push.SUNUP -> box.setMessage(R.string.sunup_silent).setPositiveButton(R.string.open_sunup) { _, _ ->
-                packageManager.getLaunchIntentForPackage(Push.SUNUP)?.let(::start)
-            }
-            else -> return
-        }
-        box.show()
+    /**
+     * On a phone without Google this app waits for the pushes itself. Android must not put it to sleep for that. Asked
+     * once, when alerts are turned on.
+     */
+    @SuppressLint("BatteryLife")
+    private fun askBattery() {
+        if (Push.hasGoogle(this) || getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) return
+        start(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri()))
+    }
+
+    // ---------- Shared from another app ----------
+
+    private fun take(intent: Intent) {
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        shared = Shared.from(this, intent) ?: return
+        offered = false
+        offerShared()
+    }
+
+    /** Once, to the page that asks "which chat?". Until there is one (no account yet, locked) it waits. */
+    private fun offerShared() {
+        val page = shareTo ?: return
+        val what = shared ?: return
+        if (offered || what.stale) return
+        offered = true
+        page.postMessage(what.offer(contentResolver).toString())
     }
 
     // ---------- Permissions ----------
@@ -330,8 +378,17 @@ class MainActivity : ComponentActivity() {
             return true
         }
 
+        /** What was shared from another app: read from there, never asked of the server. */
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            val path = request.url.path.orEmpty()
+            if (!path.startsWith(Shared.PATH) || !isServer(request.url)) return null
+            return shared?.answer(contentResolver, path) ?: Shared.none()
+        }
+
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-            // A page that starts anew is in no call
+            // A page that starts anew is in no call, saves nothing and has not asked for anything yet
+            shareTo = null
+            saver.cancel()
             inCall = false
             CallService.stop(this@MainActivity)
         }
