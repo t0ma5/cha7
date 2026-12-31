@@ -51,6 +51,12 @@ object Alerts {
     /** The push and the page can both tell of one call: the second one doesn't start the ringing again. */
     private const val SAME_RING_MS = 15_000L
 
+    /** The page says who calls right after it says that it rings. */
+    private const val NAME_WAIT_MS = 400L
+
+    /** After this, a change of the notification doesn't end the ring tone. */
+    private const val SETTLED_MS = 1_500L
+
     private const val SAME_MESSAGE_MS = 10_000L
     private const val WAKE_AFTER_MS = 2_000L
     private const val SCREEN_MS = 30_000L
@@ -164,26 +170,57 @@ object Alerts {
 
     private fun rings(context: Context) = manager(context).activeNotifications.any { it.id == ID_RING }
 
-    /** Rings until it is opened, silenced or over. Over the lock screen where Android lets this app do that. */
+    private val main = Handler(Looper.getMainLooper())
+
+    /** It rings, as far as this app knows. (Android's own list lags behind for a moment.) */
+    private var on = false
+
+    /** What the ringing does in a moment: start, or show the name. */
+    private var soon: Runnable? = null
+
+    private fun soon(ms: Long, what: () -> Unit) {
+        soon?.let(main::removeCallbacks)
+        soon = Runnable(what).also { main.postDelayed(it, ms) }
+    }
+
+    /**
+     * Rings until it is opened, silenced or over. Over the lock screen where Android lets this app do that.
+     *
+     * Android stops the ring tone for good when the notification changes within a second after it started. So the page's
+     * ring waits a moment for the name that comes right behind it, and a name for a call that rings already waits too.
+     */
     @Synchronized
     fun ring(context: Context, fromPage: Boolean = false, name: String? = null) {
         if (inFront) return
-        val now = SystemClock.elapsedRealtime()
-        val since = now - lastRing
-        if (since < RING_MS && rings(context)) {
+        val since = SystemClock.elapsedRealtime() - lastRing
+        if (on && since < RING_MS) {
             if (name != null && name != caller) {
-                // It rings already, and now the page says who: only the text changes
                 caller = name
-                manager(context).notify(ID_RING, ringing(context, RING_MS - since))
                 onCaller?.invoke()
+                // The ring tone starts anew with it
+                soon(maxOf(0, SETTLED_MS - since)) {
+                    val left = RING_MS - (SystemClock.elapsedRealtime() - lastRing)
+                    if (left > 0 && rings(context)) manager(context).notify(ID_RING, ringing(context, left))
+                }
             }
             if (fromPage || since < SAME_RING_MS) return
         } else if (since < SAME_RING_MS && (!fromPage || silenced)) {
             // A late push about a call that is over (the page knows better), or one that was silenced
             return
         }
+        if (!fromPage || name != null) return start(context, name)
+        // (The phone could fall asleep in between.)
+        context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cha7:ring")
+            .acquire(NAME_WAIT_MS + 1000)
+        soon(NAME_WAIT_MS) { start(context, null) }
+    }
+
+    private fun start(context: Context, name: String?) {
+        soon?.let(main::removeCallbacks)
+        if (inFront) return
+        on = true
         silenced = false
-        lastRing = now
+        lastRing = SystemClock.elapsedRealtime()
         caller = name
         onCaller?.invoke()
         manager(context).notify(ID_RING, ringing(context, RING_MS))
@@ -206,7 +243,6 @@ object Alerts {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setTimeoutAfter(left)
-            .setOnlyAlertOnce(true)
             .setFullScreenIntent(screen, true)
             .addAction(0, context.getString(R.string.silence), silence)
             .addAction(0, context.getString(R.string.open), openApp(context))
@@ -226,7 +262,7 @@ object Alerts {
         val power = context.getSystemService(PowerManager::class.java)
         if (power.isInteractive) return
         power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cha7:ring").acquire(WAKE_AFTER_MS + 1000)
-        Handler(Looper.getMainLooper()).postDelayed({
+        main.postDelayed({
             if (rings(context) && !power.isInteractive) {
                 power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "cha7:screen")
                     .acquire(SCREEN_MS)
@@ -235,6 +271,8 @@ object Alerts {
     }
 
     fun endRing(context: Context) {
+        soon?.let(main::removeCallbacks)
+        on = false
         manager(context).cancel(ID_RING)
         caller = null
         onRingEnd?.invoke()

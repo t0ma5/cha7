@@ -158,11 +158,11 @@ const tell = (message) => inPage(`(cha7Shell.postMessage(${JSON.stringify(JSON.s
 
 // ---------- The checks ----------
 
-/** One part. What it throws, or taking more than 5 minutes, is a failure of that part only. */
+/** One part. What it throws, or taking more than 7 minutes, is a failure of that part only. */
 async function part(name, fn) {
   console.log(`\n${name}`);
   try {
-    await Promise.race([fn(), sleep(300_000).then(() => Promise.reject(new Error('took too long')))]);
+    await Promise.race([fn(), sleep(420_000).then(() => Promise.reject(new Error('took too long')))]);
   } catch (e) {
     check(name, false, e instanceof Error ? e.message : String(e));
   }
@@ -403,6 +403,13 @@ await part('Names from the page', async () => {
   const sounds = () => /mSoundNotificationKey=(.*)/.exec(notifications())?.[1] ?? '?';
   check('the ring tone goes on with the name', sounds().includes(APP), sounds());
   await tell({ t: 'ring', on: false });
+  await until(() => !shows('Ann Caller'), 10);
+  // As the page does it: the name right behind the ring
+  await inPage(`(cha7Shell.postMessage('{"t":"ring","on":true}'), cha7Shell.postMessage('{"t":"ring","on":true,"name":"Ann Caller"}'), true)`);
+  check('ring and name at once: it shows the name', !!(await until(() => shows('Ann Caller'), 10)));
+  await sleep(3000);
+  check('and rings', sounds().includes(APP), sounds());
+  await tell({ t: 'ring', on: false });
   check('it stops', !!(await until(() => !shows('Ann Caller'), 10)));
   await openApp();
   await home();
@@ -443,37 +450,53 @@ await part('In a call', async () => {
   check('it ends with the call', !!(await until(() => !running(), 10)));
 });
 
-await part('The page rests in the background', async () => {
+/**
+ * Does the page's clock tick? Android lets a hidden page tick only once a minute after a while, so a stop is only
+ * certain after more than that.
+ */
+const ticks = () => inPage('window.ticks');
+const runs = async (within = 70) => {
+  const was = await ticks();
+  return !!(await until(async () => (await ticks()) > was, within));
+};
+const startTicks = async () => {
   await openApp();
   await until(() => inPage('typeof cha7Shell === "object"').catch(() => null), 30);
-  await inPage('(window.ticks = 0, setInterval(() => window.ticks++, 200), true)');
-  const runs = async () => {
-    const was = await inPage('window.ticks');
-    await sleep(4000);
-    return (await inPage('window.ticks')) > was;
-  };
-  check('in front its timers run', await runs());
-  await home();
-  await sleep(5000);
-  check('and at first in the background', await runs());
-  // Asked after 30 s in this test version (5 minutes in a release). No account here, so nothing speaks against it.
-  await sleep(30_000);
-  check('then they stand still', !(await runs()));
-  await tell({ t: 'ring', on: true });
-  check('a call wakes the page', await runs());
-  await tell({ t: 'ring', on: false });
-  await sleep(35_000);
-  check('it rests again after it', !(await runs()));
-  await tell({ t: 'call', on: true });
-  check('being in a call wakes it too', await runs());
-  await sleep(35_000);
-  check('and it stays awake for as long as the call', await runs());
-  await tell({ t: 'call', on: false });
-  await sleep(40_000);
-  check('it rests when the call is over', !(await runs()));
-  await openApp();
-  check('opened, its timers run again', await runs());
-});
+  await inPage('(clearInterval(window.ticker), window.ticks = 0, window.ticker = setInterval(() => window.ticks++, 200), true)');
+};
+
+// (With Google there is no line that keeps the app going: Android freezes all of it by itself.)
+if (noGoogle) {
+  await part('The page rests in the background', async () => {
+    await startTicks();
+    check('in front its timers run', await runs(5));
+    await home();
+    check('and at first in the background', await runs(5));
+    // Asked after 30 s in this test version (5 minutes in a release). No account here, so nothing speaks against it.
+    await sleep(32_000);
+    check('then they stand still', !(await runs()));
+    await tell({ t: 'ring', on: true });
+    check('a call wakes the page', await runs());
+    await tell({ t: 'ring', on: false });
+    await openApp();
+    check('opened, its timers run', await runs(5));
+  });
+
+  await part('No rest during a call', async () => {
+    await startTicks();
+    await home();
+    await sleep(35_000);
+    await tell({ t: 'call', on: true });
+    check('being in a call wakes the page', await runs());
+    await sleep(35_000);
+    check('and it stays awake for as long as the call', await runs());
+    await tell({ t: 'call', on: false });
+    await sleep(35_000);
+    check('it rests when the call is over', !(await runs()));
+    await openApp();
+    check('opened, its timers run again', await runs(5));
+  });
+}
 
 // 2.5 MB: more than two pieces
 const SIZE = 2_500_000;

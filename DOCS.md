@@ -7137,7 +7137,9 @@ tried on emulators (Android 15 and 17), not on a phone.
   still runs in the background**, off by default): while Android lets the page
   run on, it has the keys and hands the app the name (and with **Show message
   text** the text) for a notification of its own, one per chat; a tap opens that
-  chat. A call then says "Ann is calling", also over the lock screen. A lock
+  chat. A call then says "Ann is calling", also over the lock screen. (If a push
+  made it ring before the page named the caller, the ring tone starts anew when
+  the name comes: Android would end it otherwise.) A lock
   screen set to hide contents shows "New message". They go when cha7 is opened
   or this device is logged out. Once Android has closed or frozen the page, only
   a push can say something, and that has no name. On a phone where cha7 keeps

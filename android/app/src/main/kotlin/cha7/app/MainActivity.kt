@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -173,6 +174,7 @@ class MainActivity : ComponentActivity() {
         val page = web ?: return
         if (visible || inCall || resting) return
         resting = true
+        if (BuildConfig.DEBUG) Log.d("cha7", "the page rests")
         main.removeCallbacks(askRest)
         page.pauseTimers()
     }
@@ -180,6 +182,7 @@ class MainActivity : ComponentActivity() {
     private fun wakePage() {
         if (!resting) return
         resting = false
+        if (BuildConfig.DEBUG) Log.d("cha7", "the page goes on")
         web?.resumeTimers()
         if (!visible) main.postDelayed(askRest, REST_AFTER_MS)
     }
