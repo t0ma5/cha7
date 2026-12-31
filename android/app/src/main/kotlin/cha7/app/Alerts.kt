@@ -1,0 +1,152 @@
+package cha7.app
+
+import android.annotation.SuppressLint
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+
+class Cha7App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Alerts.createChannels(this)
+    }
+}
+
+/** "New message", "Incoming call" and "In a call". None of them says who: this app doesn't know, only the page does. */
+object Alerts {
+    private const val MESSAGES = "messages"
+    private const val CALLS = "calls"
+    private const val ONGOING = "ongoing"
+
+    private const val ID_MESSAGE = 1
+    private const val ID_RING = 2
+    const val ID_ONGOING = 3
+
+    /** As long as a call can ring (CALL_RING_MS in shared/src/payload.ts). */
+    const val RING_MS = 60_000L
+
+    /** The push and the page can both tell of one call: the second one doesn't start the ringing again. */
+    private const val SAME_RING_MS = 15_000L
+
+    /** The app is on the screen: the page shows and rings by itself. */
+    @Volatile
+    var inFront = false
+
+    private var lastRing = -SAME_RING_MS
+
+    /** Closes the ringing screen, if there is one. */
+    var onRingEnd: (() -> Unit)? = null
+
+    private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
+
+    fun createChannels(context: Context) {
+        val messages = NotificationChannel(
+            MESSAGES, context.getString(R.string.channel_messages), NotificationManager.IMPORTANCE_HIGH,
+        )
+        val calls = NotificationChannel(
+            CALLS, context.getString(R.string.channel_calls), NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            setSound(
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 600, 400, 600, 1400)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        val ongoing = NotificationChannel(
+            ONGOING, context.getString(R.string.channel_ongoing), NotificationManager.IMPORTANCE_LOW,
+        )
+        manager(context).createNotificationChannels(listOf(messages, calls, ongoing))
+    }
+
+    fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
+        context, 0,
+        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun base(context: Context, channel: String, icon: Int, text: Int) =
+        NotificationCompat.Builder(context, channel)
+            .setSmallIcon(icon)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(text))
+            .setContentIntent(openApp(context))
+
+    fun message(context: Context) {
+        if (inFront) return
+        manager(context).notify(
+            ID_MESSAGE,
+            base(context, MESSAGES, R.drawable.ic_message, R.string.new_message)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    /** Rings until it is opened, silenced or over. Over the lock screen where Android lets this app do that. */
+    @SuppressLint("FullScreenIntentPolicy")
+    @Synchronized
+    fun ring(context: Context) {
+        if (inFront) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRing < SAME_RING_MS) return
+        lastRing = now
+        val screen = PendingIntent.getActivity(
+            context, 1,
+            Intent(context, RingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val silence = PendingIntent.getBroadcast(
+            context, 2, Intent(context, SilenceReceiver::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val ring = base(context, CALLS, R.drawable.ic_call, R.string.incoming_call)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setTimeoutAfter(RING_MS)
+            .setFullScreenIntent(screen, true)
+            .addAction(0, context.getString(R.string.silence), silence)
+            .addAction(0, context.getString(R.string.open), openApp(context))
+            .build()
+        // The sound goes on until the notification is gone
+        ring.flags = ring.flags or Notification.FLAG_INSISTENT
+        manager(context).notify(ID_RING, ring)
+    }
+
+    fun endRing(context: Context) {
+        manager(context).cancel(ID_RING)
+        onRingEnd?.invoke()
+    }
+
+    /** The app is opened: what these said is on the screen now. */
+    fun clear(context: Context) {
+        manager(context).cancel(ID_MESSAGE)
+        endRing(context)
+    }
+
+    fun ongoing(context: Context): Notification =
+        base(context, ONGOING, R.drawable.ic_call, R.string.in_call)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
+}
+
+/** "Silence" on the notification of a call. The caller isn't told: only the page could do that. */
+class SilenceReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) = Alerts.endRing(context)
+}

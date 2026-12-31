@@ -283,7 +283,7 @@ self.addEventListener('push', (event) => {
   try {
     call = event.data?.json()?.t === 'call';
   } catch {
-    // no payload, or not ours: a message
+    // an empty push, or not ours: a message
   }
   event.waitUntil(
     (async () => {

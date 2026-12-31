@@ -8,6 +8,8 @@
 // context is made and started on the first tap or key of the session, then
 // put to rest, and woken up for each ring (that needs no tap any more).
 
+import { inShell, tellShell } from './shell.ts';
+
 type Kind = 'in' | 'out';
 
 /** [frequency Hz, start s, length s] of one round, and how often it repeats. */
@@ -72,6 +74,9 @@ export function startRing(kind: Kind): () => void {
   /** This ring's own output: taking it away silences what is still scheduled. */
   let out: GainNode | null = null;
   rings++;
+  // The Android app in the background rings by itself, louder and over the lock screen: this ring waits until it is opened.
+  const outside = inShell && kind === 'in' && document.hidden;
+  if (outside) tellShell({ t: 'ring', on: true });
   if (c) {
     try {
       out = c.createGain();
@@ -83,6 +88,7 @@ export function startRing(kind: Kind): () => void {
   }
 
   const round = () => {
+    if (outside && document.hidden) return;
     if (c && out && c.state === 'running') {
       const t0 = c.currentTime + 0.05;
       for (const [freq, at, len] of p.notes) {
@@ -115,6 +121,7 @@ export function startRing(kind: Kind): () => void {
   return () => {
     if (stopped) return;
     stopped = true;
+    if (outside) tellShell({ t: 'ring', on: false });
     clearTimeout(first);
     clearInterval(timer);
     try {

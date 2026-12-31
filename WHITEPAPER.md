@@ -116,10 +116,9 @@ shapes most decisions:
   Web Push.
 - **RegistryDO**, one per instance: the admin, invites, members, removals,
   device-link drops.
-- **Web Push** wakes a closed app. A message push carries **no payload**;
-  the app fetches the envelope itself. The one exception, a voice call, carries
-  the 12 encrypted bytes `{"t":"call"}` so the phone can show "Incoming call"
-  (no caller, no key).
+- **Web Push** wakes a closed app. A push says only "a message"
+  (`{"t":"msg"}`) or "a call" (`{"t":"call"}`), encrypted for the device: no
+  sender, no text, no key. The app fetches the envelope itself.
 
 Details: [How it works](DOCS.md#how-it-works), [Delivery](DOCS.md#delivery).
 
@@ -469,7 +468,8 @@ instance (with access to its Cloudflare account) and Cloudflare itself.
   server learns my member's account key, my server's address, the time and
   the size, never my member's IP address or devices. Neither reads text.
 - **Push services** (Apple, Google, Mozilla) learn that a device got a push
-  and when, never what (no payload for messages).
+  and when, and can tell a call from a message by the push's headers. Never
+  who or what.
 - **Hiding your IP:** a VPN or Tor helps against the server, not against
   who-talks-to-whom.
 

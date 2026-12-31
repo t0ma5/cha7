@@ -485,7 +485,7 @@ export class InboxDO extends DurableObject<Env> {
   private accepting = new Map<string, Promise<number>>();
   private members = new Map<string, { ok: boolean; exp: number }>();
   /**
-   * When each device was last pushed (an empty push), in memory only: a
+   * When each device was last pushed (a message's push), in memory only: a
    * second message within PUSH_MIN_GAP_MS pushes nothing. Forgotten when the
    * inbox sleeps (about 10 s idle), when the gap is nearly over anyway; the
    * push service replaces an undelivered push by the next one (`Topic`).
@@ -1997,9 +1997,9 @@ export class InboxDO extends DurableObject<Env> {
    * device: those that are not connected-and-here (closed, hidden, or a
    * socket that didn't ack a live delivery), as `holdThenStore` found them.
    * `ring`: a call is ringing. Devices whose subscription keys are known get
-   * the push with the "Incoming call" payload, whatever was pushed a moment
-   * ago (the sender's rings are limited instead). The others get the usual
-   * empty push. Nothing is written for either.
+   * the push that says "Incoming call", whatever was pushed a moment
+   * ago (the sender's rings are limited instead). The others get a message's
+   * push. Nothing is written for either.
    */
   private async pushAll(now: number, to: Set<string>, ring = false): Promise<void> {
     // The gap between two pushes is kept in memory (`pushed`): no row is written for a push.
@@ -2009,12 +2009,12 @@ export class InboxDO extends DurableObject<Env> {
       .toArray()
       .filter((r) => to.has(r.device));
     for (const r of rows) {
-      const keys = ring && r.p256dh !== null && r.auth !== null ? { p256dh: r.p256dh, auth: r.auth } : undefined;
-      if (!keys) {
+      const call = ring && r.p256dh !== null && r.auth !== null;
+      if (!call) {
         if ((this.pushed.get(r.device) ?? 0) > now - PUSH_MIN_GAP_MS) continue;
         this.pushed.set(r.device, now);
       }
-      const status = await sendPush(this.env, r.endpoint, r.origin, keys).catch((e: unknown) => {
+      const status = await sendPush(this.env, r.endpoint, r.origin, r, call).catch((e: unknown) => {
         console.error('push failed', e instanceof Error ? e.message : e);
         return 0;
       });
@@ -2054,10 +2054,10 @@ export class InboxDO extends DurableObject<Env> {
       return;
     }
     await new Promise((r) => setTimeout(r, PUSH_TEST_DELAY_MS));
-    const rows = this.sql.exec<{ device: string; endpoint: string; origin: string | null }>('SELECT device, endpoint, origin FROM push').toArray();
+    const rows = this.sql.exec<{ device: string; endpoint: string; p256dh: string | null; auth: string | null; origin: string | null }>('SELECT device, endpoint, p256dh, auth, origin FROM push').toArray();
     const results: { device: string; host: string; status: number }[] = [];
     for (const r of rows) {
-      const status = await sendPush(this.env, r.endpoint, r.origin).catch(() => 0);
+      const status = await sendPush(this.env, r.endpoint, r.origin, r).catch(() => 0);
       this.pushResult(r.device, r.endpoint, status);
       let host = '?';
       try {

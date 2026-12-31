@@ -34,6 +34,8 @@ export const RETRY_HEADER = 'Cha7-Retry';
 export const PUSH_RING = 'call';
 /** All a ring push says. No caller, no key: the app learns the rest from the envelope once it is open. */
 export const RING_PAYLOAD = '{"t":"call"}';
+/** All a message's push says ("something new"). It is there because the Android app's push library drops a push without a payload. */
+export const MESSAGE_PAYLOAD = '{"t":"msg"}';
 export const RINGS_PER_MINUTE = 4;
 /** Minimum gap between two pushes to the same device. */
 export const PUSH_MIN_GAP_MS = 15_000;

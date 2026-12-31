@@ -1,5 +1,7 @@
 // Installable app support: service worker, install prompt, persistent storage.
 
+import { inShell } from './shell.ts';
+
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
@@ -36,6 +38,7 @@ export function onInstallChange(fn: () => void): () => void {
 }
 
 export const isInstalled = () =>
+  inShell ||
   matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true;
 
 export const canPromptInstall = () => deferred !== null;

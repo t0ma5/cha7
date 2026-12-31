@@ -1,14 +1,14 @@
-// Web Push. A message's push has no payload: the push service (Google/
-// Mozilla/Apple/Microsoft) only learns "this device has something new", and
-// the service worker shows a generic "New message".
+// Web Push. A push says one of two things: MESSAGE_PAYLOAD ({"t":"msg"},
+// shown as "New message") or RING_PAYLOAD ({"t":"call"}, "Incoming call").
+// No sender, no text, no key. Either is encrypted for the device (RFC 8291,
+// webpush.ts): the push service (Google/Mozilla/Apple/Microsoft) only learns
+// "this device has something new". It can't read which of the two it is, but
+// it can tell them apart by size and headers.
 //
-// One push has a payload: a call ringing. It says only RING_PAYLOAD
-// ({"t":"call"}; no caller, no key), encrypted for the device (RFC 8291,
-// webpush.ts), so the service worker can show "Incoming call" instead. The
-// push service can't read it, but it can tell this push from the empty kind
-// by its size and headers.
+// A device whose subscription keys are missing or no good gets an empty push,
+// which its service worker shows as "New message".
 
-import { CALL_RING_MS, PUSH_HOSTS, RING_PAYLOAD, fromB64url, pushContact, toB64url, utf8 } from '@cha7/shared';
+import { CALL_RING_MS, PUSH_HOSTS, MESSAGE_PAYLOAD, RING_PAYLOAD, fromB64url, pushContact, toB64url, utf8 } from '@cha7/shared';
 import { encryptPush } from './webpush.ts';
 
 let keyPromise: Promise<CryptoKey> | null = null;
@@ -53,29 +53,32 @@ export function pushEndpointOk(env: Env, endpoint: string): boolean {
   return u.protocol === 'https:' && PUSH_HOSTS.some((re) => re.test(u.hostname)) && !u.username && !u.password;
 }
 
+/** The payload encrypted for the device, or null without usable keys. */
+async function sealed(text: string, keys: { p256dh: string | null; auth: string | null }): Promise<Uint8Array<ArrayBuffer> | null> {
+  const p256dh = keys.p256dh === null ? null : fromB64url(keys.p256dh);
+  const auth = keys.auth === null ? null : fromB64url(keys.auth);
+  if (!p256dh || !auth) return null;
+  return encryptPush(utf8(text), { p256dh, auth }).catch(() => null);
+}
+
 /**
  * Sends a push. Returns the HTTP status (404/410 = subscription gone).
- * Without `ring`: empty, kept by the push service for a day, and a newer one
- * replaces it (Topic). With `ring` (the subscription's keys, base64url): the
- * encrypted "a call is ringing", dropped by the push service if it can't be
- * delivered while the call still rings.
+ * A message: kept by the push service for a day, and a newer one replaces it
+ * (Topic). `ring`, a call is ringing: dropped by the push service if it can't
+ * be delivered while the call still rings. `keys`: the subscription's own
+ * (base64url). Without usable ones the push is empty, and always a message's.
  */
-export async function sendPush(env: Env, endpoint: string, origin: string | null, ring?: { p256dh: string; auth: string }): Promise<number> {
+export async function sendPush(env: Env, endpoint: string, origin: string | null, keys: { p256dh: string | null; auth: string | null }, ring = false): Promise<number> {
   const jwt = await vapidJwt(env, new URL(endpoint).origin, origin);
   try {
-    let body: Uint8Array<ArrayBuffer> | null = null;
-    if (ring) {
-      const p256dh = fromB64url(ring.p256dh);
-      const auth = fromB64url(ring.auth);
-      if (!p256dh || !auth) return 0;
-      body = await encryptPush(utf8(RING_PAYLOAD), { p256dh, auth });
-    }
+    const body = await sealed(ring ? RING_PAYLOAD : MESSAGE_PAYLOAD, keys);
+    const call = ring && body !== null;
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
-        TTL: String(body ? CALL_RING_MS / 1000 : 24 * 3600),
+        TTL: String(call ? CALL_RING_MS / 1000 : 24 * 3600),
         Urgency: 'high',
-        Topic: body ? 'cha7-call' : 'cha7-new',
+        Topic: call ? 'cha7-call' : 'cha7-new',
         Authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLIC}`,
         ...(body ? { 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream' } : {}),
         'Content-Length': String(body ? body.length : 0),

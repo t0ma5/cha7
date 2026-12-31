@@ -1,6 +1,6 @@
 // Message Encryption for Web Push (RFC 8291) with the aes128gcm content
-// coding (RFC 8188), on WebCrypto only. Used for one push: a call ringing
-// (see push.ts). Every other push has no payload and needs none of this.
+// coding (RFC 8188), on WebCrypto only. Every push's few bytes go through it
+// (see push.ts).
 //
 // The browser gave the subscription a P-256 public key (`p256dh`) and a
 // 16-byte secret (`auth`). The sender makes a one-time P-256 key pair and a

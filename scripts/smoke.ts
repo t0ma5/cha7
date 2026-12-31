@@ -44,6 +44,7 @@ import {
   LOCK_MAX_TRIES,
   PUSH_HEADER,
   PUSH_RING,
+  MESSAGE_PAYLOAD,
   RING_PAYLOAD,
   type Envelope,
   type LockRequest,
@@ -1066,7 +1067,11 @@ async function main() {
     await pushPost('wake up', '1');
     await new Promise((r) => setTimeout(r, 1500));
     check('closed device gets one push', hits.length === 1, String(hits.length));
-    check('a message push has no payload', hits[0]?.body.length === 0 && hits[0]?.enc === '' && hits[0]?.topic === 'cha7-new');
+    const opened = async (h: (typeof hits)[number] | undefined) =>
+      h ? decryptPush(h.body, subKeys.privateKey, sub).then((b) => new TextDecoder().decode(b), (e: unknown) => `could not decrypt: ${e instanceof Error ? e.message : e}`) : '';
+    const msgText = await opened(hits[0]);
+    check('a message push opens with the subscription keys and says only {"t":"msg"}', msgText === MESSAGE_PAYLOAD && MESSAGE_PAYLOAD === '{"t":"msg"}', msgText);
+    check('message push: aes128gcm, kept for a day, its own topic', hits[0]?.enc === 'aes128gcm' && hits[0].ttl === '86400' && hits[0].topic === 'cha7-new');
     const auth = hits[0]?.auth ?? '';
     const jwt = /t=([^,]+)/.exec(auth)?.[1] ?? '';
     const k = /k=([A-Za-z0-9_-]+)/.exec(auth)?.[1] ?? '';
@@ -1090,14 +1095,14 @@ async function main() {
     check('pushes throttled per device', hits.length === 1);
     check('open device gets no push (only B was pushed)', hits.length === 1);
 
-    // ---------- A call ringing: the one push with a payload ----------
+    // ---------- A call ringing: a push of its own ----------
     const markedPost = (from: User, body: unknown) =>
       fetch(`${BASE}/inbox/${m.pub}/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', [MEMBER_HEADER]: from.cert, [PUSH_HEADER]: PUSH_RING },
         body: JSON.stringify(body),
       }).then(async (r) => (await r.arrayBuffer(), r.status));
-    const payloads = () => hits.filter((h) => h.body.length > 0).length;
+    const payloads = () => hits.filter((h) => h.topic === 'cha7-call').length;
     // Not from a stranger: a ring is only for an accepted contact. (Marked so, it is pushed as a message, and that was just done.)
     await markedPost(a, envelope(a, m.pub, 'call offer from a stranger'));
     await new Promise((r) => setTimeout(r, 800));
@@ -1106,14 +1111,9 @@ async function main() {
     await new Promise((r) => setTimeout(r, 300));
     check('a call offer is taken like any message', (await markedPost(a, envelope(a, m.pub, 'call offer'))) === 202);
     await new Promise((r) => setTimeout(r, 1500));
-    const ringHit = hits.find((h) => h.body.length > 0);
-    check('closed device gets a push with a payload, at once (not held back by the push before)', hits.length === 2 && !!ringHit, String(hits.length));
-    let ringText = '';
-    try {
-      ringText = ringHit ? new TextDecoder().decode(await decryptPush(ringHit.body, subKeys.privateKey, sub)) : '';
-    } catch (e) {
-      ringText = `could not decrypt: ${e instanceof Error ? e.message : e}`;
-    }
+    const ringHit = hits.find((h) => h.topic === 'cha7-call');
+    check('closed device gets a ring push, at once (not held back by the push before)', hits.length === 2 && !!ringHit, String(hits.length));
+    const ringText = await opened(ringHit);
     check('the payload opens with the subscription keys and says only {"t":"call"}', ringText === RING_PAYLOAD && RING_PAYLOAD === '{"t":"call"}', ringText);
     check('ring push: aes128gcm, a TTL of the ringing time, its own topic, VAPID as usual', ringHit?.enc === 'aes128gcm' && ringHit.ttl === '60' && ringHit.topic === 'cha7-call' && /^vapid t=/.test(ringHit.auth));
     check('no caller key and no message text in the request', !!ringHit && !Buffer.from(ringHit.body).includes(Buffer.from(a.pub)) && !Buffer.from(ringHit.body).includes(Buffer.from('call')));

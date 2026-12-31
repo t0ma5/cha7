@@ -1,0 +1,364 @@
+package cha7.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+
+/** cha7 from the person's own server, in a WebView. What a WebView can't do goes over `cha7Shell` (web/src/lib/shell.ts). */
+class MainActivity : ComponentActivity() {
+    private val prefs by lazy { getSharedPreferences("shell", MODE_PRIVATE) }
+
+    /** "https://chat.example.com", nothing after it. Empty: not set up yet. */
+    private var server: String
+        get() = prefs.getString("server", "").orEmpty()
+        set(value) = prefs.edit { putString("server", value) }
+
+    private lateinit var root: FrameLayout
+    private lateinit var setup: View
+    private var web: WebView? = null
+    private var inCall = false
+
+    private var onPermissions: (() -> Unit)? = null
+    private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val next = onPermissions
+        onPermissions = null
+        next?.invoke()
+    }
+
+    private var onFiles: ValueCallback<Array<Uri>>? = null
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        onFiles?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data) ?: several(result.data))
+        onFiles = null
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        val dark = SystemBarStyle.dark(ContextCompat.getColor(this, R.color.background))
+        enableEdgeToEdge(dark, dark)
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.main)
+        root = findViewById(R.id.root)
+        setup = findViewById(R.id.setup)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime(),
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+
+        val address = findViewById<EditText>(R.id.address)
+        findViewById<Button>(R.id.connect).setOnClickListener { connect(address.text.toString()) }
+        address.setOnEditorActionListener { _, action, _ ->
+            (action == EditorInfo.IME_ACTION_GO).also { if (it) connect(address.text.toString()) }
+        }
+        onBackPressedDispatcher.addCallback(this) {
+            val page = web
+            if (page != null && setup.visibility != View.VISIBLE && page.canGoBack()) page.goBack() else moveTaskToBack(true)
+        }
+
+        if (server.isEmpty()) showSetup("") else openPage("$server/")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Alerts.inFront = true
+        Alerts.clear(this)
+        if (inCall) CallService.start(this)
+    }
+
+    override fun onPause() {
+        Alerts.inFront = false
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        CallService.stop(this)
+        web?.destroy()
+        web = null
+        super.onDestroy()
+    }
+
+    // ---------- The server's address ----------
+
+    private fun showSetup(message: String) {
+        setup.visibility = View.VISIBLE
+        web?.visibility = View.GONE
+        findViewById<TextView>(R.id.message).text = message
+        if (server.isNotEmpty()) findViewById<EditText>(R.id.address).setText(server)
+    }
+
+    /** Takes "chat.example.com" or a whole link to it (an invite), and opens it if a cha7 server answers there. */
+    private fun connect(text: String) {
+        val typed = text.trim()
+        val link = (if (typed.contains("://")) typed else "https://$typed").toUri()
+        val host = link.host
+        if (link.scheme != "https" || host.isNullOrEmpty() || link.userInfo != null) {
+            return showSetup(getString(R.string.bad_address))
+        }
+        val origin = "https://" + host.lowercase() + if (link.port == -1 || link.port == 443) "" else ":${link.port}"
+        val button = findViewById<Button>(R.id.connect)
+        button.isEnabled = false
+        findViewById<TextView>(R.id.message).text = getString(R.string.connecting)
+        thread {
+            val found = isCha7(origin)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                button.isEnabled = true
+                if (!found) return@runOnUiThread showSetup(getString(R.string.no_server, host))
+                if (origin != server) {
+                    // The port to the page is tied to one address
+                    server = origin
+                    removePage()
+                }
+                val page = link.buildUpon().scheme("https").encodedAuthority(origin.removePrefix("https://")).build().toString()
+                openPage(page)
+            }
+        }
+    }
+
+    private fun isCha7(origin: String): Boolean = try {
+        val http = URL("$origin/version.json").openConnection() as HttpURLConnection
+        try {
+            http.connectTimeout = 10_000
+            http.readTimeout = 10_000
+            http.instanceFollowRedirects = false
+            http.responseCode == 200 &&
+                JSONObject(readStart(http.inputStream)).has("build")
+        } finally {
+            http.disconnect()
+        }
+    } catch (_: IOException) {
+        false
+    } catch (_: JSONException) {
+        false
+    }
+
+    /** The first few KB of an answer: whatever answers there could send without end. */
+    private fun readStart(stream: InputStream): String = stream.reader().use { reader ->
+        val text = CharArray(MAX_VERSION_CHARS)
+        String(text, 0, maxOf(0, reader.read(text)))
+    }
+
+    // ---------- The page ----------
+
+    private fun removePage() {
+        web?.let {
+            root.removeView(it)
+            it.destroy()
+        }
+        web = null
+    }
+
+    private fun openPage(url: String) {
+        val page = web ?: createPage() ?: return
+        setup.visibility = View.GONE
+        page.visibility = View.VISIBLE
+        page.loadUrl(url)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createPage(): WebView? {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            showSetup(getString(R.string.old_webview))
+            return null
+        }
+        // The emulator test looks into the page. Not possible in a release.
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
+        val page = WebView(this)
+        page.setBackgroundColor(ContextCompat.getColor(this, R.color.background))
+        page.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            setGeolocationEnabled(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            // The ring tone of a call, and the other side's voice, start without a tap
+            mediaPlaybackRequiresUserGesture = false
+        }
+        page.webViewClient = Client()
+        page.webChromeClient = Chrome()
+        // Only this server's own page gets the port, and only the page itself, not a frame in it
+        WebViewCompat.addWebMessageListener(page, "cha7Shell", setOf(server)) { _, message, _, isMainFrame, reply ->
+            if (isMainFrame) message.data?.let { onPageMessage(it, reply) }
+        }
+        root.addView(page, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        web = page
+        return page
+    }
+
+    private fun onPageMessage(text: String, reply: JavaScriptReplyProxy) {
+        val message = try {
+            JSONObject(text)
+        } catch (_: JSONException) {
+            return
+        }
+        when (message.optString("t")) {
+            "perm" -> withPermissions(notificationPermission()) {
+                val allowed = getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+                reply.postMessage(JSONObject().put("t", "perm").put("on", allowed).toString())
+                if (allowed) askFullScreen()
+            }
+            "push" -> Push.register(applicationContext, message.optString("vapid")) { sub ->
+                val answer = JSONObject().put("t", "sub")
+                if (sub != null) answer.put("endpoint", sub.endpoint).put("p256dh", sub.p256dh).put("auth", sub.auth)
+                reply.postMessage(answer.toString())
+            }
+            "unpush" -> Push.unregister(applicationContext)
+            "ring" -> if (message.optBoolean("on")) Alerts.ring(this) else Alerts.endRing(this)
+            "call" -> {
+                inCall = message.optBoolean("on")
+                if (inCall) CallService.start(this) else CallService.stop(this)
+            }
+        }
+    }
+
+    // ---------- Permissions ----------
+
+    private fun notificationPermission() =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList()
+
+    private fun has(permission: String) =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    /** Asks for what is missing, then goes on, whatever the answer was. */
+    private fun withPermissions(wanted: List<String>, next: () -> Unit) {
+        val missing = wanted.filterNot(::has)
+        if (missing.isEmpty() || onPermissions != null) return next()
+        onPermissions = next
+        askPermissions.launch(missing.toTypedArray())
+    }
+
+    /** From Android 14 on, a call shows over the lock screen only if this is allowed. Asked once. */
+    private fun askFullScreen() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        if (getSystemService(NotificationManager::class.java).canUseFullScreenIntent() || prefs.getBoolean("askedFull", false)) return
+        prefs.edit { putBoolean("askedFull", true) }
+        start(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, "package:$packageName".toUri()))
+    }
+
+    private fun start(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            // nothing on this phone opens it
+        }
+    }
+
+    private fun several(data: Intent?): Array<Uri>? {
+        val clip = data?.clipData ?: return null
+        return Array(clip.itemCount) { clip.getItemAt(it).uri }
+    }
+
+    private fun isServer(url: Uri) =
+        url.scheme == "https" && url.encodedAuthority?.lowercase() == server.removePrefix("https://")
+
+    private inner class Client : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            val url = request.url
+            if (isServer(url)) return false
+            // Everything else belongs in the browser, the maps app or the phone app
+            if (url.scheme in OUTSIDE) start(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
+            return true
+        }
+
+        override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+            // A page that starts anew is in no call
+            inCall = false
+            CallService.stop(this@MainActivity)
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) showSetup(getString(R.string.no_connection))
+        }
+
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            // Android took the page's memory, or it crashed: a new one
+            inCall = false
+            CallService.stop(this@MainActivity)
+            removePage()
+            openPage("$server/")
+            return true
+        }
+    }
+
+    private inner class Chrome : WebChromeClient() {
+        override fun onPermissionRequest(request: PermissionRequest) {
+            if (!isServer(request.origin)) return request.deny()
+            val wanted = request.resources.mapNotNull(PERMISSIONS::get)
+            withPermissions(wanted) {
+                val granted = request.resources.filter { r -> PERMISSIONS[r]?.let(::has) == true }
+                if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
+                // The call began before the microphone was allowed
+                if (inCall) CallService.start(this@MainActivity)
+            }
+        }
+
+        override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+            onFiles?.onReceiveValue(null)
+            onFiles = callback
+            val intent = params.createIntent()
+            if (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            return try {
+                pickFiles.launch(intent)
+                true
+            } catch (_: ActivityNotFoundException) {
+                onFiles = null
+                false
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_VERSION_CHARS = 4096
+        val OUTSIDE = setOf("https", "http", "mailto", "tel", "geo")
+        val PERMISSIONS = mapOf(
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE to Manifest.permission.RECORD_AUDIO,
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE to Manifest.permission.CAMERA,
+        )
+    }
+}

@@ -475,7 +475,7 @@ async function main(): Promise<void> {
   if (PUSH_PORT && pushSrv) {
     const p2 = pushes.filter((p) => p.path === '/push/dev2');
     check('push: the device in the background is pushed for the reminder', p2.length >= 1, `${pushes.length} pushes in all`);
-    check('push: an empty push with the headers of a message push', p2.length > 0 && p2[0].bytes === 0 && p2[0].ttl === '86400' && p2[0].urgency === 'high' && p2[0].topic === 'cha7-new', JSON.stringify(p2[0] ?? {}));
+    check('push: keys that are no good give an empty push with the headers of a message push', p2.length > 0 && p2[0].bytes === 0 && p2[0].ttl === '86400' && p2[0].urgency === 'high' && p2[0].topic === 'cha7-new', JSON.stringify(p2[0] ?? {}));
     check('push: the device in front is not pushed', pushes.filter((p) => p.path === '/push/dev1').length === 0);
     await new Promise<void>((r) => pushSrv.close(() => r()));
   }

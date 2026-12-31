@@ -1,14 +1,17 @@
 // Web Push subscription for "notify me when the app is closed".
-// A message's push carries no data; the service worker shows "New message".
-// One push has a payload, encrypted for this subscription: a call ringing
-// ({"t":"call"}, nothing else), shown as "Incoming call". For that the inbox
-// gets the subscription's public key and auth secret with the endpoint.
+// A push says only "a message" or "a call is ringing" ({"t":"msg"} or
+// {"t":"call"}), encrypted for this subscription: the service worker shows
+// "New message" or "Incoming call". For that the inbox gets the
+// subscription's public key and auth secret with the endpoint.
+// In the Android app the app itself subscribes and shows them (lib/shell.ts).
 
 import { fromB64url, toB64url } from '@cha7/shared';
 import { kvGet, kvSet } from './db.ts';
+import { inShell, shellPush, tellShell } from './shell.ts';
 
 export const pushSupported = () =>
-  location.protocol === 'https:' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  inShell ||
+  (location.protocol === 'https:' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window);
 
 export const pushWanted = async () => (await kvGet<boolean>('pushOn')) === true;
 export const setPushWanted = (on: boolean) => kvSet('pushOn', on);
@@ -30,6 +33,11 @@ export interface PushSub {
 export async function subscribePush(vapid: string): Promise<PushSub> {
   const key = fromB64url(vapid);
   if (!key || key.length !== 65) throw new Error('Push is not set up on the server.');
+  if (inShell) {
+    const sub = await shellPush(vapid);
+    if (!sub) throw new Error('Push setup failed. It needs Google Play services and a connection on this phone.');
+    return sub;
+  }
   const reg = await navigator.serviceWorker.ready;
   let sub = await reg.pushManager.getSubscription();
   // Server key changed: the old subscription would be rejected.
@@ -68,6 +76,7 @@ function pushErrorHint(e: unknown): string {
 }
 
 export async function unsubscribePush(): Promise<void> {
+  if (inShell) return tellShell({ t: 'unpush' });
   if (!('serviceWorker' in navigator)) return;
   const reg = await navigator.serviceWorker.getRegistration();
   const sub = await reg?.pushManager?.getSubscription();

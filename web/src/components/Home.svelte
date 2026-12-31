@@ -39,6 +39,7 @@
   import { TEXT_SIZES, loadTextSize, setTextSize, type TextSize } from '../lib/textsize.ts';
   import { applyUpdate, holdReload, keepOpenChat, takeReopen, update } from '../lib/update.svelte.ts';
   import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
+  import { inShell, tellShell } from '../lib/shell.ts';
   import {
     loadNotifySettings,
     notifyPermission,
@@ -691,6 +692,10 @@
     if (notify.enabled) void showNotification(name, 'Incoming call', pub, openChat, CALL_TAG);
   };
 
+  // In a call (not while one only rings): the Android app keeps it going in the background.
+  const talking = $derived([chats.calls.call, chats.gcalls.call].some((c) => c && c.state !== 'ringing'));
+  $effect(() => tellShell({ t: 'call', on: talking }));
+
   onMount(() => {
     addEventListener('popstate', onPop);
     // The app lock never cuts off a call or a P2P chat that runs in the background.
@@ -1178,7 +1183,7 @@
             </p>
           {:else}
             <p class="muted small">
-              Shows only “New message” or “Incoming call”: no name, no text. The push goes through your browser maker's push service:
+              Shows only “New message” or “Incoming call”: no name, no text. The push goes through {inShell ? "Google's" : "your browser maker's"} push service:
               it sees when you get messages or a call, never what or from whom.
             </p>
           {/if}
@@ -1226,7 +1231,7 @@
               nothing arrives until you open it. Text preview is off by default.
             </p>
             {#if notifyMsg}<p class="error small">{notifyMsg}</p>{/if}
-          {:else}
+          {:else if !inShell}
             <p class="muted small">This browser doesn't support notifications.</p>
           {/if}
         </section>

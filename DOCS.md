@@ -35,6 +35,7 @@ signed envelopes along and deletes them once they're delivered.
 - [The account in a terminal (cha7 tui)](#tui)
 - [Staying within the Cloudflare Free plan](#staying-within-the-cloudflare-free-plan)
 - [Known limits](#known-limits)
+- [Android app (test version)](#android-app)
 - [Repository](#repository)
 - [Development](#development)
 - [Deploy](#deploy)
@@ -500,7 +501,7 @@ signed envelopes along and deletes them once they're delivered.
     which holds the sealed envelope in its `later` table. The inbox's alarm
     delivers it to all my devices at the time (0 to 59 random seconds into
     the minute picked, so a wake on the full minute doesn't say "reminder") and asks for the usual
-    empty push. The server learns *when* and *how big*, never what. The
+    message push. The server learns *when* and *how big*, never what. The
     quote it carries is at most 200 characters, sealed like any copy
     between my devices.
   - *Notification:* with cha7 closed, the usual "New message" (the service
@@ -2943,7 +2944,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     call" (tag `cha7-call`, so a second one replaces the first), a tap
     focuses or opens the app, and the app learns everything else the usual
     way, from the stored envelope it receives when it connects. A mark
-    that doesn't qualify is treated as `1` (the usual empty push, with its
+    that doesn't qualify is treated as `1` (a message's push, with its
     15 s gap per device, kept in memory: no push writes a row); a ring push ignores that gap.
     A modified app can mark any envelope as a call: all it gains is that
     an accepted contact's phone says "Incoming call" instead of "New
@@ -3668,8 +3669,7 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   message (whose sender it knows) was muted there, not in which chat, and
   stores nothing. A call, or a group message that mentions me, is never
   marked. An app that is closed or asleep can't answer in time, so there the
-  push comes. That push has no
-  payload. VAPID (ES256): public key in `wrangler.jsonc`, private key in the
+  push comes. It says only "a message". VAPID (ES256): public key in `wrangler.jsonc`, private key in the
   secret `VAPID_PRIVATE_JWK`. iPhone: installed app only (iOS 16.4+).
   - <a id="push-contact"></a>*The contact the push services see (`sub`)* is
     the app address the device subscribed from (`shared/src/origin.ts`
@@ -3683,26 +3683,29 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
       the next time that device connects: one row written per device, once.
     - Neither: the push names no contact. No instance ever names another
       instance's address (the fixed `https://cha7.pages.dev` is gone).
-  - *One push has a payload: a call ringing* (see
-    [Ringing when the app is closed](#call-ring)). It is `{"t":"call"}` and
-    nothing else, encrypted for the device as RFC 8291 says
+  - *A push says one of two things:* `{"t":"msg"}` for a message, or
+    `{"t":"call"}` for a call that rings (see
+    [Ringing when the app is closed](#call-ring)), and nothing else. Until
+    December 2026 a message's push was empty; it has these 11 bytes because
+    the push library of the [Android app](#android-app) drops an empty one.
+    They are encrypted for the device as RFC 8291 says
     (`worker/src/webpush.ts`, WebCrypto only): a one-time P-256 key and a
     random 16-byte salt per push; ECDH with the subscription's public key
     (`p256dh`); HKDF-SHA256 with the subscription's auth secret and then
     the salt gives a 16-byte key and a 12-byte nonce; AES-128-GCM over the
     text plus the one-byte record delimiter; in front, the `aes128gcm`
     header (salt, record size 4096, the one-time public key). One record,
-    no padding. Sent with `Content-Encoding: aes128gcm`, `TTL: 60`,
-    `Urgency: high`, `Topic: cha7-call`. The unit test
+    no padding. Sent with `Content-Encoding: aes128gcm` and `Urgency: high`;
+    a call with `TTL: 60` and `Topic: cha7-call`, a message with a TTL of a
+    day and `Topic: cha7-new`. The unit test
     (`scripts/webpush-test.ts`) checks the output against the example in
     the RFC, byte for byte. For this the inbox now keeps each
     subscription's `p256dh` and `auth` next to the endpoint (the `push`
     frame carries them; inbox schema v14). They are no secret from the
     server's side: they only let it encrypt *to* that browser. A device
-    whose keys the inbox doesn't have yet (it hasn't connected since the
-    update) gets the empty push instead. The push service can't read the
-    payload, but it sees that this push has one, its size and its headers:
-    it can tell "a call" from "a message".
+    whose keys the inbox doesn't have, or whose keys are no good, gets an
+    empty push instead, shown as "New message". The push service can't read
+    the payload, but it sees its size and its headers: it can tell "a call" from "a message".
   - *Errors are logged:* a push the service doesn't accept is logged with
     the service's host and status (never the endpoint), visible with
     `wrangler tail`; a subscription the service calls gone (404 / 410) is
@@ -3723,9 +3726,8 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
   - *Android with Brave:* install cha7 from **Chrome**, **Samsung Internet**
     or **Firefox** instead (menu › Install app / Add to Home screen) to get
     notifications. Chrome and Samsung Internet wake the phone through
-    Google's push service, Firefox through Mozilla's. No separate Android app
-    is planned: a wrapper around Brave would have the same gap, and one
-    around Android's WebView has no web push at all.
+    Google's push service, Firefox through Mozilla's. There is
+    also a test version of an [Android app](#android-app) that needs neither.
   - *Mac:* **Safari › File › Add to Dock** (macOS 14 Sonoma or newer), or
     **Install** in Chrome, Edge or Brave's address bar. Either gives cha7
     its own window, Dock icon and notifications, and updates with every
@@ -6895,10 +6897,10 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
     modes hold pushes back. The push is dropped by the service after 60
     seconds, so a phone that was offline doesn't ring for an old call.
   - **The push service learns more than before:** that this device is
-    being called, and when. Not by whom. A message push has no payload and
-    a call push has one, so the two can be told apart (and the server
-    sends them with different `Topic` and `TTL` headers). The payload
-    itself is encrypted for the device.
+    being called, and when. Not by whom. A message push and a call push
+    can be told apart: the server sends them with different `Topic` and `TTL`
+    headers, and their sizes differ by a byte. The payload itself is
+    encrypted for the device.
   - **Who can make my phone say "Incoming call":** only an accepted
     contact or a member of one of my groups (a group call rings every
     member, contact or not), at most 4 times a minute each. The server can't check that
@@ -6997,6 +6999,66 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
   member is removed, it keeps accepting that key until its daily membership
   check (at most a day); the registry logs it.
 
+## Android app (test version)
+
+<a id="android-app"></a>`android/` is a small Android app around the web app, installed from
+an APK, not from Google Play. It is a **test**: it is there to find out whether
+push and ringing work well enough on real phones. Not tried on a phone yet.
+
+- **What it adds** to cha7 in Chrome on the same phone: a call **rings** with
+  the phone's own ring tone, for up to a minute, over the lock screen; a call
+  goes on, microphone included, while another app is in front; and push works
+  without Chrome or Firefox installed (Google Play services are needed).
+- **What is in it:** a WebView that opens my server, whose address is typed in
+  once (an invite link works too; `/version.json` must answer as a cha7 server).
+  The screens come from the server as in a browser, so **a deploy updates
+  them**. A new APK is only needed when the ringing, the push or a permission
+  changes. Links to other places open in the browser.
+- **It is a device of its own:** the WebView shares nothing with Chrome, so it
+  is linked like a new phone. Uninstalling it deletes what is on it.
+- **Push** (`Push.kt`): the
+  [UnifiedPush](https://unifiedpush.org/kdoc/embedded_fcm_distributor/) library
+  with its built-in Google part. It subscribes with the server's VAPID key and
+  gets the same kind of endpoint a browser gets (`fcm.googleapis.com`), so the
+  server treats it like any browser. No Firebase project, no key of ours in the
+  app. The library drops a push without a payload, which is why
+  [a message's push has one](#web-push): **a server from before that change
+  sends this app no "New message"**. A push that this phone's key doesn't open
+  is ignored.
+- **Ringing** (`Alerts.kt`, `RingActivity.kt`): "Incoming call" with **Open** and
+  **Silence**. It can't say who calls, as in a browser. Open unlocks the phone
+  and opens cha7, which shows who it is and has Accept and Decline. Silence only
+  stops the sound here; the caller isn't told. While the page still runs in the
+  background, it starts and stops this ringing; a push for the same call within
+  15 s doesn't start it again.
+- **The port to the page** (`cha7Shell`, `web/src/lib/shell.ts`): JSON texts for
+  the notification permission, the subscription, ringing, and "I am in a call".
+  The app listens only to the server's own address, and only to the page
+  itself, not to a frame in it. In a browser it isn't there.
+- **Safety:** no cleartext, no file access, no Android backup of the app's
+  data, camera and microphone only for the server's own page. As in a browser,
+  the server supplies the code that runs: this app doesn't change that.
+- **Limits:**
+  - No pop-ups with names, no saving of files to the phone, no sharing into
+    cha7 from other apps, no location, no passkeys, no screen sharing.
+  - If the caller hangs up while cha7 is closed, it rings on until the minute
+    is over.
+  - [Muted](#mute) chats: as with web push, a closed app still says "New
+    message".
+  - A battery saver or a phone maker's own rules can hold pushes back.
+- **Build:** the workflow `.github/workflows/android.yml`, started by hand, makes
+  the APK (GitHub › Actions › Android, at the end of the run's page; it takes a
+  GitHub login). With the four signing secrets it is `cha7.app`. Without them it
+  is a test version, `cha7.app.debug`, signed with a new key each time: the one
+  before has to be uninstalled first.
+- **Tests:** the same workflow tries the app on emulators
+  (`android/emulator/check.mjs`): typing in the address, the page and its port,
+  real pushes through Google with the app in the background and closed, the
+  ringing screen over a locked screen, and staying alive during a call. It
+  serves only the app's files, over https with a certificate made for that run,
+  which only the APK of that test trusts. Not covered: an account, a real call,
+  and how a real phone's battery rules treat it.
+
 ## Repository
 
 | Path | What |
@@ -7004,7 +7066,7 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `SECURITY.md`, `.github/ISSUE_TEMPLATE/config.yml` | How to report a security problem privately (GitHub's private vulnerability reporting is on), what counts, the known limits that aren't bugs; the links a new issue offers (security, Discussions Q&A, Ideas). |
 | `WHITEPAPER.md` | Security design: threat model, what the server sees, the crypto, limits, comparison with Signal / WhatsApp / Telegram. |
 | `shared/` | Wire protocol: envelope, canonical signing bytes, limits, payload and frame validation, rotating-key rules (`rkey.ts`), invite and link helpers. |
-| `worker/` | Worker `cha7-inbox`, [the live instance](#hosting): `InboxDO` and `RegistryDO`, the front door, and (its `wrangler.jsonc`) the app's files from `web/dist` at the custom domain `cha7.boxtaiwan.com`. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts the one push with a payload (RFC 8291); `src/meter.ts` counts rows read and written (SQL and key-value), per sender too. |
+| `worker/` | Worker `cha7-inbox`, [the live instance](#hosting): `InboxDO` and `RegistryDO`, the front door, and (its `wrangler.jsonc`) the app's files from `web/dist` at the custom domain `cha7.boxtaiwan.com`. `src/push.ts` sends Web Push (VAPID); `src/webpush.ts` encrypts what a push says (RFC 8291); `src/meter.ts` counts rows read and written (SQL and key-value), per sender too. |
 | `scripts/webpush-test.ts` | Unit test (`npm run test:webpush`): the RFC 8291 example byte for byte, round trips, the `push` frame with its keys, and the per-sender read budget's arithmetic. |
 | `web/` | Svelte 5 + Vite client, `public/_headers` (CSP), `404.html`, `sw.js`, icons. `landing/` + `vite.landing.config.ts`: the landing page of cha7.pages.dev (the start page's look without the app); `pages-site/`: the rest of that static site (its 404 page, a service worker that removes the old app). |
 | `web/src/components/PromoHero.svelte`, `PromoAbout.svelte` | The start page's top (logo, chips, demo in a phone) and its "What is cha7?" with the 16 feature cards. Used by the app's start page (`Welcome.svelte`) and by the landing page of cha7.pages.dev, so the two look the same. Tests: `scripts/pages-site-test.ts` (`npm run test:pages-site`). |
@@ -7016,6 +7078,8 @@ Signal, WhatsApp and Telegram, is in the [white paper](WHITEPAPER.md).
 | `scripts/instance-config.mjs` | Turns `worker/wrangler.jsonc` (the live config) into the config of someone else's Pages-plus-Worker instance: their address and push key in, the live address and the app files out. Used by `setup-instance.mjs`, tested in `config-test.ts`. |
 | `docs/plans/live-move.md` | The runbook of the live move: the switch of `cha7.boxtaiwan.com` to the Worker minute by minute, the way back, the message to members, and phase B. |
 | `scripts/smoke.ts` | End-to-end test against local dev servers (app lock and unlock token, per-sender read budget and the call push included). |
+| `android/`, `.github/workflows/android.yml` | The [Android app](#android-app) (test version): a WebView, push, ringing, calls in the background. Kotlin, no Compose. Built on GitHub only, by hand. |
+| `web/src/lib/shell.ts` | The page's side of the [Android app](#android-app)'s port. In a browser it does nothing. |
 | `cli/` | The command-line program `cha7` (a bot account: send, read, listen): `src/` (`client.ts` the protocol client, `intake.ts` what a received message does, `orders.ts` when a message is an order, `template.ts` the `--run` command and Windows launchers, `listen.ts` the job queue, `state.ts` the encrypted state file), `build.mjs` (`dist/cha7.mjs`, and `dist/cha7-tui.mjs` for [`cha7 tui`](#tui)), `SKILL.md` (for AI agents), `test/` (`npm run test:cli`). See [Command line](#cli). |
 | `cli/src/tui/` | [`cha7 tui`](#tui), the account in a terminal: `tui.ts` (the commands, a running session), `idb.ts` (the encrypted SQLite storage under the app's `db.ts`), `profile.ts` (folder, passphrase, lock), `shims.ts` (the browser globals the app's code needs), `core.svelte.ts` (what is taken from the app), `stubs/`; the screen: `screen.ts` (what keys do), `view.ts` (the layout), `paint.ts` (draws only what changed), `keys.ts`, `edit.ts` (the typing box), `panes.ts` (a list to pick from, a line to type in), `text.ts` (cleaning and measuring text), `read.ts` (the read rule); `files.ts` (saving, opening), `strip.ts` (photos without hidden data). Tests: `cli/test/tui-*.ts` (`npm run test:tui`). |
 | `scripts/tui-smoke.ts` | End-to-end test of `cha7 tui`; starts and stops its own local server (`npm run smoke:tui`). |

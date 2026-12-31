@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- raw/test_ca.pem is made anew in every run -->
+<network-security-config>
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="@raw/test_ca" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>

@@ -165,6 +165,7 @@ import { cleanLinks } from './text.ts';
 import { isLongNote, noteCaption, noteCard, noteDraftKey, trashDue, type NoteCard } from './notes.ts';
 import { NOTE_FILE_TYPE, longCaption } from './longtext.ts';
 import type { NoteDraft } from './notesimport.ts';
+import { notifyPermission } from './notify.ts';
 import { pushSupported, pushWanted, subscribePush, type PushSub } from './push.ts';
 import { P2p, p2pSupported } from './p2p.svelte.ts';
 import { nearKey, openNear } from './nearwire.ts';
@@ -1631,7 +1632,7 @@ export class Chats {
 
   /** Re-registers this device's push endpoint after each connect (it can change). */
   private async refreshPush(): Promise<void> {
-    if (!this.vapid || !pushSupported() || !(await pushWanted()) || Notification.permission !== 'granted') return;
+    if (!this.vapid || !pushSupported() || !(await pushWanted()) || notifyPermission() !== 'granted') return;
     try {
       this.inbox.sendFrame({ t: 'push', ...(await subscribePush(this.vapid)) });
     } catch {

@@ -5,6 +5,7 @@
 // server sends only a contentless wake-up, never names or text.
 
 import { kvGet, kvSet } from './db.ts';
+import { askShellPermission, inShell } from './shell.ts';
 
 export interface NotifySettings {
   enabled: boolean;
@@ -12,7 +13,8 @@ export interface NotifySettings {
 }
 
 export const notifySupported = () => 'Notification' in window;
-export const notifyPermission = () => (notifySupported() ? Notification.permission : 'denied');
+/** (The Android app shows its own, and Android drops them if they aren't allowed: nothing to look up.) */
+export const notifyPermission = () => (inShell ? 'granted' : notifySupported() ? Notification.permission : 'denied');
 
 export async function loadNotifySettings(): Promise<NotifySettings> {
   return (await kvGet<NotifySettings>('notify')) ?? { enabled: false, preview: false };
@@ -24,6 +26,7 @@ export async function saveNotifySettings(s: NotifySettings): Promise<void> {
 
 /** Asks the browser for permission. Must be called from a click. */
 export async function requestNotifyPermission(): Promise<boolean> {
+  if (inShell) return askShellPermission();
   if (!notifySupported()) return false;
   if (Notification.permission === 'granted') return true;
   return (await Notification.requestPermission()) === 'granted';
@@ -34,7 +37,7 @@ export async function requestNotifyPermission(): Promise<boolean> {
  * Android); `onOpen` runs when the user clicks a page-created notification.
  */
 export async function showNotification(title: string, body: string, pub: string, onOpen: (pub: string) => void, tag = `chat-${pub}`) {
-  if (notifyPermission() !== 'granted') return;
+  if (!notifySupported() || notifyPermission() !== 'granted') return;
   const opts: NotificationOptions = { body, tag, icon: '/icon-192.png', data: { pub } };
   const reg = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
   if (reg) {

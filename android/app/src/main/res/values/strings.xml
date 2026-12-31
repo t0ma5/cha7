@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">cha7</string>
+    <string name="address_label">Address of your cha7 server, or an invite link</string>
+    <string name="address_hint" translatable="false">chat.example.com</string>
+    <string name="connect">Open</string>
+    <string name="connecting">Looking for the server…</string>
+    <string name="bad_address">That is not a web address.</string>
+    <string name="no_server">No cha7 server answers at %1$s.</string>
+    <string name="no_connection">No connection to your server. Try again in a moment.</string>
+    <string name="old_webview">Update “Android System WebView” in the Play Store, then open cha7 again.</string>
+    <string name="channel_messages">Messages</string>
+    <string name="channel_calls">Incoming calls</string>
+    <string name="channel_ongoing">During a call</string>
+    <string name="new_message">New message</string>
+    <string name="incoming_call">Incoming call</string>
+    <string name="in_call">In a call</string>
+    <string name="open">Open</string>
+    <string name="silence">Silence</string>
+</resources>
