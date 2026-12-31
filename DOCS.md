@@ -7071,6 +7071,12 @@ tried on emulators (Android 15 and 17), not on a phone.
   stops the sound here; the caller isn't told. While the page still runs in the
   background, it starts and stops this ringing; a push for the same call within
   15 s doesn't start it again.
+  - Where the phone doesn't let cha7 show over the lock screen, it rings and,
+    2 s later, turns the screen on, so the notification with its buttons can be
+    seen. What allows the full screen: Android 14 and later, **Special app access
+    › Full screen notifications**; on some makers' phones also permissions of
+    their own, such as "Show on lock screen" and "Open windows while in the
+    background" in the app's settings.
 - **The port to the page** (`cha7Shell`, `web/src/lib/shell.ts`): JSON texts for
   the notification permission, the subscription, ringing, "I am in a call",
   saving and sharing (a file to save comes in pieces).

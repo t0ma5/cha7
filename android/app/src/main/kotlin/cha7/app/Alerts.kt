@@ -11,6 +11,9 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 
@@ -41,6 +44,9 @@ object Alerts {
 
     /** The push and the page can both tell of one call: the second one doesn't start the ringing again. */
     private const val SAME_RING_MS = 15_000L
+
+    private const val WAKE_AFTER_MS = 2_000L
+    private const val SCREEN_MS = 30_000L
 
     /** The app is on the screen: the page shows and rings by itself. */
     @Volatile
@@ -132,6 +138,25 @@ object Alerts {
         // The sound goes on until the notification is gone
         ring.flags = ring.flags or Notification.FLAG_INSISTENT
         manager(context).notify(ID_RING, ring)
+        wake(context)
+    }
+
+    /**
+     * Some phones ring but keep the screen dark: this app may not show over the lock screen there. Then at least the
+     * screen goes on, with the notification and its buttons. Not at once: Android gets the time to show the ringing screen.
+     */
+    @Suppress("DEPRECATION") // The other ways need a window, and that is what is missing here
+    private fun wake(context: Context) {
+        val power = context.getSystemService(PowerManager::class.java)
+        if (power.isInteractive) return
+        power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cha7:ring").acquire(WAKE_AFTER_MS + 1000)
+        Handler(Looper.getMainLooper()).postDelayed({
+            val rings = manager(context).activeNotifications.any { it.id == ID_RING }
+            if (rings && !power.isInteractive) {
+                power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "cha7:screen")
+                    .acquire(SCREEN_MS)
+            }
+        }, WAKE_AFTER_MS)
     }
 
     fun endRing(context: Context) {

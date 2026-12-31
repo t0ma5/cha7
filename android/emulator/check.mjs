@@ -304,6 +304,24 @@ await part('Call on the lock screen, app closed', async () => {
   sh('locksettings clear --old 1234');
 });
 
+await part('Call with a dark screen, no full screen allowed', async () => {
+  needSub();
+  const awake = () => /mWakefulness=Awake/.test(sh('dumpsys power'));
+  await openApp();
+  await sleep(16_000); // the call before is over by then
+  sh(`appops set ${APP} USE_FULL_SCREEN_INTENT deny`);
+  await home();
+  sh('input keyevent KEYCODE_SLEEP');
+  await sleep(3000);
+  check('the screen is dark', !awake());
+  await push(true);
+  check('"Incoming call" rings', !!(await until(() => shows('Incoming call'), 45)));
+  check('the screen goes on', !!(await until(awake, 10)));
+  check('without the ringing screen', !inFront('RingActivity'));
+  picture('ringing-no-full-screen');
+  sh(`appops set ${APP} USE_FULL_SCREEN_INTENT allow`);
+});
+
 await part('Ringing from the page', async () => {
   await openApp();
   await until(() => inPage('typeof cha7Shell === "object"').catch(() => null), 30);

@@ -361,11 +361,10 @@ class MainActivity : ComponentActivity() {
         askPermissions.launch(missing.toTypedArray())
     }
 
-    /** From Android 14 on, a call shows over the lock screen only if this is allowed. Asked once. */
+    /** From Android 14 on, a call shows over the lock screen only if this is allowed. Asked each time alerts are turned on. */
     private fun askFullScreen() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
-        if (getSystemService(NotificationManager::class.java).canUseFullScreenIntent() || prefs.getBoolean("askedFull", false)) return
-        prefs.edit { putBoolean("askedFull", true) }
+        if (getSystemService(NotificationManager::class.java).canUseFullScreenIntent()) return
         start(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, "package:$packageName".toUri()))
     }
 
