@@ -44,12 +44,12 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** cha7 from the person's own server, in a WebView. What a WebView can't do goes over `cha7Shell` (web/src/lib/shell.ts). */
@@ -172,7 +172,10 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 button.isEnabled = true
-                if (!found) return@runOnUiThread showSetup(getString(R.string.no_server, host))
+                if (found != true) {
+                    val why = if (found == null) R.string.unreachable else R.string.no_server
+                    return@runOnUiThread showSetup(getString(why, host))
+                }
                 if (origin != server) {
                     // The port to the page is tied to one address
                     server = origin
@@ -184,27 +187,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun isCha7(origin: String): Boolean = try {
-        val http = URL("$origin/version.json").openConnection() as HttpURLConnection
-        try {
-            http.connectTimeout = 10_000
-            http.readTimeout = 10_000
-            http.instanceFollowRedirects = false
-            http.responseCode == 200 &&
-                JSONObject(readStart(http.inputStream)).has("build")
-        } finally {
-            http.disconnect()
+    /** Is it a cha7 server? Null: nothing could be reached there. A phone's connection often fails once, so it is tried again. */
+    private fun isCha7(origin: String): Boolean? {
+        repeat(TRIES) { n ->
+            if (n > 0) Thread.sleep(1000)
+            try {
+                val request = Request.Builder().url("$origin/version.json").build()
+                return client.newCall(request).execute().use {
+                    // Only the first few KB: whatever answers there could send without end
+                    it.code == 200 && JSONObject(it.peekBody(MAX_VERSION_BYTES).string()).has("build")
+                }
+            } catch (_: IOException) {
+                // once more
+            } catch (_: JSONException) {
+                return false
+            } catch (_: IllegalArgumentException) {
+                // no address at all
+                return false
+            }
         }
-    } catch (_: IOException) {
-        false
-    } catch (_: JSONException) {
-        false
-    }
-
-    /** The first few KB of an answer: whatever answers there could send without end. */
-    private fun readStart(stream: InputStream): String = stream.reader().use { reader ->
-        val text = CharArray(MAX_VERSION_CHARS)
-        String(text, 0, maxOf(0, reader.read(text)))
+        return null
     }
 
     // ---------- The page ----------
@@ -435,7 +437,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
-        const val MAX_VERSION_CHARS = 4096
+        const val MAX_VERSION_BYTES = 4096L
+        const val TRIES = 3
+
+        /** Tries a host's addresses side by side, as a browser does: one that doesn't answer (often IPv6) holds nothing up. */
+        val client by lazy {
+            OkHttpClient.Builder().fastFallback(true).followRedirects(false).connectTimeout(10, TimeUnit.SECONDS)
+                .callTimeout(15, TimeUnit.SECONDS).build()
+        }
         val OUTSIDE = setOf("https", "http", "mailto", "tel", "geo")
         val PERMISSIONS = mapOf(
             PermissionRequest.RESOURCE_AUDIO_CAPTURE to Manifest.permission.RECORD_AUDIO,
