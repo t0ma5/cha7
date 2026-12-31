@@ -244,7 +244,7 @@ const queueDrop = (id: string) => kvUpdate<string[]>(LOCK_DROP_KEY, (l) => [...n
 
 const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('cha7-lock');
 /** Every other tab of the app reloads: into the lock screen, or out of it. */
-const reloadOthers = () => channel?.postMessage('reload');
+export const reloadOthers = () => channel?.postMessage('reload');
 /** Called once at start: this tab follows when another one locks, wipes or changes the lock. */
 export function followOtherTabs(): void {
   if (channel) channel.onmessage = () => location.reload();

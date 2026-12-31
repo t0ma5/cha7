@@ -2256,8 +2256,9 @@ export class InboxDO extends DurableObject<Env> {
     }
     if (frame.t === 'unlink') {
       // Only with the owner's signed statement: the forgotten device asks to see it before it wipes itself.
+      // Its own id is "Log out this device": the statement and the close (4003) are then its answer.
       const owner = this.owner();
-      if (frame.id === device || !owner || frame.ts > Date.now() + AUTH_SKEW_MS) return;
+      if (!owner || frame.ts > Date.now() + AUTH_SKEW_MS) return;
       if (!(await verifyEd25519(owner, frame.sig, unlinkSigningBytes(owner, frame.id, frame.ts)))) {
         ws.send(JSON.stringify({ t: 'error', code: 'unlink-proof' } satisfies ServerFrame));
         return;

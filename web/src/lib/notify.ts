@@ -59,6 +59,12 @@ export function onNotificationClick(fn: (pub: string) => void): () => void {
   return () => navigator.serviceWorker?.removeEventListener('message', handler);
 }
 
+/** Every notification of the app goes, whatever it says (this device is being logged out). */
+export async function clearAllNotifications(): Promise<void> {
+  const reg = await navigator.serviceWorker?.getRegistration();
+  for (const n of (await reg?.getNotifications()) ?? []) n.close();
+}
+
 /** The tag of "Incoming call" notifications: the service worker's (from a push) and the page's replace each other. */
 export const CALL_TAG = 'cha7-call';
 

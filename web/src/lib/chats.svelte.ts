@@ -282,6 +282,10 @@ const REMOVED_KEY = 'accountRemoved';
 const KEYS_WAITING = 'This device is waiting for its keys. Open cha7 on your other device once.';
 /** sessionStorage: this device was just wiped because another device forgot it (the start page says so). */
 export const FORGOTTEN_FLAG = 'cha7-forgotten';
+/** Logging out: how long a connection may take to come, the copies for my other devices may take to leave, and the server to answer. */
+const LEAVE_CONNECT_MS = 5_000;
+const LEAVE_DRAIN_MS = 5_000;
+const LEAVE_WAIT_MS = 8_000;
 /** "Only small files": up to 1 MB (most voice notes and photos). */
 export const SMALL_MEDIA_BYTES = 1024 * 1024;
 
@@ -506,7 +510,11 @@ export class Chats {
           this.calls.end();
           this.gcalls.end();
         }
-        if (s === 'forgotten') void this.wipeForgotten();
+        if (s === 'forgotten') {
+          // My own "Log out this device": lib/logout.ts deletes what is here.
+          if (this.leaving) this.leaving();
+          else void this.wipeForgotten();
+        }
         if (s === 'online') {
           void this.flushOutbox();
           void this.retryDownloads();
@@ -738,6 +746,41 @@ export class Chats {
     await wipeLocal().catch(() => {});
     location.replace('/');
   }
+
+  /** Set while the server is asked to forget this very device (`leave`): called when it showed that it did. */
+  private leaving: (() => void) | null = null;
+
+  /**
+   * "Log out this device" (lib/logout.ts): the copies for my other devices go
+   * out first, then the server is told to forget this device, with the same
+   * signed statement as for another one, and the app stops. Nothing is deleted
+   * here. True: no list of mine has this device any more. False: the server
+   * could not be told, or didn't answer in time.
+   */
+  async leave(): Promise<boolean> {
+    let gone = false;
+    // Just opened, or between two connections: it may be there in a moment.
+    if ((this.status === 'connecting' || this.status === 'offline') && navigator.onLine !== false) {
+      this.inbox.poke();
+      for (const until = Date.now() + LEAVE_CONNECT_MS; Date.now() < until && (this.status === 'connecting' || this.status === 'offline'); ) await new Promise((r) => setTimeout(r, 200));
+    }
+    if (this.status === 'online') {
+      await this.ownDrained(LEAVE_DRAIN_MS).catch(() => {});
+      gone = await new Promise<boolean>((done) => {
+        const late = setTimeout(() => done(false), LEAVE_WAIT_MS);
+        this.leaving = () => {
+          clearTimeout(late);
+          done(true);
+        };
+        this.sendUnlink(this.deviceId);
+      });
+    }
+    // (Removed from the server, or forgotten before: there is no list with this device in it.)
+    gone ||= this.status === 'removed' || this.status === 'unproven' || this.status === 'forgotten';
+    this.stop();
+    return gone;
+  }
+
   /**
    * Signed requests are only accepted within 2 minutes of the server's time.
    * The app corrects a device clock that is off (lib/clock.ts); here is what
@@ -1601,7 +1644,10 @@ export class Chats {
   }
 
   unlinkDevice(id: string): void {
-    if (id === this.deviceId) return;
+    if (id !== this.deviceId) this.sendUnlink(id);
+  }
+
+  private sendUnlink(id: string): void {
     // Signed with the account key: the forgotten device wipes itself only for this statement, not on the server's word.
     const ts = clockNow();
     this.inbox.sendFrame({ t: 'unlink', id, ts, sig: this.me.sign(unlinkSigningBytes(this.me.pub, id, ts)) });

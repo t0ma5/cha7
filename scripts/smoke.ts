@@ -1172,6 +1172,26 @@ async function main() {
     });
     check('forgotten device reconnecting is turned away (4003)', backCode === 4003, String(backCode));
     check('and shown the signed statement again', backProof);
+    // "Log out this device": a device asks for itself to be forgotten.
+    const devD = toB64url(randomBytes(16));
+    const D1 = await openDev(devD);
+    const outNote = new Promise<any>((r) => {
+      const t = setTimeout(() => r(null), 2000);
+      D1.c.ws.on('message', (d) => {
+        try { const f = JSON.parse(d.toString()); if (f.t === 'unlinked') { clearTimeout(t); r(f); } } catch { /* a ping answer */ }
+      });
+    });
+    const outCode = new Promise<number>((r) => { const t = setTimeout(() => r(0), 3000); D1.c.ws.once('close', (code) => { clearTimeout(t); r(code); }); });
+    D1.c.ws.send(JSON.stringify({ t: 'unlink', id: devD, ts: Date.now(), sig: m.sign(unlinkSigningBytes(m.pub, devA, Date.now())) }));
+    await new Promise((r) => setTimeout(r, 300));
+    check('log out: without a valid statement the device stays', D1.c.ws.readyState === WebSocket.OPEN);
+    const outTs = Date.now();
+    D1.c.ws.send(JSON.stringify({ t: 'unlink', id: devD, ts: outTs, sig: m.sign(unlinkSigningBytes(m.pub, devD, outTs)) }));
+    const note = await outNote;
+    check('log out: the device is shown its own statement, then closed (4003)', note?.id === devD && note.ts === outTs && (await outCode) === 4003);
+    const Aout = await openDev(devA);
+    check('log out: it is off the list, the other device stays', Aout.hello?.devices?.length === 1 && Aout.hello.devices[0].id === devA);
+    await close(Aout.c);
     await close(A3.c);
     const A4 = await openDev(devA);
     check('turned-away device was not registered again', A4.hello?.devices?.length === 1);

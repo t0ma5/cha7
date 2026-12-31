@@ -51,7 +51,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 
 **Devices & backup**
 - One invite link creates the account and connects the new member with whoever invited them.
-- [Several devices](DOCS.md#linking-a-device) on one account, linked with a QR code plus a short code.
+- [Several devices](DOCS.md#linking-a-device) on one account, linked with a QR code plus a short code; [log out](DOCS.md#log-out) wipes the one you are on.
 - [Encrypted backup file](DOCS.md#backup), protected by a passphrase only you know, and a reminder when a single device has none in 30 days.
 - [Automatic backups to a folder](DOCS.md#auto-backup) (Chrome, Edge): weekly or daily, encrypted, into a folder you pick, for example one your cloud drive syncs.
 - [Passkey backup](DOCS.md#passkey-backup): save the account to a passkey in iCloud Keychain, Google Password Manager or 1Password with one tap; on a new device, "Restore with passkey" brings back the account, contacts and groups (no messages). Opt-in; the server keeps only ciphertext.

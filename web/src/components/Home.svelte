@@ -29,6 +29,7 @@
   import { fmtDur, isImageFile } from '../lib/media.ts';
   import { cancelVoiceRec, voiceRec } from '../lib/voicerec.svelte.ts';
   import Devices from './Devices.svelte';
+  import LogOut from './LogOut.svelte';
   import LockSettings from './LockSettings.svelte';
   import Usage from './Usage.svelte';
   import Federation from './Federation.svelte';
@@ -1112,6 +1113,24 @@
         <AutoBackup name={me.name} lockOn={lock.on} onResult={onAutoResult} />
       {:else if mePanel === 'devices'}
         <Devices {chats} {me} />
+        <LogOut {chats} {me} onBackup={() => (mePanel = 'backup')} />
+        <section class="panel">
+          <h2><Icon name="user-xmark" /> Delete my account</h2>
+          {#if me.admin}
+            <p class="muted small">The admin account can't be deleted: nobody could invite new members after that.</p>
+          {:else}
+            <p class="small">
+              Ends your membership, wipes your inbox on the server, and erases your account and all chats from this
+              browser. Contacts can't message you any more. This can't be undone; a backup file won't bring the account back.
+            </p>
+            <label for="del">Type DELETE to confirm</label>
+            <input id="del" bind:value={deleteText} autocomplete="off" />
+            <button type="button" class="ghost danger" disabled={deleteText !== 'DELETE' || deleteBusy} onclick={doDelete}>
+              {deleteBusy ? 'Deleting…' : 'Delete my account'}
+            </button>
+            {#if deleteError}<p class="error small">{deleteError}</p>{/if}
+          {/if}
+        </section>
       {:else if mePanel === 'settings'}
         {#if chats.clockNote}
           <!-- A wrong device clock: cha7 works (it signs with the server's time), but times shown here follow the server. -->
@@ -1373,23 +1392,6 @@
             {/each}
           </div>
           <p class="muted small">The size of text in the whole app. Kept on this device.</p>
-        </section>
-        <section class="panel">
-          <h2><Icon name="user-xmark" /> Delete my account</h2>
-          {#if me.admin}
-            <p class="muted small">The admin account can't be deleted: nobody could invite new members after that.</p>
-          {:else}
-            <p class="small">
-              Ends your membership, wipes your inbox on the server, and erases your account and all chats from this
-              browser. Contacts can't message you any more. This can't be undone; a backup file won't bring the account back.
-            </p>
-            <label for="del">Type DELETE to confirm</label>
-            <input id="del" bind:value={deleteText} autocomplete="off" />
-            <button type="button" class="ghost danger" disabled={deleteText !== 'DELETE' || deleteBusy} onclick={doDelete}>
-              {deleteBusy ? 'Deleting…' : 'Delete my account'}
-            </button>
-            {#if deleteError}<p class="error small">{deleteError}</p>{/if}
-          {/if}
         </section>
       {:else if mePanel === 'invite'}
         <section class="panel">

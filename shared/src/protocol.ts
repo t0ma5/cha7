@@ -382,8 +382,9 @@ export type ClientFrame =
   | { t: 'push'; endpoint: string; p256dh: string; auth: string }
   | { t: 'push'; endpoint: null }
   /**
-   * Forget another device of this account (it stops holding messages, and
-   * wipes itself). `ts`, `sig`: the statement signed by the account key
+   * Forget a device of this account, another one or the sender itself
+   * ("Log out this device"): it stops holding messages, and
+   * wipes itself. `ts`, `sig`: the statement signed by the account key
    * (unlinkSigningBytes in devices.ts) that the forgotten device asks to see.
    */
   | { t: 'unlink'; id: string; ts: number; sig: string }

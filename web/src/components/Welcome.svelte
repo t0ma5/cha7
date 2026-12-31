@@ -12,6 +12,7 @@
   import PromoHero from './PromoHero.svelte';
   import PromoAbout from './PromoAbout.svelte';
   import { FORGOTTEN_FLAG } from '../lib/chats.svelte.ts';
+  import { loggedOut } from '../lib/logout.ts';
   import { trapFocus } from '../lib/focus.ts';
   import { holdReload } from '../lib/update.svelte.ts';
 
@@ -163,6 +164,8 @@
       return false;
     }
   })();
+  /** This device was just logged out by its owner (lib/logout.ts). */
+  const out = loggedOut();
   /** Landing page: which small form is open over the page. */
   let sheet = $state<'link' | 'restore' | null>(null);
   function openSheet(s: 'link' | 'restore') {
@@ -388,6 +391,14 @@
     {#if forgotten}
       <p class="note warn gone" role="status">
         <span>Another device of your account forgot this one, so cha7 was wiped here. To use it here again, link this device anew or restore a backup.</span>
+      </p>
+    {/if}
+    {#if out}
+      <p class="note gone" class:warn={out === 'listed'} role="status">
+        <span>
+          Logged out: cha7 deleted your account and chats from this device.
+          {#if out === 'listed'}The server couldn't be told, so your other devices may still list this one: open Settings › Devices there and tap “Forget”.{/if}
+        </span>
       </p>
     {/if}
     <div class="doors">

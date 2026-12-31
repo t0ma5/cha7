@@ -456,8 +456,11 @@ const vIn = (key: string, v: unknown): unknown => (sealing && !PLAIN_KV.has(key)
 const vOut = (key: string, v: unknown): unknown => (isSealedValue(v) ? openValue(need(), key, v) : v);
 
 let dbp: Promise<IDBDatabase> | null = null;
+/** Wiped for good (`wipeLocal(true)`): a write that comes late must not make a new database, with what it holds in the clear. */
+let shut = false;
 
 function db(): Promise<IDBDatabase> {
+  if (shut) return Promise.reject(new Error('This device was logged out.'));
   dbp ??= new Promise((resolve, reject) => {
     const opening = performance.now();
     let blocked = false;
@@ -1684,8 +1687,12 @@ function $plain<T>(x: T): T {
   return JSON.parse(JSON.stringify(x)) as T;
 }
 
-/** Deletes everything this app stored in this browser (account, chats, cache). */
-export async function wipeLocal(): Promise<void> {
+/**
+ * Deletes everything this app stored in this browser (account, chats, cache).
+ * `last`: the page leaves right after, and nothing opens the database again.
+ */
+export async function wipeLocal(last = false): Promise<void> {
+  if (last) shut = true;
   if (dbp) {
     try {
       (await dbp).close();

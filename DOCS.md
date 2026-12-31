@@ -2324,9 +2324,35 @@ registry; the admin's Usage card reads Cloudflare's GraphQL analytics).
     still be saved. That is also what a device sees that was forgotten
     before this proof existed, and one the panic PIN made the inbox forget
     (nobody signs anything then; that device has wiped itself already).
+  - *Its own id* in an `unlink` frame is [Log out this device](#log-out).
   - What a server can still do without the key: turn a device away (it can
     refuse any connection anyway). What it can't do any more: make it delete
     its data.
+- <a id="log-out"></a>**Log out this device** (end of Settings › Devices): deletes
+  the account, chats and files from the device I hold and takes it off the
+  list. The account lives on, on my other devices or in a backup; a device
+  link or a backup brings it back here, as a new device.
+  - *Asked first.* The question names the devices the account stays on and
+    how many messages have not been sent yet (they never will be). On my only
+    device, or when there is no connection and so no device list, it says that
+    the account is lost without a backup, shows what backups there are (a
+    passkey backup is brought up to date first), offers "Back up first", and
+    wants `LOG OUT` typed.
+  - *What happens* (`Chats.leave`, `web/src/lib/logout.ts`): a missing
+    connection gets up to 5 seconds to come, and copies for my
+    other devices get up to 5 seconds to leave. The app then sends the same
+    signed `unlink` frame as "Forget", with its own device id. The inbox
+    forgets the device (queue, push subscription, [app lock](#app-lock)
+    record) and answers with the statement and 4003. Then the browser's push
+    subscription, the notifications, the icon's count, the database, the caches and what this tab
+    kept go, and the start page says "Logged out". The database can't be
+    opened again by a write that comes late.
+  - *No connection, or no answer in 8 seconds:* everything here is deleted all
+    the same, and the page says that my other devices may still list this one:
+    "Forget" there does the server's part.
+  - *Not the same as* "Delete my account" below it, which ends the membership.
+    For a stolen device neither helps: make a new account.
+  - Tests: "log out" in `scripts/smoke.ts`.
 - **Fragments** (`#invite=`, `#admin=`, `#c=`, `#link=`) are read once and
   wiped from the address bar; they never reach the server.
 - **Pasting a link:** the start screen has a "Have a link?" button: paste an invite
@@ -4585,7 +4611,8 @@ local one costs)
   the app green, not underlined); every item has a button to show it in the
   chat. Loaded from the whole local history (`listMedia`, `listWithLinks`).
 - **Settings** (gear icon): my contact link (QR), backup, devices, invite,
-  General (notifications, photos, audio and files, delete account); Admin for the
+  General (notifications, photos, audio and files); Devices ends with
+  [Log out this device](#log-out) and *Delete my account*; Admin for the
   admin (server settings, members).
 - **Attach** (plus button left of the message box): a small menu
   that opens upwards, only as wide as its rows: **File**, **Contact** (when
