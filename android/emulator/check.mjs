@@ -29,7 +29,7 @@ const check = (what, ok, more = '') => {
   return ok;
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', maxBuffer: 64 << 20 });
+const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', maxBuffer: 64 << 20, timeout: args[0] === 'install' ? 180_000 : 60_000 });
 const sh = (cmd) => {
   try {
     return adb('shell', cmd);
@@ -46,7 +46,7 @@ async function until(fn, seconds = 30) {
   return null;
 }
 let shots = 0;
-const picture = (name) => writeFileSync(join(OUT, `${String(++shots).padStart(2, '0')}-${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 << 20 }));
+const picture = (name) => writeFileSync(join(OUT, `${String(++shots).padStart(2, '0')}-${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 << 20, timeout: 30_000 }));
 
 // ---------- The screen ----------
 
@@ -74,6 +74,14 @@ const home = async () => {
   await sleep(3000);
 };
 
+/** Opens the app on a lit, unlocked screen. */
+async function openApp() {
+  sh('input keyevent KEYCODE_WAKEUP');
+  sh('wm dismiss-keyguard');
+  sh(`am start -W -n ${APP}/cha7.app.MainActivity`);
+  if (!(await until(() => inFront('MainActivity'), 20))) throw new Error('the app did not come to the front');
+}
+
 // ---------- The server: only the app's files ----------
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
@@ -96,12 +104,15 @@ async function inPage(code) {
   const pid = sh(`pidof ${APP}`).trim();
   if (!pid) throw new Error('the app is not running');
   adb('forward', `tcp:${DEBUG_PORT}`, `localabstract:webview_devtools_remote_${pid}`);
-  const pages = await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json`)).json();
+  const pages = await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json`, { signal: AbortSignal.timeout(15_000) })).json();
   const page = pages.find((p) => p.type === 'page');
   if (!page) throw new Error('no page');
   const ws = new WebSocket(page.webSocketDebuggerUrl, { perMessageDeflate: false });
   try {
-    await new Promise((ok, no) => ws.once('open', ok).once('error', no));
+    await Promise.race([
+      new Promise((ok, no) => ws.once('open', ok).once('error', no)),
+      sleep(15_000).then(() => Promise.reject(new Error('the page can not be reached'))),
+    ]);
     const answer = new Promise((ok) => ws.on('message', (d) => {
       const m = JSON.parse(String(d));
       if (m.id === 1) ok(m);
@@ -127,11 +138,11 @@ const tell = (message) => inPage(`(cha7Shell.postMessage(${JSON.stringify(JSON.s
 
 // ---------- The checks ----------
 
-/** One part. What it throws is a failure of that part only. */
+/** One part. What it throws, or taking more than 5 minutes, is a failure of that part only. */
 async function part(name, fn) {
   console.log(`\n${name}`);
   try {
-    await fn();
+    await Promise.race([fn(), sleep(300_000).then(() => Promise.reject(new Error('took too long')))]);
   } catch (e) {
     check(name, false, e instanceof Error ? e.message : String(e));
   }
@@ -154,18 +165,19 @@ const needSub = () => {
 };
 
 sh('settings put global hide_error_dialogs 1');
+sh('settings put system screen_off_timeout 1800000');
 adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`);
 adb('install', '-r', apk);
 for (const p of ['POST_NOTIFICATIONS', 'RECORD_AUDIO']) sh(`pm grant ${APP} android.permission.${p}`);
 
 await part('Set up', async () => {
-  sh(`am start -W -n ${APP}/cha7.app.MainActivity`);
+  await openApp();
   await tap('address');
   sh('input text localhost:1');
   await tap('connect');
   check('an address without a cha7 server is refused', !!(await until(() => find('No cha7 server answers at localhost.'), 30)));
   sh(`am force-stop ${APP}`);
-  sh(`am start -W -n ${APP}/cha7.app.MainActivity`);
+  await openApp();
   await tap('address');
   sh(`input text localhost:${PORT}`);
   await tap('connect');
@@ -208,7 +220,7 @@ await part('Message in the background', async () => {
 
 await part('Empty push', async () => {
   needSub();
-  sh(`am start -W -n ${APP}/cha7.app.MainActivity`);
+  await openApp();
   await sleep(3000);
   check('opening the app takes "New message" away', !shows('New message'));
   await home();
@@ -219,7 +231,7 @@ await part('Empty push', async () => {
 
 await part('Message when closed', async () => {
   needSub();
-  sh(`am start -W -n ${APP}/cha7.app.MainActivity`);
+  await openApp();
   await home();
   sh(`am kill ${APP}`);
   await sleep(2000);
@@ -238,18 +250,17 @@ await part('Call on the lock screen, app closed', async () => {
   check('Google takes the push', status === 201, String(status));
   check('"Incoming call" rings', !!(await until(() => shows('Incoming call'), 45)));
   check('the ringing screen is over the lock screen', !!(await until(() => inFront('RingActivity'), 15)));
+  await until(() => find('silence'), 20);
+  await sleep(2000);
   picture('ringing');
   await tap('silence');
   check('Silence ends it', !!(await until(() => !shows('Incoming call') && !inFront('RingActivity'), 10)));
   check('cha7 itself did not open over the lock screen', !inFront('MainActivity'));
   sh('locksettings clear --old 1234');
-  sh('input keyevent KEYCODE_WAKEUP');
-  sh('wm dismiss-keyguard');
-  await sleep(2000);
 });
 
 await part('Ringing from the page', async () => {
-  sh(`am start -W -n ${APP}/cha7.app.MainActivity`);
+  await openApp();
   await until(() => inPage('typeof cha7Shell === "object"').catch(() => null), 30);
   await sleep(16_000); // the call before is over by then
   await home();
@@ -261,7 +272,7 @@ await part('Ringing from the page', async () => {
 
 await part('In a call', async () => {
   const running = () => /isForeground=true/.test(sh(`dumpsys activity services ${APP}/cha7.app.CallService`));
-  sh(`am start -W -n ${APP}/cha7.app.MainActivity`);
+  await openApp();
   await sleep(3000);
   await tell({ t: 'call', on: true });
   check('the call keeps the app going', !!(await until(running, 15)));

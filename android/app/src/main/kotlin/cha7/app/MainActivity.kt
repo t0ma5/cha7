@@ -36,6 +36,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
@@ -140,6 +141,7 @@ class MainActivity : ComponentActivity() {
             return showSetup(getString(R.string.bad_address))
         }
         val origin = "https://" + host.lowercase() + if (link.port == -1 || link.port == 443) "" else ":${link.port}"
+        WindowCompat.getInsetsController(window, root).hide(WindowInsetsCompat.Type.ime())
         val button = findViewById<Button>(R.id.connect)
         button.isEnabled = false
         findViewById<TextView>(R.id.message).text = getString(R.string.connecting)
