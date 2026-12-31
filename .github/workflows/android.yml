@@ -59,6 +59,12 @@ jobs:
           mkdir dist
           if [ "$KIND" = release ]; then END=""; else END="-test"; fi
           cp "app/build/outputs/apk/$KIND/app-$KIND.apk" "dist/cha7_0.1.${GITHUB_RUN_NUMBER}$END.apk"
+      - name: Check the signature
+        if: env.KIND == 'release'
+        run: |
+          # The owner's key, or phones refuse the app as an update
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs dist/*.apk | tee signature.txt
+          grep -q "SHA-256 digest: ec4bf8316be22ed88d2308fa4707e6744dc35456131c05f72500571394f2573f" signature.txt
       - name: Upload the APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
