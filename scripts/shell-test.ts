@@ -56,6 +56,8 @@ const settle = () => new Promise((r) => setTimeout(r, 100));
 
 const { saveThroughShell } = await import('../web/src/lib/shell.ts');
 const { watchShellShares } = await import('../web/src/lib/sharein.ts');
+check('a page that starts says so: the app can ask it things from then on', JSON.stringify(got) === '[{"t":"here"}]', JSON.stringify(got));
+got.length = 0;
 
 // ---------- Saving ----------
 
@@ -126,7 +128,7 @@ check('and nothing is taken then', shared.length === 1);
 // (lib/db.ts, which notify.ts uses, notes how the page was loaded)
 Object.assign(globalThis, { document: { hidden: false, addEventListener() {} }, matchMedia: () => ({ matches: false }) });
 const { CALL_TAG, clearAllNotifications, onNotificationClick, showNotification } = await import('../web/src/lib/notify.ts');
-const { openShellSetting, shellChecks } = await import('../web/src/lib/shell.ts');
+const { onShellIdle, openShellSetting, shellChecks } = await import('../web/src/lib/shell.ts');
 const ANN = 'A'.repeat(43);
 const GROUP = 'g'.repeat(22);
 got.length = 0;
@@ -152,6 +154,24 @@ const asked = shellChecks();
 tell({ t: 'checks', version: '0.1.10', notify: true, full: false, battery: true, via: 'google', up: false, problem: '' });
 check('"Check alerts" gets the answer', (await asked)?.version === '0.1.10');
 check('an app from before it does not answer: null', (await shellChecks()) === null);
+
+// ---------- Resting in the background ----------
+
+const idles = () => got.filter((m) => (m as { t?: string }).t === 'idle').length;
+got.length = 0;
+tell({ t: 'idle' });
+check('the app asks whether the page may rest: yes, if nothing says otherwise', idles() === 1);
+let calm = false;
+const offIdle = onShellIdle(() => calm);
+tell({ t: 'idle' });
+check('something is under way: no answer, the page goes on', idles() === 1);
+calm = true;
+tell({ t: 'idle' });
+check('asked again when it is over: yes', idles() === 2);
+calm = false;
+offIdle();
+tell({ t: 'idle' });
+check('the chats are closed (locked, logged out): yes', idles() === 3);
 
 console.log(failures ? `\n${failures} failed` : '\nAll passed');
 process.exit(failures ? 1 : 0);

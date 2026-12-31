@@ -1,14 +1,9 @@
 ## New in VERSION
 
-The first version of cha7 for Android. It opens your own cha7 server; ask whoever runs it for the address.
+- **Less battery use in the background.** After 5 minutes in the background, cha7 rests until you open it or a call comes. Messages and calls still reach you as notifications. It does not rest while "Show who wrote or calls" is on, during a call, or while a file is on its way. With the app lock on, it locks first.
+- **Shorter wake-ups** on phones without Google: the regular check of the connection keeps the phone awake only until the answer is there.
+- **The screen for incoming calls** has the same buttons as the rest of cha7.
 
-- **Calls ring** with your phone's ring tone, also over the lock screen, and go on while you use another app.
-- **The ringing stops** when the caller hangs up or you answer on another device.
-- **Alerts when cha7 is closed**, without Chrome or Firefox. Phones without Google Play services work too.
-- **Names in notifications** while cha7 still runs in the background, if you turn them on.
-- **Check alerts** in the settings shows what your phone still blocks, with a button for each.
-- **Save** photos, videos and files to Download/cha7.
-- **Share** photos, files and text from other apps into a chat.
-- **New versions** are offered in the app.
+Your server needs cha7 from January 2027 or later for the rest in the background; ask whoever runs it. Without that, everything works as before.
 
-This is a test version. Install the APK below; Android asks once whether your browser may install apps. The app is a device of its own: link it to your account as you would a new phone.
+This is a test version. If you have 0.2.10, cha7 offers this one by itself within a day; or install the APK below over it. Your account and chats stay.

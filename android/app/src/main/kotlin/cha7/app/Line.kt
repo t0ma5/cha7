@@ -46,6 +46,12 @@ class LineService : Service() {
     private var failures = 0
     private var lastPing = 0L
     private var network: Network? = null
+
+    /** Held only while an answer is waited for. (What a push needs is separate: [awake].) */
+    private val waiting by lazy {
+        getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cha7:wait")
+            .apply { setReferenceCounted(false) }
+    }
     private val connectAgain = Runnable { connect() }
     private val noAnswer = Runnable { fail("no answer") }
 
@@ -57,9 +63,15 @@ class LineService : Service() {
                 this@LineService.network = network
                 if (changed || !ready) {
                     failures = 0
+                    // A network often comes while the phone sleeps: awake until the service said hello
+                    awaitAnswer(ANSWER_MS + 2_000)
                     connect()
                 }
             }
+        }
+
+        override fun onLost(network: Network) {
+            main.post { if (this@LineService.network == network) this@LineService.network = null }
         }
     }
 
@@ -97,6 +109,7 @@ class LineService : Service() {
         if (running === this) running = null
         main.removeCallbacksAndMessages(null)
         drop()
+        answered()
         try {
             getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         } catch (_: IllegalArgumentException) {
@@ -124,6 +137,15 @@ class LineService : Service() {
         main.postDelayed(noAnswer, ANSWER_MS)
     }
 
+    /** The phone stays awake for the answer, but not a moment longer. Without a network none can come. */
+    private fun awaitAnswer(ms: Long) {
+        if (network != null) waiting.acquire(ms) else answered()
+    }
+
+    private fun answered() {
+        if (waiting.isHeld) waiting.release()
+    }
+
     /** Not connected, or not any more: again, later each time. */
     private fun fail(why: String) {
         problem = why
@@ -131,7 +153,7 @@ class LineService : Service() {
         val wait = minOf(RETRY_MS shl minOf(failures, 10), RETRY_MAX_MS)
         failures++
         // This clock stops while the phone sleeps: the first tries happen anyway
-        if (wait <= AWAKE_RETRY_MS) awake(this, wait + ANSWER_MS)
+        if (wait <= AWAKE_RETRY_MS) awaitAnswer(wait + ANSWER_MS) else answered()
         main.postDelayed(connectAgain, wait)
     }
 
@@ -142,14 +164,14 @@ class LineService : Service() {
     /** From time to time, also while the phone sleeps: is the connection still alive? */
     private fun check() {
         if (!ready) {
-            awake(this, ANSWER_MS + 2_000)
+            awaitAnswer(ANSWER_MS + 2_000)
             return connect()
         }
         val now = SystemClock.elapsedRealtime()
         // The service hangs up on those who ask too often
         if (now - lastPing < PING_GAP_MS) return
         lastPing = now
-        awake(this, ANSWER_MS + 2_000)
+        awaitAnswer(ANSWER_MS + 2_000)
         socket?.send("{}")
         main.removeCallbacks(noAnswer)
         main.postDelayed(noAnswer, ANSWER_MS)
@@ -185,6 +207,7 @@ class LineService : Service() {
             "", "ping" -> {
                 val asked = main.hasCallbacks(noAnswer)
                 main.removeCallbacks(noAnswer)
+                answered()
                 if (!asked) socket?.send("{}")
             }
         }
@@ -198,6 +221,9 @@ class LineService : Service() {
             return fail("hello ${message.optInt("status")}")
         }
         main.removeCallbacks(noAnswer)
+        // What waited for this phone comes right behind it
+        awake(this, 3_000)
+        answered()
         ready = true
         up = true
         failures = 0
@@ -247,6 +273,7 @@ class LineService : Service() {
 
     /** Alerts were turned off: the address is given back. */
     fun end() {
+        answered()
         if (ready) send(JSONObject().put("messageType", "unregister").put("channelID", line.channel).put("code", 200))
         // What was just sent still goes out
         socket?.close(1000, null)
@@ -267,7 +294,7 @@ class LineService : Service() {
         private const val CHECK_EVERY_MS = 15 * 60_000L
 
         private val client by lazy {
-            OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(2, TimeUnit.MINUTES).build()
+            OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(5, TimeUnit.MINUTES).build()
         }
 
         /** What went wrong last, for the message when alerts can't be turned on. */

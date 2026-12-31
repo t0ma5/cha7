@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
@@ -81,6 +83,27 @@ class MainActivity : ComponentActivity() {
     private var chat: String? = null
     private var shareTo: JavaScriptReplyProxy? = null
 
+    private val main = Handler(Looper.getMainLooper())
+
+    /** The page, to ask it something. */
+    private var port: JavaScriptReplyProxy? = null
+    private var visible = false
+
+    /** The page's timers stand still. (For every WebView of the app, until they are started again.) */
+    private var resting = false
+
+    /** Android took the page's memory while nobody looked: a new one when the app is opened. */
+    private var pageGone = false
+
+    /** Some time in the background: may the page rest? Only it knows. If not, it is asked again later. */
+    private val askRest = object : Runnable {
+        override fun run() {
+            if (visible || resting || web == null) return
+            if (!inCall) port?.postMessage(JSONObject().put("t", "idle").toString())
+            main.postDelayed(this, REST_AFTER_MS)
+        }
+    }
+
     private var onPermissions: (() -> Unit)? = null
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val next = onPermissions
@@ -129,6 +152,38 @@ class MainActivity : ComponentActivity() {
         take(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        main.removeCallbacks(askRest)
+        wakePage()
+        if (pageGone) {
+            pageGone = false
+            openPage("$server/")
+        }
+    }
+
+    override fun onStop() {
+        visible = false
+        main.postDelayed(askRest, REST_AFTER_MS)
+        super.onStop()
+    }
+
+    private fun restPage() {
+        val page = web ?: return
+        if (visible || inCall || resting) return
+        resting = true
+        main.removeCallbacks(askRest)
+        page.pauseTimers()
+    }
+
+    private fun wakePage() {
+        if (!resting) return
+        resting = false
+        web?.resumeTimers()
+        if (!visible) main.postDelayed(askRest, REST_AFTER_MS)
+    }
+
     override fun onResume() {
         super.onResume()
         Alerts.inFront = true
@@ -145,8 +200,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         CallService.stop(this)
-        web?.destroy()
-        web = null
+        removePage()
+        main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
@@ -220,6 +275,9 @@ class MainActivity : ComponentActivity() {
     // ---------- The page ----------
 
     private fun removePage() {
+        // Or the next page's timers would stand still too
+        wakePage()
+        port = null
         web?.let {
             root.removeView(it)
             it.destroy()
@@ -279,7 +337,9 @@ class MainActivity : ComponentActivity() {
         } catch (_: JSONException) {
             return
         }
+        port = reply
         when (message.optString("t")) {
+            "idle" -> restPage()
             "perm" -> withPermissions(notificationPermission()) {
                 val allowed = getSystemService(NotificationManager::class.java).areNotificationsEnabled()
                 turningOn = allowed
@@ -308,6 +368,7 @@ class MainActivity : ComponentActivity() {
             }
             "ring" -> {
                 val name = message.optString("name").take(MAX_NAME).ifEmpty { null }
+                if (message.optBoolean("on")) wakePage()
                 if (message.optBoolean("on")) Alerts.ring(this, fromPage = true, name = name) else Alerts.endRing(this)
             }
             "notify" -> {
@@ -319,6 +380,7 @@ class MainActivity : ComponentActivity() {
             "setting" -> openSetting(message.optString("what"))
             "call" -> {
                 inCall = message.optBoolean("on")
+                if (inCall) wakePage()
                 if (inCall) CallService.start(this) else CallService.stop(this)
             }
         }
@@ -459,6 +521,7 @@ class MainActivity : ComponentActivity() {
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
             // A page that starts anew is in no call, saves nothing and has not asked for anything yet
             shareTo = null
+            port = null
             saver.cancel()
             inCall = false
             turningOn = false
@@ -474,7 +537,8 @@ class MainActivity : ComponentActivity() {
             inCall = false
             CallService.stop(this@MainActivity)
             removePage()
-            openPage("$server/")
+            // In the background it would only be taken again. Pushes come without it.
+            if (visible) openPage("$server/") else pageGone = true
             return true
         }
     }
@@ -510,6 +574,7 @@ class MainActivity : ComponentActivity() {
         const val MAX_VERSION_BYTES = 4096L
         const val REPO = "https://github.com/t0ma5/cha7"
         const val TRIES = 3
+        val REST_AFTER_MS = if (BuildConfig.DEBUG) 30_000L else 5 * 60_000L
         const val MAX_NAME = 100
         const val MAX_BODY = 200
 

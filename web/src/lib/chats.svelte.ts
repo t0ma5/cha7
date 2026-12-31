@@ -1692,6 +1692,11 @@ export class Chats {
 
   /** Uploads that run now, by their message: deleting the message stops its upload. */
   private uploads = new Map<string, AbortController>();
+  /** A file is on its way, up or down. */
+  get moving(): boolean {
+    return this.uploads.size > 0 || this.downloading.size > 0;
+  }
+
   private stopUpload(peer: string, id: string): void {
     this.uploads.get(messageKey(peer, id))?.abort();
   }

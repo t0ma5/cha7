@@ -283,6 +283,7 @@ const fx = (p: BatchPlan) => p.effects.map((e) => e.t).join(',');
   check('not at the first sign that they know me', asks(new Db(contact(ANN, 'accepted', { avWait: true })).run([text()])) === 0);
   check('not right after they became a contact: it is on its way', asks(new Db(contact(ANN, 'accepted', { added: NOW - 60_000 })).run([text()])) === 0);
   check('not with a photo, nor when they removed theirs', asks(new Db(contact(ANN, 'accepted', { av: { at: 5, img: IMG } })).run([text()])) === 0 && asks(new Db(contact(ANN, 'accepted', { av: { at: 5 } })).run([text()])) === 0);
+  check('a question that an older app kept as a removed photo does not count as one', asks(new Db(contact(ANN, 'accepted', { av: { at: 1 } })).run([text()])) === 1);
   check('never a request, a blocked person or a group', asks(new Db(contact(ANN, 'request')).run([text()])) === 0 && asks(new Db(contact(ANN, 'blocked')).run([text()])) === 0
     && asks(new Db(contact(ANN, 'accepted'), contact(GID, 'accepted', { group: { members: [ME, ANN], owner: ME, ver: 1, sig: 's' } })).run([env(ANN, { t: 'text', text: 'x', name: 'Ann', g: GID })])) === 0);
 

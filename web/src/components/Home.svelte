@@ -33,14 +33,14 @@
   import LockSettings from './LockSettings.svelte';
   import Usage from './Usage.svelte';
   import Federation from './Federation.svelte';
-  import { lock, lockNow, setLockBusy } from '../lib/lock.svelte.ts';
+  import { lock, lockNow, setLockBusy, willLock } from '../lib/lock.svelte.ts';
   import { watchCover } from '../lib/cover.ts';
   import { TTL_CHOICES } from '../lib/expire.ts';
   import { TEXT_SIZES, loadTextSize, setTextSize, type TextSize } from '../lib/textsize.ts';
-  import { applyUpdate, holdReload, keepOpenChat, takeReopen, update } from '../lib/update.svelte.ts';
+  import { applyUpdate, holdReload, isHeld, keepOpenChat, takeReopen, update } from '../lib/update.svelte.ts';
   import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
   import AlertChecks from './AlertChecks.svelte';
-  import { inShell, shellChecks, tellShell } from '../lib/shell.ts';
+  import { inShell, onShellIdle, shellChecks, tellShell } from '../lib/shell.ts';
   import {
     loadNotifySettings,
     notifyPermission,
@@ -700,6 +700,11 @@
   // In a call (not while one only rings): the Android app keeps it going in the background.
   const talking = $derived([chats.calls.call, chats.gcalls.call].some((c) => c && c.state !== 'ringing'));
   $effect(() => tellShell({ t: 'call', on: talking }));
+
+  // The Android app, some minutes in the background: this page may rest, unless it shows the names, or something is
+  // under way (a call, also one that rings; a recording, a file, a form: what holds a reload off holds this off too).
+  // With the app lock on it locks first, so the keys don't stay in memory for longer.
+  onDestroy(onShellIdle(() => !notify.enabled && !willLock() && !isHeld() && !chats.moving && !chats.calls.call && !chats.gcalls.call));
 
   onMount(() => {
     addEventListener('popstate', onPop);

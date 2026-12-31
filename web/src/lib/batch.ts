@@ -1320,7 +1320,8 @@ class Planner {
   private wantAvatar(c: Contact, m: Incoming): void {
     const { now } = this.ctx;
     // (`got`: another device of mine has this one already, and asks if needed.)
-    if (c.av || c.avWait || m.got || now - c.added < AVATAR_ASK_AFTER_MS) return;
+    // (`at` 1: this app was older when they asked for mine, and took that for a removed photo.)
+    if ((c.av && c.av.at > 1) || c.avWait || m.got || now - c.added < AVATAR_ASK_AFTER_MS) return;
     if (c.avAsk !== undefined && c.avAsk <= now && now - c.avAsk < AVATAR_ASK_EVERY_MS) return;
     c.avAsk = now;
     this.effects.push({ t: 'avatarAsk', pub: c.pub });

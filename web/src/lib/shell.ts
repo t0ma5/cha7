@@ -9,6 +9,8 @@
 import type { PushSub } from './push.ts';
 
 type ToShell =
+  /** A page has started. Nothing to do: from now on the app can ask it things (`idle`). */
+  | { t: 'here' }
   /** Ask for Android's notification permission. Answer: `perm`. */
   | { t: 'perm' }
   /** Register with the push service for this server key. Answer: `sub`. */
@@ -23,6 +25,8 @@ type ToShell =
   /** What alerts need on this phone. Answer: `checks`. */
   | { t: 'checks' }
   | { t: 'setting'; what: ShellSetting }
+  /** Nothing here needs to go on in the background: my timers may stand still until I am seen again. (The answer to `idle`.) */
+  | { t: 'idle' }
   /** I am in a call: the app must go on in the background, microphone included. */
   | { t: 'call'; on: boolean }
   /** Save a file on the phone. Answer: `save`, then one more for each piece sent after it. */
@@ -55,7 +59,7 @@ export interface ShellShare {
   more: number;
 }
 
-type FromShell = { t: 'perm'; on: boolean } | ({ t: 'sub' } & Partial<PushSub>) | { t: 'save'; ok: boolean } | ({ t: 'shared' } & ShellShare) | { t: 'open'; pub: string } | ({ t: 'checks' } & ShellChecks);
+type FromShell = { t: 'perm'; on: boolean } | ({ t: 'sub' } & Partial<PushSub>) | { t: 'save'; ok: boolean } | ({ t: 'shared' } & ShellShare) | { t: 'open'; pub: string } | { t: 'idle' } | ({ t: 'checks' } & ShellChecks);
 
 interface Port {
   postMessage(message: string | ArrayBuffer): void;
@@ -69,6 +73,7 @@ export const inShell = port !== undefined;
 
 let onShare: ((s: ShellShare) => void) | null = null;
 let onOpen: ((pub: string) => void) | null = null;
+let mayRest: () => boolean = () => true;
 const waiting = new Map<string, Set<(m: FromShell) => void>>();
 if (port) {
   port.onmessage = (ev) => {
@@ -80,10 +85,13 @@ if (port) {
     }
     if (m.t === 'shared') return onShare?.(m);
     if (m.t === 'open') return onOpen?.(m.pub);
+    if (m.t === 'idle') return mayRest() ? tellShell({ t: 'idle' }) : undefined;
     const all = waiting.get(m.t);
     waiting.delete(m.t);
     all?.forEach((done) => done(m));
   };
+  // The app can only talk to a page that has said something. A locked page, or one without an account, says nothing else.
+  port.postMessage(JSON.stringify({ t: 'here' } satisfies ToShell));
 }
 
 export function tellShell(m: ToShell): void {
@@ -135,6 +143,18 @@ export function onShellOpen(fn: (pub: string) => void): () => void {
   onOpen = fn;
   return () => {
     if (onOpen === fn) onOpen = null;
+  };
+}
+
+/**
+ * Some minutes in the background, the Android app asks whether this page may
+ * rest, as a browser does with a hidden tab by itself. `ok` says so. No
+ * answer: it goes on, and is asked again. Pushes come in without the page.
+ */
+export function onShellIdle(ok: () => boolean): () => void {
+  mayRest = ok;
+  return () => {
+    if (mayRest === ok) mayRest = () => true;
   };
 }
 

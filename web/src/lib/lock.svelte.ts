@@ -633,6 +633,9 @@ export function holdAutoLock(): void {
   heldAt = Date.now();
 }
 
+/** This page is open behind the app lock, and will lock by itself: its timer must go on until then. */
+export const willLock = (): boolean => !!cur;
+
 /** A call or a P2P chat is on (for the app-switcher cover, lib/cover.ts). */
 export const lockBusy = (): boolean => busy();
 /** A file picker or the passkey sheet was opened a moment ago: the window losing focus now is the app's own doing. */

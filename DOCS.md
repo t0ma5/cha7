@@ -7074,7 +7074,8 @@ tried on emulators (Android 15 and 17), not on a phone.
     in the background**. Without a yes, pushes can come late or not at all while
     the phone sleeps.
   - A lost connection is made again (after 5 s, then longer each time, up to 15
-    minutes; at once when a network appears). Every 15 minutes it is checked. It
+    minutes; at once when a network appears). Every 15 minutes it is checked,
+    and the phone is only kept awake until the answer is there. It
     comes back by itself after the phone starts, after an update of the app, and
     when Android ended the app.
   - If neither works, a box names the cause for each and the app's version. Once
@@ -7084,6 +7085,25 @@ tried on emulators (Android 15 and 17), not on a phone.
     What it says is encrypted, and it is only "a message" or "a call".
   - **Force stop** in Android's settings ends it until cha7 is opened again. Some
     phone makers' battery rules do the same.
+- <a id="android-battery"></a>**Battery:** a browser lets a hidden tab rest by itself; an app with a
+  connection of its own is never frozen, so it does the same itself. After
+  **5 minutes in the background** the app asks the page whether it may rest
+  (`idle`), and then stops its timers. The page's connection to the server ends
+  soon after, and messages and calls come as pushes. It goes on when cha7 is
+  opened, or when a call rings or runs.
+  - The page says no, and is asked again 5 minutes later, while **Names** is on,
+    during a call, a P2P chat, a recording, an upload or download, or with
+    something typed or open that a reload would lose. With the
+    [app lock](#app-lock) on it locks first and rests after that: with
+    **After 1 hour** it goes on for that hour, and during a call or a P2P chat,
+    which the lock never cuts off, it doesn't rest at all.
+  - A locked page, and one without an account, rests too. Every page says
+    `here` when it starts: the app can only ask a page that has said something.
+  - If Android takes the page's memory in the background, the page is only
+    loaded again when cha7 is opened.
+  - What stays is the line on a phone without Google: one check every 15 minutes
+    while the phone sleeps, and a ping every 5 while it is awake. Mozilla's own
+    pings come on top.
 - **Saving** (`Saver` in `Files.kt`, `saveThroughShell` in `shell.ts`): every
   **Save**, chat export and backup file goes to **Download/cha7**. The page hands
   the file over in pieces of 1 MB; it shows up there once it is complete. A
@@ -7121,7 +7141,8 @@ tried on emulators (Android 15 and 17), not on a phone.
   screen set to hide contents shows "New message". They go when cha7 is opened
   or this device is logged out. Once Android has closed or frozen the page, only
   a push can say something, and that has no name. On a phone where cha7 keeps
-  its own line, the page tends to run longer.
+  its own line, the page tends to run longer. This costs battery: with it on, the
+  page doesn't [rest](#android-battery).
 - <a id="android-checks"></a>**Check alerts** (Settings › Notifications, `AlertChecks.svelte`): what alerts
   need on this phone, each with a tick or a cross and a button to Android's
   setting: notifications allowed, calls over the lock screen, running in the
@@ -7129,7 +7150,7 @@ tried on emulators (Android 15 and 17), not on a phone.
   Switches that only a phone's maker has can't be read; a line there says so.
 - **The port to the page** (`cha7Shell`, `web/src/lib/shell.ts`): JSON texts for
   the notification permission, the subscription, ringing, "I am in a call",
-  notifications with names, what Android allows, saving and sharing (a file to
+  notifications with names, what Android allows, "I am here", "may you rest?", saving and sharing (a file to
   save comes in pieces).
   The app listens only to the server's own address, and only to the page
   itself, not to a frame in it. In a browser it isn't there.
@@ -7158,7 +7179,7 @@ tried on emulators (Android 15 and 17), not on a phone.
   real pushes with the app in the background and closed (through Google, and on
   an emulator without Google through Mozilla), the ringing screen over a locked
   screen, a caller who gives up, names and the tap on one, staying alive during
-  a call, saving a file, taking a shared one, and
+  a call, the page's rest in the background, saving a file, taking a shared one, and
   installing a newer version over itself. The page's side of saving and sharing
   has a unit test too (`scripts/shell-test.ts`, `npm run test:shell`). It
   serves only the app's files, over https with a certificate made for that run,

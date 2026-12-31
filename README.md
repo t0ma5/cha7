@@ -91,7 +91,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - 1:1 chats with delivered / read ticks ([with the time](DOCS.md#tick-times) on hover), quote replies, edit (1 hour) and delete.
 - [Profile photos](DOCS.md#avatars), sent end-to-end encrypted to accepted contacts only.
 - [Share into cha7](DOCS.md#share-in) from other apps (Android, desktop Chrome / Edge).
-- [Android app](DOCS.md#android-app), a test version: calls ring over the lock screen, push needs no Chrome and no Google, and it updates itself.
+- [Android app](DOCS.md#android-app), a test version: calls ring over the lock screen, push needs no Chrome and no Google, it rests in the background to save battery, and it updates itself.
 - [Reactions](DOCS.md#reactions) with any emoji, [Markdown formatting](DOCS.md#formatting) (headings, lists, tables, code blocks, links; a pasted AI reply keeps its look), `||spoilers||` and `- [ ]` / `- [x]` [checklists](DOCS.md#checklists); clickable links.
 - [Pinned message](DOCS.md#pinned-message) at the top of a chat, for everyone in it.
 - Share [a contact](DOCS.md#share-contact) as a card, or [a location](DOCS.md#share-location) as plain coordinates (no map loaded, never live).

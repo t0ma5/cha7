@@ -82,6 +82,9 @@ export function holdReload(why: string): () => void {
   };
 }
 
+/** Something is going on (or typed) that a reload would lose. */
+export const isHeld = (): boolean => holds.size > 0;
+
 /** Holds a reload off for as long as `work` runs. */
 export async function holding<T>(why: string, work: () => Promise<T>): Promise<T> {
   const done = holdReload(why);

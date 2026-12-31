@@ -443,6 +443,38 @@ await part('In a call', async () => {
   check('it ends with the call', !!(await until(() => !running(), 10)));
 });
 
+await part('The page rests in the background', async () => {
+  await openApp();
+  await until(() => inPage('typeof cha7Shell === "object"').catch(() => null), 30);
+  await inPage('(window.ticks = 0, setInterval(() => window.ticks++, 200), true)');
+  const runs = async () => {
+    const was = await inPage('window.ticks');
+    await sleep(4000);
+    return (await inPage('window.ticks')) > was;
+  };
+  check('in front its timers run', await runs());
+  await home();
+  await sleep(5000);
+  check('and at first in the background', await runs());
+  // Asked after 30 s in this test version (5 minutes in a release). No account here, so nothing speaks against it.
+  await sleep(30_000);
+  check('then they stand still', !(await runs()));
+  await tell({ t: 'ring', on: true });
+  check('a call wakes the page', await runs());
+  await tell({ t: 'ring', on: false });
+  await sleep(35_000);
+  check('it rests again after it', !(await runs()));
+  await tell({ t: 'call', on: true });
+  check('being in a call wakes it too', await runs());
+  await sleep(35_000);
+  check('and it stays awake for as long as the call', await runs());
+  await tell({ t: 'call', on: false });
+  await sleep(40_000);
+  check('it rests when the call is over', !(await runs()));
+  await openApp();
+  check('opened, its timers run again', await runs());
+});
+
 // 2.5 MB: more than two pieces
 const SIZE = 2_500_000;
 const hash = createHash('sha256').update(new Uint8Array(SIZE).map((_, i) => (i * 7) >> 3)).digest('hex');
