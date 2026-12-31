@@ -398,7 +398,10 @@ await part('Names from the page', async () => {
   check('a call rings without a name', !!(await until(() => shows('Incoming call'), 10)) && !shows('Ann Caller'));
   await tell({ t: 'ring', on: true, name: 'Ann Caller' });
   check('then with one', !!(await until(() => shows('Ann Caller'), 10)));
-  console.log(`     (the sound goes on: ${/mSoundNotificationKey=(.*)/.exec(notifications())?.[1] ?? '?'})`);
+  // Android starts the sound a moment after the notification, and the name came right behind it
+  await sleep(3000);
+  const sounds = () => /mSoundNotificationKey=(.*)/.exec(notifications())?.[1] ?? '?';
+  check('the ring tone goes on with the name', sounds().includes(APP), sounds());
   await tell({ t: 'ring', on: false });
   check('it stops', !!(await until(() => !shows('Ann Caller'), 10)));
   await openApp();
