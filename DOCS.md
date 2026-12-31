@@ -7012,7 +7012,7 @@ tried on emulators (Android 15 and 17), not on a phone.
   without Chrome or Firefox installed.
 - **What is in it:** a WebView that opens my server, whose address is typed in
   once (an invite link works too; `/version.json` must answer as a cha7 server;
-  a failed connection is tried three times).
+  a failed try is repeated twice, and the message names the cause in brackets).
   The screens come from the server as in a browser, so **a deploy updates
   them**. A new APK is only needed when the ringing, the push or a permission
   changes. Links to other places open in the browser.

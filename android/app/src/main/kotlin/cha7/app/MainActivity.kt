@@ -156,7 +156,8 @@ class MainActivity : ComponentActivity() {
 
     /** Takes "chat.example.com" or a whole link to it (an invite), and opens it if a cha7 server answers there. */
     private fun connect(text: String) {
-        val typed = text.trim()
+        // Some keyboards put a space after each dot
+        val typed = text.filterNot(Char::isWhitespace)
         val link = (if (typed.contains("://")) typed else "https://$typed").toUri()
         val host = link.host
         if (link.scheme != "https" || host.isNullOrEmpty() || link.userInfo != null) {
@@ -168,14 +169,11 @@ class MainActivity : ComponentActivity() {
         button.isEnabled = false
         findViewById<TextView>(R.id.message).text = getString(R.string.connecting)
         thread {
-            val found = isCha7(origin)
+            val why = whyNot(origin, host)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 button.isEnabled = true
-                if (found != true) {
-                    val why = if (found == null) R.string.unreachable else R.string.no_server
-                    return@runOnUiThread showSetup(getString(why, host))
-                }
+                if (why != null) return@runOnUiThread showSetup(why)
                 if (origin != server) {
                     // The port to the page is tied to one address
                     server = origin
@@ -187,26 +185,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Is it a cha7 server? Null: nothing could be reached there. A phone's connection often fails once, so it is tried again. */
-    private fun isCha7(origin: String): Boolean? {
+    /**
+     * Null: a cha7 server answers there. Else what to tell the person, with the cause in brackets. A phone's connection
+     * often fails once, so it is tried again.
+     */
+    private fun whyNot(origin: String, host: String): String? {
+        var why = ""
         repeat(TRIES) { n ->
             if (n > 0) Thread.sleep(1000)
-            try {
+            why = try {
                 val request = Request.Builder().url("$origin/version.json").build()
-                return client.newCall(request).execute().use {
+                client.newCall(request).execute().use {
                     // Only the first few KB: whatever answers there could send without end
-                    it.code == 200 && JSONObject(it.peekBody(MAX_VERSION_BYTES).string()).has("build")
+                    val cha7 = it.code == 200 && JSONObject(it.peekBody(MAX_VERSION_BYTES).string()).has("build")
+                    if (cha7) return null
+                    getString(R.string.no_server, host, it.code.toString())
                 }
-            } catch (_: IOException) {
-                // once more
             } catch (_: JSONException) {
-                return false
+                getString(R.string.no_server, host, "200")
+            } catch (e: IOException) {
+                getString(R.string.unreachable, host, e.javaClass.simpleName)
             } catch (_: IllegalArgumentException) {
-                // no address at all
-                return false
+                return getString(R.string.bad_address)
             }
         }
-        return null
+        return why
     }
 
     // ---------- The page ----------

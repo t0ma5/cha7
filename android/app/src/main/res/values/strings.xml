@@ -6,8 +6,8 @@
     <string name="connect">Open</string>
     <string name="connecting">Looking for the server…</string>
     <string name="bad_address">That is not a web address.</string>
-    <string name="no_server">No cha7 server answers at %1$s.</string>
-    <string name="unreachable">%1$s could not be reached. Check the address and your connection, then try again.</string>
+    <string name="no_server">No cha7 server answers at %1$s. (%2$s)</string>
+    <string name="unreachable">%1$s could not be reached. Check the address and your connection, then try again. (%2$s)</string>
     <string name="no_connection">No connection to your server. Try again in a moment.</string>
     <string name="old_webview">Update “Android System WebView” in the Play Store, then open cha7 again.</string>
     <string name="channel_messages">Messages</string>

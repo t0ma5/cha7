@@ -184,7 +184,7 @@ await part('Set up', async () => {
   await tap('address');
   sh('input text localhost:1');
   await tap('connect');
-  check('an address where nothing answers is refused', !!(await until(() => find('localhost could not be reached. Check the address and your connection, then try again.'), 40)));
+  check('an address where nothing answers is refused', !!(await until(() => find('localhost could not be reached. Check the address and your connection, then try again. (ConnectException)'), 40)));
   sh(`am force-stop ${APP}`);
   await openApp();
   await tap('address');
