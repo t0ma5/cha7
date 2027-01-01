@@ -4169,14 +4169,14 @@
         {#if !notes}
         <div class="sect topline">
           <InfoHead label="Safety number" icon="fingerprint">
-            <p>
-              Compare this number with {displayName(c)}'s screen. If they match, nobody is listening in between.
-              {#if canScan}Together? Scan their code instead.{/if}
-            </p>
             {#if c.verified}
-              <p>You marked this number as verified. The mark is kept on your devices only; {displayName(c)} isn't told.</p>
+              <p>You marked this number as verified. Only your devices know; {displayName(c)} isn't told.</p>
             {:else}
-              <p>Compared the numbers, in person or on a call? Mark it, and a tick shows next to the name. Only on your devices.</p>
+              <p>
+                Compare this number with {displayName(c)}'s screen, in person or on a call{canScan ? ', or scan their code' : ''}.
+                If they match, nobody is listening in between.
+              </p>
+              <p>Then mark it as verified: a tick shows next to the name, on your devices only.</p>
             {/if}
           </InfoHead>
           <!-- 12 groups of 5 digits, 4 to a row, centred over the QR code: easy to read out and compare group by group. -->
