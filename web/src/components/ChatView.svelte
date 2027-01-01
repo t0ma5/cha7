@@ -5804,7 +5804,7 @@
   }
   /* A message of only emoji (drawn large): no bubble behind it. With a quote
      or "Forwarded" above it the bubble stays, to hold them. The little room
-     below is for the reactions, which sit over the bubble's lower edge. */
+     below is for the reactions, which stand right under it. */
   .bubble.bare {
     background: none;
     padding: 0 2px 4px;
@@ -6252,9 +6252,8 @@
     position: absolute;
     left: 4px;
     bottom: 4px;
-    padding: 0 5px;
-    border-radius: 999px;
-    background: rgb(0 0 0 / 0.6);
+    /* No plate: a shadow keeps the count readable on a bright picture. */
+    text-shadow: 0 0 3px #000, 0 0 2px #000;
     font-size: 0.8rem;
     pointer-events: none;
   }

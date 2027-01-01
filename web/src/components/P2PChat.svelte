@@ -948,7 +948,7 @@
     color: var(--accent-text);
   }
   /* A message of only emoji (drawn large): no bubble behind it. The little
-     room below is for the reactions, which sit over the bubble's lower edge. */
+     room below is for the reactions, which stand right under it. */
   .bubble.bare {
     background: none;
     padding: 0 2px 4px;

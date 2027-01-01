@@ -257,16 +257,7 @@
   background: var(--panel);
 }
 
-/* Reactions: only the emoji under the message, no box (owner, 1.1.27). They don't overlap the words, as there is no edge to sit on. */
+/* Reactions: in line with the words, as there is no bubble. */
 :root[data-theme='minimal'] .log .reacts {
   margin: 0;
-  padding: 0 2px 2px;
-  background: none;
-  border: 0;
-}
-/* On a photo of an album: a shadow keeps the count readable on a bright picture. */
-:root[data-theme='minimal'] .log .treact {
-  padding: 0;
-  background: none;
-  text-shadow: 0 0 3px #000, 0 0 2px #000;
 }

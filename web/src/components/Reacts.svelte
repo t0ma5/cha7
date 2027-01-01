@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The reactions to a message: a small pill just under its bubble, each
-  // emoji once with how many chose it. A tap takes my own back. Used by the
+  // The reactions to a message: only the emoji, just under its bubble, each
+  // once with how many chose it. A tap takes my own back. Used by the
   // normal chat and the P2P chat.
   let {
     items,
@@ -29,10 +29,10 @@
 </button>
 
 <style>
-  /* Reactions: a small pill just under the bubble's left corner, overlapping its edge. */
+  /* Reactions: only the emoji, no pill (owner, 1.1.27), under the bubble's left corner. Below its edge, not over it: nothing would set them apart from the words. */
   .reacts {
     align-self: flex-start;
-    margin: -8px 0 0 8px;
+    margin: 1px 0 0 8px;
     position: relative;
     z-index: 2;
     display: inline-flex;
@@ -41,13 +41,11 @@
     max-width: calc(100% - 8px);
     align-items: center;
     gap: 2px 4px;
-    padding: 1px 6px;
+    padding: 0 2px 2px;
     font-size: 0.85rem;
     line-height: 1.3;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    /* (Round as a pill on one line, and still right on three.) */
-    border-radius: 0.8rem;
+    background: none;
+    border: 0;
     color: var(--text);
     text-align: left;
   }

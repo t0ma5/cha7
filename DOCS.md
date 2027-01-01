@@ -169,7 +169,7 @@ signed envelopes along and deletes them once they're delivered.
 - <a id="reactions"></a>**Reactions:** 👍 ❤️ 😅 🙏 👀 🥲 in the top row of the message
   menu, and **any other emoji** behind the **+** at its end; double-tap a
   bubble on a touch screen for ❤️. One reaction per person per message; the
-  same one again takes it back. Shown as a small pill under the bubble (in a
+  same one again takes it back. Shown under the bubble, with no pill around it (in a
   group each emoji once, with a count). While my reaction is not one of the
   six, it stands in the row in place of the last one, to take it back with a tap.
   - *The picker* (`EmojiPick.svelte`): a field that takes the first emoji
@@ -192,7 +192,7 @@ signed envelopes along and deletes them once they're delivered.
   - *An app from before this* (a linked server that hasn't updated yet) knows
     only the six: it drops another emoji quietly and keeps showing the
     reaction from before.
-  - A message deleted for everyone loses its reactions (no pill on the
+  - A message deleted for everyone loses its reactions (none on the
     placeholder). A reaction on my own message that hasn't gone out yet
     (sending, or failed) stays on this device and is sent right behind the
     message once it leaves, also after a retry. Reactions still waiting in
@@ -582,7 +582,7 @@ signed envelopes along and deletes them once they're delivered.
     the ⋮ button): the reactions (the six and **+**), **Reply** and **Copy**;
     double-click on a message or its row, or swipe right on any message,
     replies; double-tap gives ❤️. Replies show the same quote, reactions
-    the same pill (one each, tap again to take it back). My messages get
+    the same way (one each, tap again to take it back). My messages get
     **one tick** when the other side has them (a file: all of it); there
     are no read ticks. One photo picked shows a preview with **Edit** (the
     same photo editor) before Send; several files, or a video, go at once.
@@ -1441,7 +1441,7 @@ signed envelopes along and deletes them once they're delivered.
   drawn, on the lock screen too. Minimal is one flat dark page (#111111)
   with thin lines, square corners and no accent colour: what is chosen or
   done is bright, the rest gray; buttons are frames, labels are small
-  capitals, messages and reactions have no bubbles (mine are at the right, theirs at the
+  capitals, messages have no bubbles (mine are at the right, theirs at the
   left). Accept stays green and Decline red, people keep their colours
   (softer), and the logo doesn't change. The start page always has the
   cha7 look, and so do the Android app's own screens (its start and
