@@ -1443,7 +1443,9 @@ signed envelopes along and deletes them once they're delivered.
   done is bright, the rest gray; buttons are frames, labels are small
   capitals, messages have no bubbles (mine are at the right, theirs at the
   left). Accept stays green and Decline red, people keep their colours
-  (softer), and the logo doesn't change. The start page always has the
+  (softer), and the logo is black and white: a light disc with its two
+  stripes cut out, and the name beside it in capitals. The app's icon keeps
+  its colours. The start page always has the
   cha7 look, and so do the Android app's own screens (its start and
   incoming call screens).
 - <a id="text-size"></a>**Text size** (Settings › General › Text size): Small, Normal or

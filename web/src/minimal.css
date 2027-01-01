@@ -3,7 +3,8 @@
    :root[data-theme='minimal'], so the cha7 look never changes. Where a colour means something in only one
    place, the component asks for a variable first and falls back to its cha7 value: var(--unread, var(--attn)).
 
-   Not from the look's own rules, on purpose: Accept is green and Decline red, people keep their colours, the logo is never touched. */
+   Not from the look's own rules, on purpose: Accept is green and Decline red, people keep their colours.
+   The logo has a black and white version here (owner, 1.1.27); the app's icon and the cha7 look keep the coloured one. */
 
 /* Loaded only when this theme is on: a browser fetches a font when something is drawn in it.
    Up to 600: what is bolder in the cha7 look is 600 here. Licence: public/montserrat-OFL.txt */
@@ -77,6 +78,28 @@
   font-feature-settings: normal;
 }
 
+/* The logo in black and white: a light disc, its two stripes cut out. No ring. */
+:root[data-theme='minimal'] .logo {
+  background: linear-gradient(
+    90deg,
+    var(--text) 31.7%,
+    transparent 31.7% 44.2%,
+    var(--text) 44.2% 55.8%,
+    transparent 55.8% 68.3%,
+    var(--text) 68.3%
+  );
+}
+:root[data-theme='minimal'] .logo::before {
+  content: none;
+}
+/* The name beside it: spaced capitals, like the page titles. */
+:root[data-theme='minimal'] .brand {
+  font-size: 1rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.15em !important;
+  text-transform: uppercase;
+}
+
 /* Square everywhere but the logo. */
 :root[data-theme='minimal'] :not(.logo),
 :root[data-theme='minimal'] :not(.logo)::before,
@@ -147,7 +170,8 @@
 /* ---------- Cards: a line above, no box ---------- */
 :root[data-theme='minimal'] .scroll.col > .panel {
   border-width: 1px 0 0;
-  padding: 20px 2px 14px;
+  /* 4 px at the sides: room for the focus ring of a button at the edge. */
+  padding: 20px 4px 14px;
 }
 :root[data-theme='minimal'] .note.warn {
   background: none;
@@ -188,7 +212,7 @@
 
 /* The square beside "online": no glow around it. */
 :root[data-theme='minimal'] .status .dot {
-  box-shadow: none;
+  box-shadow: none !important;
 }
 
 /* A title with somebody's name in it ("Mute Taika"): as it is written. */

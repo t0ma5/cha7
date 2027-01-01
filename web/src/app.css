@@ -297,6 +297,11 @@ button.link {
   outline-offset: -2px;
 }
 
+/* In a bar the ring sits inside the button too: the page cuts off what sticks out at its edge (first and last tab of the settings). */
+.seg button:focus-visible {
+  outline-offset: -2px;
+}
+
 /* Tag chip (beta, admin). */
 .tag {
   font-size: 0.68rem;

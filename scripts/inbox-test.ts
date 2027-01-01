@@ -168,8 +168,10 @@ check('a first try is not marked as a retry', FakeWS.last!.sent.filter((f) => f.
     ws.sent.length = 0;
     batches.length = 0;
     ws.onmessage?.({ data: JSON.stringify(frame) });
-    // Long enough for the first ML-KEM operations of the process (slow until the code is warm).
-    await new Promise((r) => setTimeout(r, 80));
+    // Until it is acked. The first ML-KEM operations of the process are slow, and slower still on a busy computer:
+    // a fixed wait failed now and then. Where no ack comes, two seconds are enough to say so.
+    for (let n = 0; n < 100 && !ws.sent.some((f) => f.t === 'ack'); n++) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 20));
     return ws.sent.filter((f) => f.t === 'ack');
   };
   let acks = await deliver();

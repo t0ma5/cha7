@@ -73,7 +73,7 @@ const loose = [...rules.matchAll(/([^{}]+)\{/g)]
   .map((s) => s.trim())
   .filter((s) => s && !s.startsWith(":root[data-theme='minimal']"));
 ok('every rule is only for this theme', loose.length === 0, loose.join(' | '));
-ok('the logo is left alone', !/--logo-/.test(css));
+ok('the colours of the logo are not changed (the cha7 look and Accept use them)', !/--logo-/.test(css));
 
 const value = (text: string, name: string): string => new RegExp(`--${name}: (#[0-9a-f]{6});`).exec(text)?.[1] ?? '';
 ok('the bars have the page colour in both themes', value(css, 'bg') === THEME_BG.minimal && value(app, 'bg') === THEME_BG.cha7);
