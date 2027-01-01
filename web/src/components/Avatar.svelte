@@ -82,36 +82,36 @@
   }
   /* The logo's four colours, then four more, solid, letter in a readable ink. */
   .t0 {
-    background: var(--blue);
+    background: var(--av0, var(--blue));
     color: #0b0d12;
   }
   .t1 {
-    background: var(--red);
-    color: #fff;
+    background: var(--av1, var(--red));
+    color: var(--av-ink, #fff);
   }
   .t2 {
-    background: var(--green);
+    background: var(--av2, var(--green));
     color: #0b0d12;
   }
   .t3 {
-    background: var(--yellow);
+    background: var(--av3, var(--yellow));
     color: #0b0d12;
   }
   .t4 {
-    background: #f08c3c;
+    background: var(--av4, #f08c3c);
     color: #0b0d12;
   }
   .t5 {
-    background: #a98bf0;
+    background: var(--av5, #a98bf0);
     color: #0b0d12;
   }
   .t6 {
-    background: #9bc53d;
+    background: var(--av6, #9bc53d);
     color: #0b0d12;
   }
   .t7 {
-    background: #2f8f86;
-    color: #fff;
+    background: var(--av7, #2f8f86);
+    color: var(--av-ink, #fff);
   }
   .avatar.pic {
     background: var(--panel-2);

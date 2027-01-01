@@ -100,7 +100,7 @@ Highlights only; the [full list](DOCS.md#features) is in the documentation.
 - [#tags](DOCS.md#tags) in every chat, [search across all chats](DOCS.md#search-all) (words or a #tag), and [Forward](DOCS.md#forward).
 - [Disappearing messages](DOCS.md#disappearing-messages): a timer per chat (1 hour, 1 day, 1 week), in 1:1 chats and groups, and a [default timer](DOCS.md#default-timer) for new chats.
 - [Mute](DOCS.md#mute) a chat for 1 hour, 8 hours, until tomorrow or always; [pinned and archived chats](DOCS.md#pin-archive) and [Mark as unread](DOCS.md#mark-unread), from a [menu in the chat list](DOCS.md#chat-menu); [starred messages](DOCS.md#starred); all in step on your devices; [All / Unread / Groups / Starred tabs](DOCS.md#chat-filters) above the chat list.
-- [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, and a [text size](DOCS.md#text-size) setting.
+- [Keyboard shortcuts](DOCS.md#keyboard-shortcuts) on computers, a second dark [theme](DOCS.md#theme), and a [text size](DOCS.md#text-size) setting.
 - Offline queue: messages wait on the device and go out when the connection is back.
 - Message requests: a stranger can send up to 10 messages until you accept.
 - [Import WhatsApp / Telegram history](DOCS.md#import), or a cha7 .txt export (from either side of the chat); export a chat as .txt or .json.

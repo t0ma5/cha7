@@ -539,8 +539,8 @@
     gap: 6px;
   }
   .note button.danger {
-    background: var(--danger);
-    color: var(--accent-ink);
+    background: var(--btn-danger, var(--danger));
+    color: var(--btn-danger-ink, var(--accent-ink));
   }
   .body {
     flex: 1;

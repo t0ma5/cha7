@@ -84,7 +84,7 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 4px;
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+    box-shadow: var(--drop, 0 6px 24px rgba(0, 0, 0, 0.35));
     /* A long press opened it: the finger still down must not select or call anything up. */
     -webkit-touch-callout: none;
     user-select: none;

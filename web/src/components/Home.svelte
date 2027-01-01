@@ -37,6 +37,7 @@
   import { watchCover } from '../lib/cover.ts';
   import { TTL_CHOICES } from '../lib/expire.ts';
   import { TEXT_SIZES, loadTextSize, setTextSize, type TextSize } from '../lib/textsize.ts';
+  import { THEMES, loadTheme, setTheme, type Theme } from '../lib/theme.ts';
   import { applyUpdate, holdReload, isHeld, keepOpenChat, takeReopen, update } from '../lib/update.svelte.ts';
   import { pushSupported, pushWanted, setPushWanted, subscribePush, unsubscribePush } from '../lib/push.ts';
   import AlertChecks from './AlertChecks.svelte';
@@ -167,6 +168,13 @@
     } finally {
       avatarBusy = false;
     }
+  }
+
+  // ---------- Theme (this device; lib/theme.ts) ----------
+  let theme = $state<Theme>(loadTheme());
+  function pickTheme(v: Theme) {
+    theme = v;
+    setTheme(v);
   }
 
   // ---------- Text size (this device; lib/textsize.ts) ----------
@@ -1407,6 +1415,15 @@
           {#if storageMsg}<p class="error small" role="alert">{storageMsg}</p>{/if}
         </section>
         <section class="panel">
+          <h2><Icon name="theme" /> Theme</h2>
+          <div class="seg">
+            {#each THEMES as t (t.id)}
+              <button type="button" aria-pressed={theme === t.id} onclick={() => pickTheme(t.id)}>{t.label}</button>
+            {/each}
+          </div>
+          <p class="muted small">Minimal is plain black and gray with square corners. Kept on this device.</p>
+        </section>
+        <section class="panel">
           <h2><Icon name="text-size" /> Text size</h2>
           <!-- Each choice is written at the size it gives, whatever size is on now. -->
           <div class="seg sizes">
@@ -1991,8 +2008,8 @@
     margin: 0;
   }
   .count {
-    background: var(--attn);
-    color: var(--attn-ink);
+    background: var(--unread, var(--attn));
+    color: var(--unread-ink, var(--attn-ink));
     border-radius: 999px;
     font-size: 0.68rem;
     font-weight: 700;

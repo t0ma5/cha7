@@ -110,8 +110,8 @@
     margin: 0;
   }
   .savedq .yes {
-    background: var(--green);
-    color: var(--accent-ink);
+    background: var(--btn, var(--green));
+    color: var(--btn-ink, var(--accent-ink));
     font-weight: 700;
     padding-block: 12px;
   }

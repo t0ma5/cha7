@@ -5497,8 +5497,8 @@
     font-weight: 600;
   }
   .p2preqbtns .join {
-    background: var(--green);
-    color: var(--accent-ink);
+    background: var(--btn, var(--green));
+    color: var(--btn-ink, var(--accent-ink));
   }
   /* Header tools: side by side on wide screens, a ⋯ list on phones. */
   .tools {
@@ -5530,7 +5530,7 @@
     border-radius: var(--radius-card);
     border: 1px solid var(--border);
     background: var(--panel);
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+    box-shadow: var(--drop, 0 8px 24px rgb(0 0 0 / 0.35));
   }
   .toolsmenu button {
     display: flex;
@@ -5679,8 +5679,8 @@
   }
   /* "Empty trash" in the trash's bar: a filled red button (red text on the usual green could not be read). As in NotePage and NotesList. */
   .note button.danger {
-    background: var(--danger);
-    color: var(--accent-ink) !important;
+    background: var(--btn-danger, var(--danger));
+    color: var(--btn-danger-ink, var(--accent-ink)) !important;
   }
   /* The info sheet grows with pin/mute/export/clear: scroll it instead of
      squeezing the log and composer off a phone screen. */
@@ -6382,7 +6382,7 @@
     border-radius: var(--radius-card);
     border: 1px solid var(--border);
     background: var(--panel);
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+    box-shadow: var(--drop, 0 8px 24px rgb(0 0 0 / 0.35));
   }
   .attmenu button {
     display: flex;
@@ -6528,7 +6528,7 @@
     align-items: center;
     border-radius: 50%;
     background: var(--danger);
-    color: #fff;
+    color: var(--danger-ink, #fff);
     font-weight: 700;
     font-size: 0.68rem;
     line-height: 1;
@@ -6622,7 +6622,7 @@
   .floatday button {
     pointer-events: auto;
     border: 1px solid var(--border);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    box-shadow: var(--drop, 0 2px 8px rgba(0, 0, 0, 0.35));
     font-weight: 500;
     cursor: pointer;
     font-size: 0.75rem;
@@ -6678,28 +6678,28 @@
   }
   /* One colour per member, the same wherever their name shows (memberColour in lib/groups.ts). */
   .mc0 {
-    color: var(--blue);
+    color: var(--name0, var(--blue));
   }
   .mc1 {
-    color: #ff8a80;
+    color: var(--name1, #ff8a80);
   }
   .mc2 {
-    color: var(--green);
+    color: var(--name2, var(--green));
   }
   .mc3 {
-    color: var(--yellow);
+    color: var(--name3, var(--yellow));
   }
   .mc4 {
-    color: #c792ea;
+    color: var(--name4, #c792ea);
   }
   .mc5 {
-    color: #4dd0e1;
+    color: var(--name5, #4dd0e1);
   }
   .mc6 {
-    color: #ffb074;
+    color: var(--name6, #ffb074);
   }
   .mc7 {
-    color: #f48fb1;
+    color: var(--name7, #f48fb1);
   }
 
   /* The member list while typing "@". */
@@ -6947,7 +6947,7 @@
     background: var(--panel);
     border: 1px solid var(--border);
     color: var(--text);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+    box-shadow: var(--drop, 0 6px 18px rgba(0, 0, 0, 0.4));
   }
   .jump.new {
     background: var(--brand);

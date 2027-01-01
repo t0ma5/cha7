@@ -738,7 +738,7 @@
   .tabs .n {
     font-size: 0.72rem;
     font-weight: 700;
-    color: var(--attn);
+    color: var(--unread, var(--attn));
   }
   .you {
     color: var(--muted);
@@ -883,8 +883,8 @@
     color: var(--muted);
   }
   .badge {
-    background: var(--attn);
-    color: var(--attn-ink);
+    background: var(--unread, var(--attn));
+    color: var(--unread-ink, var(--attn-ink));
     border-radius: 999px;
     font-size: 0.75rem;
     font-weight: 700;

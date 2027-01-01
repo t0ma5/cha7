@@ -84,6 +84,7 @@ ICONS = {
     'archive': ('solid', 'box-archive'),
     'broom': ('solid', 'broom'),
     'text-size': ('solid', 'text-height'),
+    'theme': ('solid', 'palette'),
     'storage': ('solid', 'hard-drive'),
     'unread': ('solid', 'envelope'),
     'read': ('solid', 'envelope-open'),

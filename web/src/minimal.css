@@ -1,0 +1,272 @@
+/* The "Minimal" theme (Settings > General > Theme, lib/theme.ts): one flat dark page, thin lines, square
+   corners, no accent colour, Montserrat, small capitals for labels. Everything here is under
+   :root[data-theme='minimal'], so the cha7 look never changes. Where a colour means something in only one
+   place, the component asks for a variable first and falls back to its cha7 value: var(--unread, var(--attn)).
+
+   Not from the look's own rules, on purpose: Accept is green and Decline red, people keep their colours, the logo is never touched. */
+
+/* Loaded only when this theme is on: a browser fetches a font when something is drawn in it.
+   Up to 600: what is bolder in the cha7 look is 600 here. Licence: public/montserrat-OFL.txt */
+@font-face {
+  font-family: 'Montserrat';
+  font-weight: 100 600;
+  font-display: swap;
+  src: url(./fonts/montserrat-latin-ext-wght-normal.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Montserrat';
+  font-weight: 100 600;
+  font-display: swap;
+  src: url(./fonts/montserrat-latin-wght-normal.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root[data-theme='minimal'] {
+  --bg: #111111;
+  --panel: #111111;
+  --panel-2: #1c1c1c;
+  --border: #2c2c2c;
+  --field-border: #8c8c8c;
+  --text: #e6e6e6;
+  --muted: #8c8c8c;
+  --in: #111111;
+  --out: #111111;
+  /* No accent: what is chosen, pressed or done is the text colour. */
+  --green: #e6e6e6;
+  --yellow: #e6e6e6;
+  --accent-ink: #111111;
+  --attn: #d9b45a;
+  --attn-ink: #111111;
+  --danger: #e08080;
+  --danger-ink: #111111;
+  --unread: #e6e6e6;
+  --unread-ink: #111111;
+  --call-end: #d8452f;
+  --text-hover: #e6e6e6;
+  --radius: 0px;
+  --radius-card: 0px;
+  --radius-ctl: 0px;
+  --drop: none;
+  /* A button is a frame, never filled. Drawn as a background, so every button that has "background: none"
+     (rows, menus, icons) stays without one. */
+  --frame: #e6e6e6;
+  --btn:
+    linear-gradient(var(--frame) 0 0) top / 100% 1px no-repeat, linear-gradient(var(--frame) 0 0) bottom / 100% 1px no-repeat,
+    linear-gradient(var(--frame) 0 0) left / 1px 100% no-repeat, linear-gradient(var(--frame) 0 0) right / 1px 100% no-repeat;
+  --btn-ink: #e6e6e6;
+  --btn-danger:
+    linear-gradient(#e08080 0 0) top / 100% 1px no-repeat, linear-gradient(#e08080 0 0) bottom / 100% 1px no-repeat,
+    linear-gradient(#e08080 0 0) left / 1px 100% no-repeat, linear-gradient(#e08080 0 0) right / 1px 100% no-repeat;
+  --btn-danger-ink: #e08080;
+  /* People: the same eight colours, quieter. */
+  --av0: #8fa3d9;
+  --av1: #c9796c;
+  --av2: #76b596;
+  --av3: #d6bd6a;
+  --av4: #d19a6e;
+  --av5: #a898d1;
+  --av6: #a5b877;
+  --av7: #73a8a2;
+  --av-ink: #0b0d12;
+  --name0: #9db0e3;
+  --name1: #e39a92;
+  --name2: #85c4a5;
+  --name3: #dcc67c;
+  --name4: #bd9fd4;
+  --name5: #86c3cb;
+  --name6: #deb18c;
+  --name7: #dda0b8;
+  font-family: 'Montserrat', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-feature-settings: normal;
+}
+
+/* Square everywhere but the logo. */
+:root[data-theme='minimal'] :not(.logo),
+:root[data-theme='minimal'] :not(.logo)::before,
+:root[data-theme='minimal'] :not(.logo)::after {
+  border-radius: 0 !important;
+}
+
+/* ---------- Small capitals: page titles, card titles, buttons, tabs ---------- */
+/* Only labels of the app, never a name, a message or a sentence. */
+:root[data-theme='minimal'] .pane-head h1 {
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+}
+/* My own name over the settings: as I wrote it. */
+:root[data-theme='minimal'] .pane-head .avatar ~ h1 {
+  font-size: 1.25rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+:root[data-theme='minimal'] .panel :is(h2, h3) {
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+:root[data-theme='minimal'] :is(.panel button, .chatmenu button, .note button, button.ghost, .narrow button):not(.link, .icon-btn, .x, .choice, .nbtn, .row, .open, .pickrow, .card) {
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+:root[data-theme='minimal'] .seg button,
+:root[data-theme='minimal'] .tabs button {
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* ---------- Tabs: words, the chosen one brighter with a line under it ---------- */
+:root[data-theme='minimal'] .seg {
+  background: none;
+  border-width: 0 0 1px;
+  padding: 0;
+  gap: 0;
+}
+:root[data-theme='minimal'] .seg button,
+:root[data-theme='minimal'] .tabs button {
+  background: none;
+  color: var(--muted);
+}
+:root[data-theme='minimal'] .seg button:hover,
+:root[data-theme='minimal'] .tabs button:hover {
+  color: var(--text);
+}
+:root[data-theme='minimal'] .seg button:is([aria-pressed='true'], [aria-selected='true']),
+:root[data-theme='minimal'] .chatmenu .seg.choice button[aria-pressed='true'],
+:root[data-theme='minimal'] .tabs button[aria-pressed='true'] {
+  background: none;
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--text);
+}
+
+/* ---------- Cards: a line above, no box ---------- */
+:root[data-theme='minimal'] .scroll.col > .panel {
+  border-width: 1px 0 0;
+  padding: 20px 2px 14px;
+}
+:root[data-theme='minimal'] .note.warn {
+  background: none;
+  border-color: var(--attn);
+}
+:root[data-theme='minimal'] .note.danger {
+  background: none;
+  border-color: var(--danger);
+}
+
+/* ---------- Messages: no bubbles, only the words (owner, 1.1.27). Mine at the right, theirs at the left ---------- */
+/* --in and --out are the page's colour. Without a box its side padding would only be an odd indent. */
+:root[data-theme='minimal'] .log li:not(.picked) .bubble:not(.flash, .hit) {
+  padding-inline: 2px;
+}
+
+/* Links are the text colour here, so the line says what they are. */
+:root[data-theme='minimal'] .bubble a,
+:root[data-theme='minimal'] button.link {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+/* ---------- Switches ---------- */
+:root[data-theme='minimal'] label.check input[type='checkbox'] {
+  background: none;
+}
+:root[data-theme='minimal'] label.check input[type='checkbox']:checked {
+  background: var(--text);
+}
+
+/* On the tab bar the chosen page has a line, no plate. */
+:root[data-theme='minimal'] .tabbar button[aria-pressed='true'] .ti {
+  background: none;
+  box-shadow: inset 0 -2px 0 var(--text);
+}
+
+/* The square beside "online": no glow around it. */
+:root[data-theme='minimal'] .status .dot {
+  box-shadow: none;
+}
+
+/* A title with somebody's name in it ("Mute Taika"): as it is written. */
+:root[data-theme='minimal'] .panel h2 > span {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Chat info: "Mark as unread" is longer in capitals, so its row has wider places. */
+:root[data-theme='minimal'] .chatmenu .seg {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+}
+:root[data-theme='minimal'] .chatmenu .seg.choice {
+  grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr));
+}
+
+/* ---------- Lists: a thin line between rows ---------- */
+:root[data-theme='minimal'] .list > li + li > .row {
+  background-image: linear-gradient(var(--border) 0 0);
+  background-position: top;
+  background-size: calc(100% - 16px) 1px;
+  background-repeat: no-repeat;
+}
+
+/* ---------- Check boxes: a square, a smaller one in it when on ---------- */
+:root[data-theme='minimal'] input[type='checkbox']:not(label.check input) {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--field-border);
+  background: none;
+  cursor: pointer;
+}
+:root[data-theme='minimal'] input[type='checkbox']:not(label.check input):checked::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  background: var(--text);
+}
+
+/* ---------- Boxes: choices are lines, the chosen day has a frame, a ringing call is flat ---------- */
+:root[data-theme='minimal'] .box .choice {
+  background: none;
+  border: 1px solid var(--border);
+}
+:root[data-theme='minimal'] .box .choice:not(:disabled):hover {
+  background: var(--panel-2);
+}
+:root[data-theme='minimal'] .cols .list button[aria-selected='true'] {
+  background: none;
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+:root[data-theme='minimal'] .callscreen .card.ring,
+:root[data-theme='minimal'] .callbar {
+  background: var(--panel);
+}
+
+/* Reactions: only the emoji under the message, no box (owner, 1.1.27). They don't overlap the words, as there is no edge to sit on. */
+:root[data-theme='minimal'] .log .reacts {
+  margin: 0;
+  padding: 0 2px 2px;
+  background: none;
+  border: 0;
+}
+/* On a photo of an album: a shadow keeps the count readable on a bright picture. */
+:root[data-theme='minimal'] .log .treact {
+  padding: 0;
+  background: none;
+  text-shadow: 0 0 3px #000, 0 0 2px #000;
+}

@@ -209,8 +209,8 @@
     display: grid;
     place-items: center;
     border-radius: 50%;
-    background: var(--green);
-    color: var(--accent-ink);
+    background: var(--btn, var(--green));
+    color: var(--btn-ink, var(--accent-ink));
     font-size: 0.85rem;
   }
   .seek {

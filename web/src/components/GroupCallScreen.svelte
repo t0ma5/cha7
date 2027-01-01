@@ -342,14 +342,14 @@
     font-weight: 700;
   }
   .accept {
-    background: var(--green);
-    color: var(--accent-ink);
-    border-color: var(--green);
+    background: var(--logo-green);
+    color: #0b0d12;
+    border-color: var(--logo-green);
   }
   .decline {
-    background: var(--danger);
+    background: var(--call-end, var(--danger));
     color: #fff;
-    border-color: var(--danger);
+    border-color: var(--call-end, var(--danger));
   }
   .ctl {
     display: flex;
@@ -384,8 +384,8 @@
     color: var(--bg);
   }
   .hang .disc {
-    background: var(--danger);
-    border-color: var(--danger);
+    background: var(--call-end, var(--danger));
+    border-color: var(--call-end, var(--danger));
     color: #fff;
   }
   .out {
@@ -439,8 +439,8 @@
   }
   .callbar .end {
     padding: 6px 14px;
-    background: var(--danger);
-    border-color: var(--danger);
+    background: var(--call-end, var(--danger));
+    border-color: var(--call-end, var(--danger));
     color: #fff;
   }
 </style>

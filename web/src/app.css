@@ -8,6 +8,11 @@
      buttons, links, ticks, active states, online). */
   --blue: #6c8feb;
   --green: #22b26a;
+  /* The logo, its avatar colours and the Accept button: the same in every theme (minimal.css changes --green and --yellow). */
+  --logo-red: #d81e05;
+  --logo-yellow: #fcd116;
+  --logo-blue: #6c8feb;
+  --logo-green: #22b26a;
   --bg: #0b0d12;
   --panel: #12151c;
   --panel-2: #191d26;
@@ -142,8 +147,8 @@ label {
 }
 
 button {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--btn, var(--accent));
+  color: var(--btn-ink, var(--accent-ink));
   border: 0;
   border-radius: var(--radius-ctl);
   padding: 8px 14px;
@@ -219,8 +224,8 @@ button.link {
 }
 /* Mild alert: yellow action button (e.g. Back up). */
 .note.warn button:not(.x):not(.ghost) {
-  background: var(--attn);
-  color: var(--attn-ink);
+  background: var(--btn, var(--attn));
+  color: var(--btn-ink, var(--attn-ink));
 }
 /* A notice with two actions (the backup reminder): the text on its own line, the buttons under it, the ✕ at the end. */
 .note.two {
@@ -279,8 +284,8 @@ button.link {
 }
 .icon-btn.solid,
 .icon-btn.solid:not(:disabled):hover {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--btn, var(--accent));
+  color: var(--btn-ink, var(--accent-ink));
   border: 0;
 }
 .icon-btn[aria-pressed='true'] {
@@ -406,8 +411,8 @@ button.link {
   background: linear-gradient(
     90deg,
     transparent 0 36%,
-    var(--green) 36% 50%,
-    var(--yellow) 50% 64%,
+    var(--logo-green) 36% 50%,
+    var(--logo-yellow) 50% 64%,
     transparent 64%
   );
   flex-shrink: 0;
@@ -417,7 +422,7 @@ button.link {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: linear-gradient(90deg, var(--blue) 50%, var(--red) 50%);
+  background: linear-gradient(90deg, var(--logo-blue) 50%, var(--logo-red) 50%);
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + 0.5px));
   mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + 0.5px));
 }

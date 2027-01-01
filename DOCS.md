@@ -1436,6 +1436,16 @@ signed envelopes along and deletes them once they're delivered.
   field only closes that. None of them does anything on the lock screen,
   or under a page or sheet that is open over the app (chat info, media, a
   photo, a call, the forward list).
+- <a id="theme"></a>**Theme** (Settings › General › Theme): **cha7** (the default) or
+  **Minimal**, kept on this device and applied before the first frame is
+  drawn, on the lock screen too. Minimal is one flat dark page (#111111)
+  with thin lines, square corners and no accent colour: what is chosen or
+  done is bright, the rest gray; buttons are frames, labels are small
+  capitals, messages and reactions have no bubbles (mine are at the right, theirs at the
+  left). Accept stays green and Decline red, people keep their colours
+  (softer), and the logo doesn't change. The start page always has the
+  cha7 look, and so do the Android app's own screens (its start and
+  incoming call screens).
 - <a id="text-size"></a>**Text size** (Settings › General › Text size): Small, Normal or
   Large, for the whole app, kept on this device. It is applied before the
   first frame is drawn, on the lock screen too. Each choice is written at
@@ -4604,6 +4614,18 @@ local one costs)
   and Ctrl/Cmd+Enter belong to the open chat (`ChatView.svelte`), Alt+↑ /
   Alt+↓ and Esc outside a chat to `Home.svelte`, which stands back while
   any `role="dialog"` page or the app-switcher cover is up.
+- **Theme** (`web/src/lib/theme.ts`, `web/src/minimal.css`): the choice
+  sets `data-theme="minimal"` on `<html>` and the `theme-color` of the
+  browser's bars; it is read from `localStorage` in `main.ts`, like the text
+  size. All of it is in `minimal.css`, every rule under
+  `:root[data-theme='minimal']`: it gives the app's colour variables other
+  values. Where one variable means two things, the component asks for a
+  narrower one first and falls back to its cha7 value (`var(--unread,
+  var(--attn))`, `var(--btn, var(--accent))`), so the cha7 look needs no
+  rule of its own. New UI: use the variables, never a fixed colour, and look
+  at it in both themes. The font (Montserrat, self-hosted, 38 KB, and 71 KB
+  more for letters such as ő) is only fetched when this theme is on.
+  `npm run test:theme` checks the scope of the rules and the contrast.
 - **Text size** (`web/src/lib/textsize.ts`): the choice sets `data-text`
   on `<html>`, which sets `--text-scale` (0.9, 1, 1.15) and with it the
   root font size; the app's CSS is sized in rem and follows. Text fields
@@ -4687,7 +4709,7 @@ local one costs)
   the + button has a small green dot and the message box says "View
   once". A picked photo, an album and a voice note being recorded or kept
   still have their own eye button. See Features › View once.
-- **Design:** dark theme, Inter (self-hosted), a blue / red / green / yellow
+- **Design** (the cha7 theme; for the other one see [Theme](#theme)): dark, Inter (self-hosted), a blue / red / green / yellow
   palette matching the logo. Exactly **one green**, `#22b26a` (`--green` in
   `web/src/app.css`), is the app's action colour: buttons (with dark text),
   links in messages (no underline), read ticks, active tabs, selections and

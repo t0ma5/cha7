@@ -142,7 +142,7 @@
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: var(--radius-card);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    box-shadow: var(--drop, 0 12px 32px rgba(0, 0, 0, 0.45));
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -196,7 +196,7 @@
   /* Hover: a clear green tint (the dark panel grey was hard to see). */
   .list button:not(:disabled):not([aria-selected='true']):hover {
     background: color-mix(in srgb, var(--green) 30%, var(--bg));
-    color: #fff;
+    color: var(--text-hover, #fff);
   }
   .list button[aria-selected='true'] {
     background: var(--green);
