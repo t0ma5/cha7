@@ -1020,7 +1020,7 @@ signed envelopes along and deletes them once they're delivered.
   `wbraid` / `dclid`, `msclkid`, `twclid`, `ttclid`, `igshid` / `igsh`,
   Mailchimp and HubSpot ids, `amp` and similar; per site `si` / `feature`
   (YouTube), `si` (Spotify), `s` / `t` (X), `ref_` (IMDb), Amazon's `tag` / `ref` / `pd_rd_*`.
-  Instagram and TikTok links to a post, reel, video, story or person lose their whole query (what it is, is in the
+  Instagram links to a post, reel or story and TikTok links to a video or person lose their whole query (what it is, is in the
   path; every parameter there is share tracking, e.g. `cnvx`, `igsh`; only
   `img_index`, which photo of a post, stays), and so do X / Twitter post links (`…/status/<id>`: `?s=`, `?t=`, `?a=`) and
   Threads post and share links (`…/@name/post/…`, `/share/…`: `?xmt=`, `?slof=`). Other pages
@@ -1041,7 +1041,8 @@ signed envelopes along and deletes them once they're delivered.
   or Amazon.
 - **Links:** full `https://…` addresses and bare ones like `cha7.pages.dev/x`
   (opened as https://) become links, in the chat and in the gallery's Links tab. A bare address must end in a common
-  top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text.
+  top-level domain, so emails, `file.js`, `readme.md` or `v1.2` stay text. So does a bare address
+  with letters such as `ñ` or `ü` in the site's name (`españa.com`); with `https://` it is a link.
   - *Shown short:* a link is drawn without `https://`, `http://`, `www.`
     and a lone `/` at the end, as browsers' address bars show it:
     `https://www.tiktok.com/@x/video/1` reads `tiktok.com/@x/video/1` (in

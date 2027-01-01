@@ -357,7 +357,10 @@ same('https://www.instagram.com/accounts/login/?next=%2Fnasa%2F', 'Instagram log
 cl('https://www.tiktok.com/search?q=cats&is_from_webapp=1', 'https://www.tiktok.com/search?q=cats', 'TikTok search: the known trackers go');
 cl('https://www.tiktok.com/@a?lang=en&new=1', 'https://www.tiktok.com/@a', 'TikTok person: the whole query goes');
 cl('https://vm.tiktok.com/ZMabc/?k=1', 'https://vm.tiktok.com/ZMabc/', 'TikTok short link: the whole query goes');
-cl('https://www.instagram.com/nasa?new=1', 'https://www.instagram.com/nasa', 'Instagram person: the whole query goes');
+cl('https://www.instagram.com/nasa?igsh=1&utm_source=qr', 'https://www.instagram.com/nasa', 'Instagram person: the trackers go');
+for (const x of ['consent/?flow=1', 'emailsignup?next=/x', 'qr?x=1', 'challenge/?next=/x', 'accounts/password/reset/?token=a']) same(`https://www.instagram.com/${x}`, `Instagram page kept: ${x}`);
+same('https://help.instagram.com/1234?helpref=faq', 'Instagram help kept');
+same('https://www.tiktok.com/login?redirect_url=https%3A%2F%2Fwww.tiktok.com%2F', 'TikTok login kept');
 cl('https://www.instagram.com/stories/nasa/123/?new=1', 'https://www.instagram.com/stories/nasa/123/', 'Instagram story: the whole query goes');
 cl('https://www.instagram.com/p/Cabc/?new=1&img_index=3&igsh=x', 'https://www.instagram.com/p/Cabc/?img_index=3', 'Instagram post: which photo of it stays');
 // The other parameters stay as they were written
@@ -369,6 +372,19 @@ cl('https://a.example/\u00C4iti?utm_source=x#part', 'https://a.example/\u00C4iti
 cl('https://a.example/?a=1&amp;utm_source=x&amp;b=2', 'https://a.example/?a=1&amp;b=2', 'copied with &amp;');
 cl('https://a.example/?utm_source=x&amp;b=2', 'https://a.example/?b=2', 'copied with &amp;, the first one goes');
 same('https://a.example/?a=%E0%A4%A&b=1', 'a broken % code is left alone');
+cl('https://es.example/Espa\u00F1a?q=ni\u00F1o&fbclid=1', 'https://es.example/Espa\u00F1a?q=ni\u00F1o', 'letters such as \u00F1 stay letters, in the path and the query');
+cl('https://m\u00FCnchen.example/x?fbclid=1', 'https://m\u00FCnchen.example/x', 'also in the name of the site');
+cl('https://www.google.com/amp/s/es.example/espa\u00F1a/amp?utm_source=x&q=\u00FC#\u00F1', 'https://es.example/espa\u00F1a/?q=\u00FC#\u00F1', 'also behind an AMP wrapper');
+// Typed without https://, with another address inside
+cl('example.com/go?u=https://b.example/x&utm_source=y', 'example.com/go?u=https://b.example/x', 'bare, an address in its query: cleaned');
+cl('example.com/go?fbclid=1&u=https://b.example/x', 'example.com/go?u=https://b.example/x', 'bare, the tracker before the address');
+cl('web.archive.org/web/2020/https://b.example/x?utm_source=y', 'web.archive.org/web/2020/https://b.example/x', 'bare, an address in its path: cleaned');
+// A bare address with other letters: never a link to what is left of it
+check('espa\u00F1a.com is not a link to a.com', links('espa\u00F1a.com/x').length === 0 && links('espan\u0303a.com').length === 0 && links('see m\u00FCnchen.de now').length === 0);
+check('example.co\u00F1 is not a link to example.co', links('example.co\u00F1').length === 0);
+check('with https:// it is one', links('https://espa\u00F1a.com/x')[0] === 'https://espa\u00F1a.com/x');
+check('an emoji may touch an address', links('\u2764\uFE0Fexample.com')[0] === 'https://example.com');
+check('text in another script may touch an address', links('\u770Bexample.com')[0] === 'https://example.com');
 // What follows a link is never taken along
 cl('[a](https://a.example/?fbclid=1)[b](https://b.example/?fbclid=2)!', '[a](https://a.example/)[b](https://b.example/)!', 'two links side by side');
 cl('(https://a.example/?fbclid=1)and more', '(https://a.example/)and more', 'text right behind a bracket');

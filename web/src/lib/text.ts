@@ -135,6 +135,15 @@ export const joinLines = (text: string): string => text.replace(/\s+/g, (w) => (
 const BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 export const stripBidi = (text: string): string => text.replace(BIDI_RE, '');
 
+/**
+ * A letter that could be part of the name next to it, but not of a bare
+ * address here (only plain letters are): `españa.com` must not become a link
+ * to `a.com`, another site. It stays text; with https:// it is a link. (Not
+ * every script: Chinese or Japanese is written right up to an address. And of
+ * the marks only accents, not the one behind an emoji.)
+ */
+const NAME_LETTER = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\u0300-\u036F]/u;
+
 /** Splits text into plain runs and http(s) links, preserving everything else (but see stripBidi). */
 export function linkify(raw: string): TextPart[] {
   const text = stripBidi(raw);
@@ -146,7 +155,8 @@ export function linkify(raw: string): TextPart[] {
     if (bare) {
       // Part of an email, a path or a longer word (no lookbehind: old iOS can't parse it).
       const before = start > 0 ? text[start - 1] : '';
-      if (/[@./\\\w-]/.test(before)) continue;
+      if (/[@./\\\w-]/.test(before) || NAME_LETTER.test(before)) continue;
+      if (NAME_LETTER.test(text[start + shown.length] ?? '')) continue;
       // Still an address after trimming punctuation ("ok." is not one).
       if (!/\.[a-z]{2,}(?:[/?#]|$)/i.test(shown)) continue;
     } else if (shown.length <= 'https://'.length) continue;
@@ -242,7 +252,7 @@ const X_PAGES = new Set(
   'home explore search notifications messages settings i login logout signup compose hashtag intent share tos privacy about jobs download account help bookmarks lists communities premium verified'.split(' '),
 );
 const IG_PAGES = new Set(
-  'explore accounts direct reels reel p tv stories about developer legal privacy terms api web graphql challenge emails press download directory login session oauth'.split(' '),
+  'explore accounts direct reels reel p tv stories share consent emailsignup locations qr popular web_create_account about developer legal privacy terms api web graphql challenge emails press download directory login session oauth'.split(' '),
 );
 const GH_PAGES = new Set(
   'settings orgs organizations features pricing login logout join signup explore topics marketplace notifications sponsors about search collections trending issues pulls new apps enterprise security site contact readme codespaces account sessions users discussions dashboard events stars watching team solutions resources copilot mobile customer-stories'.split(
@@ -467,19 +477,21 @@ const SITE_TRACKERS: [RegExp, string[]][] = [
   [/(^|\.)tiktok\.com$/, ['_r', '_t', 'is_from_webapp', 'sender_device', 'sender_web_id', 'is_copy_url', 'u_code', 'tt_from', 'share_app_id', 'share_link_id', 'social_share_type', 'ug_btm', 'web_id']],
   [AMAZON, ['tag', 'ref', 'ref_', 'pf_rd_p', 'pf_rd_r', 'pd_rd_r', 'pd_rd_w', 'pd_rd_wg', 'psc', 'linkcode', 'th']],
 ];
-/** A post, reel, story or person on Instagram. Not its other pages: a search, a login, a place. */
+/**
+ * A post, reel or story on Instagram. Not its other pages (a search, a login, a place), and not a person's: their
+ * address looks like any page's (`/nasa`, `/consent`), so there only the known trackers go.
+ */
 function igPost(path: string): boolean {
   const seg = path.split('/').filter(Boolean);
   const [a, b] = seg;
-  if (seg.length === 1) return !!name(a) && !IG_PAGES.has(a.toLowerCase());
   if (a === 'share') return true;
   if (a === 'stories') return seg.length === 3 && b !== 'highlights';
   const kind = /^(?:p|reels?|tv)$/;
   return (seg.length === 2 && kind.test(a)) || (seg.length === 3 && kind.test(b) && !IG_PAGES.has(a.toLowerCase()));
 }
 /**
- * Links that never need their query: the post, reel, video or person is in the
- * path, and every parameter is share tracking (Instagram's igsh, cnvx…,
+ * Links that never need their query: the post, reel or video (on TikTok also the
+ * person, `/@name`) is in the path, and every parameter is share tracking (Instagram's igsh, cnvx…,
  * TikTok's sender ids, X's `?s=` / `?t=` / `?a=`, Threads' `?xmt=` / `?slof=`).
  * The whole query goes, so new tracker names are caught too. Only these pages
  * of these hosts: elsewhere on the same sites a query is the page (a search's
@@ -493,18 +505,15 @@ const QUERY_FREE: { host: RegExp; path: (p: string) => boolean; keep?: string }[
   { host: /(^|\.)(threads\.com|threads\.net)$/, path: (p) => /^\/(?:@[^/]+\/post|share)\//.test(p) },
 ];
 
-/** The page behind an AMP wrapper (Google's /amp/s/… and the ampproject cache), or null. */
-function unwrapAmp(u: URL): URL | null {
+/** The page behind an AMP wrapper (Google's /amp/s/… and the ampproject cache), as it was written, or null. */
+function unwrapAmp(u: URL, href: string): string | null {
   const host = u.hostname.toLowerCase();
+  const path = href.replace(/^https?:\/\/[^/?#]*/i, '');
   let rest: string | null = null;
-  if (GOOGLE.test(host)) rest = /^\/amp\/s\/(.+)$/.exec(u.pathname)?.[1] ?? null;
-  else if (host.endsWith('.cdn.ampproject.org')) rest = /^\/[a-z]\/s\/(.+)$/.exec(u.pathname)?.[1] ?? null;
+  if (GOOGLE.test(host)) rest = /^\/amp\/s\/(.+)$/.exec(path)?.[1] ?? null;
+  else if (host.endsWith('.cdn.ampproject.org')) rest = /^\/[a-z]\/s\/(.+)$/.exec(path)?.[1] ?? null;
   if (!rest) return null;
-  try {
-    return new URL(`https://${rest}${u.search}${u.hash}`);
-  } catch {
-    return null;
-  }
+  return `https://${rest}`;
 }
 
 /** One side of `name=value`, decoded; as it is when it can't be. */
@@ -531,13 +540,16 @@ export function cleanUrl(href: string): string | null {
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
   let from = href;
-  const inner = unwrapAmp(u);
+  const inner = unwrapAmp(u, href);
   if (inner) {
-    u = inner;
+    try {
+      u = new URL(inner);
+    } catch {
+      return null;
+    }
     // Behind a wrapper it surely is the AMP copy, so …/amp is the page itself. On any other link /amp may be the
     // page's own name (wikipedia.org/wiki/Amp, a project called amp) and stays.
-    if (/[^/]\/amp\/?$/i.test(u.pathname)) u.pathname = u.pathname.replace(/\/amp\/?$/i, '/');
-    from = u.toString();
+    from = inner.replace(/^(https:\/\/[^/?#]+(?:\/[^?#]*)?)\/amp\/?(?=[?#]|$)/i, '$1/');
   }
   const hashAt = from.indexOf('#');
   const hash = hashAt < 0 ? '' : from.slice(hashAt);
