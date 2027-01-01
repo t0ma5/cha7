@@ -4645,6 +4645,9 @@ local one costs)
   removes or stops is `class="ghost danger"`: a red outline, never filled.
   `npm run test:theme` looks for a `danger` button without it. The chosen one of
   several (Disappearing messages: Off) is gray, like the tabs.
+  In chat info, group info and the Notes page, actions that belong together
+  (Export, Import, Scan their code, Clear history) share one bar,
+  `class="seg acts"`, so the page has one kind of frame.
 - **Text size** (`web/src/lib/textsize.ts`): the choice sets `data-text`
   on `<html>`, which sets `--text-scale` (0.9, 1, 1.15) and with it the
   root font size; the app's CSS is sized in rem and follows. Text fields

@@ -3956,9 +3956,9 @@
           {/if}
         </div>
         <div class="sect">
-          <div class="row">
-            <button type="button" class="ghost" onclick={() => exportChat('txt')}>Export .txt</button>
-            <button type="button" class="ghost" onclick={() => exportChat('json')}>Export .json</button>
+          <div class="seg acts">
+            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
+            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
           </div>
           <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
         </div>
@@ -4036,18 +4036,18 @@
         <!-- My notes: out as Markdown files, in from Markdown files or Google Keep. All on this device. -->
         <div class="sect">
           <span class="label"><Icon name="note" /> Notes</span>
-          <div class="row">
-            <button type="button" class="ghost" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes'}</button>
+          <div class="seg acts">
+            <button type="button" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes'}</button>
             {#each infoActs.filter((a) => a.id === 'pin') as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           <p class="muted small">
             One Markdown file per note, named after its title, with date and tags; photos and files in a “media” folder.
             Saved as a zip file. Made on this device: nothing goes to the server.
           </p>
-          <div class="row">
-            <button type="button" class="ghost" disabled={noteImportBusy} onclick={() => noteFilesInput?.click()}><Icon name="import" /> Import files or .zip</button>
+          <div class="seg acts">
+            <button type="button" disabled={noteImportBusy} onclick={() => noteFilesInput?.click()}><Icon name="import" /> Import files or .zip</button>
             {#if canPickFolder}
-              <button type="button" class="ghost" disabled={noteImportBusy} onclick={() => noteDirInput?.click()}><Icon name="folder" /> Import a folder</button>
+              <button type="button" disabled={noteImportBusy} onclick={() => noteDirInput?.click()}><Icon name="folder" /> Import a folder</button>
             {/if}
           </div>
           <input bind:this={noteFilesInput} type="file" multiple accept=".md,.markdown,.txt,.zip,.json,.jpg,.jpeg,.png,.webp,.gif,application/zip,text/markdown,text/plain" hidden onchange={(e) => pickNotes(e.currentTarget)} />
@@ -4082,16 +4082,16 @@
         </div>
         {/if}
         <div class="sect">
-          <div class="row">
-            <button type="button" class="ghost" onclick={() => exportChat('txt')}>Export .txt</button>
-            <button type="button" class="ghost" onclick={() => exportChat('json')}>Export .json</button>
+          <div class="seg acts">
+            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
+            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
           </div>
           <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
         </div>
         <div class="sect">
-          <div class="row">
-            <button type="button" class="ghost" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
-            <button type="button" class="ghost" disabled={importBusy} onclick={() => tgInput?.click()}>Import Telegram</button>
+          <div class="seg acts">
+            <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
+            <button type="button" disabled={importBusy} onclick={() => tgInput?.click()}>Import Telegram</button>
           </div>
           <input bind:this={waInput} type="file" accept=".zip,.txt,.md,application/zip,text/plain,text/markdown" hidden onchange={(e) => pickImport('whatsapp', e.currentTarget)} />
           <input bind:this={tgInput} type="file" accept=".json,.zip,application/json,application/zip" hidden onchange={(e) => pickImport('telegram', e.currentTarget)} />
@@ -4160,11 +4160,11 @@
             Compare this number with {displayName(c)}'s screen. If they match, nobody is listening in between.
             {#if canScan}Together? Scan their code instead.{/if}
           </p>
-          <div class="row">
+          <div class="seg acts">
             {#if canScan && safetyQr}
-              <button type="button" class="ghost" onclick={() => (qrScan = true)}><Icon name="qr" /> Scan their code</button>
+              <button type="button" onclick={() => (qrScan = true)}><Icon name="qr" /> Scan their code</button>
             {/if}
-            <button type="button" class="ghost" onclick={() => gDo(() => chats.setVerified(c.pub, !c.verified))}>
+            <button type="button" onclick={() => gDo(() => chats.setVerified(c.pub, !c.verified))}>
               <Icon name="verified" /> {c.verified ? 'Remove verified' : 'Mark as verified'}
             </button>
           </div>
@@ -5616,6 +5616,17 @@
   /* Mute, Pin, Archive, Mark as unread: the last one is long, so the places are wide (two rows of two on a phone). */
   .chatmenu .seg.four {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  }
+  /* Bars of actions (Export, Import, Scan, Clear history): the same frame as the choices, but every word is bright,
+     as none of them is "the chosen one". */
+  .chatmenu .seg.acts {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  }
+  .chatmenu .seg:not(.choice, .four) button {
+    color: var(--text);
+  }
+  .chatmenu .seg:not(.choice, .four) button:not(:disabled, .danger):hover {
+    background: var(--panel-2);
   }
   .chatmenu .seg button.danger {
     color: var(--danger);
