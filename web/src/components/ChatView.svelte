@@ -4169,6 +4169,10 @@
         {#if !notes}
         <div class="sect topline">
           <InfoHead label="Safety number" icon="fingerprint">
+            <p>
+              Compare this number with {displayName(c)}'s screen. If they match, nobody is listening in between.
+              {#if canScan}Together? Scan their code instead.{/if}
+            </p>
             {#if c.verified}
               <p>You marked this number as verified. The mark is kept on your devices only; {displayName(c)} isn't told.</p>
             {:else}
@@ -4178,10 +4182,6 @@
           <!-- 12 groups of 5 digits, 4 to a row, centred over the QR code: easy to read out and compare group by group. -->
           <code class="safety">{#each safety.split(' ') as g, i}{#if i}{' '}{/if}<span>{g}</span>{/each}</code>
           {#if safetyQr}<Qr text={safetyQr} label="Safety number as a QR code" />{/if}
-          <p class="muted small">
-            Compare this number with {displayName(c)}'s screen. If they match, nobody is listening in between.
-            {#if canScan}Together? Scan their code instead.{/if}
-          </p>
           <div class="seg acts">
             {#if canScan && safetyQr}
               <button type="button" onclick={() => (qrScan = true)}><Icon name="qr" /> Scan their code</button>

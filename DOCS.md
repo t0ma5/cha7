@@ -4655,8 +4655,8 @@ local one costs)
 - **Explanations in chat info** (`web/src/components/InfoHead.svelte`): each
   group has a title with a round "i" at its end; a press opens what the group
   does, a second one closes it. Only explanations go there. What is the case
-  now (muted until 18:00), what must be done (compare the safety number, make
-  another member the owner first) and questions stay in the open.
+  now (muted until 18:00), what must be done first (make another member the
+  owner) and questions stay in the open.
 - **Text size** (`web/src/lib/textsize.ts`): the choice sets `data-text`
   on `<html>`, which sets `--text-scale` (0.9, 1, 1.15) and with it the
   root font size; the app's CSS is sized in rem and follows. Text fields
