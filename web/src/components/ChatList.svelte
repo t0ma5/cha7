@@ -31,7 +31,7 @@
   }: {
     chats: Chats;
     onOpen: (pub: string) => void;
-    /** Close the open chat (back to the list): "Mark as unread" on the chat that is open. */
+    /** Close the open chat (back to the list): "Mark unread" on the chat that is open. */
     onLeave: () => void;
     /** Files dropped on a chat: it opens with them in the preview (nothing is sent before Send). */
     onFiles: (pub: string, files: File[]) => void;
@@ -288,7 +288,7 @@
 
   // ---------- The menu of a chat's row (ChatMenu.svelte, lib/chatmenu.ts) ----------
   // A right-click, a long press, or the menu key / Shift+F10 on a focused row:
-  // Mute, Pin to top, Archive, Mark as unread, as the chat info page has them.
+  // Mute, Pin to top, Archive, Mark unread, as the chat info page has them.
   // On the chats and the archived chats only: not on a request, a group that
   // waits for my Join, a found message or a starred one.
   /** A finger held this long on a row opens its menu (as on a message, ChatView). */
@@ -411,7 +411,7 @@
       else if (a.id === 'archive') await chats.setArchived(m.pub, !a.on);
       else if (a.id === 'read') await chats.markChatRead(m.pub);
       else {
-        // An open chat counts as read: it closes first, as "Mark as unread" on its info page does.
+        // An open chat counts as read: it closes first, as "Mark unread" on its info page does.
         if (chats.active === m.pub) onLeave();
         await chats.setMarked(m.pub, true);
       }
@@ -426,7 +426,7 @@
 </script>
 
 {#snippet chatRow(c: Contact)}
-        <!-- Its menu (Mute, Pin, Archive, Mark as unread): a right-click, a long press, the menu key. -->
+        <!-- Its menu (Mute, Pin, Archive, Mark unread): a right-click, a long press, the menu key. -->
         <button
           type="button"
           class="row chat"

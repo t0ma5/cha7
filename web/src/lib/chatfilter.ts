@@ -27,7 +27,7 @@ export function tabsWanted(chats: number, starred: boolean): boolean {
   return chats >= TAB_MIN_CHATS || starred;
 }
 
-/** Unread: messages not read yet, a mention, or my own "Mark as unread". Never a blocked contact. */
+/** Unread: messages not read yet, a mention, or my own "Mark unread". Never a blocked contact. */
 export function isUnreadChat(c: TabChat): boolean {
   if (c.status === 'blocked') return false;
   return c.unread > 0 || !!c.marked || (c.group?.mentions ?? 0) > 0;

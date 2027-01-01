@@ -1,5 +1,5 @@
 // What can be done with a chat from outside it: Mute, Pin to top, Archive,
-// Mark as unread. One rule for the chat info page (ChatView) and the menu on
+// Mark unread. One rule for the chat info page (ChatView) and the menu on
 // the rows of the chat list (components/ChatMenu.svelte), so both offer the
 // same things under the same words and icons. Pure, so node can test it.
 
@@ -31,10 +31,10 @@ export interface ChatAct {
 
 /**
  * The entries for this chat, in their order. `notes`: it is my notes chat,
- * which has no Mute, Archive or "Mark as unread" (nothing comes in from
+ * which has no Mute, Archive or "Mark unread" (nothing comes in from
  * anyone, and it should stay first); one muted or archived before still gets
- * the way back. "Mark as unread" needs an accepted contact (not a blocked
- * one). `read`: offer "Mark as read" in its place while the chat is unread
+ * the way back. "Mark unread" needs an accepted contact (not a blocked
+ * one). `read`: offer "Mark read" in its place while the chat is unread
  * (the chat list; an open chat is read already).
  */
 export function chatActs(c: ActChat, notes: boolean, read = false): ChatAct[] {
@@ -42,8 +42,8 @@ export function chatActs(c: ActChat, notes: boolean, read = false): ChatAct[] {
   if (!notes || c.muted) out.push({ id: 'mute', icon: c.muted ? 'mute' : 'bell', label: c.muted ? 'Unmute' : 'Mute', on: !!c.muted });
   out.push({ id: 'pin', icon: 'pin', label: c.pinned ? 'Unpin' : 'Pin to top', on: !!c.pinned });
   if (!notes || c.archived) out.push({ id: 'archive', icon: 'archive', label: c.archived ? 'Unarchive' : 'Archive', on: !!c.archived });
-  if (read && isUnreadChat(c)) out.push({ id: 'read', icon: 'read', label: 'Mark as read', on: false });
-  else if (!notes && c.status === 'accepted') out.push({ id: 'unread', icon: 'unread', label: 'Mark as unread', on: false });
+  if (read && isUnreadChat(c)) out.push({ id: 'read', icon: 'read', label: 'Mark read', on: false });
+  else if (!notes && c.status === 'accepted') out.push({ id: 'unread', icon: 'unread', label: 'Mark unread', on: false });
   return out;
 }
 

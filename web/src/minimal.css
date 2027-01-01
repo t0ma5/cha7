@@ -221,11 +221,6 @@
   text-transform: none;
 }
 
-/* Chat info: Off, 1 hour, 1 day, 1 week in capitals. */
-:root[data-theme='minimal'] .chatmenu .seg.choice {
-  grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr));
-}
-
 /* ---------- Lists: a thin line between rows ---------- */
 :root[data-theme='minimal'] .list > li + li > .row {
   background-image: linear-gradient(var(--border) 0 0);

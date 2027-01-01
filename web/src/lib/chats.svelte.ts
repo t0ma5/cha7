@@ -2890,7 +2890,7 @@ export class Chats {
   }
 
   /**
-   * "Mark as read" in the chat list's menu: what opening the chat does to its
+   * "Mark read" in the chat list's menu: what opening the chat does to its
    * unread messages (the count, the dot, the read receipts, my other
    * devices), without opening it.
    */

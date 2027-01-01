@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The menu of a row of the chat list: Mute, Pin to top, Archive, Mark as
+  // The menu of a row of the chat list: Mute, Pin to top, Archive, Mark
   // unread (lib/chatmenu.ts says which, the chat info page offers the same).
   // It opens at the press (a right-click, a long press) or at its row (the
   // keyboard), over the page, moved so that all of it is on the screen.

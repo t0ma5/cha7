@@ -24,6 +24,7 @@ export const ICONS = {
   close: 'M6 6l12 12M18 6L6 18',
   more: 'M12 5h.01M12 12h.01M12 19h.01',
   search: LENS,
+  info: `${RING}M12 11.5v4.5M12 8.25h.01`,
   image: 'M3.5 4.5h17v15h-17zM3.5 16l5-5l4.5 4.5l2.5-2.5l5 5M15.5 8.5h.01',
   p2p: 'M4 8.5h16l-4-4M20 15.5H4l4 4',
   phone: PHONE,

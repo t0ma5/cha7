@@ -344,7 +344,7 @@ signed envelopes along and deletes them once they're delivered.
   (a `sync` op `contact` for my own key, of which only the name I chose is
   taken). My own key is never a contact for the server: it isn't in the
   accept/block list the app sends, and it doesn't count as "has contacts".
-  - *Its info page* has no Mute, Archive or Mark as unread (nothing comes
+  - *Its info page* has no Mute, Archive or Mark unread (nothing comes
     in from anyone, and Notes should stay first): **Pin to top / Unpin**
     sits beside **Export notes**. A Notes chat muted or archived before
     still shows **Unmute** / **Unarchive**, once, to undo it.
@@ -1345,7 +1345,7 @@ signed envelopes along and deletes them once they're delivered.
 - <a id="chat-filters"></a>**Chat list tabs:** **All / Unread / Groups / Starred** above the chat
   list, under the search field, once there are **6 or more chats** (archived
   ones count) or a message is starred; else the tabs stay away. **Unread** holds chats with unread messages, an unread
-  mention, or your own "Mark as unread" (never a blocked contact) and shows
+  mention, or your own "Mark unread" (never a blocked contact) and shows
   how many there are; the chat you have open stays in it until you leave
   it. **Groups** holds group chats. **Starred** lists messages, not chats
   (see [Starred messages](#starred)). Requests stay on top in All and Unread
@@ -1376,7 +1376,7 @@ signed envelopes along and deletes them once they're delivered.
     It does keep its file when [old files are cleaned up](#media).
 - <a id="chat-menu"></a>**Menu on a chat in the list:** right-click, a long press
   on a touch screen, or the menu key / Shift+F10 opens [**Mute**](#mute), **Pin to top**,
-  **Archive** and **Mark as unread** (on an unread chat **Mark as read**,
+  **Archive** and **Mark unread** (on an unread chat **Mark read**,
   which does what opening it does, read receipts too). The same entries and
   rules as on the chat info page (`web/src/lib/chatmenu.ts`), so Notes has
   only Pin. Chats in **Archived** have it too; requests, invitations, search
@@ -1405,7 +1405,7 @@ signed envelopes along and deletes them once they're delivered.
   for any chat (to silence it, mute it; archive and mute are separate).
   Archiving unpins, pinning unarchives. Both follow to my other devices
   (mute stays per device).
-- <a id="mark-unread"></a>**Mark as unread** ([menu in the chat list](#chat-menu) or chat info page; in
+- <a id="mark-unread"></a>**Mark unread** ([menu in the chat list](#chat-menu) or chat info page; in
   1:1 chats and groups, not in Notes): closes the chat and puts a
   yellow dot where the unread count would be, and one more on the app
   badge, until the chat is opened again. It follows to my other devices,
@@ -4649,7 +4649,14 @@ local one costs)
   several (Disappearing messages: Off) is gray, like the tabs.
   In chat info, group info and the Notes page, actions that belong together
   (Export, Import, Scan their code, Clear history) share one bar,
-  `class="seg acts"`, so the page has one kind of frame.
+  `class="seg acts"`, so the page has one kind of frame. Four of a kind
+  (Mute, Pin, Archive, Mark unread; the timer) are two rows of two on a
+  phone of any width, one row where there is room.
+- **Explanations in chat info** (`web/src/components/InfoHead.svelte`): each
+  group has a title with a round "i" at its end; a press opens what the group
+  does, a second one closes it. Only explanations go there. What is the case
+  now (muted until 18:00), what must be done (compare the safety number, make
+  another member the owner first) and questions stay in the open.
 - **Text size** (`web/src/lib/textsize.ts`): the choice sets `data-text`
   on `<html>`, which sets `--text-scale` (0.9, 1, 1.15) and with it the
   root font size; the app's CSS is sized in rem and follows. Text fields
@@ -4686,7 +4693,7 @@ local one costs)
   text. The page doesn't bounce when a list is dragged past its end
   (`overscroll-behavior`). A tapped video is put on the page and asked to
   play inside the tap, so Safari starts it with sound on the first tap.
-- **Mark as unread** is a mark (`marked`) on the chat row, sent to my
+- **Mark unread** is a mark (`marked`) on the chat row, sent to my
   other devices as `sync` op `unread` and taken away by the `read` op
   that opening a chat sends anyway. **Reply privately** needs no new
   payload: it is a normal reply in the 1:1 chat whose quote names a

@@ -18,6 +18,7 @@
   import { ONCE_HINT, canOpenOnce, onceIcon, onceLabel, onceState, quoteText } from '../lib/once.ts';
   import { TTL_CHOICES, isExpired, ttlLabel } from '../lib/expire.ts';
   import OnceView from './OnceView.svelte';
+  import InfoHead from './InfoHead.svelte';
   import { safetyNumber } from '../lib/safety.ts';
   import { safetyQrText } from '../lib/safetyqr.ts';
   import { hasCamera } from '../lib/qrscan.ts';
@@ -2591,7 +2592,7 @@
     onOpenChat(m.from);
   }
 
-  /** "Mark as unread": the chat closes (an open chat counts as read) and shows a dot in the list. */
+  /** "Mark unread": the chat closes (an open chat counts as read) and shows a dot in the list. */
   async function markUnread() {
     if (!c) return;
     const pub = c.pub;
@@ -3829,8 +3830,12 @@
       </p>
     {/if}
 
-    <!-- Mute, Pin to top, Archive, Mark as unread on the chat info page: which of them, their words and icons are
+    <!-- Mute, Pin to top, Archive, Mark unread on the chat info page: which of them, their words and icons are
          lib/chatmenu.ts, shared with the menu on the rows of the chat list. -->
+    {#snippet actsHelp()}
+      <p>Archive: the chat moves under “Archived” in the chat list and stays there when new messages come.</p>
+      <p>Pin, archive and “Mark unread” follow to your other devices.</p>
+    {/snippet}
     {#snippet actBtn(a: ChatAct)}
       <button type="button" aria-pressed={a.id === 'unread' ? undefined : a.on} onclick={() => doAct(a)}><Icon name={a.icon} /> {a.label}</button>
     {/snippet}
@@ -3849,28 +3854,26 @@
       <!-- Group info: name, members, what the owner can do, leaving. -->
       <div class="panel chatmenu">
         <div class="sect">
+          <InfoHead label="This group">
+            <p>Mute: no pop-ups or badge count, except for messages that mention you with @. On this device only.</p>
+            {@render actsHelp()}
+          </InfoHead>
           <div class="seg four">
             {#each infoActs as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           {#if muted && c.mutedUntil}<p class="small" role="status">{muteLine}.</p>{/if}
-          <p class="muted small">
-            A muted group sends no pop-ups or badge count, except for messages that mention you with @. An archived chat
-            moves under “Archived” in the chat list and stays there when new messages come. Mute applies to this device
-            only; pin, archive and “Mark as unread” follow to your other devices.
-          </p>
         </div>
         {#if !gOut}
         <div class="sect">
-          <span class="label"><Icon name="timer" /> Disappearing messages</span>
+          <InfoHead label="Disappearing messages" icon="timer">
+            <p>New messages are deleted from every device this long after they were sent, photos and files too.</p>
+            <p>Any member can change it. It can't stop a screenshot or a copy.</p>
+          </InfoHead>
           <div class="seg choice">
             {#each TTL_CHOICES as t (t.ttl)}
               <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
             {/each}
           </div>
-          <p class="muted small">
-            New messages are deleted from every device this long after they were sent, photos and files too.
-            Any member can change it. It can't stop a screenshot or a copy.
-          </p>
         </div>
         {/if}
         <div class="sect">
@@ -3885,12 +3888,13 @@
           {/if}
           {#if gOut}
             <p class="muted small">{gOutText} {gOut === 'invited' ? 'Nothing from it arrives here unless you join.' : 'You can still read what is here; nothing new arrives, whatever happens in the group.'}</p>
-          {:else}
-            <p class="muted small">Every message goes to each member separately, end-to-end encrypted. Only the owner can rename the group, add or remove members.</p>
           {/if}
         </div>
         <div class="sect">
-          <span class="label"><Icon name="group" /> Members · {gListed.length} of {chats.maxGroup}</span>
+          <InfoHead label="Members · {gListed.length} of {chats.maxGroup}" icon="group">
+            <p>Every message goes to each member separately, end-to-end encrypted.</p>
+            <p>Only the owner can rename the group, add or remove members.</p>
+          </InfoHead>
           <ul class="members">
             {#each gListed as p (p)}
               {@const waits = !gOut && !!grp.pending?.includes(p)}
@@ -3932,7 +3936,9 @@
             {#if gRoom === 0}
               <p class="muted small">The group is full: at most {chats.maxGroup} people here.</p>
             {:else if gAddable.length}
-              <span class="label"><Icon name="add-user" /> Add members</span>
+              <InfoHead label="Add members" icon="add-user">
+                <p>They are asked first: each one is in the group once they tap Join.</p>
+              </InfoHead>
               <ul class="members">
                 {#each gAddable as p (p.pub)}
                   <li>
@@ -3948,7 +3954,6 @@
                   Add{gAdd.length ? ` ${gAdd.length}` : ''}
                 </button>
               </div>
-              <p class="muted small">They are asked first: each one is in the group once they tap Join.</p>
               {#if gAdd.length > gRoom}<p class="muted small">Only {gRoom} more can join (at most {chats.maxGroup} people here).</p>{/if}
             {:else}
               <p class="muted small">All your contacts are in this group. Only contacts can be added.</p>
@@ -3956,11 +3961,13 @@
           {/if}
         </div>
         <div class="sect">
+          <InfoHead label="Export" icon="export">
+            <p>Your chat history as text or JSON. Photos, audio and files are not included.</p>
+          </InfoHead>
           <div class="seg acts">
             <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
             <button type="button" onclick={() => exportChat('json')}>Export .json</button>
           </div>
-          <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
         </div>
         <div class="seg dangerrow">
           {#if confirmClear}
@@ -3989,7 +3996,7 @@
         {#if !notes && chats.avatarUrl(c.pub)}
           <div class="bigav"><Avatar {chats} pub={c.pub} name={displayName(c)} size={72} /></div>
         {/if}
-        <!-- Notes: no mute, archive or "Mark as unread" (nothing comes in from anyone, and it should stay first);
+        <!-- Notes: no mute, archive or "Mark unread" (nothing comes in from anyone, and it should stay first);
              Pin sits beside Export notes below. Only a Notes chat muted or archived before still gets the way back. -->
         {#if notes && (muted || c.archived)}
         <div class="sect">
@@ -4000,16 +4007,17 @@
         {/if}
         {#if !notes}
         <div class="sect">
+          <InfoHead label="This chat">
+            <p>
+              Mute: no pop-ups or badge count, on this device only. If cha7 is closed, a general “New message” alert can
+              still arrive: for privacy, it doesn't say which chat it's from.
+            </p>
+            {@render actsHelp()}
+          </InfoHead>
           <div class="seg four">
             {#each infoActs as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           {#if muted && c.mutedUntil}<p class="small" role="status">{muteLine}.</p>{/if}
-          <p class="muted small">
-            Muted chats send no pop-ups or badge count. If cha7 is closed, a general “New message” alert can still
-            arrive: for privacy, it doesn't say which chat it's from. An archived chat moves under “Archived” in the
-            chat list and stays there when new messages come. Mute applies to this device only; pin, archive and
-            “Mark as unread” follow to your other devices.
-          </p>
         </div>
         {/if}
         <div class="sect" class:topline={!notes || muted || c.archived}>
@@ -4021,29 +4029,38 @@
         </div>
         {#if !notes && c.status === 'accepted'}
         <div class="sect">
-          <span class="label"><Icon name="timer" /> Disappearing messages</span>
+          <InfoHead label="Disappearing messages" icon="timer">
+            <p>New messages are deleted from every device this long after they were sent, photos and files too.</p>
+          </InfoHead>
           <div class="seg choice">
             {#each TTL_CHOICES as t (t.ttl)}
               <button type="button" aria-pressed={(c.ttl ?? 0) === t.ttl} disabled={gBusy} onclick={() => gDo(() => chats.setTimer(c.pub, t.ttl))}>{t.label}</button>
             {/each}
           </div>
-          <p class="muted small">
-            New messages are deleted from every device this long after they were sent, photos and files too.
-          </p>
         </div>
         {/if}
         {#if notes}
         <!-- My notes: out as Markdown files, in from Markdown files or Google Keep. All on this device. -->
         <div class="sect">
-          <span class="label"><Icon name="note" /> Notes</span>
+          <InfoHead label="Notes" icon="note">
+            <p>
+              Export: one Markdown file per note, named after its title, with date and tags; photos and files in a “media”
+              folder. Saved as a zip file. Made on this device: nothing goes to the server.
+            </p>
+          </InfoHead>
           <div class="seg acts">
             <button type="button" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes'}</button>
             {#each infoActs.filter((a) => a.id === 'pin') as a (a.id)}{@render actBtn(a)}{/each}
           </div>
-          <p class="muted small">
-            One Markdown file per note, named after its title, with date and tags; photos and files in a “media” folder.
-            Saved as a zip file. Made on this device: nothing goes to the server.
-          </p>
+        </div>
+        <div class="sect">
+          <InfoHead label="Import notes" icon="import">
+            <p>
+              Markdown or text files (Obsidian, Joplin, Bear, a cha7 export), with the pictures they link to; or a Google
+              Keep export (the Takeout .zip).
+            </p>
+            <p>Each file becomes a note with its date, labels become #tags. Imported notes sync across devices.</p>
+          </InfoHead>
           <div class="seg acts">
             <button type="button" disabled={noteImportBusy} onclick={() => noteFilesInput?.click()}><Icon name="import" /> Import files or .zip</button>
             {#if canPickFolder}
@@ -4052,11 +4069,6 @@
           </div>
           <input bind:this={noteFilesInput} type="file" multiple accept=".md,.markdown,.txt,.zip,.json,.jpg,.jpeg,.png,.webp,.gif,application/zip,text/markdown,text/plain" hidden onchange={(e) => pickNotes(e.currentTarget)} />
           <input bind:this={noteDirInput} type="file" multiple webkitdirectory hidden onchange={(e) => pickNotes(e.currentTarget)} />
-          <p class="muted small">
-            Markdown or text files (Obsidian, Joplin, Bear, a cha7 export), with the pictures they link to; or a Google Keep
-            export (the Takeout .zip). Each file becomes a note with its date, labels become #tags. Imported notes sync
-            across devices.
-          </p>
           {#if noteImport}
             {@const withPics = noteImport.drafts.filter((d) => d.images.length).length}
             <div class="importbox" role="group" aria-label="Import notes">
@@ -4082,20 +4094,24 @@
         </div>
         {/if}
         <div class="sect">
+          <InfoHead label={notes ? 'Export as one text' : 'Export'} icon="export">
+            <p>Your chat history as text or JSON. Photos, audio and files are not included.</p>
+          </InfoHead>
           <div class="seg acts">
             <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
             <button type="button" onclick={() => exportChat('json')}>Export .json</button>
           </div>
-          <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
         </div>
         <div class="sect">
+          <InfoHead label={notes ? 'Import a chat' : 'Import'} icon="import">
+            <p>Your history from WhatsApp or Telegram. For a cha7 .txt export, use Import WhatsApp. Saved on this device only.</p>
+          </InfoHead>
           <div class="seg acts">
             <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
             <button type="button" disabled={importBusy} onclick={() => tgInput?.click()}>Import Telegram</button>
           </div>
           <input bind:this={waInput} type="file" accept=".zip,.txt,.md,application/zip,text/plain,text/markdown" hidden onchange={(e) => pickImport('whatsapp', e.currentTarget)} />
           <input bind:this={tgInput} type="file" accept=".json,.zip,application/json,application/zip" hidden onchange={(e) => pickImport('telegram', e.currentTarget)} />
-          <p class="muted small">Import your history from WhatsApp &amp; Telegram chats, or a cha7 .txt export (with Import WhatsApp). Saved on this device only.</p>
           {#if importing}
             <div class="importbox" role="group" aria-label="Import">
               <p class="small">
@@ -4152,7 +4168,13 @@
         </div>
         {#if !notes}
         <div class="sect topline">
-          <span class="label"><Icon name="fingerprint" /> Safety number</span>
+          <InfoHead label="Safety number" icon="fingerprint">
+            {#if c.verified}
+              <p>You marked this number as verified. The mark is kept on your devices only; {displayName(c)} isn't told.</p>
+            {:else}
+              <p>Compared the numbers, in person or on a call? Mark it, and a tick shows next to the name. Only on your devices.</p>
+            {/if}
+          </InfoHead>
           <!-- 12 groups of 5 digits, 4 to a row, centred over the QR code: easy to read out and compare group by group. -->
           <code class="safety">{#each safety.split(' ') as g, i}{#if i}{' '}{/if}<span>{g}</span>{/each}</code>
           {#if safetyQr}<Qr text={safetyQr} label="Safety number as a QR code" />{/if}
@@ -4168,13 +4190,6 @@
               <Icon name="verified" /> {c.verified ? 'Remove verified' : 'Mark as verified'}
             </button>
           </div>
-          <p class="muted small">
-            {#if c.verified}
-              <span class="vtick"><Icon name="verified" /></span> You marked this number as verified. The mark is kept on your devices only; {displayName(c)} isn't told.
-            {:else}
-              Compared the numbers, in person or on a call? Mark it, and a tick shows next to the name. Only on your devices.
-            {/if}
-          </p>
         </div>
         {/if}
       </div>
@@ -5613,14 +5628,45 @@
   .chatmenu .seg button {
     padding-block: 9px;
   }
-  /* Mute, Pin, Archive, Mark as unread: the last one is long, so the places are wide (two rows of two on a phone). */
-  .chatmenu .seg.four {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  /* Four of a kind (Mute, Pin, Archive, Mark unread; the disappearing-messages timer): always two rows of two on a
+     phone, whatever its width and text size, and one row where there is room. */
+  .chatmenu .sect {
+    container-type: inline-size;
+  }
+  .chatmenu .seg:is(.four, .choice) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .chatmenu .seg.four button {
+    white-space: normal;
+  }
+  /* Three (a blocked contact) or one: no empty place. */
+  .chatmenu .seg.four button:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  @container (min-width: 26rem) {
+    .chatmenu .seg.choice {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @container (min-width: 38rem) {
+    .chatmenu .seg.four {
+      grid-template-columns: none;
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
+    }
+    .chatmenu .seg.four button:last-child:nth-child(odd) {
+      grid-column: auto;
+    }
   }
   /* Bars of actions (Export, Import, Scan, Clear history): the same frame as the choices, but every word is bright,
-     as none of them is "the chosen one". */
+     as none of them is "the chosen one". Side by side as long as the words fit. */
   .chatmenu .seg.acts {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .chatmenu .seg.acts button {
+    flex: 1 1 7rem;
+    min-width: max-content;
   }
   .chatmenu .seg:not(.choice, .four) button {
     color: var(--text);
@@ -5634,8 +5680,13 @@
   .chatmenu .seg button.danger:hover {
     background: color-mix(in srgb, var(--danger) 14%, transparent);
   }
+  /* Each as wide as its words ask for: "Clear history" needs more room than "Block". */
   .dangerrow {
-    grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .dangerrow button {
+    flex: 1 1 auto;
   }
   /* One of several (the disappearing-messages timer): the chosen one in the app's green, dark text like a green button. */
   .label {
