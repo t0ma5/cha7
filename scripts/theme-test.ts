@@ -55,6 +55,12 @@ const code = readdirSync(new URL('../web/src/', import.meta.url), { recursive: t
   .map((f) => readFileSync(new URL(`../web/src/${f.replaceAll('\\', '/')}`, import.meta.url), 'utf8'))
   .join('\n');
 const missing = [...new Set([...code.matchAll(/<Icon name="([^"]+)"/g)].map((m) => m[1]))].filter((n) => !(n in ICONS));
+// A "danger" button without "ghost" is green with red words, except in rows, menus and round buttons, which have no fill.
+const ROWS = /role="menuitem"|[Cc]lear history|[Dd]elete chat|chats\.remove\(c\.pub\)|eave group|>Block<|Yes, remove them|>End</;
+const filled = [...code.matchAll(/^.*<button\b[^>]*class="([^"]*\bdanger\b[^"]*)".*$/gm)]
+  .filter((m) => !/\b(ghost|icon-btn)\b/.test(m[1]!) && !ROWS.test(m[0]))
+  .map((m) => m[0].trim());
+ok('no button that deletes is filled', filled.length === 0, filled.join(' | '));
 ok('every icon the pages ask for is there', missing.length === 0, missing.join(', '));
 
 // ---------- The CSS ----------

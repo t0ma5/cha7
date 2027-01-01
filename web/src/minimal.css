@@ -55,10 +55,6 @@
     linear-gradient(var(--frame) 0 0) top / 100% 1px no-repeat, linear-gradient(var(--frame) 0 0) bottom / 100% 1px no-repeat,
     linear-gradient(var(--frame) 0 0) left / 1px 100% no-repeat, linear-gradient(var(--frame) 0 0) right / 1px 100% no-repeat;
   --btn-ink: #e6e6e6;
-  --btn-danger:
-    linear-gradient(#e08080 0 0) top / 100% 1px no-repeat, linear-gradient(#e08080 0 0) bottom / 100% 1px no-repeat,
-    linear-gradient(#e08080 0 0) left / 1px 100% no-repeat, linear-gradient(#e08080 0 0) right / 1px 100% no-repeat;
-  --btn-danger-ink: #e08080;
   /* People: the same eight colours, quieter. */
   --av0: #8fa3d9;
   --av1: #c9796c;

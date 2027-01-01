@@ -192,7 +192,7 @@
             The messages stay, marked “Removed from this device”.
           </p>
           <div class="cleanbtns">
-            <button type="button" class="danger" disabled={cleanBusy} onclick={runClean}>{cleanBusy ? 'Removing…' : 'Yes, remove'}</button>
+            <button type="button" class="ghost danger" disabled={cleanBusy} onclick={runClean}>{cleanBusy ? 'Removing…' : 'Yes, remove'}</button>
             <button type="button" class="ghost" disabled={cleanBusy} onclick={() => (clean = null)}>Keep</button>
           </div>
         {/if}

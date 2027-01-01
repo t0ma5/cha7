@@ -4641,7 +4641,9 @@ local one costs)
 - **Buttons**: filled green is only for the one main step of a page (Send,
   Unlock, Create invite link, Add and open chat). Everything else in a card
   or in chat info is `class="ghost"`: a small outline as wide as its words,
-  40 px high for a finger, 34 px with a mouse (`app.css`). The chosen one of
+  40 px high for a finger, 34 px with a mouse (`app.css`). What deletes,
+  removes or stops is `class="ghost danger"`: a red outline, never filled.
+  `npm run test:theme` looks for a `danger` button without it. The chosen one of
   several (Disappearing messages: Off) is gray, like the tabs.
 - **Text size** (`web/src/lib/textsize.ts`): the choice sets `data-text`
   on `<html>`, which sets `--text-scale` (0.9, 1, 1.15) and with it the

@@ -987,11 +987,11 @@
       <div class="note two" role="status">
         {#if idleConfirm === idle.id}
           <span>Forget {chats.deviceName(idle.id)}? The next time it opens cha7, everything on it is wiped and it can't connect again.</span>
-          <button type="button" onclick={() => forgetIdle(idle.id)}>Forget</button>
+          <button type="button" class="ghost danger" onclick={() => forgetIdle(idle.id)}>Forget</button>
           <button type="button" class="ghost" onclick={() => (idleConfirm = null)}>Keep</button>
         {:else}
           <span>{chats.deviceName(idle.id)} last connected {idle.days} days ago. Messages wait on the server for it. Forget it?</span>
-          <button type="button" onclick={() => (idleConfirm = idle.id)}>Forget</button>
+          <button type="button" class="ghost" onclick={() => (idleConfirm = idle.id)}>Forget</button>
           <button type="button" class="ghost" onclick={() => snoozeIdle(idle.id)}>Not now</button>
         {/if}
       </div>

@@ -352,7 +352,7 @@ button.link {
 }
 
 /* Full-width action buttons in cards: room above and below, taller. */
-.panel > button:not(.link):not(.icon-btn) {
+.panel > button:not(.link):not(.icon-btn):not(.ghost) {
   margin-block: 8px;
   padding-block: 10px;
 }
@@ -453,11 +453,21 @@ button.link {
   min-height: 40px;
 }
 
-/* Outlined buttons in cards: small, as wide as their words. Filled green is only for the one main step of a page
-   (Send, Unlock, Create invite link); everything else in a card is class="ghost". */
-:is(.panel, .chatmenu) button.ghost:not(.icon-btn) {
+/* Outlined buttons: small, as wide as their words. Filled green is only for the one main step of a page
+   (Send, Unlock, Create invite link); everything else is class="ghost". Not on the start and lock pages. */
+button.ghost:where(:not(.icon-btn, .narrow *)) {
   padding: 6px 14px;
   font-size: 0.87rem;
+}
+/* What deletes, removes or stops: always a red outline, never filled. */
+button.ghost.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+}
+/* In a one-line notice: lower, so the line stays a line. */
+.note button:where(:not(.x, .icon-btn, .link)) {
+  padding: 6px 12px;
+  font-size: 0.85rem;
 }
 .panel:not(.box) > button:not(.link, .icon-btn) {
   align-self: flex-start;

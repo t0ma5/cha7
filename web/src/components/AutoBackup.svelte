@@ -159,7 +159,7 @@
     <div class="btns">
       <button type="button" class="ghost" disabled={!!busy || ask} onclick={now}>{busy === 'run' ? 'Writing…' : 'Back up now'}</button>
       {#if confirmStop}
-        <button type="button" class="danger" disabled={!!busy} onclick={stop}>Yes, stop</button>
+        <button type="button" class="ghost danger" disabled={!!busy} onclick={stop}>Yes, stop</button>
         <button type="button" class="ghost" onclick={() => (confirmStop = false)}>Keep on</button>
       {:else}
         <button type="button" class="ghost" disabled={!!busy} onclick={() => (confirmStop = true)}>Stop automatic backups</button>

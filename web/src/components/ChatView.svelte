@@ -3906,7 +3906,7 @@
                   {#if p === myPub}
                     <!-- nothing to do with myself here -->
                   {:else if gConfirm?.pub === p}
-                    <button type="button" class="small danger" disabled={gBusy} onclick={() => gDo(() => (gConfirm?.what === 'owner' ? chats.transferGroup(c.pub, p) : chats.removeMember(c.pub, p)))}>
+                    <button type="button" class="ghost small danger" disabled={gBusy} onclick={() => gDo(() => (gConfirm?.what === 'owner' ? chats.transferGroup(c.pub, p) : chats.removeMember(c.pub, p)))}>
                       {gConfirm.what === 'owner' ? 'Yes, make owner' : 'Yes, remove'}
                     </button>
                     <button type="button" class="ghost small" onclick={() => (gConfirm = null)}>Keep</button>
@@ -5011,7 +5011,7 @@
           Preparing video… {Math.round(videoProgress * 100)}%
           <progress max="1" value={videoProgress}></progress>
         </span>
-        <button type="button" onclick={() => videoAbort?.abort()}>Cancel</button>
+        <button type="button" class="ghost" onclick={() => videoAbort?.abort()}>Cancel</button>
       </div>
     {/if}
     {#if videoOffer}
@@ -5093,11 +5093,11 @@
       <div class="note two" role="group" aria-label="Trash">
         {#if emptyAsk}
           <span>Delete every note in the trash for ever?</span>
-          <button type="button" class="danger" onclick={emptyTrash}>Empty trash</button>
+          <button type="button" class="ghost danger" onclick={emptyTrash}>Empty trash</button>
           <button type="button" class="ghost" onclick={() => (emptyAsk = false)}>Keep</button>
         {:else}
           <span>Notes stay in the trash for 30 days. Tap one to restore it.</span>
-          <button type="button" class="danger" onclick={() => (emptyAsk = true)}><Icon name="trash" /> Empty trash</button>
+          <button type="button" class="ghost danger" onclick={() => (emptyAsk = true)}><Icon name="trash" /> Empty trash</button>
           <button type="button" class="ghost" onclick={toggleTrash}>Back to notes</button>
         {/if}
       </div>
@@ -5670,11 +5670,6 @@
   }
   .danger {
     color: var(--danger) !important;
-  }
-  /* "Empty trash" in the trash's bar: a filled red button (red text on the usual green could not be read). As in NotePage and NotesList. */
-  .note button.danger {
-    background: var(--btn-danger, var(--danger));
-    color: var(--btn-danger-ink, var(--accent-ink)) !important;
   }
   /* The info sheet grows with pin/mute/export/clear: scroll it instead of
      squeezing the log and composer off a phone screen. */

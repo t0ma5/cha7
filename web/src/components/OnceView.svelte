@@ -184,7 +184,7 @@
           <span class="fname">{fileName}</span>
           <span class="muted small">{size}</span>
         </span>
-        <button type="button" disabled={saved || !url} onclick={save}><Icon name="download" /> {saved ? 'Saved' : 'Save'}</button>
+        <button type="button" class="ghost" disabled={saved || !url} onclick={save}><Icon name="download" /> {saved ? 'Saved' : 'Save'}</button>
       </div>
     {/if}
     {#if content.text}

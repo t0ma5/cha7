@@ -439,7 +439,7 @@
   {#if confirmDelete && m}
     <div class="note two" role="alertdialog" aria-label="Delete this note for ever?">
       <span>Delete this note for ever? It goes from all your devices and can't come back.</span>
-      <button type="button" class="danger" onclick={remove}>Delete for ever</button>
+      <button type="button" class="ghost danger" onclick={remove}>Delete for ever</button>
       <button type="button" class="ghost" onclick={() => (confirmDelete = false)}>Keep</button>
     </div>
   {/if}
@@ -537,10 +537,6 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-  }
-  .note button.danger {
-    background: var(--btn-danger, var(--danger));
-    color: var(--btn-danger-ink, var(--accent-ink));
   }
   .body {
     flex: 1;

@@ -191,7 +191,7 @@
           <div class="acts">
             {#if ask === c.id}
               <span class="sure">Delete for ever?</span>
-              <button type="button" class="danger small" onclick={() => ((ask = null), onPurge(idsOf(c)))}>Delete</button>
+              <button type="button" class="ghost danger small" onclick={() => ((ask = null), onPurge(idsOf(c)))}>Delete</button>
               <button type="button" class="ghost small" onclick={() => (ask = null)}>Keep</button>
             {:else}
               <button type="button" class="ghost small" onclick={() => onRestore(idsOf(c))}><Icon name="undo" /> Restore</button>
@@ -226,11 +226,11 @@
       <button type="button" onclick={onNew}><Icon name="plus" /> New note</button>
     {:else if ask === 'all'}
       <span class="sure">Delete every note in the trash for ever?</span>
-      <button type="button" class="danger" onclick={() => ((ask = null), onEmpty())}>Empty trash</button>
+      <button type="button" class="ghost danger" onclick={() => ((ask = null), onEmpty())}>Empty trash</button>
       <button type="button" class="ghost" onclick={() => (ask = null)}>Keep</button>
     {:else}
       <span class="sure">Notes stay here for 30 days.</span>
-      <button type="button" class="danger" onclick={() => (ask = 'all')}><Icon name="trash" /> Empty trash</button>
+      <button type="button" class="ghost danger" onclick={() => (ask = 'all')}><Icon name="trash" /> Empty trash</button>
     {/if}
   </div>
 </div>
@@ -270,11 +270,6 @@
   }
   .card:hover {
     background: var(--panel-2);
-  }
-  /* "Empty trash": red, as in the chat view and on a note's page. */
-  .newbar button.danger {
-    background: var(--btn-danger, var(--danger));
-    color: var(--btn-danger-ink, var(--accent-ink));
   }
   .card:focus-visible {
     outline-offset: -2px;
