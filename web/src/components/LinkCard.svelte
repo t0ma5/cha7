@@ -21,7 +21,7 @@
   <Qr text={link} {label} />
   <div class="row">
     <input readonly value={link} aria-label={label} onfocus={(e) => e.currentTarget.select()} />
-    <button type="button" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+    <button type="button" class="ghost" onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
   </div>
   {#if failed}<p class="muted">Copy failed. Select the link and copy it by hand.</p>{/if}
 </div>

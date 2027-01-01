@@ -144,7 +144,7 @@
     {#if ask}
       <div class="note warn">
         <span>The browser wants your OK before cha7 writes to the folder again.</span>
-        <button type="button" onclick={allow}>Allow backups to {cfg.folder}</button>
+        <button type="button" class="ghost" onclick={allow}>Allow backups to {cfg.folder}</button>
       </div>
     {/if}
     <span class="label">How often</span>
@@ -157,7 +157,7 @@
       Include chat history
     </label>
     <div class="btns">
-      <button type="button" disabled={!!busy || ask} onclick={now}>{busy === 'run' ? 'Writing…' : 'Back up now'}</button>
+      <button type="button" class="ghost" disabled={!!busy || ask} onclick={now}>{busy === 'run' ? 'Writing…' : 'Back up now'}</button>
       {#if confirmStop}
         <button type="button" class="danger" disabled={!!busy} onclick={stop}>Yes, stop</button>
         <button type="button" class="ghost" onclick={() => (confirmStop = false)}>Keep on</button>
@@ -198,7 +198,7 @@
         Keep the passphrase in a password manager: it is needed to restore, and cha7 doesn't store it. It can be the same as for backups you save by hand.
       </p>
       <div class="btns">
-        <button type="submit" disabled={!!busy || !!problem || !p1 || p1 !== p2}>
+        <button type="submit" class="ghost" disabled={!!busy || !!problem || !p1 || p1 !== p2}>
           {busy === 'key' ? 'Making the key… (a few seconds)' : busy === 'run' ? 'Writing the first backup…' : 'Choose folder and turn on'}
         </button>
         <button type="button" class="ghost" disabled={!!busy} onclick={() => ((setup = false), (p1 = p2 = ''), (error = ''))}>Cancel</button>
@@ -208,7 +208,7 @@
   {:else}
     <p class="small">cha7 can write an encrypted backup into a folder of yours by itself, weekly or daily, for example a folder that a cloud service syncs.</p>
     <div class="btns">
-      <button type="button" onclick={() => (setup = true)}>Set up</button>
+      <button type="button" class="ghost" onclick={() => (setup = true)}>Set up</button>
     </div>
   {/if}
 </section>

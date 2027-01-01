@@ -92,7 +92,7 @@
           {/if}
         </span>
       </div>
-      <button type="button" disabled={busy} onclick={onBackup}>Back up first</button>
+      <button type="button" class="ghost" disabled={busy} onclick={onBackup}>Back up first</button>
     {:else if removed}
       <p class="small">The chats on this device are deleted for good.</p>
     {:else}

@@ -150,7 +150,7 @@
     <div><label for="lockp2">PIN confirmation</label>
     <input id="lockp2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin2} disabled={busy} /></div>
   </div>
-  <button type="button" disabled={busy || !pin1 || !pin2} onclick={turnOn}>{busy ? 'Turning on…' : 'Turn on the lock'}</button>
+  <button type="button" class="ghost" disabled={busy || !pin1 || !pin2} onclick={turnOn}>{busy ? 'Turning on…' : 'Turn on the lock'}</button>
   <p class="muted small">
     A forgotten PIN can't be reset: without it (or biometric unlock) the data on this device is lost.
   </p>
@@ -174,7 +174,7 @@
     </button>
   {:else if pending}
     <p class="small">One more step: confirm once, so the new passkey can open the lock.</p>
-    <button type="button" disabled={busy} onclick={bioSecond}><Icon name="fingerprint" /> Confirm with Face ID / fingerprint</button>
+    <button type="button" class="ghost" disabled={busy} onclick={bioSecond}><Icon name="fingerprint" /> Confirm with Face ID / fingerprint</button>
   {:else if bioWhy === ''}
     <button type="button" class="ghost" disabled={busy} onclick={bioOn}><Icon name="fingerprint" /> Unlock with Face ID / fingerprint</button>
     <p class="muted small">
@@ -192,7 +192,7 @@
       <div><label for="lockp2">New PIN confirmation</label>
       <input id="lockp2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin2} disabled={busy} /></div>
     </div>
-    <button type="button" disabled={busy || !pin1 || !pin2} onclick={changePin}>{busy ? 'Changing…' : 'Change PIN'}</button>
+    <button type="button" class="ghost" disabled={busy || !pin1 || !pin2} onclick={changePin}>{busy ? 'Changing…' : 'Change PIN'}</button>
     <button type="button" class="ghost" disabled={busy} onclick={() => openForm(null)}>Cancel</button>
   {:else if form === 'panic'}
     <p class="small">
@@ -206,7 +206,7 @@
       <div><label for="lockp2">Panic PIN confirmation</label>
       <input id="lockp2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" bind:value={pin2} disabled={busy} /></div>
     </div>
-    <button type="button" disabled={busy || !pin1 || !pin2} onclick={setPanic}>{busy ? 'Saving…' : lock.panic ? 'Change panic PIN' : 'Set panic PIN'}</button>
+    <button type="button" class="ghost" disabled={busy || !pin1 || !pin2} onclick={setPanic}>{busy ? 'Saving…' : lock.panic ? 'Change panic PIN' : 'Set panic PIN'}</button>
     {#if lock.panic}
       <button type="button" class="ghost danger" disabled={busy} onclick={() => void run(() => lockRemovePanic(me), 'Panic PIN removed.')}>Remove panic PIN</button>
     {/if}

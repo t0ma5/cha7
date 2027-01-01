@@ -392,7 +392,7 @@ signed envelopes along and deletes them once they're delivered.
     takes it out of the address, and opens Notes with an empty note page
     (after the app lock if it is on; with no account it is ignored). The
     icons are `web/public/shortcut-note-96.png` and `-192.png`, drawn by
-    `scripts/icons-shortcut.py` from the Font Awesome zip.
+    `scripts/icons-shortcut.py` from the app's own note icon.
   - *Two views:* the header button **Show as list / Show as chat**,
     remembered per device (not synced). The list has one card per note: the
     title (first line, `#` heading marks taken off), two lines of preview,
@@ -4635,7 +4635,14 @@ local one costs)
   `--ic-join`: 1.75 px and round, in Minimal 1.5 px and sharp). Filled are
   only a star that is on, the photo editor's black box, Play (empty in
   Minimal) and GitHub's mark, which keeps GitHub's own shape. A new icon: a
-  path in `icons.ts`, looked at in both themes at 22 and at 14 px.
+  path in `icons.ts`, looked at in both themes at 22 and at 14 px. The
+  Android app's notification icons (`android/app/src/main/res/drawable/ic_*.xml`)
+  are drawn the same way, with a line of 2.
+- **Buttons**: filled green is only for the one main step of a page (Send,
+  Unlock, Create invite link, Add and open chat). Everything else in a card
+  or in chat info is `class="ghost"`: a small outline as wide as its words,
+  40 px high for a finger, 34 px with a mouse (`app.css`). The chosen one of
+  several (Disappearing messages: Off) is gray, like the tabs.
 - **Text size** (`web/src/lib/textsize.ts`): the choice sets `data-text`
   on `<html>`, which sets `--text-scale` (0.9, 1, 1.15) and with it the
   root font size; the app's CSS is sized in rem and follows. Text fields

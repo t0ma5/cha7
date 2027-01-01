@@ -244,7 +244,7 @@
         <div class="note warn"><span><strong>On Windows:</strong> Windows Hello (PIN, face, fingerprint) is not accepted, its passkey stays on this PC. When Windows asks, {WINDOWS_PICK}.</span></div>
       {/if}
       <div class="btns">
-        <button type="button" class={rows.length ? 'ghost' : ''} disabled={!!busy || !!listError} onclick={save}>
+        <button type="button" class="ghost" disabled={!!busy || !!listError} onclick={save}>
           {busy === 'make' ? 'Waiting for the passkey…' : busy === 'save' ? 'Saving…' : rows.length ? 'Add another passkey' : 'Save to passkey'}
         </button>
       </div>

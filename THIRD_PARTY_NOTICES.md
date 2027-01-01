@@ -16,7 +16,6 @@ under its own license. Their license texts ship in the npm packages (in
 | [Mediabunny](https://github.com/Vanilagy/mediabunny) | 1.65.0 | MPL-2.0 | Re-encoding attached audio (to Opus) and video (to H.264 / AAC in MP4, or VP9 / VP8 / Opus in WebM), in the browser |
 | [Inter](https://github.com/rsms/inter) (via @fontsource-variable/inter) | 5.3.0 | SIL Open Font License 1.1 | Font |
 | [Montserrat](https://github.com/JulietaUla/Montserrat) | variable | SIL Open Font License 1.1 | Font of the Minimal theme (`web/src/fonts/`) |
-| [Font Awesome Free](https://fontawesome.com) icons | 7.3.1 | CC BY 4.0 | The picture of the "New note" shortcut (`scripts/icons-shortcut.py`) |
 
 Only in the Android app (`android/`), fetched by its build:
 
@@ -26,7 +25,6 @@ Only in the Android app (`android/`), fetched by its build:
 | [OkHttp](https://github.com/square/okhttp) (with Okio) | 5.5.1 | Apache-2.0 | The connection to Mozilla's push service on a phone without Google |
 | [Tink](https://github.com/tink-crypto/tink-java) | 1.24.0 | Apache-2.0 | Opening a push (used by UnifiedPush) |
 | [AndroidX](https://developer.android.com/jetpack/androidx) activity, core, webkit | 1.13.1, 1.20.0, 1.18.0 | Apache-2.0 | The app's window and its WebView |
-| [Font Awesome Free](https://fontawesome.com) icons | 7.3.1 | CC BY 4.0 | The icons of its notifications |
 
 Notes:
 
@@ -39,10 +37,7 @@ Notes:
   from npm (https://github.com/cozmo/jsQR); its license text is in `node_modules/jsqr/LICENSE`. Apache-2.0
   is compatible with the AGPL-3.0 (one-way: the combined work is under the
   AGPL, jsQR's own files keep their license and notices).
-- **Font Awesome icons (CC BY 4.0):** "Font Awesome Free" icons by Fonticons,
-  Inc., https://fontawesome.com/license/free. Only SVG path data is used, drawn
-  into a picture. The icons inside the app are cha7's own (`web/src/lib/icons.ts`).
-- **GitHub's mark** on the start page is GitHub's trademark, used only to link to
+- **GitHub's mark** on the start page and in the Android app is GitHub's trademark, used only to link to
   the source code there.
 - **Montserrat (OFL-1.1):** © 2011 The Montserrat Project Authors. Served
   unmodified, with its licence (`web/public/montserrat-OFL.txt`).

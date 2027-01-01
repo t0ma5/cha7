@@ -86,7 +86,7 @@
         <p class="small">
           {chats.status === 'online' || pretend ? '' : "You're offline. "}When you and {name} are together on the same wifi or hotspot, a P2P chat can start without any server: you scan each other's code.
         </p>
-        <button type="button" class="go" onclick={() => !pretend && onNear()}><Icon name="qr" /> Nearby (no internet)</button>
+        <button type="button" class="ghost go" onclick={() => !pretend && onNear()}><Icon name="qr" /> Nearby (no internet)</button>
       </section>
     {/if}
 

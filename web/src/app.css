@@ -453,6 +453,26 @@ button.link {
   min-height: 40px;
 }
 
+/* Outlined buttons in cards: small, as wide as their words. Filled green is only for the one main step of a page
+   (Send, Unlock, Create invite link); everything else in a card is class="ghost". */
+:is(.panel, .chatmenu) button.ghost:not(.icon-btn) {
+  padding: 6px 14px;
+  font-size: 0.87rem;
+}
+.panel:not(.box) > button:not(.link, .icon-btn) {
+  align-self: flex-start;
+}
+/* The start, sign-in and lock pages: one column, buttons as wide as the fields. */
+.narrow .panel > button:not(.link, .icon-btn) {
+  align-self: stretch;
+}
+/* With a mouse they can be lower still. */
+@media (hover: hover) and (pointer: fine) {
+  :is(.panel, .chatmenu) button.ghost:not(.icon-btn):not(p button) {
+    min-height: 34px;
+  }
+}
+
 /* Settings rows (label.check): every row at least 48 px tall, the whole row
    is the target. A checkbox is drawn as a switch at the row's end; a radio
    stays before its label, bigger. */

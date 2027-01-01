@@ -1168,7 +1168,7 @@
           <div class="myphoto">
             <Avatar {chats} pub={me.pub} name={me.name} size={72} />
             <div class="myphoto-btns">
-              <button type="button" disabled={avatarBusy || chats.status === 'removed'} onclick={() => avatarInput?.click()}>
+              <button type="button" class="ghost" disabled={avatarBusy || chats.status === 'removed'} onclick={() => avatarInput?.click()}>
                 {avatarBusy ? 'Saving…' : chats.hasAvatar ? 'Change photo' : 'Choose photo'}
               </button>
               {#if chats.hasAvatar}

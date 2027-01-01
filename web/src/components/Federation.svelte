@@ -166,7 +166,7 @@
       <form onsubmit={ask}>
         <label for="fedhost">Add a server (or the new address of one that moved)</label>
         <input id="fedhost" bind:value={address} placeholder="chat.example.org" autocomplete="off" spellcheck="false" autocapitalize="off" />
-        <button type="submit" disabled={busy || !address.trim()}>{busy && !probe ? 'Asking…' : 'Ask that server'}</button>
+        <button type="submit" class="ghost" disabled={busy || !address.trim()}>{busy && !probe ? 'Asking…' : 'Ask that server'}</button>
       </form>
     {:else}
       <p class="muted small">The list is full ({MAX_FED_PEERS} servers).</p>

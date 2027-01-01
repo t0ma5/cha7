@@ -92,7 +92,7 @@
     <input type="checkbox" bind:checked={withHistory} />
     Include chat history (bigger file; contacts and blocks are always included)
   </label>
-  <button type="submit" disabled={busy || !!problem || !p1 || p1 !== p2}>
+  <button type="submit" class="ghost" disabled={busy || !!problem || !p1 || p1 !== p2}>
     {busy ? 'Encrypting… (a few seconds)' : 'Download backup file'}
   </button>
   {#if error}<p class="error" role="alert">{error}</p>{/if}

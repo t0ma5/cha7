@@ -238,12 +238,12 @@
       <p class="muted small">The codes can also go as text, when there is a way to pass text between the two devices (two browsers on one computer, for example).</p>
       {#if code}
         <input type="text" readonly value={code} aria-label="My code" onfocus={(e) => e.currentTarget.select()} />
-        <button type="button" onclick={() => void copyCode()}><Icon name="copy" /> {copied ? 'Copied' : 'Copy my code'}</button>
+        <button type="button" class="ghost" onclick={() => void copyCode()}><Icon name="copy" /> {copied ? 'Copied' : 'Copy my code'}</button>
       {/if}
       {#if !code || first}
         <form onsubmit={usePasted}>
           <input type="text" bind:value={pasted} placeholder="Paste their code" aria-label="Their code" autocomplete="off" autocapitalize="off" spellcheck="false" />
-          <button type="submit" disabled={!pasted.trim()}>Use this code</button>
+          <button type="submit" class="ghost" disabled={!pasted.trim()}>Use this code</button>
         </form>
       {/if}
     </details>

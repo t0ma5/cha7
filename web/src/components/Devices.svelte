@@ -167,7 +167,7 @@
       Open the link (or scan the QR) on the new device. It gets your account, contacts and chat text. Photos and
       audio stay here: on the new device, tap “Get it from my other devices” on one to fetch it.
     </p>
-    <button type="button" onclick={makeLink} disabled={busy}>
+    <button type="button" class="ghost" onclick={makeLink} disabled={busy}>
       <Icon name="qr" /> {busy ? 'Encrypting…' : 'Show link and QR'}
     </button>
   {/if}

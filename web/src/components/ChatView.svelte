@@ -3878,7 +3878,7 @@
             <label for="gname">Group name</label>
             <div class="row namerow">
               <input id="gname" bind:value={gname} maxlength="32" placeholder="Name" />
-              <button type="button" disabled={gBusy || !gname.trim() || gname.trim() === c.name} onclick={() => gDo(() => chats.renameGroup(c.pub, gname))}>Save</button>
+              <button type="button" class="ghost" disabled={gBusy || !gname.trim() || gname.trim() === c.name} onclick={() => gDo(() => chats.renameGroup(c.pub, gname))}>Save</button>
             </div>
           {:else}
             <span class="label"><Icon name="group" /> {c.name}</span>
@@ -3944,7 +3944,7 @@
                 {/each}
               </ul>
               <div class="row">
-                <button type="button" disabled={gBusy || !gAdd.length || gAdd.length > gRoom} onclick={() => gDo(async () => { await chats.addMembers(c.pub, gAdd); gAdd = []; })}>
+                <button type="button" class="ghost" disabled={gBusy || !gAdd.length || gAdd.length > gRoom} onclick={() => gDo(async () => { await chats.addMembers(c.pub, gAdd); gAdd = []; })}>
                   Add{gAdd.length ? ` ${gAdd.length}` : ''}
                 </button>
               </div>
@@ -3957,8 +3957,8 @@
         </div>
         <div class="sect">
           <div class="row">
-            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
-            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
+            <button type="button" class="ghost" onclick={() => exportChat('txt')}>Export .txt</button>
+            <button type="button" class="ghost" onclick={() => exportChat('json')}>Export .json</button>
           </div>
           <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
         </div>
@@ -4016,7 +4016,7 @@
           <label for="alias">Rename “{notes ? displayName(c) : c.name || displayName(c)}” on this device</label>
           <div class="row namerow">
             <input id="alias" bind:value={alias} maxlength="64" placeholder={c.name || 'Name'} />
-            <button type="button" onclick={() => chats.rename(c.pub, alias)}>Save</button>
+            <button type="button" class="ghost" onclick={() => chats.rename(c.pub, alias)}>Save</button>
           </div>
         </div>
         {#if !notes && c.status === 'accepted'}
@@ -4037,7 +4037,7 @@
         <div class="sect">
           <span class="label"><Icon name="note" /> Notes</span>
           <div class="row">
-            <button type="button" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes'}</button>
+            <button type="button" class="ghost" disabled={noteExportBusy} onclick={exportNotesZip}><Icon name="export" /> {noteExportBusy ? 'Exporting…' : 'Export notes'}</button>
             {#each infoActs.filter((a) => a.id === 'pin') as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           <p class="muted small">
@@ -4045,9 +4045,9 @@
             Saved as a zip file. Made on this device: nothing goes to the server.
           </p>
           <div class="row">
-            <button type="button" disabled={noteImportBusy} onclick={() => noteFilesInput?.click()}><Icon name="import" /> Import files or .zip</button>
+            <button type="button" class="ghost" disabled={noteImportBusy} onclick={() => noteFilesInput?.click()}><Icon name="import" /> Import files or .zip</button>
             {#if canPickFolder}
-              <button type="button" disabled={noteImportBusy} onclick={() => noteDirInput?.click()}><Icon name="folder" /> Import a folder</button>
+              <button type="button" class="ghost" disabled={noteImportBusy} onclick={() => noteDirInput?.click()}><Icon name="folder" /> Import a folder</button>
             {/if}
           </div>
           <input bind:this={noteFilesInput} type="file" multiple accept=".md,.markdown,.txt,.zip,.json,.jpg,.jpeg,.png,.webp,.gif,application/zip,text/markdown,text/plain" hidden onchange={(e) => pickNotes(e.currentTarget)} />
@@ -4083,15 +4083,15 @@
         {/if}
         <div class="sect">
           <div class="row">
-            <button type="button" onclick={() => exportChat('txt')}>Export .txt</button>
-            <button type="button" onclick={() => exportChat('json')}>Export .json</button>
+            <button type="button" class="ghost" onclick={() => exportChat('txt')}>Export .txt</button>
+            <button type="button" class="ghost" onclick={() => exportChat('json')}>Export .json</button>
           </div>
           <p class="muted small">Export your chat history as text or JSON. Photos, audio and files not included.</p>
         </div>
         <div class="sect">
           <div class="row">
-            <button type="button" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
-            <button type="button" disabled={importBusy} onclick={() => tgInput?.click()}>Import Telegram</button>
+            <button type="button" class="ghost" disabled={importBusy} onclick={() => waInput?.click()}>Import WhatsApp</button>
+            <button type="button" class="ghost" disabled={importBusy} onclick={() => tgInput?.click()}>Import Telegram</button>
           </div>
           <input bind:this={waInput} type="file" accept=".zip,.txt,.md,application/zip,text/plain,text/markdown" hidden onchange={(e) => pickImport('whatsapp', e.currentTarget)} />
           <input bind:this={tgInput} type="file" accept=".json,.zip,application/json,application/zip" hidden onchange={(e) => pickImport('telegram', e.currentTarget)} />
@@ -4162,9 +4162,9 @@
           </p>
           <div class="row">
             {#if canScan && safetyQr}
-              <button type="button" onclick={() => (qrScan = true)}><Icon name="qr" /> Scan their code</button>
+              <button type="button" class="ghost" onclick={() => (qrScan = true)}><Icon name="qr" /> Scan their code</button>
             {/if}
-            <button type="button" class:ghost={!!c.verified} onclick={() => gDo(() => chats.setVerified(c.pub, !c.verified))}>
+            <button type="button" class="ghost" onclick={() => gDo(() => chats.setVerified(c.pub, !c.verified))}>
               <Icon name="verified" /> {c.verified ? 'Remove verified' : 'Mark as verified'}
             </button>
           </div>
@@ -5608,12 +5608,6 @@
     padding-top: 12px;
     border-top: 1px solid var(--border);
   }
-  .chatmenu .row:not(.namerow) > button {
-    flex: 1;
-  }
-  .chatmenu button {
-    padding-block: 10px;
-  }
   /* Button groups in the gallery's segmented style. Clear / delete / block:
      red text, one line. */
   .chatmenu .seg button {
@@ -5633,10 +5627,6 @@
     grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
   }
   /* One of several (the disappearing-messages timer): the chosen one in the app's green, dark text like a green button. */
-  .chatmenu .seg.choice button[aria-pressed='true'] {
-    background: var(--green);
-    color: var(--accent-ink);
-  }
   .label {
     display: inline-flex;
     align-items: center;
