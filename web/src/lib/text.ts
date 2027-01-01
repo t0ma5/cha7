@@ -435,14 +435,17 @@ export function bigEmoji(raw: string, segment = true): number {
 // Links in a message lose known tracking parameters and AMP wrappers before
 // they are sent. Only parameters that are always trackers go: the rest of a
 // query is often the page itself (?v= on YouTube, ?q= in a search), so it
-// stays. Everything else in the message is left exactly as typed.
+// stays. Everything else, in the link and around it, is left exactly as typed:
+// a tracker that stays is a small loss, a link that no longer works a big one.
 
 /** Parameters that only ever track (any site). */
 const TRACKERS = new Set([
   'fbclid', 'gclid', 'gclsrc', 'gbraid', 'wbraid', 'dclid', 'msclkid', 'twclid', 'ttclid', 'li_fat_id', 'yclid',
   'igshid', 'igsh', 'mc_cid', 'mc_eid', '_hsenc', '_hsmi', 'mkt_tok', 'oly_anon_id', 'oly_enc_id', 'vero_id',
-  'ref_src', 'ref_url', 'amp', 'amp_js_v', 'amp_gsa', 'usqp', 'outputtype',
+  'ref_src', 'ref_url', 'amp_js_v', 'amp_gsa', 'usqp',
 ]);
+/** Parameters that ask for the AMP copy of a page, but only with these values (`?outputType=pdf` and `?amp=fender` are the page's own). */
+const AMP_FLAGS: Record<string, RegExp> = { amp: /^(?:1|true|yes|amp)?$/i, outputtype: /^amp$/i };
 /**
  * Sites with a domain per country (google.de, amazon.co.uk, google.com.br):
  * the name, then one ending of the kinds countries use (`de`, `com`, `co.uk`,
@@ -460,22 +463,34 @@ const SITE_TRACKERS: [RegExp, string[]][] = [
   [/(^|\.)spotify\.com$/, ['si', 'context']],
   [/(^|\.)(twitter\.com|x\.com)$/, ['s', 't']],
   [/(^|\.)imdb\.com$/, ['ref_']],
+  [/(^|\.)instagram\.com$/, ['cnvx']],
+  [/(^|\.)tiktok\.com$/, ['_r', '_t', 'is_from_webapp', 'sender_device', 'sender_web_id', 'is_copy_url', 'u_code', 'tt_from', 'share_app_id', 'share_link_id', 'social_share_type', 'ug_btm', 'web_id']],
   [AMAZON, ['tag', 'ref', 'ref_', 'pf_rd_p', 'pf_rd_r', 'pd_rd_r', 'pd_rd_w', 'pd_rd_wg', 'psc', 'linkcode', 'th']],
 ];
+/** A post, reel, story or person on Instagram. Not its other pages: a search, a login, a place. */
+function igPost(path: string): boolean {
+  const seg = path.split('/').filter(Boolean);
+  const [a, b] = seg;
+  if (seg.length === 1) return !!name(a) && !IG_PAGES.has(a.toLowerCase());
+  if (a === 'share') return true;
+  if (a === 'stories') return seg.length === 3 && b !== 'highlights';
+  const kind = /^(?:p|reels?|tv)$/;
+  return (seg.length === 2 && kind.test(a)) || (seg.length === 3 && kind.test(b) && !IG_PAGES.has(a.toLowerCase()));
+}
 /**
- * Sites whose shared links never need a query: the post, reel or video is in
- * the path, and every parameter is share tracking (Instagram's igsh, cnvx…,
- * TikTok's sender ids). The whole query goes, so new tracker names are caught too.
+ * Links that never need their query: the post, reel, video or person is in the
+ * path, and every parameter is share tracking (Instagram's igsh, cnvx…,
+ * TikTok's sender ids, X's `?s=` / `?t=` / `?a=`, Threads' `?xmt=` / `?slof=`).
+ * The whole query goes, so new tracker names are caught too. Only these pages
+ * of these hosts: elsewhere on the same sites a query is the page (a search's
+ * `?q=`, the address behind `l.instagram.com/?u=`). `keep`: says which photo of a post.
  */
-const QUERY_FREE = /(^|\.)(instagram\.com|tiktok\.com)$/;
-/**
- * Post links of these sites lose their whole query too (X's `?s=` / `?t=` /
- * `?a=`, Threads' `?xmt=` / `?slof=`…), but only post links: elsewhere on X a
- * query is the page (`/search?q=`).
- */
-const QUERY_FREE_POSTS: [RegExp, RegExp][] = [
-  [/(^|\.)(twitter\.com|x\.com)$/, /^\/[^/]+\/status\/\d+/],
-  [/(^|\.)(threads\.com|threads\.net)$/, /^\/(?:@[^/]+\/post|share)\//],
+const QUERY_FREE: { host: RegExp; path: (p: string) => boolean; keep?: string }[] = [
+  { host: /^(?:www\.|m\.)?instagram\.com$/, path: igPost, keep: 'img_index' },
+  { host: /^(?:www\.|m\.)?tiktok\.com$/, path: (p) => /^\/(?:@[^/]+(?:\/|$)|t\/|v\/)/.test(p) },
+  { host: /^(?:vm|vt)\.tiktok\.com$/, path: () => true },
+  { host: /(^|\.)(twitter\.com|x\.com)$/, path: (p) => /^\/[^/]+\/status\/\d+/.test(p) },
+  { host: /(^|\.)(threads\.com|threads\.net)$/, path: (p) => /^\/(?:@[^/]+\/post|share)\//.test(p) },
 ];
 
 /** The page behind an AMP wrapper (Google's /amp/s/… and the ampproject cache), or null. */
@@ -492,7 +507,21 @@ function unwrapAmp(u: URL): URL | null {
   }
 }
 
-/** One link without trackers and AMP, or null if nothing changes. */
+/** One side of `name=value`, decoded; as it is when it can't be. */
+const decoded = (x: string): string => {
+  try {
+    return decodeURIComponent(x.replace(/\+/g, ' '));
+  } catch {
+    return x;
+  }
+};
+
+/**
+ * One link without trackers and AMP, or null if nothing changes. The
+ * parameters that go are cut out of the address as it was written: put
+ * together anew, the others would change too (`%20` to `+`, `?flag` to
+ * `?flag=`), and some sites, or a signed address, then say no.
+ */
 export function cleanUrl(href: string): string | null {
   let u: URL;
   try {
@@ -501,52 +530,114 @@ export function cleanUrl(href: string): string | null {
     return null;
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  let changed = false;
+  let from = href;
   const inner = unwrapAmp(u);
   if (inner) {
     u = inner;
-    changed = true;
+    // Behind a wrapper it surely is the AMP copy, so …/amp is the page itself. On any other link /amp may be the
+    // page's own name (wikipedia.org/wiki/Amp, a project called amp) and stays.
+    if (/[^/]\/amp\/?$/i.test(u.pathname)) u.pathname = u.pathname.replace(/\/amp\/?$/i, '/');
+    from = u.toString();
   }
+  const hashAt = from.indexOf('#');
+  const hash = hashAt < 0 ? '' : from.slice(hashAt);
+  const main = hashAt < 0 ? from : from.slice(0, hashAt);
+  const queryAt = main.indexOf('?');
+  if (queryAt < 0) return inner ? from : null;
+
   const host = u.hostname.toLowerCase();
   const site = SITE_TRACKERS.filter(([re]) => re.test(host)).flatMap(([, names]) => names);
-  const all = QUERY_FREE.test(host) || QUERY_FREE_POSTS.some(([h, path]) => h.test(host) && path.test(u.pathname));
-  for (const key of [...u.searchParams.keys()]) {
-    const k = key.toLowerCase();
-    if (all || k.startsWith('utm_') || TRACKERS.has(k) || site.includes(k)) {
-      u.searchParams.delete(key);
-      changed = true;
-    }
+  const free = QUERY_FREE.find((x) => x.host.test(host) && x.path(u.pathname));
+  const goes = (part: string): boolean => {
+    // (`&amp;` instead of `&`: copied out of a page's source.)
+    const p = part.replace(/^amp;/i, '');
+    const eq = p.indexOf('=');
+    const k = decoded(eq < 0 ? p : p.slice(0, eq)).toLowerCase();
+    if (free) return k !== free.keep;
+    return k.startsWith('utm_') || TRACKERS.has(k) || site.includes(k) || (Object.hasOwn(AMP_FLAGS, k) && AMP_FLAGS[k].test(eq < 0 ? '' : decoded(p.slice(eq + 1))));
+  };
+  const parts = main.slice(queryAt + 1).split('&');
+  const kept = parts.filter((p) => !goes(p));
+  if (kept.length === parts.length) return inner ? from : null;
+  // (The first one left may have come behind an `&amp;`.)
+  const query = kept.join('&').replace(/^amp;/i, '');
+  return main.slice(0, queryAt) + (query ? `?${query}` : '') + hash;
+}
+
+/** What ends an address inside a run without spaces: the end of `[text](…`, of a spoiler, the next address. */
+const URL_STOP = /\]\(|\|\||[,;]https?:\/\//i;
+/**
+ * Where the address at the start of `run` ends. A run has no spaces, but it
+ * can hold more than one address (`[a](https://…)[b](https://…)`): a tracker's
+ * value must not take what follows along. `cell`: in a table's row, a `|` ends it.
+ */
+function addressEnd(run: string, cell: boolean): number {
+  let end = run.length;
+  const stop = run.search(URL_STOP);
+  if (stop >= 0) end = stop;
+  if (cell) {
+    const bar = run.indexOf('|');
+    if (bar >= 0 && bar < end) end = bar;
   }
-  // An AMP copy of a page at …/amp or …/amp/: the page itself.
-  if (/\/amp\/?$/i.test(u.pathname) && u.pathname.length > 4) {
-    u.pathname = u.pathname.replace(/\/amp\/?$/i, '/');
-    changed = true;
+  let open = 0;
+  for (let i = 0; i < end; i++) {
+    const c = run.charCodeAt(i);
+    if (c === 40) open++;
+    else if (c === 41 && --open < 0) end = i;
   }
-  if (!changed) return null;
-  let out = u.toString();
-  // No "?" left over, and no "/" added where the typed link had none.
-  if (!u.search) out = out.replace(/\?$/, '');
-  if (u.pathname === '/' && !/^[a-z]+:\/\/[^/?#]+\//i.test(href) && !u.search && !u.hash) out = out.replace(/\/$/, '');
-  return out;
+  return trimUrl(run.slice(0, end)).length;
 }
 
 /** The text with every link cleaned of trackers (see cleanUrl). Text around links is untouched. */
 export function cleanLinks(text: string): string {
   let out = '';
   let changed = false;
+  /** Is what comes next in a table's row (a line that starts with `|`)? */
+  let cell = false;
+  let fresh = true;
+  const see = (s: string) => {
+    const nl = s.lastIndexOf('\n');
+    if (nl >= 0) fresh = true;
+    const line = s.slice(nl + 1).trimStart();
+    if (fresh && line) {
+      cell = line[0] === '|';
+      fresh = false;
+    }
+  };
   for (const p of linkify(text)) {
     if (p.kind !== 'link') {
+      see(p.text);
       out += p.text;
       continue;
     }
-    const clean = cleanUrl(p.href);
-    if (clean === null) {
-      out += p.text;
-      continue;
+    if (fresh) cell = fresh = false;
+    let run = p.text;
+    for (;;) {
+      const end = addressEnd(run, cell);
+      const own = run.slice(0, end);
+      const bare = !/^https?:\/\//i.test(own);
+      const clean = own ? cleanUrl(bare ? `https://${own}` : own) : null;
+      if (clean === null) out += own;
+      else {
+        changed = true;
+        // A link typed without https:// stays without it.
+        out += bare ? clean.replace(/^https:\/\//i, '') : clean;
+      }
+      // Another address in the same run.
+      const rest = run.slice(end);
+      const next = rest.search(/https?:\/\//i);
+      if (next < 0) {
+        out += rest;
+        break;
+      }
+      out += rest.slice(0, next);
+      run = rest.slice(next);
+      // (Nothing of an address in it: no step forward would be made.)
+      if (addressEnd(run, cell) === 0) {
+        out += run;
+        break;
+      }
     }
-    changed = true;
-    // A link typed without https:// stays without it.
-    out += /^https?:\/\//i.test(p.text) ? clean : clean.replace(/^https:\/\//i, '');
   }
   return changed ? out : text;
 }

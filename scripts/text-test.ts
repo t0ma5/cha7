@@ -341,7 +341,50 @@ cl('https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc&feature=share', 'https://
 cl('see https://example.com/a?utm_source=x&utm_medium=y&id=5 now', 'see https://example.com/a?id=5 now', 'utm_* dropped, other parameters and text kept');
 cl('https://www.google.com/amp/s/www.bbc.com/news/x?utm_campaign=z', 'https://www.bbc.com/news/x', 'Google AMP link becomes the page');
 cl('https://www-theguardian-com.cdn.ampproject.org/c/s/www.theguardian.com/world/x?amp=1', 'https://www.theguardian.com/world/x', 'AMP cache link becomes the page');
-cl('https://news.example/story/amp/', 'https://news.example/story/', 'trailing /amp dropped');
+cl('https://www.google.com/amp/s/news.example/story/amp/', 'https://news.example/story/', 'trailing /amp dropped behind an AMP wrapper');
+const same = (a: string, name: string) => cl(a, a, name);
+for (const x of ['https://en.wikipedia.org/wiki/Amp', 'https://www.reddit.com/r/amp', 'https://github.com/someone/amp', 'https://www.npmjs.com/package/amp/', 'https://news.example/story/amp/']) same(x, `/amp can be the page itself: ${x}`);
+cl('https://news.example/story?amp=1&id=2', 'https://news.example/story?id=2', 'amp=1 dropped');
+cl('https://news.example/story?outputType=amp', 'https://news.example/story', 'outputType=amp dropped');
+same('https://a.example/report?outputType=pdf', 'outputType=pdf is the page');
+same('https://shop.example/guitars?amp=fender', 'amp=fender is the page');
+// Instagram and TikTok: only a post or a person needs no query
+same('https://www.tiktok.com/search?q=cats&t=170', 'TikTok search kept');
+same('https://ads.tiktok.com/help/article?aid=100&lang=en', 'another TikTok site kept');
+same('https://l.instagram.com/?u=https%3A%2F%2Fexample.com%2Fa&e=AT0', 'Instagram redirect kept');
+same('https://www.instagram.com/explore/search/keyword/?q=cats', 'Instagram search kept');
+same('https://www.instagram.com/accounts/login/?next=%2Fnasa%2F', 'Instagram login kept');
+cl('https://www.tiktok.com/search?q=cats&is_from_webapp=1', 'https://www.tiktok.com/search?q=cats', 'TikTok search: the known trackers go');
+cl('https://www.tiktok.com/@a?lang=en&new=1', 'https://www.tiktok.com/@a', 'TikTok person: the whole query goes');
+cl('https://vm.tiktok.com/ZMabc/?k=1', 'https://vm.tiktok.com/ZMabc/', 'TikTok short link: the whole query goes');
+cl('https://www.instagram.com/nasa?new=1', 'https://www.instagram.com/nasa', 'Instagram person: the whole query goes');
+cl('https://www.instagram.com/stories/nasa/123/?new=1', 'https://www.instagram.com/stories/nasa/123/', 'Instagram story: the whole query goes');
+cl('https://www.instagram.com/p/Cabc/?new=1&img_index=3&igsh=x', 'https://www.instagram.com/p/Cabc/?img_index=3', 'Instagram post: which photo of it stays');
+// The other parameters stay as they were written
+cl('https://a.example/find?q=red%20shoes&utm_source=x', 'https://a.example/find?q=red%20shoes', '%20 stays %20');
+cl('https://a.example/p?flag&utm_source=x', 'https://a.example/p?flag', 'a parameter without a value stays one');
+cl('https://a.example/s?sig=a%2Fb~c%27&fbclid=1', 'https://a.example/s?sig=a%2Fb~c%27', 'a signature is not rewritten');
+cl('https://a.example?utm_source=x', 'https://a.example', 'no / is added');
+cl('https://a.example/\u00C4iti?utm_source=x#part', 'https://a.example/\u00C4iti#part', 'letters in the path and the part after # stay');
+cl('https://a.example/?a=1&amp;utm_source=x&amp;b=2', 'https://a.example/?a=1&amp;b=2', 'copied with &amp;');
+cl('https://a.example/?utm_source=x&amp;b=2', 'https://a.example/?b=2', 'copied with &amp;, the first one goes');
+same('https://a.example/?a=%E0%A4%A&b=1', 'a broken % code is left alone');
+// What follows a link is never taken along
+cl('[a](https://a.example/?fbclid=1)[b](https://b.example/?fbclid=2)!', '[a](https://a.example/)[b](https://b.example/)!', 'two links side by side');
+cl('(https://a.example/?fbclid=1)and more', '(https://a.example/)and more', 'text right behind a bracket');
+cl('https://a.example/?fbclid=1,https://b.example/?x=1&fbclid=2', 'https://a.example/,https://b.example/?x=1', 'two links with a comma');
+cl('||https://a.example/?fbclid=1|| and ||x||', '||https://a.example/|| and ||x||', 'a spoiler stays closed');
+cl('||https://a.example/?fbclid=1||.', '||https://a.example/||.', 'a spoiler stays closed, at the end');
+cl('| a | b |\n| - | - |\n|https://a.example/?fbclid=1|text|', '| a | b |\n| - | - |\n|https://a.example/|text|', "a table's cells stay");
+cl('x|https://a.example/?utm_campaign=a|b&id=1', 'x|https://a.example/?id=1', 'outside a table a | can be in a value');
+cl('[https://a.example/?fbclid=1](https://b.example/?fbclid=2)', '[https://a.example/](https://b.example/)', 'a link whose text is a link');
+cl('**https://a.example/?fbclid=1**', '**https://a.example/**', 'bold stays closed');
+cl('https://a.example/wiki/Foo_(bar)?fbclid=1', 'https://a.example/wiki/Foo_(bar)', 'brackets in the address stay');
+{
+  const t0 = Date.now();
+  for (const x of ['](https://', '|https://a.b/?fbclid=1|', ')https://', '(https://a.b/?fbclid=1)', ',https://', '&utm_a=1']) cleanLinks(`https://a.b/?${x.repeat(6000)}`);
+  check(`link cleaning: a long odd text takes no time (${Date.now() - t0} ms)`, Date.now() - t0 < 1500);
+}
 cl('example.com/page?fbclid=IwAR0', 'example.com/page', 'a bare link stays bare');
 cl('https://www.google.com/search?q=cha7', 'https://www.google.com/search?q=cha7', 'search query kept');
 // Only the real domain counts, never a look-alike with the name in front of someone else's.

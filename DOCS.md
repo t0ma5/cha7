@@ -1020,14 +1020,18 @@ signed envelopes along and deletes them once they're delivered.
   `wbraid` / `dclid`, `msclkid`, `twclid`, `ttclid`, `igshid` / `igsh`,
   Mailchimp and HubSpot ids, `amp` and similar; per site `si` / `feature`
   (YouTube), `si` (Spotify), `s` / `t` (X), `ref_` (IMDb), Amazon's `tag` / `ref` / `pd_rd_*`.
-  Instagram and TikTok links lose their whole query (the post is in the
-  path; every parameter there is share tracking, e.g. `cnvx`, `igsh`), and so
-  do X / Twitter post links (`…/status/<id>`: `?s=`, `?t=`, `?a=`) and
-  Threads post and share links (`…/@name/post/…`, `/share/…`: `?xmt=`, `?slof=`). Other X pages
-  keep their query (a search needs `?q=`).
+  Instagram and TikTok links to a post, reel, video, story or person lose their whole query (what it is, is in the
+  path; every parameter there is share tracking, e.g. `cnvx`, `igsh`; only
+  `img_index`, which photo of a post, stays), and so do X / Twitter post links (`…/status/<id>`: `?s=`, `?t=`, `?a=`) and
+  Threads post and share links (`…/@name/post/…`, `/share/…`: `?xmt=`, `?slof=`). Other pages
+  of these sites lose only the known trackers (a search needs `?q=`, and
+  `l.instagram.com/?u=` is the address it leads to).
   Google's `/amp/s/…` and `*.cdn.ampproject.org` links
-  become the page itself, and a trailing `/amp` is dropped. The rest of a
-  query stays (it's often the page: `?v=` on YouTube, `?q=` in a search),
+  become the page itself, without a trailing `/amp`. On any other link `/amp`
+  stays: it can be the page's own name (`wikipedia.org/wiki/Amp`). `amp` and
+  `outputType` go only when they ask for AMP (`amp=1`, `outputType=amp`). The rest of a
+  query stays exactly as written (it's often the page: `?v=` on YouTube, `?q=` in a search),
+  and so does the text right behind a link (`[a](…)[b](…)`, a spoiler, a table's cell),
   and a link typed without `https://` stays without it (`cleanLinks` in
   `web/src/lib/text.ts`). A site counts only on its real domain: a host
   must end in the site's own domain (`youtube.com`, `x.com`…), and for
