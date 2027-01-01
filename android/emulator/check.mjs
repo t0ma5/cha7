@@ -414,6 +414,9 @@ await part('Names from the page', async () => {
   // As the page does it: the name right behind the ring. (A minute later: Android turns the sound down, then off, for an
   // app that alerts again and again within one, calls included.)
   await sleep(61_000);
+  // (With Google, Android has frozen the app by now. Freshly in the background it runs for a while.)
+  await openApp();
+  await home();
   await inPage(`(cha7Shell.postMessage('{"t":"ring","on":true}'), cha7Shell.postMessage('{"t":"ring","on":true,"name":"Ann Caller"}'), true)`);
   check('ring and name at once: it shows the name', !!(await until(() => shows('Ann Caller'), 10)));
   await sleep(3000);
