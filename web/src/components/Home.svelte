@@ -1718,7 +1718,7 @@
     width: 72px;
     height: 42px;
     border-radius: 12px;
-    font-size: 1.6rem;
+    font-size: 1.3rem;
     transition: background-color 0.15s ease;
   }
   .tabbar button[aria-pressed='true'] .ti {

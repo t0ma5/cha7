@@ -22,7 +22,7 @@ export type ChatActId = 'mute' | 'pin' | 'archive' | 'unread' | 'read';
 
 export interface ChatAct {
   id: ChatActId;
-  /** The icon (lib/fa.ts). */
+  /** The icon (lib/icons.ts). */
   icon: 'mute' | 'bell' | 'pin' | 'archive' | 'unread' | 'read';
   label: string;
   /** A switch that is on now (Unmute, Unpin, Unarchive). */

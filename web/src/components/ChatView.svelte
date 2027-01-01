@@ -3849,7 +3849,7 @@
       <!-- Group info: name, members, what the owner can do, leaving. -->
       <div class="panel chatmenu">
         <div class="sect">
-          <div class="seg">
+          <div class="seg four">
             {#each infoActs as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           {#if muted && c.mutedUntil}<p class="small" role="status">{muteLine}.</p>{/if}
@@ -3993,14 +3993,14 @@
              Pin sits beside Export notes below. Only a Notes chat muted or archived before still gets the way back. -->
         {#if notes && (muted || c.archived)}
         <div class="sect">
-          <div class="seg">
+          <div class="seg four">
             {#each infoActs.filter((a) => a.id !== 'pin') as a (a.id)}{@render actBtn(a)}{/each}
           </div>
         </div>
         {/if}
         {#if !notes}
         <div class="sect">
-          <div class="seg">
+          <div class="seg four">
             {#each infoActs as a (a.id)}{@render actBtn(a)}{/each}
           </div>
           {#if muted && c.mutedUntil}<p class="small" role="status">{muteLine}.</p>{/if}
@@ -5618,6 +5618,10 @@
      red text, one line. */
   .chatmenu .seg button {
     padding-block: 9px;
+  }
+  /* Mute, Pin, Archive, Mark as unread: the last one is long, so the places are wide (two rows of two on a phone). */
+  .chatmenu .seg.four {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
   }
   .chatmenu .seg button.danger {
     color: var(--danger);

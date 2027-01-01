@@ -77,8 +77,8 @@ h1 {
   margin-bottom: 4px;
 }
 
-h2 > svg.fa:first-child,
-h3 > svg.fa:first-child {
+h2 > svg.ic:first-child,
+h3 > svg.ic:first-child {
   margin-right: 0.35em;
 }
 

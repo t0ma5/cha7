@@ -263,7 +263,7 @@ version. For an encrypted messenger that matters: anyone can check what the
 code they talk through actually does.
 
 Bundled third-party code (noble crypto, Svelte, qrcode-generator, jsQR, Mediabunny,
-the Inter font, Font Awesome icons) keeps its own licenses: see
+the Inter and Montserrat fonts) keeps its own licenses: see
 `THIRD_PARTY_NOTICES.md`.
 
 ## Roadmap

@@ -65,7 +65,7 @@ export function onceKindOf(kind: Message['kind'], fname?: string): OnceKind {
 const NAMES: Record<OnceKind, string> = { text: 'Message', image: 'Photo', voice: 'Voice message', audio: 'Audio', video: 'Video', file: 'File' };
 export const onceName = (k: OnceKind): string => NAMES[k] ?? 'Message';
 
-/** The icon of a closed bubble (names of lib/fa.ts). */
+/** The icon of a closed bubble (names of lib/icons.ts). */
 export function onceIcon(k: OnceKind): 'image' | 'music' | 'mic' | 'video' | 'file' | 'eye' {
   return k === 'image' ? 'image' : k === 'audio' ? 'music' : k === 'voice' ? 'mic' : k === 'video' ? 'video' : k === 'file' ? 'file' : 'eye';
 }

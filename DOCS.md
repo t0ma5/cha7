@@ -1443,8 +1443,7 @@ signed envelopes along and deletes them once they're delivered.
   done is bright, the rest gray; buttons are frames, labels are small
   capitals, messages have no bubbles (mine are at the right, theirs at the
   left). Accept stays green and Decline red, people keep their colours
-  (softer), and the logo doesn't change. Icon buttons have thin line icons;
-  the small ones inside text and menus are the same as in cha7. The start page always has the
+  (softer), and the logo doesn't change. The start page always has the
   cha7 look, and so do the Android app's own screens (its start and
   incoming call screens).
 - <a id="text-size"></a>**Text size** (Settings › General › Text size): Small, Normal or
@@ -4626,12 +4625,17 @@ local one costs)
   rule of its own. New UI: use the variables, never a fixed colour, and look
   at it in both themes. The font (Montserrat, self-hosted, 38 KB, and 71 KB
   more for letters such as ő) is only fetched when this theme is on.
-  The line icons are drawn for cha7 (`web/src/lib/lines.ts`, 24 x 24, 1.5
-  wide); `Icon.svelte` draws one beside the Font Awesome icon of the same
-  name while this theme is on, and `minimal.css` shows it in icon buttons.
-  A new icon button needs its icon there too, or it stays solid.
   `npm run test:theme` checks the scope of the rules, the contrast and the
   icons.
+- **Icons** (`web/src/lib/icons.ts`, `Icon.svelte`): drawn for cha7, one set
+  for both themes: 24 x 24, only lines, as SVG paths (CSP-safe, no font).
+  The width of the line doesn't shrink with the icon
+  (`vector-effect: non-scaling-stroke`), so the ticks beside a time are as
+  clear as a button. The theme decides its width and corners (`--ic-line`,
+  `--ic-join`: 1.75 px and round, in Minimal 1.5 px and sharp). Filled are
+  only a star that is on, the photo editor's black box, Play (empty in
+  Minimal) and GitHub's mark, which keeps GitHub's own shape. A new icon: a
+  path in `icons.ts`, looked at in both themes at 22 and at 14 px.
 - **Text size** (`web/src/lib/textsize.ts`): the choice sets `data-text`
   on `<html>`, which sets `--text-scale` (0.9, 1, 1.15) and with it the
   root font size; the app's CSS is sized in rem and follows. Text fields
@@ -4680,7 +4684,7 @@ local one costs)
   and when, with Save or the load button; a link shows its site in bold and the address in
   the app green, not underlined); every item has a button to show it in the
   chat. Loaded from the whole local history (`listMedia`, `listWithLinks`).
-- **Settings** (gear icon): my contact link (QR), backup, devices, invite,
+- **Settings** (the sliders icon): my contact link (QR), backup, devices, invite,
   General (notifications, photos, audio and files); Devices ends with
   [Log out this device](#log-out) and *Delete my account*; Admin for the
   admin (server settings, members).
@@ -4727,8 +4731,8 @@ local one costs)
   avatars in the list have eight colours: the logo's blue, red, green and
   yellow, then orange, purple, lime and teal, given out by the order
   the chats were added, so no two share one until there are more than eight
-  (`tints` in `ChatList.svelte`; a removed chat shifts the later ones). Icons are Font Awesome Free, generated into
-  `web/src/lib/fa.ts` by `scripts/icons-fa.py` (SVG paths, CSP-safe).
+  (`tints` in `ChatList.svelte`; a removed chat shifts the later ones). The icons are cha7's
+  own line icons (`web/src/lib/icons.ts`).
 
 ## <a id="demo"></a>Demo (/demo)
 
@@ -7283,7 +7287,7 @@ tried on emulators (Android 15 and 17), not on a phone.
 | `web/src/lib/safety.ts`, `safetyqr.ts`, `qrscan.ts`, `web/src/components/SafetyScan.svelte` | The safety number, its QR text and what a scanned code means (pure), the camera scanner (BarcodeDetector or jsQR), the scan screen. Test: `scripts/safety-test.ts` (also: the app's QR code read back by jsQR). |
 | `scripts/demo-chat.ts` | Sends demo messages to a local account. |
 | `web/demo/`, `web/demo.html`, `web/vite.demo.config.ts` | The [demo](#demo): lockdown, stand-ins (`stubs/`), the made-up people and chats, the build check (`check.mjs`), the start page's still picture (`still.mjs`). |
-| `scripts/icons.ts`, `icons-fa.py` | App icons and Font Awesome icon paths. |
+| `scripts/icons.ts`, `icons-shortcut.py` | The app icon, and the icon of the "New note" shortcut. |
 | `web/src/lib/p2p.svelte.ts`, `p2pwire.ts`, `call.svelte.ts`, `rtc.ts`, `ring.ts` | P2P chat session and its frames, voice calls, the WebRTC parts both share, the ring tone. |
 
 ## <a id="run-your-own"></a>Run your own cha7

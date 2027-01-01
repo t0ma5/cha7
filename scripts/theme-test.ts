@@ -4,10 +4,9 @@
 //
 //   npm run test:theme
 
-import { readFileSync } from 'node:fs';
-import { FA } from '../web/src/lib/fa.ts';
-import { LINES } from '../web/src/lib/lines.ts';
-import { THEMES, THEME_BG, THEME_KEY, applyTheme, loadTheme, onTheme, setTheme } from '../web/src/lib/theme.ts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { FILLED, ICONS } from '../web/src/lib/icons.ts';
+import { THEMES, THEME_BG, THEME_KEY, applyTheme, loadTheme, setTheme } from '../web/src/lib/theme.ts';
 
 let failed = 0;
 const ok = (name: string, pass: boolean, more = ''): void => {
@@ -47,17 +46,16 @@ ok('storage blocked: it still applies until the page is closed', attrs.get('data
 applyTheme();
 ok('two themes, cha7 first', THEMES.map((t) => t.id).join() === 'cha7,minimal');
 
-const heard: string[] = [];
-onTheme((t) => heard.push(t));
-setTheme('minimal');
-setTheme('cha7');
-ok('components hear of a change (the icons)', heard.join() === 'minimal,cha7');
-
-// ---------- The line icons ----------
-const strange = Object.keys(LINES).filter((n) => !(n in FA));
-ok('each line icon stands for an icon of the app', strange.length === 0, strange.join(', '));
-const bars = ['back', 'close', 'more', 'search', 'image', 'p2p', 'phone', 'calendar', 'lock', 'add-user', 'gear', 'chats', 'attach', 'send', 'mic', 'photos', 'play', 'pause'];
-ok('the bars and the message field have all of theirs', bars.every((n) => n in LINES), bars.filter((n) => !(n in LINES)).join(', '));
+// ---------- The icons ----------
+const odd = Object.entries(ICONS).filter(([, d]) => !/^M[MmLlHhVvCcSsAaZz0-9 .,-]+$/.test(d));
+ok('each icon is a path that can be drawn', odd.length === 0, odd.map(([n]) => n).join(', '));
+ok('what is filled is an icon of the app', [...FILLED].every((n) => n in ICONS));
+const code = readdirSync(new URL('../web/src/', import.meta.url), { recursive: true, encoding: 'utf8' })
+  .filter((f) => f.endsWith('.svelte'))
+  .map((f) => readFileSync(new URL(`../web/src/${f.replaceAll('\\', '/')}`, import.meta.url), 'utf8'))
+  .join('\n');
+const missing = [...new Set([...code.matchAll(/<Icon name="([^"]+)"/g)].map((m) => m[1]))].filter((n) => !(n in ICONS));
+ok('every icon the pages ask for is there', missing.length === 0, missing.join(', '));
 
 // ---------- The CSS ----------
 const read = (p: string): string => readFileSync(new URL(p, import.meta.url), 'utf8');

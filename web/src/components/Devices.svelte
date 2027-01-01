@@ -258,8 +258,8 @@
   }
   .nbtn :global(svg) {
     flex: none;
-    width: 0.75em;
-    height: 0.75em;
+    width: 1em;
+    height: 1em;
     opacity: 0.55;
   }
   .rename {

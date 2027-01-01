@@ -108,10 +108,6 @@
   .rowmenu button:hover {
     background: var(--panel-2);
   }
-  /* The icons in one column, whatever their width. */
-  .rowmenu button :global(.fa) {
-    width: 1.2em;
-  }
   /* Phones and tablets: 44 px rows, an easy tap. A mouse keeps them compact. */
   @media (pointer: coarse) {
     .rowmenu button {

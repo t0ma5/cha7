@@ -25,19 +25,12 @@ export function loadTheme(): Theme {
   }
 }
 
-const listeners: ((theme: Theme) => void)[] = [];
-/** Called with each theme that is put on the page (look.svelte.ts). */
-export function onTheme(fn: (theme: Theme) => void): void {
-  listeners.push(fn);
-}
-
 /** Puts the theme on the page (`data-theme` on <html>, and the colour of the browser's bars). */
 export function applyTheme(theme: Theme = loadTheme()): void {
   const root = document.documentElement;
   if (theme === 'cha7') root.removeAttribute('data-theme');
   else root.setAttribute('data-theme', theme);
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_BG[theme]);
-  for (const fn of listeners) fn(theme);
 }
 
 export function setTheme(theme: Theme): void {

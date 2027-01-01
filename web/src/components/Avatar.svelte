@@ -4,7 +4,7 @@
   // circle with their initial (a group: its icon). Decoration only: the name
   // always stands next to it.
   import type { Chats } from '../lib/chats.svelte.ts';
-  import type { IconName } from '../lib/fa.ts';
+  import type { IconName } from '../lib/icons.ts';
   import Icon from './Icon.svelte';
 
   let {
