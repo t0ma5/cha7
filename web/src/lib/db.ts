@@ -1057,8 +1057,18 @@ export function takeExpired(now: number, limit = 500): Promise<{ rows: ExpiredRo
 /** Photos, audio, videos and files of one chat, as "Clean up" groups them. */
 export type CleanKind = MediaKind;
 
+/**
+ * Does a message of mine still need its file here? Until it is uploaded; and in a group, until every member has their
+ * copy: one on another server gets an upload of their own after the first (`MemberState.up`), also when it is tried again.
+ */
+const stillSending = (m: Message): boolean =>
+  m.out && (m.media?.uploaded === false || Object.values(m.mem ?? {}).some((x) => x.st !== 'sent' && !x.up));
+
 /** A stored file "Clean up" may remove: on this device, not view once, and (mine) already sent. */
-const cleanable = (m: Message): boolean => !!m.media && m.media.have && !m.deleted && !m.once && !(m.out && m.media.uploaded === false);
+export const cleanable = (m: Message): boolean => !!m.media && m.media.have && !m.deleted && !m.once && !stillSending(m);
+
+/** The same for the old-media clean-up, which asks nobody: not a starred message, and not my notes (`notes`: that chat). Nobody else has those files. */
+export const oldCleanable = (m: Message, notes: string): boolean => cleanable(m) && !m.starred && m.peer !== notes;
 
 /**
  * How much "Clean up" would free in one chat, per kind: the number of files
@@ -1126,12 +1136,12 @@ export interface CleanedRow {
 /**
  * The old-media clean-up: removes the stored files of messages older than
  * `before` from this device, in all chats, like "Clean up" does (the rows
- * stay, `media.removed`), and by the same rules; a starred message keeps its
- * file. Reads only rows that have a file here (the `byMedia` index), from
+ * stay, `media.removed`), and by the same rules; a starred message and my
+ * notes keep their files (`oldCleanable`). Reads only rows that have a file here (the `byMedia` index), from
  * `from` on, and stops after `limit` removals: `next` is where to go on
  * (undefined: done).
  */
-export function cleanOldMedia(before: number, from = -Infinity, limit = 200): Promise<{ rows: CleanedRow[]; next?: number }> {
+export function cleanOldMedia(before: number, notes: string, from = -Infinity, limit = 200): Promise<{ rows: CleanedRow[]; next?: number }> {
   if (from >= before) return Promise.resolve({ rows: [] });
   return withDb(
     (d) =>
@@ -1151,7 +1161,7 @@ export function cleanOldMedia(before: number, from = -Infinity, limit = 200): Pr
               next = m.ts;
               return;
             }
-            if (cleanable(m) && !m.starred) {
+            if (oldCleanable(m, notes)) {
               const { error: _e, asked: _a, ...meta } = m.media!;
               cur.update(mIn({ ...m, media: { ...meta, have: false, removed: true } }));
               media.delete(meta.id);

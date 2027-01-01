@@ -1372,7 +1372,7 @@
           {/if}
           {#if cleanMsg}<p class="error small" role="alert">{cleanMsg}</p>{/if}
           <p class="muted small">
-            Like Clean up in a chat's media, for all chats, by itself: the messages stay and say “Removed from this
+            Like Clean up in a chat's media, for all chats except Notes, by itself: the messages stay and say “Removed from this
             device”. View once messages, files still being sent and starred messages keep theirs. Only this device:
             nothing is deleted for anyone else.
           </p>

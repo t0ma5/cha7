@@ -65,6 +65,7 @@
     "test:link": "node scripts/link-test.ts",
     "test:import": "node scripts/import-test.ts",
     "test:media": "node --experimental-transform-types --no-warnings scripts/media-test.ts",
+    "test:clean": "node --experimental-transform-types --no-warnings scripts/clean-test.ts",
     "test:lock": "node scripts/lock-test.ts",
     "test:passkey": "node scripts/passkey-test.ts",
     "test:share": "node scripts/share-test.ts",

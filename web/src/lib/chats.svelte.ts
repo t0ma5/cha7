@@ -2115,22 +2115,25 @@ export class Chats {
   /**
    * Settings › General › "Remove local copies … older than": every stored
    * photo, audio and file of a message older than that goes from this device,
-   * in all chats, exactly like "Clean up" (the messages stay; view once, files
-   * of mine still uploading and starred messages are left alone). Through an
-   * index: no chat is read. Runs at the start and then at most once an hour
-   * (`force`: now, the setting was just changed).
+   * in all chats but my notes, exactly like "Clean up" (the messages stay; view
+   * once, files of mine still being sent and starred messages are left alone).
+   * Through an index: no chat is read. Runs at the start and then at most once
+   * an hour (`force`: now, the setting was just changed).
    */
   async sweepOldMedia(force = false): Promise<void> {
+    // (One that runs already goes by the setting from before: it stops, and this one starts.)
+    while (force && this.cleaning) await new Promise((r) => setTimeout(r, 50));
     const now = this.deleteTime();
-    if (!this.autoClean || this.cleaning || (!force && now - this.cleanedAt < AUTO_CLEAN_EVERY_MS)) return;
+    const days = this.autoClean;
+    if (!days || this.cleaning || (!force && now - this.cleanedAt < AUTO_CLEAN_EVERY_MS)) return;
     this.cleaning = true;
     this.cleanedAt = now;
     try {
       await this.indexed;
-      const before = now - this.autoClean * 86_400_000;
+      const before = now - days * 86_400_000;
       let from = -Infinity;
-      for (;;) {
-        const { rows, next } = await cleanOldMedia(before, from);
+      while (this.autoClean === days) {
+        const { rows, next } = await cleanOldMedia(before, this.me.pub, from);
         this.mediaGone(rows);
         if (next === undefined) break;
         from = next;
@@ -2957,6 +2960,7 @@ export class Chats {
     for (const f of await listMediaRefs(pub)) {
       await deleteMedia(f.id);
       if (f.unloaded) for (const x of fileDoneBy(f.blob, f, this.me.pub)) this.inbox.sendFrame(x);
+      this.dropUrl(f.id);
     }
     await deleteMessages(pub);
     this.dropReminders(pub);

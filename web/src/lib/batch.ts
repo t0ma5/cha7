@@ -1510,7 +1510,10 @@ class Planner {
     }
     if (p.op === 'ready') {
       const m = this.row(peer, p.id);
-      if (m?.media && !m.media.have && !m.deleted) this.effects.push({ t: 'fetch', msg: m });
+      if (!m?.media || m.media.have || m.deleted) return;
+      // Removed here with "Clean up", and another device of mine asked for it: it stays away, and the server need not keep it for this one.
+      if (m.media.removed && !m.media.asked) this.effects.push({ t: 'frame', frame: { t: 'blobdone', id: blobKey(m.media), by: this.ctx.me } });
+      else this.effects.push({ t: 'fetch', msg: m });
       return;
     }
     if (p.op === 'react') return this.react(peer, p.id, 'reactMe', p.e);

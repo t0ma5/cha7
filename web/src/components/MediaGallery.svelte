@@ -124,10 +124,16 @@
 
   // Keep download state fresh: the chat's copy of a message changes when its file arrives.
   const live = (m: Message) => chats.messages.find((x) => x.id === m.id) ?? m;
-  const photos = $derived((items ?? []).filter((m) => m.media?.kind === 'image').map(live));
-  const videos = $derived((items ?? []).filter((m) => m.media?.kind === 'video').map(live));
-  const audio = $derived((items ?? []).filter((m) => m.media?.kind === 'audio').map(live));
-  const files = $derived((items ?? []).filter((m) => m.media?.kind === 'file').map(live));
+  /** What Clean up (or the clean-up of old media) removed from this device: counted and shown only when asked for. */
+  let showRemoved = $state(false);
+  const isRemoved = (m: Message) => !!m.media?.removed && !m.media.have;
+  const all = $derived((items ?? []).map(live).filter((m) => m.media));
+  const removedN = $derived(all.filter(isRemoved).length);
+  const listed = $derived(showRemoved ? all : all.filter((m) => !isRemoved(m)));
+  const photos = $derived(listed.filter((m) => m.media?.kind === 'image'));
+  const videos = $derived(listed.filter((m) => m.media?.kind === 'video'));
+  const audio = $derived(listed.filter((m) => m.media?.kind === 'audio'));
+  const files = $derived(listed.filter((m) => m.media?.kind === 'file'));
 
   const size = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
   const when = (ts: number) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
@@ -210,6 +216,13 @@
     {/each}
   </div>
 
+  {#if removedN && tab !== 'link'}
+    <p class="gone muted small">
+      <span>{removedN === 1 ? '1 file was' : `${removedN.toLocaleString()} files were`} removed from this device.</span>
+      <button type="button" class="link small" aria-pressed={showRemoved} onclick={() => (showRemoved = !showRemoved)}>{showRemoved ? 'Hide' : 'Show'}</button>
+    </p>
+  {/if}
+
   <div class="body">
     {#if items === null}
       <p class="empty"><span class="muted small">Loading…</span></p>
@@ -226,7 +239,7 @@
           {/each}
         </ul>
       {:else}
-        <p class="empty"><Icon name="image" /><span>No photos in this chat yet.</span></p>
+        <p class="empty"><Icon name="image" /><span>{removedN ? 'No photos on this device.' : 'No photos in this chat yet.'}</span></p>
       {/each}
     {:else if tab === 'video'}
       {#each byMonth(videos) as g (g.month)}
@@ -242,7 +255,7 @@
           {/each}
         </ul>
       {:else}
-        <p class="empty"><Icon name="video" /><span>No videos in this chat yet.</span></p>
+        <p class="empty"><Icon name="video" /><span>{removedN ? 'No videos on this device.' : 'No videos in this chat yet.'}</span></p>
       {/each}
     {:else if tab === 'audio'}
       {#each byMonth(audio) as g (g.month)}
@@ -260,7 +273,7 @@
           {/each}
         </ul>
       {:else}
-        <p class="empty"><Icon name="music" /><span>No audio in this chat yet.</span></p>
+        <p class="empty"><Icon name="music" /><span>{removedN ? 'No audio on this device.' : 'No audio in this chat yet.'}</span></p>
       {/each}
     {:else if tab === 'file'}
       {#each byMonth(files) as g (g.month)}
@@ -279,7 +292,7 @@
           {/each}
         </ul>
       {:else}
-        <p class="empty"><Icon name="file" /><span>No files in this chat yet.</span></p>
+        <p class="empty"><Icon name="file" /><span>{removedN ? 'No files on this device.' : 'No files in this chat yet.'}</span></p>
       {/each}
     {:else}
       {#each byMonth(links) as g (g.month)}
@@ -319,6 +332,13 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  .gone {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    margin: 0;
   }
   .title {
     font-weight: 700;

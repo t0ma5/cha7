@@ -533,6 +533,16 @@ const syncMsg = (peer: string, id: string, t: string, ts = NOW - 5000): Payload 
   const p = d.run([env(ME, { t: 'sync', op: 'want', peer: ANN, id: 'w1' }), env(ME, { t: 'sync', op: 'ready', peer: ANN, id: 'w1' }), env(ME, { t: 'sync', op: 'ready', peer: ANN, id: 'nope' })]);
   check('"want" and "ready" write only seen markers', p.writes.rows.length === 0 && p.writes.seen.length === 3);
   check('"want" shares the file, "ready" downloads it (the old error cleared)', kinds(p) === 'share,fetch' && eff(p, 'fetch')[0].msg.media?.error === undefined);
+  // Removed here with "Clean up": another device's question doesn't bring it back, mine does
+  const gone = (asked?: number): Message => ({ ...lacking, id: 'w2', media: { ...lacking.media!, error: undefined, removed: true, ...(asked ? { asked } : {}) } });
+  const ready = (m: Message) => {
+    const x = fresh(contact(ANN, 'accepted'));
+    x.messages.set(rowKey(ANN, 'w2'), m);
+    return x.run([env(ME, { t: 'sync', op: 'ready', peer: ANN, id: 'w2' })]);
+  };
+  const q = ready(gone());
+  check('"ready" for a file I removed from this device: not downloaded, and the server hears that', kinds(q) === 'frame' && JSON.stringify(eff(q, 'frame')[0].frame) === JSON.stringify({ t: 'blobdone', id: 'bw', by: ME }));
+  check('unless this device asked for it', kinds(ready(gone(NOW))) === 'fetch');
 }
 
 // ---------- the names of my devices (sync item `devname`) ----------

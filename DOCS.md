@@ -1492,12 +1492,15 @@ signed envelopes along and deletes them once they're delivered.
   photo keeps its small blurred preview; captions, names and sizes stay).
   Only this device: nothing is deleted for the other side, on my other
   devices or on the server, and nobody is told. With several devices, a
-  removed file can be asked back ("Get it from my other devices"). Left
-  alone: view-once messages, and files of mine that are still being sent.
+  removed file can be asked back ("Get it from my other devices"); only the
+  device that asks gets it. Left alone: view-once messages, and files of mine
+  that are still being sent (in a group: until every member has it, or while it
+  can be tried again for one). Removed files are no longer counted or listed in
+  "Shared in this chat": a line there says how many there are, with **Show**.
 - <a id="auto-clean-up"></a>**Auto clean-up of old media** (Settings › General › Photos, audio
   and files › "Remove local copies of photos, audio and files older
   than": **Never**, **30 days**, **90 days**; Never at first): Clean up
-  for all chats, by itself. Choosing 30 or 90 days asks once, removes what
+  for all chats except **Notes** (nobody else has those files), by itself. Choosing 30 or 90 days asks once, removes what
   is older right away, and from then on looks at every start of the app
   and about once an hour while it is open. The effect is exactly Clean
   up's: the messages stay and say "Removed from this device", only this
@@ -4514,7 +4517,7 @@ local one costs)
   `media.removed` true). After it the app revokes every object URL of a
   removed file (shown or not: a URL keeps the bytes in memory) and updates
   the open chat and the gallery. A removed file is never fetched by itself
-  again (no auto-download, no retry); with other devices on the account it
+  again (no auto-download, no retry, not when another device of mine asked for it); with other devices on the account it
   can be asked back like any missing file (`want` / `ready`), which clears
   the mark. Nothing is sent to anyone: the server's copy was already let
   go when the file was first loaded, and the other side's copy is theirs.
@@ -7168,6 +7171,10 @@ tried on emulators (Android 15 and 17), not on a phone.
     (**Notification cooldown** in Android's settings), and calls are not exempt:
     a second alert within a minute can be quieter, and one more within 10 s of
     that silent. So a call right after a few messages may only show, not ring.
+    Calls are counted apart from messages once a sound was picked by hand for
+    them (Android's settings › Apps › cha7 › Notifications › **Incoming calls**
+    › Sound), by the source code of Android 16. cha7 can't play the ring tone
+    itself instead: Android 17 silences sound from an app in the background.
   - [Muted](#mute) chats: as with web push, a closed app still says "New
     message".
   - A battery saver or a phone maker's own rules can hold pushes back.
