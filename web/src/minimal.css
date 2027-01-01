@@ -56,16 +56,7 @@
     linear-gradient(var(--frame) 0 0) top / 100% 1px no-repeat, linear-gradient(var(--frame) 0 0) bottom / 100% 1px no-repeat,
     linear-gradient(var(--frame) 0 0) left / 1px 100% no-repeat, linear-gradient(var(--frame) 0 0) right / 1px 100% no-repeat;
   --btn-ink: #e6e6e6;
-  /* People: the same eight colours, quieter. */
-  --av0: #8fa3d9;
-  --av1: #c9796c;
-  --av2: #76b596;
-  --av3: #d6bd6a;
-  --av4: #d19a6e;
-  --av5: #a898d1;
-  --av6: #a5b877;
-  --av7: #73a8a2;
-  --av-ink: #0b0d12;
+  /* Names in a group chat: the same eight colours, quieter. The round pictures keep the cha7 colours (Avatar.svelte). */
   --name0: #9db0e3;
   --name1: #e39a92;
   --name2: #85c4a5;

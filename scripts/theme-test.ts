@@ -94,8 +94,16 @@ for (const back of ['bg', 'panel-2']) {
   const low = ['text', 'muted', 'attn', 'danger', ...names].filter((n) => !(contrast(value(css, n), value(css, back)) >= 4.5));
   ok(`all text can be read on --${back} (4.5 to 1)`, low.length === 0, low.join(', '));
 }
-const pale = Array.from({ length: 8 }, (_, i) => `av${i}`).filter((n) => !(contrast(value(css, n), value(css, 'av-ink')) >= 4.5));
-ok('the letter on every picture colour can be read', pale.length === 0, pale.join(', '));
+// Round pictures have the cha7 colours in every theme. 3 to 1: one bold letter, and the name stands next to it.
+const avatar = read('../web/src/components/Avatar.svelte');
+const appCss = read('../web/src/app.css');
+const pale = Array.from({ length: 8 }, (_, i) => `t${i}`).filter((t) => {
+  const [, back = '', ink = ''] = new RegExp(`\\.${t} \\{\\s*background: ([^;]+);\\s*color: ([^;]+);`).exec(avatar) ?? [];
+  const logo = /^var\(--(logo-[a-z]+)\)$/.exec(back)?.[1];
+  return !(contrast(logo ? value(appCss, logo) : back, ink === '#fff' ? '#ffffff' : ink) >= 3);
+});
+ok('the letter on every picture colour can be read (3 to 1)', pale.length === 0, pale.join(', '));
+ok('the picture colours are the same in both themes', !/--logo-[a-z]+:|\.avatar\.?t\d/.test(css));
 
 console.log(failed ? `${failed} failed` : 'All theme tests passed.');
 process.exit(failed ? 1 : 0);

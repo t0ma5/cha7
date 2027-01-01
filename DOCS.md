@@ -1442,8 +1442,9 @@ signed envelopes along and deletes them once they're delivered.
   with thin lines, square corners and no accent colour: what is chosen or
   done is bright, the rest gray; buttons are frames, labels are small
   capitals, messages have no bubbles (mine are at the right, theirs at the
-  left). Accept stays green and Decline red, people keep their colours
-  (softer), and the logo is black and white: a light disc with its two
+  left). Accept stays green and Decline red, round pictures keep their full
+  colours (names in a group chat are a little softer),
+  and the logo is black and white: a light disc with its two
   stripes cut out, and the name beside it in capitals. The app's icon keeps
   its colours. The start page always has the
   cha7 look, and so do the Android app's own screens (its start and
