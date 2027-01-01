@@ -1443,7 +1443,8 @@ signed envelopes along and deletes them once they're delivered.
   done is bright, the rest gray; buttons are frames, labels are small
   capitals, messages have no bubbles (mine are at the right, theirs at the
   left). Accept stays green and Decline red, people keep their colours
-  (softer), and the logo doesn't change. The start page always has the
+  (softer), and the logo doesn't change. Icon buttons have thin line icons;
+  the small ones inside text and menus are the same as in cha7. The start page always has the
   cha7 look, and so do the Android app's own screens (its start and
   incoming call screens).
 - <a id="text-size"></a>**Text size** (Settings › General › Text size): Small, Normal or
@@ -4625,7 +4626,12 @@ local one costs)
   rule of its own. New UI: use the variables, never a fixed colour, and look
   at it in both themes. The font (Montserrat, self-hosted, 38 KB, and 71 KB
   more for letters such as ő) is only fetched when this theme is on.
-  `npm run test:theme` checks the scope of the rules and the contrast.
+  The line icons are drawn for cha7 (`web/src/lib/lines.ts`, 24 x 24, 1.5
+  wide); `Icon.svelte` draws one beside the Font Awesome icon of the same
+  name while this theme is on, and `minimal.css` shows it in icon buttons.
+  A new icon button needs its icon there too, or it stays solid.
+  `npm run test:theme` checks the scope of the rules, the contrast and the
+  icons.
 - **Text size** (`web/src/lib/textsize.ts`): the choice sets `data-text`
   on `<html>`, which sets `--text-scale` (0.9, 1, 1.15) and with it the
   root font size; the app's CSS is sized in rem and follows. Text fields

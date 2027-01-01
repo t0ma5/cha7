@@ -261,3 +261,36 @@
 :root[data-theme='minimal'] .log .reacts {
   margin: 0;
 }
+
+/* ---------- Icon buttons: line icons (lib/lines.ts) ---------- */
+/* Icon.svelte draws both; the line one is shown in these places, the solid one everywhere else. */
+:root[data-theme='minimal'] .fa-line {
+  display: none;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: miter;
+}
+:root[data-theme='minimal'] :is(.icon-btn, .ti, .disc, .play, .x, .px, .more, .goto, .photobtn, .plus) > .fa-line {
+  display: block;
+}
+:root[data-theme='minimal'] :is(.icon-btn, .ti, .disc, .play, .x, .px, .more, .goto, .photobtn, .plus) > .fa.solid {
+  display: none;
+}
+/* Three dots: round points, a little stronger than a line. */
+:root[data-theme='minimal'] .fa-line path[d^='M12 5h.01'] {
+  stroke-width: 2.5;
+}
+:root[data-theme='minimal'] .ti > .fa-line,
+:root[data-theme='minimal'] .disc > .fa-line {
+  width: 26px;
+  height: 26px;
+}
+:root[data-theme='minimal'] :is(.play, .x, .px, .more, .goto, .plus):not(.icon-btn) > .fa-line {
+  width: 18px;
+  height: 18px;
+}

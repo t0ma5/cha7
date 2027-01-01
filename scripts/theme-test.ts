@@ -5,7 +5,9 @@
 //   npm run test:theme
 
 import { readFileSync } from 'node:fs';
-import { THEMES, THEME_BG, THEME_KEY, applyTheme, loadTheme, setTheme } from '../web/src/lib/theme.ts';
+import { FA } from '../web/src/lib/fa.ts';
+import { LINES } from '../web/src/lib/lines.ts';
+import { THEMES, THEME_BG, THEME_KEY, applyTheme, loadTheme, onTheme, setTheme } from '../web/src/lib/theme.ts';
 
 let failed = 0;
 const ok = (name: string, pass: boolean, more = ''): void => {
@@ -44,6 +46,18 @@ setTheme('minimal');
 ok('storage blocked: it still applies until the page is closed', attrs.get('data-theme') === 'minimal' && loadTheme() === 'cha7');
 applyTheme();
 ok('two themes, cha7 first', THEMES.map((t) => t.id).join() === 'cha7,minimal');
+
+const heard: string[] = [];
+onTheme((t) => heard.push(t));
+setTheme('minimal');
+setTheme('cha7');
+ok('components hear of a change (the icons)', heard.join() === 'minimal,cha7');
+
+// ---------- The line icons ----------
+const strange = Object.keys(LINES).filter((n) => !(n in FA));
+ok('each line icon stands for an icon of the app', strange.length === 0, strange.join(', '));
+const bars = ['back', 'close', 'more', 'search', 'image', 'p2p', 'phone', 'calendar', 'lock', 'add-user', 'gear', 'chats', 'attach', 'send', 'mic', 'photos', 'play', 'pause'];
+ok('the bars and the message field have all of theirs', bars.every((n) => n in LINES), bars.filter((n) => !(n in LINES)).join(', '));
 
 // ---------- The CSS ----------
 const read = (p: string): string => readFileSync(new URL(p, import.meta.url), 'utf8');
