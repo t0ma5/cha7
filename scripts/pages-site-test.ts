@@ -38,7 +38,7 @@ const walk = (dir: string, rel = '') => {
 walk(out);
 
 // ---------- what is there ----------
-for (const p of ['index.html', '404.html', 'demo.html', 'whitepaper.html', 'whitepaper.css', 'whitepaper.pdf', 'icon.svg', '_headers', 'sw.js', 'version.json'])
+for (const p of ['index.html', '404.html', 'demo.html', 'whitepaper.html', 'whitepaper.css', 'whitepaper.pdf', 'icon.svg', 'montserrat-OFL.txt', '_headers', 'sw.js', 'version.json'])
   check(`has ${p}`, has(p));
 check('has the demo\'s own files and the white paper\'s pictures', all.some((f) => f.startsWith('demo-assets/')) && all.some((f) => f.startsWith('diagrams/')));
 

@@ -22,7 +22,7 @@ const fail = (msg) => {
 };
 
 /** Taken from the app's build as they are. */
-const FROM_DIST = ['demo.html', 'demo-assets', 'whitepaper.html', 'whitepaper.css', 'whitepaper.pdf', 'diagrams', 'icon.svg', 'demo-still.webp', 'built-with-cloudflare.svg', '_headers'];
+const FROM_DIST = ['demo.html', 'demo-assets', 'whitepaper.html', 'whitepaper.css', 'whitepaper.pdf', 'diagrams', 'icon.svg', 'demo-still.webp', 'built-with-cloudflare.svg', 'montserrat-OFL.txt', '_headers'];
 /** Written for this site (this folder). */
 const OWN = ['404.html', 'sw.js'];
 /** The start page: the app's own start page without the app (web/landing, vite.landing.config.ts). */
