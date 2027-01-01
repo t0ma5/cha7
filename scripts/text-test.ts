@@ -516,12 +516,12 @@ cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly
     check(`label: ${href} -> ${want}`, got === want);
     if (got !== want) console.log(`      got: ${JSON.stringify(got)}`);
   };
-  sl('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'YouTube · video');
-  sl('https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=10', 'YouTube · video');
-  sl('https://youtu.be/dQw4w9WgXcQ', 'YouTube · video');
-  sl('https://youtube.com/shorts/abc123XYZ_-', 'YouTube · short');
-  sl('https://www.youtube.com/live/abc123', 'YouTube · live');
-  sl('https://www.youtube.com/playlist?list=PL123', 'YouTube · playlist');
+  sl('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'YouTube · dQw4w9WgXcQ');
+  sl('https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=10', 'YouTube · dQw4w9WgXcQ');
+  sl('https://youtu.be/dQw4w9WgXcQ', 'YouTube · dQw4w9WgXcQ');
+  sl('https://youtube.com/shorts/abc123XYZ_-', 'YouTube · abc123XYZ_-');
+  sl('https://www.youtube.com/live/abc123', 'YouTube · abc123');
+  sl('https://www.youtube.com/playlist?list=PL123', 'YouTube · PL123');
   sl('https://www.youtube.com/@veritasium', 'YouTube · @veritasium');
   sl('https://www.youtube.com/@veritasium/videos', 'YouTube · @veritasium');
   sl('https://www.youtube.com/watch', null);
@@ -542,25 +542,27 @@ cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly
   sl('https://www.tiktok.com/t/ZTabcdef/', 'TikTok');
   sl('https://www.tiktok.com/explore', null);
   sl('https://www.tiktok.com/@some.user/video/not-a-number', null);
-  sl('https://www.instagram.com/reel/Df4cyEaOHzZ/', 'Instagram · reel');
-  sl('https://www.instagram.com/p/Cabc123/', 'Instagram · post');
+  sl('https://www.instagram.com/reel/Df4cyEaOHzZ/', 'Instagram · Df4cyEaOHzZ');
+  sl('https://www.instagram.com/p/Cabc123/', 'Instagram · Cabc123');
   sl('https://www.instagram.com/nasa/', 'Instagram · @nasa');
-  sl('https://www.instagram.com/nasa/reel/Df4cyEaOHzZ/', 'Instagram · reel');
+  sl('https://www.instagram.com/nasa/reel/Df4cyEaOHzZ/', 'Instagram · Df4cyEaOHzZ');
   for (const page of ['explore/', 'explore/tags/x/', 'accounts/login/', 'direct/inbox/', 'reels/', 'stories/nasa/123/', 'p/', 'about']) sl(`https://www.instagram.com/${page}`, null);
   sl('https://www.threads.com/@zuck/post/Dfcs9VNFjtC', 'Threads · @zuck');
   sl('https://www.threads.net/@zuck', 'Threads · @zuck');
   sl('https://www.threads.net/search?q=x', null);
-  sl('https://www.threads.com/share/_hJMasPrM', 'Threads · post');
+  check('label: two videos never read the same', siteLabel('https://youtu.be/aaaaaaaaaaa') !== siteLabel('https://youtu.be/bbbbbbbbbbb'));
+  for (const x of ['https://www.youtube.com/watch?v=Call%20now', 'https://www.youtube.com/watch', 'https://www.youtube.com/watch?v=', `https://youtu.be/${'a'.repeat(41)}`, 'https://www.instagram.com/p/a%20b/']) sl(x, null);
+  sl('https://www.threads.com/share/_hJMasPrM', 'Threads · _hJMasPrM');
   sl('https://www.threads.com/share/', null);
   check('a Threads share link loses its query', cleanLinks('https://www.threads.com/share/_hJMasPrM?xmt=abc') === 'https://www.threads.com/share/_hJMasPrM');
-  sl('https://www.imdb.com/title/tt38973703/', 'IMDb · title');
-  sl('https://m.imdb.com/name/nm0000123/', 'IMDb · person');
+  sl('https://www.imdb.com/title/tt38973703/', 'IMDb · tt38973703');
+  sl('https://m.imdb.com/name/nm0000123/', 'IMDb · nm0000123');
   sl('https://www.imdb.com/chart/top/', null);
   sl('https://imdb.com.evil.example/title/tt38973703/', null);
   check('IMDb: the ref_ tracker goes', cleanLinks('https://www.imdb.com/title/tt38973703/?ref_=ext_shr_lnk') === 'https://www.imdb.com/title/tt38973703/');
-  sl('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT', 'Spotify · track');
-  sl('https://open.spotify.com/intl-es/album/1DFixLWuPkv3KT3TnV35m3', 'Spotify · album');
-  for (const kind of ['playlist', 'episode', 'artist', 'show']) sl(`https://open.spotify.com/${kind}/abc123`, `Spotify · ${kind}`);
+  sl('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT', 'Spotify · 4cOdK2wGLETKBW3PvgPWqT');
+  sl('https://open.spotify.com/intl-es/album/1DFixLWuPkv3KT3TnV35m3', 'Spotify · 1DFixLWuPkv3KT3TnV35m3');
+  for (const kind of ['playlist', 'episode', 'artist', 'show']) sl(`https://open.spotify.com/${kind}/abc123`, `Spotify · abc123`);
   sl('https://open.spotify.com/search/abc', null);
   sl('https://spotify.com/track/abc', null);
   sl('https://github.com/sveltejs/svelte', 'GitHub · sveltejs/svelte');
@@ -611,7 +613,7 @@ cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly
   sl('javascript:alert(1)', null);
   sl('not a link', null);
   check('label: shownLink uses the label, else the short address', shownLink('https://x.com/jack/status/20', 'https://x.com/jack/status/20') === 'X · @jack' && shownLink('x.com/home', 'https://x.com/home') === 'x.com/home');
-  check('label: a bare address gets its label too', shownLink('youtu.be/dQw4w9WgXcQ', 'https://youtu.be/dQw4w9WgXcQ') === 'YouTube · video');
+  check('label: a bare address gets its label too', shownLink('youtu.be/dQw4w9WgXcQ', 'https://youtu.be/dQw4w9WgXcQ') === 'YouTube · dQw4w9WgXcQ');
   check('label: the message keeps the address', plainText('see https://x.com/jack/status/20 **now**') === 'see https://x.com/jack/status/20 now' && linksOf('https://x.com/jack/status/20').join() === 'https://x.com/jack/status/20');
 }
 
@@ -701,9 +703,9 @@ cl('https://example.com/', 'https://example.com/', 'a clean link is left exactly
 
 // ---------- Links drawn short in one plain line (quotes, the chat list) ----------
 check('shortLinks: a link in a line is drawn short', shortLinks('see https://www.example.com/a now') === 'see example.com/a now');
-check('shortLinks: a known site gets its label', shortLinks('https://www.youtube.com/watch?v=abc123 !') === 'YouTube · video !');
+check('shortLinks: a known site gets its label', shortLinks('https://www.youtube.com/watch?v=abc123 !') === 'YouTube · abc123 !');
 check('shortLinks: text without links is as it was', shortLinks('just words. more words') === 'just words. more words' && shortLinks('') === '');
-check('shortLinks: a line that may be cut gives its last link no label', shortLinks('x https://youtu.be/abc', true) === 'x youtu.be/abc' && shortLinks('x https://youtu.be/abc') === 'x YouTube · video');
+check('shortLinks: a line that may be cut gives its last link no label', shortLinks('x https://youtu.be/abc', true) === 'x youtu.be/abc' && shortLinks('x https://youtu.be/abc') === 'x YouTube · abc');
 check('shortLinks: a link cut with … keeps the …, without a label', shortLinks('https://9gag.com/gag/a…') === '9gag.com/gag/a…');
 check('shortLinks: a long link is cut in the middle', shortLinks('https://example.com/very/long/path/to/some/article-name-here-ok').length <= LINK_MAX);
 

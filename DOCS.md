@@ -1056,17 +1056,17 @@ signed envelopes along and deletes them once they're delivered.
     `[text](address)` link shows its own text (`shortLink` in
     `web/src/lib/text.ts`, drawn in `FormattedText.svelte`).
   - *Site labels:* a link to a well-known site reads as a short label, made
-    from the address alone (nothing is fetched): `YouTube · video` (also
-    short, live, playlist, `@channel`), `X · @user` (a post or profile),
-    `TikTok · @user`, `Instagram · reel` / `post` / `@user`,
-    `Threads · @user` (`Threads · post` for a `/share/` link), `IMDb · title` / `person`, `Spotify · track` (album, playlist, episode,
+    from the address alone (nothing is fetched): `YouTube · dQw4w9WgXcQ` (the
+    video's own code, so two videos never look the same; also a short, live, a playlist; `@channel`), `X · @user` (a post or profile),
+    `TikTok · @user`, `Instagram · <code>` (a post or reel) / `@user`,
+    `Threads · @user` (`Threads · <code>` for a `/share/` link), `IMDb · tt38973703` (a title; `nm…`: a person), `Spotify · <code>` (track, album, playlist, episode,
     artist, show), `GitHub · owner/repo` (`#12` for an issue, pull request
     or discussion), `Reddit · r/name` / `u/name`, and `Maps` (Google and
     Apple). Hovering shows the whole address (`title`); on a phone, copy or
     long-press it. The host must be exactly one of the site's own
     (`evil-x.com` and `x.com.example` are not X; no port, no `user@`), and
     a name in the label must be plain letters, digits, `.`, `_`, `-` (at
-    most 30), or there is no label: an address can't put words of its own
+    most 30; a code 40), or there is no label: an address can't put words of its own
     into one. Pages of the site (`x.com/home`, `instagram.com/explore`) get
     none. The gallery's Links tab shows the label as its first line.
     `siteLabel` in `web/src/lib/text.ts`.

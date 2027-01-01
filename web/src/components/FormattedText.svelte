@@ -76,7 +76,7 @@
   const own = (p: Span) => !!p.href && (p.text === p.href || `https://${p.text}` === p.href);
   /**
    * A link whose text is its own address is shown as the site's label when
-   * the site is a known one (siteLabel: `YouTube · video`), else short
+   * the site is a known one (siteLabel: `YouTube · dQw4w9WgXcQ`), else short
    * (shortLink: no https://, www. or lone end slash) and, when long, cut in
    * the middle (cutLink). It still opens the whole address, which is also its
    * tooltip, and the message, copies, quotes and search keep it whole. A link

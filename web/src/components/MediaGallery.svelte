@@ -301,7 +301,7 @@
           {#each g.items as l (l.key)}
             <li class="card">
               <span class="badge" aria-hidden="true"><Icon name="link" /></span>
-              <!-- First line: the site's label when the site is a known one ("YouTube · video"), else the host. The address stays under it. -->
+              <!-- First line: the site's label when the site is a known one ("YouTube · dQw4w9WgXcQ"), else the host. The address stays under it. -->
               <a class="main linkmain" href={l.href} title={l.href} target="_blank" rel="noopener noreferrer">
                 <span class="host">{siteLabel(l.href) ?? host(l.href)}</span>
                 <span class="url">{shortLink(l.href)}</span>

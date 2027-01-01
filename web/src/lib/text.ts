@@ -245,6 +245,8 @@ const NAME_RE = /^[A-Za-z0-9._-]{1,30}$/;
 const name = (s: string | undefined): string | null => (s !== undefined && NAME_RE.test(s) ? s : null);
 /** `@name` in a path, as the name. */
 const atName = (s: string | undefined): string | null => (s?.startsWith('@') ? name(s.slice(1)) : null);
+/** What a site calls a video, a post, a song: the one thing that tells two such links apart, so the label shows it. */
+const code = (site: string, s: string | null | undefined): string | null => (s && /^[A-Za-z0-9_-]{1,40}$/.test(s) ? `${site} · ${s}` : null);
 const isNum = (s: string | undefined): boolean => s !== undefined && /^[0-9]{1,25}$/.test(s);
 
 /** First path segments that are pages of the site, not people. */
@@ -262,7 +264,7 @@ const GH_PAGES = new Set(
 const SPOTIFY_KINDS = ['track', 'album', 'playlist', 'episode', 'artist', 'show'];
 
 /**
- * A short label for a link to a well-known site (`YouTube · video`,
+ * A short label for a link to a well-known site (`YouTube · dQw4w9WgXcQ`,
  * `X · @user`, `GitHub · owner/repo #12`), or null when the address is not
  * one this knows for sure. Only what is drawn: the link opens the address.
  */
@@ -281,13 +283,12 @@ export function siteLabel(href: string): string | null {
   const n = seg.length;
   switch (host) {
     case 'youtu.be':
-      return n === 1 && name(a) ? 'YouTube · video' : null;
+      return n === 1 ? code('YouTube', a) : null;
     case 'youtube.com':
     case 'm.youtube.com': {
-      if (a === 'watch' && n === 1 && u.searchParams.get('v')) return 'YouTube · video';
-      if (a === 'shorts' && n === 2 && name(b)) return 'YouTube · short';
-      if (a === 'live' && n === 2 && name(b)) return 'YouTube · live';
-      if (a === 'playlist' && n === 1 && u.searchParams.get('list')) return 'YouTube · playlist';
+      if (a === 'watch' && n === 1) return code('YouTube', u.searchParams.get('v'));
+      if ((a === 'shorts' || a === 'live') && n === 2) return code('YouTube', b);
+      if (a === 'playlist' && n === 1) return code('YouTube', u.searchParams.get('list'));
       const who = atName(a);
       return who && n <= 2 ? `YouTube · @${who}` : null;
     }
@@ -308,30 +309,30 @@ export function siteLabel(href: string): string | null {
     case 'vt.tiktok.com':
       return n === 1 && name(a) ? 'TikTok' : null;
     case 'instagram.com': {
-      const kind = (x: string | undefined) => (x === 'reel' || x === 'reels' ? 'reel' : x === 'p' ? 'post' : null);
-      if (kind(a)) return n === 2 && name(b) ? `Instagram · ${kind(a)}` : null;
+      const post = (x: string | undefined) => x === 'reel' || x === 'reels' || x === 'p';
+      if (post(a)) return n === 2 ? code('Instagram', b) : null;
       if (!a || !name(a) || IG_PAGES.has(a.toLowerCase())) return null;
       if (n === 1) return `Instagram · @${a}`;
-      return n === 3 && kind(b) && name(c) ? `Instagram · ${kind(b)}` : null;
+      return n === 3 && post(b) ? code('Instagram', c) : null;
     }
     case 'threads.com':
     case 'threads.net': {
-      // A shared post (`/share/<code>`): the code says nothing to a reader.
-      if (a === 'share') return n === 2 && name(b) ? 'Threads · post' : null;
+      // A shared post: the address doesn't say whose.
+      if (a === 'share') return n === 2 ? code('Threads', b) : null;
       const who = atName(a);
       return who && (n === 1 || (n === 3 && b === 'post' && name(c))) ? `Threads · @${who}` : null;
     }
     case 'imdb.com':
     case 'm.imdb.com': {
       // imdb.com/title/tt38973703/ (a film or a show), imdb.com/name/nm0000123/ (a person).
-      if (a === 'title' && n <= 3 && b && /^tt[0-9]{5,10}$/.test(b)) return 'IMDb · title';
-      if (a === 'name' && n <= 3 && b && /^nm[0-9]{5,10}$/.test(b)) return 'IMDb · person';
+      if (a === 'title' && n <= 3 && b && /^tt[0-9]{5,10}$/.test(b)) return code('IMDb', b);
+      if (a === 'name' && n <= 3 && b && /^nm[0-9]{5,10}$/.test(b)) return code('IMDb', b);
       return null;
     }
     case 'open.spotify.com': {
       // open.spotify.com/intl-es/track/…: the language is not part of the page.
       const s = a && /^intl-[a-z]{2}$/.test(a) ? seg.slice(1) : seg;
-      return s.length === 2 && SPOTIFY_KINDS.includes(s[0]) && name(s[1]) ? `Spotify · ${s[0]}` : null;
+      return s.length === 2 && SPOTIFY_KINDS.includes(s[0]) ? code('Spotify', s[1]) : null;
     }
     case 'github.com': {
       if (!a || !/^[A-Za-z0-9-]{1,39}$/.test(a) || GH_PAGES.has(a.toLowerCase())) return null;
